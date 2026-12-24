@@ -1,11 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  RunId,
-  RuntimeRequestId,
-  NodeId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { MessageId, RunId, RuntimeRequestId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import { workModeCommand } from "../workMode/Policy.ts";

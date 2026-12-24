@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { SettlementRestoreRejectionCode } from "@t3tools/contracts";
+import { SettlementRestoreRejectionCode } from "@t3tools/contracts/jones/settlementRestore";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import {
   readSettlementRestoreRejection,

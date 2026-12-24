@@ -1,18 +1,18 @@
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
+import { EventId, type CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
-  EnvironmentAuthenticatedPrincipal,
   StopCurrentThreadRuntimeInput,
   type StopCurrentThreadRuntimeResult,
   type ReadCurrentRuntimeStopTargetResult,
-  EventId,
-  ProviderRuntimeBinding,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-  type CommandId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/runtimeStop";
+import type {
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

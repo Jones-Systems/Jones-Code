@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, NodeId, type OrchestrationV2Run, type RunId } from "@t3tools/contracts";
+import { CommandId, NodeId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

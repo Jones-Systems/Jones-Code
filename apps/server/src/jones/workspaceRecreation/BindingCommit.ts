@@ -1,4 +1,7 @@
-import type { OrchestrationV2AppThread, OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 
 export interface ExpectedCheckout {
   readonly worktreePath: string;

@@ -1,5 +1,6 @@
 import "~/index.css";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";

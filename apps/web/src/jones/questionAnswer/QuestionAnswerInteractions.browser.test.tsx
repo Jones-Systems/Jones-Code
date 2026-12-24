@@ -25,12 +25,8 @@ import {
   NO_QUESTION_ATTACHMENT_CAPABILITIES,
   type QuestionAnswerAttachmentCapabilities,
 } from "./questionAnswerCard";
-import {
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type UserInputQuestion,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useEffect, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";

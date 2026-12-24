@@ -1,14 +1,14 @@
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import {
-  CommandId,
-  MessageId,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
-  ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,7 +16,7 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -361,7 +361,7 @@ export const makeRemoteSendReceiptStore = (
     function* (
       input: ReceiptLookup,
       peer: typeof LinkedPeer.Type,
-    ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError | SqlError> {
+    ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError | SqlError.SqlError> {
       const unknown = { outcome: "unknown", sent: null } as const;
       if (
         (input.linkSessionId !== undefined && input.linkSessionId !== peer.linkSessionId) ||
@@ -401,7 +401,7 @@ export const makeRemoteSendReceiptStore = (
   const lookup = Effect.fn("RemoteSendReceipt.lookup")(
     function* (
       input: ReceiptLookup,
-    ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError | SqlError> {
+    ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError | SqlError.SqlError> {
       if (
         !/^[0-9a-f]{64}$/.test(input.requestDigest) ||
         input.originNamespace.length === 0 ||

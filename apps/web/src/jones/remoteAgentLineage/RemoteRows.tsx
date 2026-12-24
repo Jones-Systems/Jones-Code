@@ -1,12 +1,12 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2RemoteTaskChild,
-  ScopedThreadRef,
-  ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";

@@ -2,14 +2,14 @@
 import * as NodeCrypto from "node:crypto";
 
 import { assert, it } from "@effect/vitest";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import {
-  type ManagedPolicyDocument,
   ScheduledTaskUpsertInput,
   type ScheduledTaskError,
   ScheduledTaskWebhookDeliveryId,
-  SecretRequestError,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import { SecretRequestError } from "@t3tools/contracts/secretRequest";
 import { nativeWorkloads } from "../jones/workspaceRetirement/NativeConsumers.ts";
 import { RetirementError } from "../jones/workspaceRetirement/Receipts.ts";
 import * as DateTime from "effect/DateTime";

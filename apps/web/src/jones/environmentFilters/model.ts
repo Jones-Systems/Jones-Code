@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 
 export const SIDEBAR_ENVIRONMENT_FILTERS = ["VPS", "Test", "Mini", "Laptop"] as const;
 export type SidebarEnvironmentFilter = (typeof SIDEBAR_ENVIRONMENT_FILTERS)[number];

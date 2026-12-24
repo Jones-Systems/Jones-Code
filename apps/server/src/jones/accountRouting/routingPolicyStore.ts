@@ -1,4 +1,4 @@
-import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";

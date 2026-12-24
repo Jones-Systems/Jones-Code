@@ -8,9 +8,9 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   historyResponseItems,
   renderHistory,
@@ -1181,6 +1181,8 @@ describe("Codex inline handoff rejection recovery", () => {
             ORDER BY sequence DESC LIMIT 1`.pipe(Effect.map(([marker]) => marker!));
         const marker = yield* currentMarker;
         if (recovery.endsWith("newer identical marker")) {
+          // Delivery events leave the body out, so an identical marker does too.
+          const { history: _history, ...record } = pending;
           const [newer] = yield* sink.write({
             events: [
               {
@@ -1189,7 +1191,7 @@ describe("Codex inline handoff rejection recovery", () => {
                 threadId,
                 runId: run.id,
                 occurredAt: pending.updatedAt,
-                payload: pending,
+                payload: { ...record, summaryText: "", bodyOmitted: true },
               },
             ],
           });

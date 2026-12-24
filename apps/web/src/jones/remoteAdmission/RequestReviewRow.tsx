@@ -1,8 +1,6 @@
-import type {
-  EnvironmentId,
-  RemoteAdmissionDecision,
-  RemoteAdmissionRecord,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type { RemoteAdmissionDecision } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import { useClientSettings } from "../../hooks/useSettings";
 import { RequestCard } from "./RequestCard";
 import { admissionPresentation } from "./presentation";

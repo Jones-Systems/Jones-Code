@@ -4,17 +4,18 @@ import {
   CommandId,
   EventId,
   MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -182,7 +183,9 @@ function fixture(
         payload: { ...sourceAttempt, startedAt: null },
       },
     },
-  ] as unknown as ReadonlyArray<import("@t3tools/contracts").OrchestrationV2StoredEvent>;
+  ] as unknown as ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+  >;
   const parentThreadId = ThreadId.make("thread:delegating-parent");
   const taskId = "node:delegated-start";
   let delegationPruned = false;
@@ -229,7 +232,9 @@ function fixture(
       sequence: index + 1,
       commandId: effect.commandId,
       event,
-    })) as unknown as ReadonlyArray<import("@t3tools/contracts").OrchestrationV2StoredEvent>;
+    })) as unknown as ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+  >;
   const check = Effect.suspend(() =>
     lost ? Effect.fail(new EffectClaimLost({ effectId: effect.id })) : Effect.void,
   );

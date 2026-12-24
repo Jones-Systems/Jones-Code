@@ -2,12 +2,12 @@ import {
   makeAggregateState,
   TERMINAL_AGENT_ACTIVITY_DISPLAY_TTL_MS,
 } from "./agentActivityAggregate.ts";
+import type { DispatcherDegradation } from "@t3tools/contracts/jones/dispatcher";
 import type {
   RelayAgentActivityState,
   RelayDeliveryResult,
   RelayPublishResponse,
 } from "@t3tools/contracts/relay";
-import type { DispatcherDegradation } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,7 +27,7 @@ import * as FcmDeliveries from "./FcmDeliveries.ts";
 export type AgentActivityPublishError =
   | FcmDeliveries.FcmDeliveryError
   | AgentActivityRows.AgentActivityRowUpsertPersistenceError
-  | AgentActivityRows.AgentActivityRowDeletePersistenceError
+  | AgentActivityPublishReplayed
   | AgentActivityRows.AgentActivityRowListPersistenceError
   | LiveActivities.LiveActivityEnvironmentTargetListPersistenceError
   | LiveActivities.LiveActivityTargetListPersistenceError
@@ -51,6 +51,16 @@ export class AgentActivityPublishRateLimited extends Schema.TaggedError<AgentAct
   }
 }
 
+/** The proof was already applied to the thread. */
+export class AgentActivityPublishReplayed extends Schema.TaggedError<AgentActivityPublishReplayed>()(
+  "AgentActivityPublishReplayed",
+  { environmentId: Schema.String, threadId: Schema.String },
+) {
+  override get message(): string {
+    return `Environment '${this.environmentId}' replayed a publish for thread '${this.threadId}'`;
+  }
+}
+
 export class AgentActivityPublisher extends Context.Service<
   AgentActivityPublisher,
   {
@@ -60,6 +70,7 @@ export class AgentActivityPublisher extends Context.Service<
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
       readonly dispatcherDegradation?: DispatcherDegradation;
+      readonly proofJti: string;
     }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
@@ -246,16 +257,11 @@ const make = Effect.gen(function* () {
           deliveries: deliveries.flat().filter((delivery) => delivery !== null),
         };
       }
-      if (input.state) {
-        // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
-        yield* rows.upsert({
-          environmentPublicKey: input.environmentPublicKey,
-          state: input.state,
-        });
-      } else {
-        yield* rows.remove({
+      // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
+      const applied = yield* rows.write(input);
+      if (!applied) {
+        return yield* new AgentActivityPublishReplayed({
           environmentId: input.environmentId,
-          environmentPublicKey: input.environmentPublicKey,
           threadId: input.threadId,
         });
       }

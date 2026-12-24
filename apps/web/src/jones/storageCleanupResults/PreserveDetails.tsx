@@ -1,4 +1,4 @@
-import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";

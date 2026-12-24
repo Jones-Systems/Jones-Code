@@ -2,13 +2,13 @@ import { beforeEach, vi } from "vite-plus/test";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
-  QUEUED_STEER_BATCH_LIMITS,
   RunId,
   ThreadId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
   EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { QUEUED_STEER_BATCH_LIMITS } from "@t3tools/contracts/jones/queuedSteerBatch";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

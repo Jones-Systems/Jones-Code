@@ -6,15 +6,14 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProviderQueueHttpApi,
-  type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { makeProviderQueueHttpApiLayer } from "./providerQueueHttp.ts";
 import { makeProviderQueue, ProviderQueueStorageError } from "./providerQueue.ts";
 

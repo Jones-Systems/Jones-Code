@@ -1,12 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act } from "../testing/nodeRenderer";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   createDeviceMediaRouteManager,
   DeviceMediaRoute,
 } from "@t3tools/client-runtime/device/hub-access";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useLayoutEffect } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";

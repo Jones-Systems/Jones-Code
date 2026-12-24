@@ -1,4 +1,5 @@
-import type { EnvironmentId, ThreadContextRecord } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { projectThreadReferenceExcerpts } from "@t3tools/shared/jones/threadReferenceExcerpt";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";

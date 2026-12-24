@@ -6,7 +6,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import migration104 from "../persistence/Migrations/104_JonesDeletionAdmission.ts";
 import migration138 from "../persistence/Migrations/138_JonesWorkspaceRetirement.ts";
 import migration156 from "../persistence/Migrations/156_JonesWorkspaceDutyLifetimes.ts";

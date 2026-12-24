@@ -1,14 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  type ProjectReadFileResult,
-  type ServerConfig,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectReadFileResult } from "@t3tools/contracts/project";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { retargetDraftWorkspace } from "./retargetDraftWorkspace";

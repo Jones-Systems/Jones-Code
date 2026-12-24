@@ -1,12 +1,10 @@
-import {
-  CommandId,
-  EnvironmentId,
-  ThreadId,
-  type SettlementRestoreInspection,
-  type SettlementRestoreRecord,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SettlementRestoreInspection,
+  SettlementRestoreRecord,
+} from "@t3tools/contracts/jones/settlementRestore";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { AtomCommandResult } from "../../state/runtime.ts";

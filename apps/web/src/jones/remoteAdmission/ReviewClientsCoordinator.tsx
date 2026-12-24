@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { createCanonicalReviewClient } from "@t3tools/client-runtime/jones/remoteAdmission/adapter";
 import { normalizeRemoteAdmissionError } from "@t3tools/client-runtime/jones/remote-admission";
 import { environmentCatalog } from "../../connection/catalog";

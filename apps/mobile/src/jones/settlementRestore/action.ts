@@ -5,7 +5,8 @@ import {
   type SettlementRestorePorts,
   type SettlementRestoreTarget,
 } from "@t3tools/client-runtime/jones/settlement-restore";
-import type { EnvironmentId, ExecutionEnvironmentCapabilities } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 
 export interface MobileSettlementRestorePorts extends SettlementRestorePorts {
   readonly capabilities: (

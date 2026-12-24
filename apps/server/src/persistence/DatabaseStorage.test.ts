@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -14,12 +15,13 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as Sqlite from "./Sqlite.ts";
@@ -45,6 +47,7 @@ const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-sto
 const fileStorageLayer = (file: boolean) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(projectionMaintenanceLayer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provideMerge(file ? Sqlite.layerConfig : Sqlite.layerMemory),
     Layer.provideMerge(testConfig),
     Layer.provide(NodeServices.layer),
@@ -102,6 +105,7 @@ const compactionLayer = (
         purgeDeletedThread: () => Effect.succeed(0),
       }),
     ),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Sqlite.layerMemory),
   );
 
@@ -162,10 +166,11 @@ it.effect("remembers completion only after the paced pass finishes", () =>
 // the database back where an install from before the settlement proofs would be.
 const provenCompactionLayer = (
   pruneEventStore: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["pruneEventStore"],
-  rewind: Effect.Effect<void, SqlError, SqlClient.SqlClient>,
+  rewind: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>,
 ) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({ pruneEventStore })),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Layer.effectDiscard(rewind).pipe(Layer.provideMerge(Sqlite.layerMemory))),
   );
 
@@ -175,7 +180,9 @@ const beforeSettlementProofs = Effect.gen(function* () {
   yield* sql`DELETE FROM jones_sql_migrations WHERE migration_id = 107`;
 });
 
-const onlineCompactionWith = (rewind: Effect.Effect<void, SqlError, SqlClient.SqlClient>) =>
+const onlineCompactionWith = (
+  rewind: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>,
+) =>
   Effect.gen(function* () {
     // The clock is set before the layer starts the passes, so its wake-ups stay near the epoch.
     yield* TestClock.setTime(startupTime);
@@ -239,6 +246,54 @@ it.effect("online compaction prunes once settlement proofs are preserved", () =>
   }),
 );
 
+it.effect("stops shrinking while the WAL is over its limit, then carries on", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    let walBytes = Sqlite.WAL_SIZE_LIMIT_BYTES + 1;
+    const pinned = FileSystem.FileSystem.of({
+      ...fs,
+      stat: (target) =>
+        fs
+          .stat(target)
+          .pipe(
+            Effect.map((info) =>
+              target.endsWith("-wal") ? { ...info, size: ByteSize.bytes(walBytes) } : info,
+            ),
+          ),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const storage = yield* DatabaseStorage.DatabaseStorage;
+      yield* sql`CREATE TABLE discarded (value BLOB)`;
+      yield* sql`INSERT INTO discarded VALUES (zeroblob(1048576))`;
+      yield* sql`DROP TABLE discarded`;
+      const reclaim = storage.reclaim.pipe(
+        Effect.provideService(Clock.Clock, {
+          ...(yield* Clock.Clock),
+          sleep: () => Effect.yieldNow,
+        }),
+      );
+      const before = yield* freePages;
+      yield* reclaim;
+      assert.equal(before - (yield* freePages), 4);
+      walBytes = Sqlite.WAL_SIZE_LIMIT_BYTES;
+      yield* reclaim;
+      assert.equal(yield* freePages, 0);
+    }).pipe(
+      Effect.provide(
+        DatabaseStorage.layer.pipe(
+          Layer.provide(Layer.succeed(FileSystem.FileSystem, pinned)),
+          // Jones: the maintenance service also needs the real stores over the same database.
+          Layer.provide(projectionMaintenanceLayer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provideMerge(Sqlite.layerConfig),
+          Layer.provideMerge(testConfig),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 // NONE is a database from before automatic shrinking, which the repair converts.
 const reclaimLayer = (
   restart: Effect.Effect<void> | null,
@@ -247,6 +302,7 @@ const reclaimLayer = (
   DatabaseStorage.layer.pipe(
     // Jones: the maintenance service also needs the real stores over the same database.
     Layer.provide(projectionMaintenanceLayer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Layer.succeed(DatabaseStorage.ServerRestart, restart)),
     Layer.provide(
       Layer.effectDiscard(
@@ -283,7 +339,7 @@ it.effect(
             Effect.flip,
             Effect.provide(reclaimLayer(restart, autoVacuum)),
           );
-          assert.include(refused.reason, "already shrinks");
+          assert.include(refused.reason, "shrinks on its own");
         }
         yield* fs.writeFileString(failure, "an earlier failure");
         return yield* Effect.gen(function* () {
@@ -373,6 +429,7 @@ it.effect(
           DatabaseStorage.layer.pipe(
             Layer.provide(ProjectionMaintenance.layer),
             Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+            Layer.provide(ServerSettings.layerTest()),
             Layer.provideMerge(Sqlite.layerMemory),
           ),
         ),

@@ -11,21 +11,17 @@ import type { selectThreadTerminalUiState } from "../../terminalUiStateStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
-import {
-  AuthTerminalReadScope,
-  AuthTerminalOperateScope,
-  type EnvironmentId,
-  type ProjectScript,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthTerminalReadScope, AuthTerminalOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isShellRunTerminal,
   SHELL_RUN_TERMINAL_PREFIX,
 } from "@t3tools/contracts/jones/shellDestinationFence";
+import type { ProjectScript } from "@t3tools/contracts/project";
+import type { TerminalWriteInput } from "@t3tools/contracts/terminal";
 import { randomUUID } from "../../lib/utils";
 import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
-import type { TerminalWriteInput } from "@t3tools/contracts";
 import { type SetStateAction } from "react";
 import {
   isAtomCommandInterrupted,

@@ -1,19 +1,20 @@
-import { NodeHttpServer } from "@effect/platform-node";
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  ThreadId,
-  type LinkedRequestContext,
-  type OrchestrationV2LinkedSender,
-} from "@t3tools/contracts";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { LinkedRequestContext } from "@t3tools/contracts/jones/remoteAdmission";
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import { remainingComposerAttachmentSlots } from "./attachmentCapacity";
 
 describe("stash attachment capacity", () => {

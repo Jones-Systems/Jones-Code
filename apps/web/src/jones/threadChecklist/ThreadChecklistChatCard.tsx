@@ -1,10 +1,10 @@
 import { groupThreadChecklistItems } from "@t3tools/client-runtime/jones/thread-checklist";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   summarizeThreadChecklist,
   THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH,
-  type ScopedThreadRef,
   type ThreadChecklistItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import { useGT } from "gt-react";
 import { ListChecksIcon, PanelRightOpenIcon, PlusIcon, WifiOffIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a synchronous, non-secret digest keeps the bounded item ID a pure function of the request ID.
 import * as NodeCrypto from "node:crypto";
 
+import { type RuntimeRequestId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   ATTENTION_INBOX_ITEM_ID_MAX_LENGTH,
   type AttentionInboxEvent,
@@ -9,13 +10,10 @@ import {
   type AttentionInboxSnapshot,
   AttentionInboxError,
   attentionInboxItemKey,
-  isVoiceIngressChannel,
-  ProviderRequestKind,
-  type OrchestrationV2ThreadShell,
-  type RuntimeRequestId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/attentionInbox";
+import { isVoiceIngressChannel } from "@t3tools/contracts/jones/ingressProvenance";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

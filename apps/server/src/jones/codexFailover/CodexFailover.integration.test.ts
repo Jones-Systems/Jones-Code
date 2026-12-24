@@ -4,19 +4,19 @@ import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
-  CodexSettings,
   EnvironmentId,
   EventId,
   CommandId,
   RuntimeRequestId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
   ProjectId,
-  ProviderInstanceId,
-  type ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -100,9 +100,7 @@ const Trace = Schema.Struct({
 });
 const decodeSettings = Schema.decodeEffect(CodexSettings);
 const decodeTrace = Schema.decodeUnknownEffect(Schema.fromJsonString(Trace));
-const decodeHistory = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(CodexSchema.V2ThreadReadResponse__Thread),
-);
+const decodeHistory = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexSchema.V2Thread));
 
 const catalogs: ReadonlyArray<ServerProvider> = accounts.map((account): ServerProvider => ({
   instanceId: instanceId(account),

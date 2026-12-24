@@ -48,25 +48,27 @@ import {
   ContextHandoffId,
   ContextTransferId,
   EventId,
-  GitCommandError,
   MessageId,
   NodeId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSetupError,
-  type Project,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   ProjectId,
+  TurnItemId,
+  ScheduledTaskId,
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import {
   type OrchestrationV2ThreadProjection,
   OrchestrationV2DomainEvent,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -121,7 +123,6 @@ import * as ProviderUsageAnalytics from "../../telemetry/ProviderUsageAnalytics.
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
 import * as TurnItemPositionStore from "../../orchestration-v2/TurnItemPositionStore.ts";
 import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
-import { ScheduledTaskId } from "@t3tools/contracts";
 import * as CheckpointService from "../../orchestration-v2/CheckpointService.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
@@ -2272,6 +2273,18 @@ function makeLocalCommandHarness(
                 turnItems.filter((item) => runIds === undefined || runIds.includes(item.runId)),
               ),
             ),
+          getBoundedHandoffItems: (id, runIds) =>
+            getThreadRecords(id, ["turnItems"]).pipe(
+              Effect.map(({ turnItems }) =>
+                turnItems.filter((item) => runIds === undefined || runIds.includes(item.runId)),
+              ),
+            ),
+          getProviderSwitchHistory: (id, runIds) =>
+            getThreadRecords(id, ["turnItems"]).pipe(
+              Effect.map(({ turnItems }) =>
+                turnItems.filter((item) => runIds === undefined || runIds.includes(item.runId)),
+              ),
+            ),
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
@@ -2295,6 +2308,7 @@ function makeLocalCommandHarness(
           ...absentOptional<ProviderSessionManager.ProviderSessionManagerV2["Service"]>(
             "awaitThreadRetirement",
             "hasRetiredWriter",
+            "refusesNewConversations",
             "captureThreadRetirement",
           ),
           get: () =>

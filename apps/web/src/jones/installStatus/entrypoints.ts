@@ -2,20 +2,20 @@ import { migrationBinding, migrationRequest, migrationReview } from "./migration
 import { msg, select } from "gt-react";
 import { m } from "../i18n/messages";
 import { randomUUID } from "../../lib/utils";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   DesktopBridge,
   DesktopUpdateActionResult,
   DesktopUpdateState,
-  EnvironmentId,
-} from "@t3tools/contracts";
-import type {
-  JonesInstallPlanOrigin,
-  JonesInstallPlanReview,
-  JonesInstallPlanSelection,
-  JonesInstallPlanState,
-  JonesInstallPlanTarget,
+} from "@t3tools/contracts/ipc";
+import {
+  type JonesInstallPlanOrigin,
+  type JonesInstallPlanReview,
+  type JonesInstallPlanSelection,
+  type JonesInstallPlanState,
+  type JonesInstallPlanTarget,
+  verifiedRunningLaptop,
 } from "@t3tools/contracts/jones/installPlan";
-import { verifiedRunningLaptop } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesOperationAction,
   JonesOperationStartInput,

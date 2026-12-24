@@ -4,12 +4,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   NodeId,
-  ProviderDriverKind,
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2Subagent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Console from "effect/Console";
 import * as Deferred from "effect/Deferred";

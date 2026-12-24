@@ -1,13 +1,5 @@
-import {
-  type EnvironmentAuthenticatedPrincipal,
-  type CommandId,
-  type ThreadId,
-  EventId,
-  NodeId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  OrchestrationV2ProviderThreadJson,
-} from "@t3tools/contracts";
+import { type CommandId, type ThreadId, EventId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
 import {
   ProviderConversationReselectionInput,
   ReselectProviderConversationInput,
@@ -16,7 +8,12 @@ import {
   type ProviderConversationReselectionReason,
   type PreviewProviderConversationReselectionResult,
   type ReselectProviderConversationResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/providerConversationReselection";
+import {
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
+  OrchestrationV2ProviderThreadJson,
+} from "@t3tools/contracts/orchestrationV2";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

@@ -3,7 +3,8 @@
 // ScheduledTaskService.interval.test.ts so the upstream file stays mock-free.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId, ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

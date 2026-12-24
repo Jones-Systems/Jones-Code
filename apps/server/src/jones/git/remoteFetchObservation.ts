@@ -1,4 +1,4 @@
-import { GitCommandError, type GitCommandFailureReason } from "@t3tools/contracts";
+import { GitCommandError, type GitCommandFailureReason } from "@t3tools/contracts/git";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";

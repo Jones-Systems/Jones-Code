@@ -3,11 +3,10 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   type AuthEnvironmentScope,
-  ScheduledTaskError,
-  ScheduledTaskId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import { ScheduledTaskError } from "@t3tools/contracts/scheduledTask";
 
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

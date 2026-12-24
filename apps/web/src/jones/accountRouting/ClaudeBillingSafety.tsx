@@ -1,4 +1,4 @@
-import type { FamilyRoutingPolicy } from "@t3tools/contracts";
+import type { FamilyRoutingPolicy } from "@t3tools/contracts/jones/accountRouting";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";

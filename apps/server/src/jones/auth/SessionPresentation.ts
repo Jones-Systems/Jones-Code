@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Synchronous SHA-256 labels untrusted presentation metadata; no credential material is hashed or persisted.
 import * as NodeCrypto from "node:crypto";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
-import type { AuthClientSession } from "@t3tools/contracts";
+import type { AuthClientSession } from "@t3tools/contracts/auth";
 import { JonesAuthClientPresentation } from "@t3tools/contracts/jones/authClientPresentation";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

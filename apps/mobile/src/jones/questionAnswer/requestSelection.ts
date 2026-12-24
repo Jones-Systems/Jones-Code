@@ -3,8 +3,8 @@ import {
   pendingUserInputPriority,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { useLayoutEffect, useMemo } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";

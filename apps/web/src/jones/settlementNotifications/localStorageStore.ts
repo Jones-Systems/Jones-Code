@@ -1,4 +1,4 @@
-import { SettlementProjectRemaining } from "@t3tools/contracts";
+import { SettlementProjectRemaining } from "@t3tools/contracts/jones/settlementOrigins";
 import * as Schema from "effect/Schema";
 import type {
   SettlementEntry,

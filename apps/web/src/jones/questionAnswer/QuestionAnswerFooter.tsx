@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef } from "react";
-import type { ScopedThreadRef, SuperwhisperQuestionTarget } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
 import { PaperclipIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";

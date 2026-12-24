@@ -1,11 +1,11 @@
 import { recordServerClock } from "@t3tools/client-runtime/clock";
 import { act, fakeTimers, render as renderScreen, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  EnvironmentId,
-  type WorkQueueMetadata,
-  type WorkQueueMetadataResult,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  WorkQueueMetadata,
+  WorkQueueMetadataResult,
+} from "@t3tools/contracts/jones/workQueueMetadata";
 import {
   QUEUE_REFRESH_LEAD_MS,
   QUEUE_RETRY_MS,

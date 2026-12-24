@@ -6,6 +6,7 @@
   },
   "include": [
     "src",
+    "scripts",
     "vite.config.ts",
     "../../scripts/lib",
     "../../scripts/jones/laptop-test-guard.ts",

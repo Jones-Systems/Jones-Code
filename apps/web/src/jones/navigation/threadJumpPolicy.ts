@@ -1,4 +1,4 @@
-import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 
 /** Disables sidebar thread-jump shortcuts, jump hints, and Settings entries while keeping contract IDs valid. */
 export const SIDEBAR_THREAD_JUMP_ENABLED: boolean = false;

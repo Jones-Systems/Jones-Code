@@ -6,14 +6,16 @@ import {
   TurnItemId,
   RunId,
   RunAttemptId,
-  ProviderInstanceId,
   ProviderThreadId,
   NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   OrchestrationV2AppThread,
   OrchestrationV2TurnItem,
   OrchestrationV2Run,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
@@ -165,8 +167,7 @@ const tracePayloadStatements = () => {
   const isMetadata = (query: string) =>
     query
       .replace(/\s+/g, " ")
-      .trim()
-      .startsWith(
+      .includes(
         "SELECT item.rowid AS rowid, item.turn_item_id, item.run_id, item.node_id, item.type, item.status, item.ordinal,",
       ) && query.includes("FROM orchestration_v2_projection_turn_items AS item");
   const capture: Statement.Transformer = (statement, _sql, _fiber, span) => {

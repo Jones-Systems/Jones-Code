@@ -3,7 +3,7 @@ import {
   getSuperwhisperTargetKey,
   type SuperwhisperArmStatus,
   type SuperwhisperTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";

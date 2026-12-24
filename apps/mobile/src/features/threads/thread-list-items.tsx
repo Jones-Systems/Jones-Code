@@ -1,4 +1,7 @@
-import type { ThreadGroupRow } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  threadGroupRowLayout,
+  type ThreadGroupRow,
+} from "@t3tools/client-runtime/state/thread-groups";
 import { useAtomValue } from "@effect/atom-react";
 import { settlementRestoreMenuItems } from "../../jones/settlementRestore/menu";
 import { useThreadMarkUnread } from "../../jones/threadSwipeUnread/useThreadMarkUnread";
@@ -40,14 +43,14 @@ import {
   resolveThreadWorkingStartedAt,
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
-import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ThreadGroup,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { ThreadIssueLink } from "@t3tools/contracts/issue";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -139,8 +142,17 @@ import {
 } from "./threadGroupActions";
 import type { BulkThreadListHandlers } from "./ThreadListSelectionBar";
 import {
+  layoutThreadListRowMenuActions,
+  resolveThreadListProviderStack,
+  resolveThreadListSnoozeGateExpiryMs,
+  resolveThreadListSnoozeMenuSelection,
+  resolveThreadListSnoozePresets,
   resolveThreadListSwipeActions,
   resolveThreadSwipeButtons,
+  THREAD_LIST_SETTLED_PAGE_COUNT,
+  threadHasUnseenCompletion,
+  threadListMinute,
+  type ThreadListStatus,
   type ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
 import { threadGroupPinnable } from "@t3tools/client-runtime/state/thread-groups";
@@ -150,19 +162,10 @@ import {
   threadCanStartHandoff,
 } from "@t3tools/client-runtime/state/peerLinks";
 import {
-  THREAD_LIST_SETTLED_PAGE_COUNT,
-  threadListShowMoreAccessibilityLabel,
-  resolveThreadListSnoozeGateExpiryMs,
-  resolveThreadListSnoozeMenuSelection,
-  resolveThreadListSnoozePresets,
-  threadHasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
-  resolveThreadListProviderStack,
-  layoutThreadListRowMenuActions,
-  threadListMinute,
   threadListRowAccessibilityLabel,
-  type ThreadListStatus,
+  threadListShowMoreAccessibilityLabel,
 } from "./threadList";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
@@ -927,15 +930,13 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
       setCustomSnoozeOpen(true);
       return;
     }
-    const selection = resolveThreadListSnoozeMenuSelection(
-      {
-        event,
-        displayedPresets: props.snoozePresets ?? [],
-        now: new Date(),
-        presets: props.snoozePresetSettings,
-      },
-      m,
-    );
+    const selection = resolveThreadListSnoozeMenuSelection({
+      event,
+      displayedPresets: props.snoozePresets ?? [],
+      now: new Date(),
+      presets: props.snoozePresetSettings,
+      resolve: m,
+    });
     if (selection._tag === "selected") run({ snoozedUntil: selection.preset.snoozedUntil });
     else if (selection._tag === "expired") {
       Dialog.alert(
@@ -1247,6 +1248,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   readonly rowLayout: SidebarRowLayout;
   readonly selected?: boolean;
   readonly project: EnvironmentProject | null;
+  readonly projectDisplayName: string | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
   readonly projectIconFallbacks: ReadonlyArray<EnvironmentProject> | undefined;
   readonly environmentLabel: string | null;
@@ -1331,6 +1333,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
       selected ? selectedThreadRowColors.foregroundClassName : rowAppearance.foregroundClassName,
     ),
     project: props.project,
+    projectDisplayName: props.projectDisplayName,
     projectIconFallbacks: props.projectIconFallbacks,
     branch: branch ?? null,
     isWorktree: false,
@@ -1500,6 +1503,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   /** The thread's machine snooze presets resolved at `snoozePresetMinute`. */
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
+  readonly projectDisplayName: string | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
   readonly projectIconFallbacks: ReadonlyArray<EnvironmentProject> | undefined;
   readonly providers: ReadonlyArray<ThreadListProvider> | undefined;
@@ -1772,21 +1776,29 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     threadCanChangeProject(thread) &&
     thread.archivedAt === null;
   const handleOpenIssues = useCallback(() => {
-    if (issueCount === 1 && firstIssue) {
+    const issues = thread.issues;
+    if (!issues || !firstIssue || !issueBadgeLabel) return;
+    const openIssue = (issue: ThreadIssueLink) =>
       navigation.dispatch(
         StackActions.push("Issue", {
           environmentId: String(thread.environmentId),
-          projectId: String(firstIssue.projectId),
-          tracker: firstIssue.tracker,
-          host: firstIssue.host,
-          scope: firstIssue.scope,
-          issueKey: firstIssue.key,
+          projectId: String(issue.projectId),
+          tracker: issue.tracker,
+          host: issue.host,
+          scope: issue.scope,
+          issueKey: issue.key,
         }),
       );
-      return;
-    }
-    onSelectThread(thread);
-  }, [firstIssue, issueCount, navigation, onSelectThread, thread]);
+    if (issues.length === 1) return openIssue(firstIssue);
+    const labels = issueChoiceLabels(issues);
+    void Dialog.choose(
+      issueBadgeLabel,
+      issues.map((issue, index) => ({
+        text: labels[index]!,
+        onPress: () => openIssue(issue),
+      })),
+    );
+  }, [firstIssue, issueBadgeLabel, navigation, thread.environmentId, thread.issues]);
   const handleRegenerateTitle = useCallback(
     () => onRegenerateThreadTitle(thread),
     [onRegenerateThreadTitle, thread],
@@ -2255,15 +2267,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         setCustomSnoozeOpen(true);
         return;
       }
-      const snoozeSelection = resolveThreadListSnoozeMenuSelection(
-        {
-          event: nativeEvent.event,
-          displayedPresets: snoozePresets,
-          now: new Date(),
-          presets: props.snoozePresets,
-        },
-        m,
-      );
+      const snoozeSelection = resolveThreadListSnoozeMenuSelection({
+        event: nativeEvent.event,
+        displayedPresets: snoozePresets,
+        now: new Date(),
+        presets: props.snoozePresets,
+        resolve: m,
+      });
       if (snoozeSelection._tag === "selected") {
         handleSnooze(snoozeSelection.preset.snoozedUntil);
       } else if (snoozeSelection._tag === "expired") {
@@ -2441,6 +2451,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       isRegeneratingTitle && "opacity-55",
     ),
     project: props.project,
+    projectDisplayName: props.projectDisplayName,
     projectIconFallbacks,
     branch: thread.branch,
     isWorktree: Boolean(thread.worktreePath?.trim()),
@@ -2556,7 +2567,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const cardContent = (
     <ThreadRowLines
       content={rowItemContent}
-      layout={props.outline?.differences.layout ?? rowLayout}
+      layout={
+        props.outline ? threadGroupRowLayout(props.outline.differences, rowLayout) : rowLayout
+      }
       projectIconReplacement={replacesProjectIcon ? selectionCheckbox : undefined}
       error={
         showsError
@@ -2987,6 +3000,7 @@ export interface ThreadRowItemContent {
         readonly title: string;
       })
     | null;
+  readonly projectDisplayName: string | null;
   readonly projectIconFallbacks?: ComponentProps<typeof ProjectFavicon>["fallbackProjects"];
   readonly branch: string | null;
   readonly isWorktree?: boolean;
@@ -3078,9 +3092,9 @@ export function threadRowItemNode(
         />
       ) : null;
     case "projectName":
-      return project ? (
+      return content.projectDisplayName ? (
         <Text className={cn("text-xs", tone.text)} numberOfLines={1}>
-          {project.title}
+          {content.projectDisplayName}
         </Text>
       ) : null;
     case "environment":

@@ -1,7 +1,7 @@
 import { LayersIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useGT } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   environmentSupportsPersonalAlwaysShow,

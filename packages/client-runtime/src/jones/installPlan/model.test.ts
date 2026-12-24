@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
@@ -7,7 +8,6 @@ import type {
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   allowsOperationRecovery,
   applyEdit,

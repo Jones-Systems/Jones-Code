@@ -8,16 +8,15 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
   RunId,
-  type OrchestrationV2ProviderGoal,
-  type ThreadGoalInput,
   NodeId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadGoalInput } from "@t3tools/contracts/jones/threadGoal";
+import type { OrchestrationV2ProviderGoal } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   ProviderAdapterShape,
   ProviderAdapterSessionRuntime,

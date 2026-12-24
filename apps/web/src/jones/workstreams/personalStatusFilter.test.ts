@@ -2,7 +2,7 @@ import {
   personalThreadKey,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {

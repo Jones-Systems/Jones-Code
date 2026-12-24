@@ -9,12 +9,11 @@ import {
   NodeId,
   ThreadId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
-  ProviderDriverKind,
   RunId,
-  type WorktreeCleanupRules,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { WorktreeCleanupRules } from "@t3tools/contracts/settings";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";

@@ -3,13 +3,15 @@ import {
   EventId,
   MessageId,
   NonNegativeInt,
-  OrchestrationV2LegacyPreflightBinding,
-  OrchestrationV2LegacyBootstrapPolicy,
-  OrchestrationV2PrivateEvent,
   ProjectId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2LegacyPreflightBinding,
+  OrchestrationV2LegacyBootstrapPolicy,
+  OrchestrationV2PrivateEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import {

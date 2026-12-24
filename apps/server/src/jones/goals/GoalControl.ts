@@ -1,10 +1,7 @@
-import {
-  OrchestratorMcpFailure,
-  RuntimeIdentityAttestation,
-  type OrchestrationV2ProviderThread,
-  type ThreadGoalInput,
-  type ThreadGoalResult,
-} from "@t3tools/contracts";
+import { RuntimeIdentityAttestation } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ThreadGoalInput, ThreadGoalResult } from "@t3tools/contracts/jones/threadGoal";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

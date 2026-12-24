@@ -7,14 +7,13 @@ import {
   useNavigationState,
 } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   EnvironmentId,
-  resolveEnvironmentMachineKind,
   ThreadId,
   type EnvironmentId as EnvironmentIdType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { composerDraftsAtom, composerDraftsLoadedAtom } from "../../state/use-composer-drafts";
 import {
   answerReplyDraftKey,
@@ -23,7 +22,7 @@ import {
   UNASSIGNED_ORCHESTRATOR_DRAFT,
   type AnswerReply,
 } from "./draft";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useLocale } from "gt-react-native";
 import { use, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, View } from "react-native";

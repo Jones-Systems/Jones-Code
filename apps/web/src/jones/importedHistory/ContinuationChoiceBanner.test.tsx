@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it, vi } from "vite-plus/test";
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ImportedHistoryCorrelation } from "@t3tools/client-runtime/jones/imported-history/continuation";
 import type { ComponentProps } from "react";
 const h = vi.hoisted(() => ({

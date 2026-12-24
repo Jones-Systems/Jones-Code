@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/any-unknown-in-error-context -- HTTP client failures surface as rejected promises to the plan runner, as in the client.
-import { EnvironmentHttpApi, type EnvironmentId, type JonesUpdateState } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlanDevice,
@@ -14,6 +15,7 @@ import type {
   JonesRecoveryPreflight,
   JonesRecoveryPreflightInput,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";

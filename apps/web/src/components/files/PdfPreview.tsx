@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import {
   clampWorkspacePdfPosition,
@@ -50,6 +57,7 @@ export default function PdfPreview({
   src,
   title,
   onRetry,
+  reconnects = 0,
   initialPosition,
   onPositionChange,
   onOpenLink,
@@ -60,6 +68,8 @@ export default function PdfPreview({
   readonly initialPosition?: WorkspacePdfPosition | (() => WorkspacePdfPosition) | undefined;
   readonly onPositionChange?: ((position: WorkspacePdfPosition) => void) | undefined;
   readonly onRetry?: (() => void | Promise<void>) | undefined;
+  /** Raised when the connection came back: a PDF that had not loaded by then retries by itself. */
+  readonly reconnects?: number | undefined;
   readonly onOpenLink?: (url: string, event: MouseEvent) => void;
   readonly actions?: ReactNode;
 }) {
@@ -324,6 +334,16 @@ export default function PdfPreview({
     }
     if (generation === retryGeneration.current) setRetrying(false);
   };
+  const retryUnloaded = useEffectEvent(() => {
+    if (status !== "ready") void retry();
+  });
+  const seenReconnects = useRef(reconnects);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new connection restarts a download the old one cut off
+  useEffect(() => {
+    if (seenReconnects.current === reconnects) return;
+    seenReconnects.current = reconnects;
+    retryUnloaded();
+  }, [reconnects]);
 
   const find = (value: string, previous = false, again = false) => {
     eventBusRef.current?.dispatch("find", {

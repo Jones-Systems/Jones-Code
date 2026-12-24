@@ -1,12 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { makeTaskStopStore, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  MessageId,
-  RunId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { WORK_MODE_INTERVAL_MS } from "@t3tools/shared/jones/workMode";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

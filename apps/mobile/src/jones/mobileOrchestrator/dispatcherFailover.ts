@@ -1,10 +1,7 @@
 import type { DispatcherHostReadiness } from "@t3tools/shared/dispatcherFailoverOrder";
-import {
-  EnvironmentId,
-  ThreadId,
-  type DispatcherSlotState,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 
 export interface DispatcherHost {
   readonly environmentId: EnvironmentId;

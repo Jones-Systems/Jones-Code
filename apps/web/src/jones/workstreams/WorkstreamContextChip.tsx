@@ -1,4 +1,4 @@
-import type { WorkstreamContextRecord } from "@t3tools/contracts";
+import type { WorkstreamContextRecord } from "@t3tools/contracts/composerContext";
 import { useAtomValue } from "@effect/atom-react";
 import { LayersIcon } from "lucide-react";
 import { useGT } from "gt-react";

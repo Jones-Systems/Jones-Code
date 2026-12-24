@@ -1,6 +1,6 @@
 import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import type { Ref } from "react";
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   resolveModelEffortShortcutRows,
   type ComposerModelSelectOptions,

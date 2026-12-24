@@ -1,4 +1,4 @@
-import type { UiVariationsSnapshot } from "@t3tools/contracts";
+import type { UiVariationsSnapshot } from "@t3tools/contracts/jones/uiVariations";
 import type * as Electron from "electron";
 
 export function buildUiVariationsMenuItem(input: {

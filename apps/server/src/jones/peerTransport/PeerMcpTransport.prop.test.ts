@@ -1,12 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  LinkedRequestContext,
-  OrchestratorMcpFailure,
-  PeerLinkError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { LinkedRequestContext } from "@t3tools/contracts/jones/remoteAdmission";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";

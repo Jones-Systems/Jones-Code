@@ -1,20 +1,18 @@
 import { controlCommand } from "../jones/processPlacement/processPlacementSpawner.ts";
-import type {
-  HostPowerSnapshot,
-  ResourceMonitorCapabilities,
-  ResourceMonitorCommand,
-  ResourceMonitorEvent,
-  ResourceMonitorExternalProcess,
-  ResourceMonitorHelloEvent,
-  ResourceMonitorProcessTableEntry,
-  ResourceMonitorSnapshotEvent,
-  ResourceTelemetrySourceStatus,
-} from "@t3tools/contracts";
+import type { HostPowerSnapshot } from "@t3tools/contracts/background";
 import {
+  type ResourceMonitorCapabilities,
+  type ResourceMonitorCommand,
+  type ResourceMonitorEvent,
+  type ResourceMonitorExternalProcess,
+  type ResourceMonitorHelloEvent,
+  type ResourceMonitorProcessTableEntry,
+  type ResourceMonitorSnapshotEvent,
+  type ResourceTelemetrySourceStatus,
   RESOURCE_MONITOR_PROTOCOL_VERSION,
   ResourceMonitorCommand as ResourceMonitorCommandSchema,
   ResourceMonitorEvent as ResourceMonitorEventSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -34,7 +32,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Ndjson from "effect/encoding/Ndjson";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ResourceMonitorBinary from "./ResourceMonitorBinary.ts";
 import * as ServerConfig from "../config.ts";

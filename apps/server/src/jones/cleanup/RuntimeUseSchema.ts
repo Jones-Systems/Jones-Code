@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 
 const deletionPredecessor =
   "CREATE TABLE jones_deletion_worktree_admissions (\n    effect_id TEXT PRIMARY KEY NOT NULL,\n    worktree_path TEXT UNIQUE NOT NULL,\n    binding_json TEXT NOT NULL CHECK(json_valid(binding_json)),\n    start_json TEXT NOT NULL CHECK(json_valid(start_json)),\n    state TEXT NOT NULL CHECK(state IN ('started','unknown','completed'))\n  )";
@@ -12,8 +12,8 @@ export const createRuntimeUseSchema = Effect.gen(function* () {
   const predecessor = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master
     WHERE type='table' AND name='jones_deletion_worktree_admissions'`;
   if (predecessor.length !== 1 || predecessor[0]?.sql !== deletionPredecessor)
-    return yield* new SqlError({
-      reason: new UnknownError({
+    return yield* new SqlError.SqlError({
+      reason: new SqlError.UnknownError({
         cause: "Runtime use journal requires the exact released Jones deletion schema",
       }),
     });

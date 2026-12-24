@@ -1,9 +1,8 @@
-import {
-  type OrchestrationV2Command,
-  type OrchestrationV2UserInputQuestion,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";

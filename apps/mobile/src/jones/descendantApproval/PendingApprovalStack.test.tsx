@@ -1,9 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { SharedValue } from "react-native-reanimated";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { RuntimeRequestId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DerivedValue } from "react-native-reanimated";
 

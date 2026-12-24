@@ -1,12 +1,13 @@
-import { OrchestratorMcpFailure, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ThreadLinkToolInput,
   ThreadLinkToolResult,
   type LinkedThreadLink,
   type LinkedThreadReverseState,
 } from "@t3tools/contracts/jones/linkedThreads";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 

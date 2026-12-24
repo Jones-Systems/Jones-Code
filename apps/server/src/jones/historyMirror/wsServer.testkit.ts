@@ -13,18 +13,21 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
-  AuthSessionId,
-  EnvironmentId,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  type PeerLinkName,
-  VcsProcessSpawnError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import type { PeerLinkName } from "@t3tools/contracts/peerLink";
+import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { AccountRoutingControlService } from "../accountRouting/AccountRoutingControlService.ts";
@@ -34,7 +37,7 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AgentMcpServers from "../../mcp/AgentMcpServers.ts";
 import * as AgentSessionImporter from "../../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../../project/AgentSessionScanner.ts";
-import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
+import { layerTestAnalytics } from "../../../testkit/AnalyticsFixtures.ts";
 import * as AntigravityInstallation from "../../provider/AntigravityInstallation.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as BuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
@@ -184,7 +187,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AnalyticsService.AnalyticsService)({}),
+  layerTestAnalytics,
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: "/unused",
     supported: true,
@@ -203,7 +206,10 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(McpSignIn.McpSignIn)({}),
   Layer.mock(AgentMcpServers.AgentMcpServers)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
-  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    eventLogId: "test",
+    holdsCursor: () => true,
+  }),
   Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts()),
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
@@ -346,10 +352,7 @@ const layerWsServices = (options: {
       markDisconnected: () => Effect.void,
       ...mockSessionInvalidation(),
     }),
-    Layer.mock(AnalyticsService.AnalyticsService)({
-      recordOwners: () => Effect.void,
-      record: () => Effect.succeed(true),
-    }),
+    layerTestAnalytics,
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: process.cwd() }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),

@@ -1,4 +1,5 @@
-import { worstHostPressureLevel, type ServerProvider } from "@t3tools/contracts";
+import { worstHostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Cause from "effect/Cause";

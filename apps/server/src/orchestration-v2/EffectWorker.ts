@@ -32,7 +32,7 @@ import {
 } from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
 import * as RuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import { executeNativeProviderEffect } from "../jones/nativeCreation/NativeCreationProviderExecution.ts";
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
@@ -932,6 +932,8 @@ export const layerExecutor: Layer.Layer<
                           ? error
                           : new GoalNotificationDeliveryUnknown({ cause: error });
                       }
+                      // The end of the turn already requeued this steer as its own run.
+                      if (run.userMessageId === message.id) return;
                       // Ordinary steers that the completed turn could not receive keep their
                       // original queue position and selection. The dispatcher checks the source
                       // run's Stop fence before moving the message to a successor.

@@ -7,13 +7,13 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentAuthInvalidError,
   EnvironmentHttpApi,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
 import * as ServerConfig from "../config.ts";
 import { layerBrowserApiCors } from "../http.ts";
 import * as RetiredRoutes from "./workstreams/personal/http.ts";

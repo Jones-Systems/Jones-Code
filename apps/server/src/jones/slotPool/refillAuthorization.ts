@@ -1,9 +1,8 @@
-import {
-  CommandId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 
 const SLOT_POOL_COMMAND_PREFIX = "server:slot-pool:";
 

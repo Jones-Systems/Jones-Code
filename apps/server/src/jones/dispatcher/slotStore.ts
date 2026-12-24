@@ -1,12 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a deterministic command identity also serves synchronous receipt lookup.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  DispatcherSlotError,
-  DispatcherSlotState,
-  type OrchestrationV2DomainEvent,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DispatcherSlotError, DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

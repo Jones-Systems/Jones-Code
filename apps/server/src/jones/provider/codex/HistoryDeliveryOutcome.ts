@@ -1,15 +1,13 @@
+import type { MessageId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
-  MessageId,
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
   OrchestrationV2StoredEvent,
   OrchestrationV2TurnItem,
-  ProviderRuntimeBinding,
-  RunAttemptId,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as CodexErrors from "effect-codex-app-server/errors";
@@ -200,7 +198,8 @@ const ownsHistoryDeliveryMarker = Effect.fn("HistoryDeliveryOutcome.ownsDelivery
   const sql = database.value;
   if (Option.isNone(yield* Effect.serviceOption(sql.transactionService))) return false;
   if (sequence <= (yield* readEventLogPrunedThrough(sql))) return false;
-  // The event sequence distinguishes otherwise identical writes at the same time.
+  // The event sequence distinguishes otherwise identical writes at the same time. An event stored
+  // without its body leaves the projected body alone, so only the rest of the record can match.
   const rows = yield* sql<{ readonly sequence: number }>`
       SELECT marker.sequence
       FROM orchestration_events AS marker
@@ -209,7 +208,12 @@ const ownsHistoryDeliveryMarker = Effect.fn("HistoryDeliveryOutcome.ownsDelivery
       WHERE marker.sequence = ${sequence} AND marker.event_id = ${event.id}
         AND marker.stream_id = ${event.threadId} AND marker.event_type = 'context-handoff.updated'
         AND marker.aggregate_kind = 'thread' AND marker.application_event_version = 2
-        AND handoff.payload_json = marker.payload_json
+        AND CASE
+          WHEN json_extract(marker.payload_json, '$.bodyOmitted') = 1
+            THEN json_remove(handoff.payload_json, '$.summaryText', '$.history')
+              = json_remove(marker.payload_json, '$.summaryText', '$.history', '$.bodyOmitted')
+          ELSE handoff.payload_json = marker.payload_json
+        END
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_events AS newer
           WHERE newer.aggregate_kind = 'thread' AND newer.stream_id = ${event.threadId}

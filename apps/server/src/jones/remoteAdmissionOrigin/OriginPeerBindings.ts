@@ -1,4 +1,6 @@
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionObservation } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,7 +10,6 @@ import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import type { PeerCallLimits } from "../../peer/PeerMcpClient.ts";
-import type { RemoteAdmissionObservation } from "@t3tools/contracts/jones/remoteAdmissionReview";
 
 export interface OriginPeerBinding {
   readonly environmentId: EnvironmentId;

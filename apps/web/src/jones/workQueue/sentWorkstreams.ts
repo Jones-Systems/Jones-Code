@@ -3,7 +3,7 @@ import {
   type PersonalThreadRef,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
 import type { PromptDestination } from "./promptItems";
 import { workstreamFilterKey } from "./promptSearch";

@@ -1,5 +1,6 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { isPersonalWorkstreamSnoozed } from "@t3tools/contracts/jones/workstreamsPersonal";
-import { isListedThreadLineage, type ThreadId } from "@t3tools/contracts";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

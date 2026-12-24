@@ -1,6 +1,7 @@
-import type { RemoteAdmissionEnvelope } from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionEnvelope } from "@t3tools/contracts/jones/remoteAdmission";
+import { ThreadResultRequestDescriptor } from "@t3tools/contracts/jones/threadResultDependency";
 import * as Schema from "effect/Schema";
-import { CommandId, MessageId, ThreadResultRequestDescriptor } from "@t3tools/contracts";
 
 /** The send and its admission observer use the original immutable MCP namespace and key. */
 export function threadSendIdentity(requestNamespace: string, requestKey: string) {

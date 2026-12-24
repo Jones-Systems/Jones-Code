@@ -305,7 +305,7 @@ const config: ExpoConfig = {
   slug: isJonesTestFlight ? "jones-code-testflight" : "t3-code",
   platforms: isJonesTestFlight ? ["ios"] : ["ios", "android"],
   scheme: isJonesTestFlight ? "jonescode-testflight" : variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.3",
   // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
   runtimeVersion: isJonesTestFlight ? undefined : { policy: runtimeVersionPolicy },
   orientation: "portrait",
@@ -556,6 +556,7 @@ const config: ExpoConfig = {
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
+    "./plugins/withAndroidOptionalHardwareFeatures.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",

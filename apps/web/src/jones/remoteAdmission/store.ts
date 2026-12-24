@@ -1,9 +1,9 @@
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import type {
   RemoteAdmissionDecision,
   RemoteAdmissionPolicyUpdate,
-  RemoteAdmissionRecord,
   RemoteAdmissionSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import {
   normalizeRemoteAdmissionError,
   type RemoteAdmissionFailureKind,

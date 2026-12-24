@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import { describe, it, expect, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   JonesOperationReceipt,
   type JonesOperationStartInput,

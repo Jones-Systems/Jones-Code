@@ -9,8 +9,8 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
-import type { DesktopUpdateState } from "@t3tools/contracts";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesActionsCandidate,
   JonesStagedArtifact,

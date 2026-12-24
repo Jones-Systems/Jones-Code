@@ -3,13 +3,15 @@ import { vi } from "vite-plus/test";
 import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
-  EnvironmentId,
-  WS_METHODS,
   type AuthSessionState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { createCommandPermissions } from "../state/commandPermissions.ts";
 

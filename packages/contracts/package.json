@@ -7,222 +7,184 @@
   ],
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "import": "./src/index.ts"
-    },
-    "./baseSchemas": {
-      "types": "./src/baseSchemas.ts",
-      "import": "./src/baseSchemas.ts"
-    },
-    "./providerInstance": {
-      "types": "./src/providerInstance.ts",
-      "import": "./src/providerInstance.ts"
-    },
-    "./settings": {
-      "types": "./src/settings.ts",
-      "import": "./src/settings.ts"
-    },
-    "./relay": {
-      "types": "./src/relay.ts",
-      "import": "./src/relay.ts"
-    },
-    "./jones/workspaceInspection": {
-      "types": "./src/jones/workspaceInspection.ts",
-      "import": "./src/jones/workspaceInspection.ts"
-    },
-    "./jones/historyMirror": {
-      "types": "./src/jones/historyMirror.ts",
-      "import": "./src/jones/historyMirror.ts"
-    },
-    "./jones/worktreePublish": {
-      "types": "./src/jones/worktreePublish.ts",
-      "import": "./src/jones/worktreePublish.ts"
-    },
-    "./jones/remoteAdmissionReview": {
-      "types": "./src/jones/remoteAdmissionReview.ts",
-      "import": "./src/jones/remoteAdmissionReview.ts"
-    },
-    "./jones/requestManagement": {
-      "types": "./src/jones/requestManagement.ts",
-      "import": "./src/jones/requestManagement.ts"
-    },
-    "./jones/repoFreshness": {
-      "types": "./src/jones/repoFreshness.ts",
-      "import": "./src/jones/repoFreshness.ts"
-    },
-    "./jones/sidebarProfiles": {
-      "types": "./src/jones/sidebarProfiles.ts",
-      "import": "./src/jones/sidebarProfiles.ts"
-    },
-    "./jones/workstreamsPersonal": {
-      "types": "./src/jones/workstreamsPersonal.ts",
-      "import": "./src/jones/workstreamsPersonal.ts"
-    },
-    "./jones/workstreamsPersonalRpc": {
-      "types": "./src/jones/workstreamsPersonalRpc.ts",
-      "import": "./src/jones/workstreamsPersonalRpc.ts"
-    },
-    "./jones/workstreamsPersonalHttp": {
-      "types": "./src/jones/workstreamsPersonalHttp.ts",
-      "import": "./src/jones/workstreamsPersonalHttp.ts"
-    },
-    "./jones/deliveryEvidence": {
-      "types": "./src/jones/deliveryEvidence.ts",
-      "import": "./src/jones/deliveryEvidence.ts"
-    },
-    "./jones/shellDestinationFence": {
-      "types": "./src/jones/shellDestinationFence.ts",
-      "import": "./src/jones/shellDestinationFence.ts"
-    },
-    "./jones/userResponseRequest": {
-      "types": "./src/jones/userResponseRequest.ts",
-      "import": "./src/jones/userResponseRequest.ts"
-    },
-    "./jones/fleet-updates": {
-      "types": "./src/jones/fleetUpdates/index.ts",
-      "import": "./src/jones/fleetUpdates/index.ts"
-    },
-    "./jones/routingIndex": {
-      "types": "./src/jones/routingIndex.ts",
-      "import": "./src/jones/routingIndex.ts"
-    },
-    "./jones/organizationMetadata": {
-      "types": "./src/jones/organizationMetadata.ts",
-      "import": "./src/jones/organizationMetadata.ts"
-    },
-    "./jones/jonesUpdates": {
-      "types": "./src/jones/jonesUpdates.ts",
-      "import": "./src/jones/jonesUpdates.ts"
-    },
-    "./jones/jonesOperations": {
-      "types": "./src/jones/jonesOperations.ts",
-      "import": "./src/jones/jonesOperations.ts"
-    },
-    "./jones/installPlan": {
-      "types": "./src/jones/installPlan.ts",
-      "import": "./src/jones/installPlan.ts"
-    },
-    "./jones/designRequests": {
-      "types": "./src/jones/designRequests.ts",
-      "import": "./src/jones/designRequests.ts"
-    },
-    "./jones/threadAttention": {
-      "types": "./src/jones/threadAttention.ts",
-      "import": "./src/jones/threadAttention.ts"
-    },
-    "./jones/threadReferenceExcerpt": {
-      "types": "./src/jones/threadReferenceExcerpt.ts",
-      "import": "./src/jones/threadReferenceExcerpt.ts"
-    },
-    "./jones/threadReferenceExcerptRpc": {
-      "types": "./src/jones/threadReferenceExcerptRpc.ts",
-      "import": "./src/jones/threadReferenceExcerptRpc.ts"
-    },
-    "./jones/linkedThreads": {
-      "types": "./src/jones/linkedThreads.ts",
-      "import": "./src/jones/linkedThreads.ts"
-    },
-    "./jones/linkedThreadsCapability": {
-      "types": "./src/jones/linkedThreadsCapability.ts",
-      "import": "./src/jones/linkedThreadsCapability.ts"
-    },
-    "./jones/linkedThreadsRpc": {
-      "types": "./src/jones/linkedThreadsRpc.ts",
-      "import": "./src/jones/linkedThreadsRpc.ts"
-    },
-    "./jones/workstreamsSnapshot": {
-      "types": "./src/jones/workstreamsSnapshot.ts",
-      "import": "./src/jones/workstreamsSnapshot.ts"
-    },
-    "./jones/desktopThreadMonitor": {
-      "types": "./src/jones/desktopThreadMonitor.ts",
-      "import": "./src/jones/desktopThreadMonitor.ts"
-    },
-    "./jones/activeThreadExpectedPosition": {
-      "types": "./src/jones/activeThreadExpectedPosition.ts",
-      "import": "./src/jones/activeThreadExpectedPosition.ts"
-    },
-    "./jones/guardedThreadSettlement": {
-      "types": "./src/jones/guardedThreadSettlement.ts",
-      "import": "./src/jones/guardedThreadSettlement.ts"
-    },
-    "./jones/fleetCheckpoint": {
-      "types": "./src/jones/fleetCheckpoint.ts",
-      "import": "./src/jones/fleetCheckpoint.ts"
-    },
-    "./jones/authClientPresentation": {
-      "types": "./src/jones/authClientPresentation.ts",
-      "import": "./src/jones/authClientPresentation.ts"
-    },
-    "./jones/devicePresentation": {
-      "types": "./src/jones/devicePresentation.ts",
-      "import": "./src/jones/devicePresentation.ts"
-    },
-    "./git": {
-      "types": "./src/git.ts",
-      "import": "./src/git.ts"
-    },
-    "./jones/destructiveGuardHold": {
-      "types": "./src/jones/destructiveGuardHold.ts",
-      "import": "./src/jones/destructiveGuardHold.ts"
-    },
-    "./jones/documentSections": {
-      "types": "./src/jones/documentSections.ts",
-      "import": "./src/jones/documentSections.ts"
-    },
-    "./jones/fallback": {
-      "types": "./src/jones/fallback.ts",
-      "import": "./src/jones/fallback.ts"
-    },
-    "./jones/hostStartAdmission": {
-      "types": "./src/jones/hostStartAdmission.ts",
-      "import": "./src/jones/hostStartAdmission.ts"
-    },
-    "./jones/installCopies": {
-      "types": "./src/jones/installCopies.ts",
-      "import": "./src/jones/installCopies.ts"
-    },
-    "./jones/progressTripwire": {
-      "types": "./src/jones/progressTripwire.ts",
-      "import": "./src/jones/progressTripwire.ts"
-    },
-    "./jones/remoteAdmission": {
-      "types": "./src/jones/remoteAdmission.ts",
-      "import": "./src/jones/remoteAdmission.ts"
-    },
-    "./jones/settlementJournal": {
-      "types": "./src/jones/settlementJournal.ts",
-      "import": "./src/jones/settlementJournal.ts"
-    },
-    "./jones/threadWait": {
-      "types": "./src/jones/threadWait.ts",
-      "import": "./src/jones/threadWait.ts"
-    },
-    "./jones/workQueueMetadata": {
-      "types": "./src/jones/workQueueMetadata.ts",
-      "import": "./src/jones/workQueueMetadata.ts"
-    },
-    "./nativeCreation": {
-      "types": "./src/nativeCreation.ts",
-      "import": "./src/nativeCreation.ts"
-    },
-    "./preview": {
-      "types": "./src/preview.ts",
-      "import": "./src/preview.ts"
-    },
-    "./previewAutomation": {
-      "types": "./src/previewAutomation.ts",
-      "import": "./src/previewAutomation.ts"
-    },
-    "./providerPolicy": {
-      "types": "./src/providerPolicy.ts",
-      "import": "./src/providerPolicy.ts"
-    },
-    "./workspaceFolders": {
-      "types": "./src/workspaceFolders.ts",
-      "import": "./src/workspaceFolders.ts"
-    }
+    "./acpRegistry": "./src/acpRegistry.ts",
+    "./agentFeedback": "./src/agentFeedback.ts",
+    "./agentSessions": "./src/agentSessions.ts",
+    "./agentTools": "./src/agentTools.ts",
+    "./applicationEvent": "./src/applicationEvent.ts",
+    "./assets": "./src/assets.ts",
+    "./assistantCitations": "./src/assistantCitations.ts",
+    "./auth": "./src/auth.ts",
+    "./background": "./src/background.ts",
+    "./baseSchemas": "./src/baseSchemas.ts",
+    "./browserImport": "./src/browserImport.ts",
+    "./browserProfile": "./src/browserProfile.ts",
+    "./canonicalDigest": "./src/canonicalDigest.ts",
+    "./chatAttachment": "./src/chatAttachment.ts",
+    "./checkpointDiff": "./src/checkpointDiff.ts",
+    "./clientRpcPermissions": "./src/clientRpcPermissions.ts",
+    "./composerContext": "./src/composerContext.ts",
+    "./composerContextClipboard": "./src/composerContextClipboard.ts",
+    "./desktopAppActivation": "./src/desktopAppActivation.ts",
+    "./desktopBootstrap": "./src/desktopBootstrap.ts",
+    "./desktopBrowser": "./src/desktopBrowser.ts",
+    "./device": "./src/device.ts",
+    "./editor": "./src/editor.ts",
+    "./environment": "./src/environment.ts",
+    "./environmentConnectHttp": "./src/environmentConnectHttp.ts",
+    "./environmentHttp": "./src/environmentHttp.ts",
+    "./filesystem": "./src/filesystem.ts",
+    "./git": "./src/git.ts",
+    "./guestShare": "./src/guestShare.ts",
+    "./guestStream": "./src/guestStream.ts",
+    "./homeWidget": "./src/homeWidget.ts",
+    "./hostStatus": "./src/hostStatus.ts",
+    "./ipc": "./src/ipc.ts",
+    "./issue": "./src/issue.ts",
+    "./jones/accountRouting": "./src/jones/accountRouting.ts",
+    "./jones/activeThreadExpectedPosition": "./src/jones/activeThreadExpectedPosition.ts",
+    "./jones/attentionInbox": "./src/jones/attentionInbox.ts",
+    "./jones/authClientPresentation": "./src/jones/authClientPresentation.ts",
+    "./jones/checkoutOwed": "./src/jones/checkoutOwed.ts",
+    "./jones/clientLaunch": "./src/jones/clientLaunch.ts",
+    "./jones/delegatedTaskLiveness": "./src/jones/delegatedTaskLiveness.ts",
+    "./jones/delegatedTaskNativeSession": "./src/jones/delegatedTaskNativeSession.ts",
+    "./jones/deliveryEvidence": "./src/jones/deliveryEvidence.ts",
+    "./jones/designRequests": "./src/jones/designRequests.ts",
+    "./jones/desktopThreadMonitor": "./src/jones/desktopThreadMonitor.ts",
+    "./jones/destructiveGuardHold": "./src/jones/destructiveGuardHold.ts",
+    "./jones/deviceMedia": "./src/jones/deviceMedia.ts",
+    "./jones/devicePresentation": "./src/jones/devicePresentation.ts",
+    "./jones/dispatcher": "./src/jones/dispatcher.ts",
+    "./jones/documentSections": "./src/jones/documentSections.ts",
+    "./jones/fallback": "./src/jones/fallback.ts",
+    "./jones/fleet-updates": "./src/jones/fleetUpdates/index.ts",
+    "./jones/fleetCheckpoint": "./src/jones/fleetCheckpoint.ts",
+    "./jones/goalContinuity": "./src/jones/goalContinuity.ts",
+    "./jones/guardedThreadSettlement": "./src/jones/guardedThreadSettlement.ts",
+    "./jones/historyMirror": "./src/jones/historyMirror.ts",
+    "./jones/hostStartAdmission": "./src/jones/hostStartAdmission.ts",
+    "./jones/importedHistory": "./src/jones/importedHistory.ts",
+    "./jones/ingressProvenance": "./src/jones/ingressProvenance.ts",
+    "./jones/installCopies": "./src/jones/installCopies.ts",
+    "./jones/installPlan": "./src/jones/installPlan.ts",
+    "./jones/jarvisStatus": "./src/jones/jarvisStatus.ts",
+    "./jones/jonesOperations": "./src/jones/jonesOperations.ts",
+    "./jones/jonesUpdateDiagnostics": "./src/jones/jonesUpdateDiagnostics.ts",
+    "./jones/jonesUpdates": "./src/jones/jonesUpdates.ts",
+    "./jones/linkedSendReceipt": "./src/jones/linkedSendReceipt.ts",
+    "./jones/linkedThreads": "./src/jones/linkedThreads.ts",
+    "./jones/linkedThreadsCapability": "./src/jones/linkedThreadsCapability.ts",
+    "./jones/linkedThreadsRpc": "./src/jones/linkedThreadsRpc.ts",
+    "./jones/messageOriginsRpc": "./src/jones/messageOriginsRpc.ts",
+    "./jones/organizationMetadata": "./src/jones/organizationMetadata.ts",
+    "./jones/progressTripwire": "./src/jones/progressTripwire.ts",
+    "./jones/providerConversationReselection": "./src/jones/providerConversationReselection.ts",
+    "./jones/providerRuntimeIdentity": "./src/jones/providerRuntimeIdentity.ts",
+    "./jones/pullRequestCheckObservation": "./src/jones/pullRequestCheckObservation.ts",
+    "./jones/queuedSteerBatch": "./src/jones/queuedSteerBatch.ts",
+    "./jones/remoteAdmission": "./src/jones/remoteAdmission.ts",
+    "./jones/remoteAdmissionHttp": "./src/jones/remoteAdmissionHttp.ts",
+    "./jones/remoteAdmissionReview": "./src/jones/remoteAdmissionReview.ts",
+    "./jones/remoteTaskObservation": "./src/jones/remoteTaskObservation.ts",
+    "./jones/repoFreshness": "./src/jones/repoFreshness.ts",
+    "./jones/requestManagement": "./src/jones/requestManagement.ts",
+    "./jones/routingIndex": "./src/jones/routingIndex.ts",
+    "./jones/runtimeStop": "./src/jones/runtimeStop.ts",
+    "./jones/scheduledTaskDiagnostics": "./src/jones/scheduledTaskDiagnostics.ts",
+    "./jones/settlementJournal": "./src/jones/settlementJournal.ts",
+    "./jones/settlementOrigins": "./src/jones/settlementOrigins.ts",
+    "./jones/settlementRestore": "./src/jones/settlementRestore.ts",
+    "./jones/shellDestinationFence": "./src/jones/shellDestinationFence.ts",
+    "./jones/sidebarProfiles": "./src/jones/sidebarProfiles.ts",
+    "./jones/slotPool": "./src/jones/slotPool.ts",
+    "./jones/storageCleanupReport": "./src/jones/storageCleanupReport.ts",
+    "./jones/superwhisper": "./src/jones/superwhisper.ts",
+    "./jones/taskContinuation": "./src/jones/taskContinuation.ts",
+    "./jones/taskRoster": "./src/jones/taskRoster.ts",
+    "./jones/threadAttachmentForwarding": "./src/jones/threadAttachmentForwarding.ts",
+    "./jones/threadAttention": "./src/jones/threadAttention.ts",
+    "./jones/threadChecklist": "./src/jones/threadChecklist.ts",
+    "./jones/threadChecklistOrdering": "./src/jones/threadChecklistOrdering.ts",
+    "./jones/threadChecklistRpc": "./src/jones/threadChecklistRpc.ts",
+    "./jones/threadContentEvidence": "./src/jones/threadContentEvidence.ts",
+    "./jones/threadGoal": "./src/jones/threadGoal.ts",
+    "./jones/threadReferenceExcerpt": "./src/jones/threadReferenceExcerpt.ts",
+    "./jones/threadReferenceExcerptRpc": "./src/jones/threadReferenceExcerptRpc.ts",
+    "./jones/threadResultDependency": "./src/jones/threadResultDependency.ts",
+    "./jones/threadSelfConfiguration": "./src/jones/threadSelfConfiguration.ts",
+    "./jones/threadTimelineMetadata": "./src/jones/threadTimelineMetadata.ts",
+    "./jones/threadWait": "./src/jones/threadWait.ts",
+    "./jones/uiVariations": "./src/jones/uiVariations.ts",
+    "./jones/userResponseRequest": "./src/jones/userResponseRequest.ts",
+    "./jones/workQueueMetadata": "./src/jones/workQueueMetadata.ts",
+    "./jones/workspaceInspection": "./src/jones/workspaceInspection.ts",
+    "./jones/workspaceRetirement": "./src/jones/workspaceRetirement.ts",
+    "./jones/workstreamsPersonal": "./src/jones/workstreamsPersonal.ts",
+    "./jones/workstreamsPersonalHttp": "./src/jones/workstreamsPersonalHttp.ts",
+    "./jones/workstreamsPersonalRpc": "./src/jones/workstreamsPersonalRpc.ts",
+    "./jones/workstreamsSnapshot": "./src/jones/workstreamsSnapshot.ts",
+    "./jones/worktreePublish": "./src/jones/worktreePublish.ts",
+    "./keybindings": "./src/keybindings.ts",
+    "./legacyOrchestrationCompatibility": "./src/legacyOrchestrationCompatibility.ts",
+    "./managedPolicy": "./src/managedPolicy.ts",
+    "./mcpApps": "./src/mcpApps.ts",
+    "./milestones": "./src/milestones.ts",
+    "./model": "./src/model.ts",
+    "./modelSelection": "./src/modelSelection.ts",
+    "./nativeCreation": "./src/nativeCreation.ts",
+    "./orchestrationDispatch": "./src/orchestrationDispatch.ts",
+    "./orchestrationProject": "./src/orchestrationProject.ts",
+    "./orchestrationV2": "./src/orchestrationV2.ts",
+    "./orchestratorMcp": "./src/orchestratorMcp.ts",
+    "./peerLink": "./src/peerLink.ts",
+    "./preview": "./src/preview.ts",
+    "./previewAutomation": "./src/previewAutomation.ts",
+    "./previewCapture": "./src/previewCapture.ts",
+    "./project": "./src/project.ts",
+    "./projectClone": "./src/projectClone.ts",
+    "./provider": "./src/provider.ts",
+    "./providerInstance": "./src/providerInstance.ts",
+    "./providerPolicy": "./src/providerPolicy.ts",
+    "./providerQueue": "./src/providerQueue.ts",
+    "./providerRuntime": "./src/providerRuntime.ts",
+    "./providerSetup": "./src/providerSetup.ts",
+    "./providerUsageLimits": "./src/providerUsageLimits.ts",
+    "./pullRequest": "./src/pullRequest.ts",
+    "./pullRequestReviewGuide": "./src/pullRequestReviewGuide.ts",
+    "./queueDispatch": "./src/queueDispatch.ts",
+    "./queueProtocol": "./src/queueProtocol.ts",
+    "./readAloud": "./src/readAloud.ts",
+    "./relay": "./src/relay.ts",
+    "./relayClient": "./src/relayClient.ts",
+    "./remoteAccess": "./src/remoteAccess.ts",
+    "./resourceTelemetry": "./src/resourceTelemetry.ts",
+    "./review": "./src/review.ts",
+    "./rpc": "./src/rpc.ts",
+    "./scheduledTask": "./src/scheduledTask.ts",
+    "./secretReference": "./src/secretReference.ts",
+    "./secretRequest": "./src/secretRequest.ts",
+    "./server": "./src/server.ts",
+    "./settings": "./src/settings.ts",
+    "./settingsSecretValue": "./src/settingsSecretValue.ts",
+    "./sourceControl": "./src/sourceControl.ts",
+    "./speech": "./src/speech.ts",
+    "./t3ProjectFile": "./src/t3ProjectFile.ts",
+    "./terminal": "./src/terminal.ts",
+    "./threadMetadataMcp": "./src/threadMetadataMcp.ts",
+    "./threadPullRequest": "./src/threadPullRequest.ts",
+    "./threadRegistry": "./src/threadRegistry.ts",
+    "./threadSearch": "./src/threadSearch.ts",
+    "./threadTitle": "./src/threadTitle.ts",
+    "./tokenAccounting": "./src/tokenAccounting.ts",
+    "./usage": "./src/usage.ts",
+    "./usageLimitSourceId": "./src/usageLimitSourceId.ts",
+    "./vcs": "./src/vcs.ts",
+    "./voiceReview": "./src/voiceReview.ts",
+    "./workflow": "./src/workflow.ts",
+    "./workspaceFolders": "./src/workspaceFolders.ts",
+    "./worktreeMcp": "./src/worktreeMcp.ts",
+    "./worktreeSetup": "./src/worktreeSetup.ts"
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",

@@ -1,13 +1,11 @@
 import { Quiescence } from "@t3tools/shared/Quiescence";
+import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
-  EventId,
   OrchestrationV2ProviderRef,
-  ProviderRuntimeBinding,
-  ThreadId,
-  TurnItemId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
 import type {
   CapturedRuntimeStop,

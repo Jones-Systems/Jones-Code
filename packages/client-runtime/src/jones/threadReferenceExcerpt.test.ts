@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { captureThreadReferenceExcerpt } from "./threadReferenceExcerpt.ts";
 
 const threadId = ThreadId.make("source-thread");

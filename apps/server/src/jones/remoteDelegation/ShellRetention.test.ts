@@ -1,9 +1,10 @@
 import { expect, it } from "@effect/vitest";
-import { EventId, NodeId, ProviderDriverKind, RunId, ThreadId } from "@t3tools/contracts";
+import { EventId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
-import { SqlError, LockTimeoutError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import {
   loadShellSnapshotParts,
@@ -280,7 +281,9 @@ it.effect(
 it.effect("retained lookup errors stay typed and decoding follows successful raw reads", () =>
   Effect.gen(function* () {
     const harness = yield* createRetentionHarness();
-    const failure = new SqlError({ reason: new LockTimeoutError({ cause: null }) });
+    const failure = new SqlError.SqlError({
+      reason: new SqlError.LockTimeoutError({ cause: null }),
+    });
     let decoded = false;
     const result = yield* loadShellSnapshotParts({
       sql: harness.sql,

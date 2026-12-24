@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts";
+import { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 
 import {

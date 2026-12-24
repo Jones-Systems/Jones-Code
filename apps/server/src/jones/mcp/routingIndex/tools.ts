@@ -1,5 +1,6 @@
-import { McpCapabilityUnavailableError, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { RoutingIndexInput, RoutingIndexResult } from "@t3tools/contracts/jones/routingIndex";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";

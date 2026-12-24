@@ -6,23 +6,24 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   MessageId,
   NodeId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type ProviderReplayEntry,
-  ChatAttachmentId,
-  ChatFileAttachment,
   CheckpointId,
   EnvironmentId,
   ProviderTurnId,
-  type OrchestrationV2ProviderFailure,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  ProviderReplayEntry,
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -46,7 +47,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   makeProviderReplayGate,
@@ -121,6 +122,12 @@ const sessionInfo = {
   location: { directory: WORK },
 };
 
+const automationRules = ["create", "update", "pause", "resume", "delete"].map((name) => ({
+  action: `automation_${name}`,
+  resource: "*",
+  effect: "deny",
+}));
+
 // A turn starts, the event stream ends, and the reconnect backfills the turn's end from history.
 const entries: ReadonlyArray<ProviderReplayEntry> = [
   out("event.subscribe"),
@@ -132,9 +139,15 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
   replyData("permission.list", []),
   out("session.form.list", { sessionID: SESSION }),
   replyData("session.form.list", []),
+  out("session.active"),
+  replyData("session.active", {}),
   out("session.update", {
     sessionID: SESSION,
-    permissions: [...sessionInfo.permissions, { action: "t3u-*", resource: "*", effect: "deny" }],
+    permissions: [
+      ...sessionInfo.permissions,
+      { action: "t3u-*", resource: "*", effect: "deny" },
+      ...automationRules,
+    ],
   }),
   reply("session.update", null),
   out("session.instructions.entry.put", { sessionID: SESSION, key: "t3-code", value: "<any>" }),
@@ -384,11 +397,13 @@ describe("OpenCode2 adapter legacy session runtime", () => {
   });
   const durable = { durable: { aggregateID: SESSION, seq: 1, version: 1 } };
 
-  const mcpRules = [
+  const externalMcpRules = [
     { action: "t3-code-*", resource: "*", effect: "deny" },
     { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
     { action: "t3u-*", resource: "*", effect: "deny" },
   ];
+  const mcpRules = [...externalMcpRules, ...automationRules];
+  const externalT3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...externalMcpRules];
   const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
   const TITLE = "Prime check";
   const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
@@ -672,6 +687,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           out("session.get", { sessionID: SESSION }),
           replyData("session.get", sessionInfo()),
           ...noOpenRequests,
+          ...(options?.external ? [] : [out("session.active"), replyData("session.active", {})]),
           ...(options?.version === "2.2.5" || options?.version === "2.2.6"
             ? [out("rpc.call", "<any>"), reply("rpc.call", { output: null })]
             : []),
@@ -1481,7 +1497,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       out("session.update", {
         sessionID: SESSION,
         permissions: [
-          ...t3Rules,
+          ...externalT3Rules,
           ...[
             ...servers.map((name) => ({
               action: `${userMcpName(name)}_*`,
@@ -1922,6 +1938,8 @@ describe("OpenCode2 adapter legacy session runtime", () => {
             out("session.get", { sessionID: SESSION }),
             replyData("session.get", sessionInfo()),
             ...noOpenRequests,
+            out("session.active"),
+            replyData("session.active", {}),
             out("session.fork", { sessionID: SESSION }),
             replyData("session.fork", sessionInfo({ id: FORK })),
             out("session.update", {
@@ -1931,6 +1949,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
                 { action: "t3-code-*", resource: "*", effect: "deny" },
                 { action: "t3-code-7c81f4ba96860743_*", resource: "*", effect: "allow" },
                 { action: "t3u-*", resource: "*", effect: "deny" },
+                ...automationRules,
               ],
             }),
             reply("session.update", null),

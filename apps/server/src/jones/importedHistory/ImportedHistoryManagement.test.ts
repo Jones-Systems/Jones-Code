@@ -1,13 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  AuthSessionId,
-  CommandId,
-  EnvironmentAuthenticatedPrincipal,
-  MessageId,
-  ProviderDriverKind,
-  type ImportedHistoryStart,
-} from "@t3tools/contracts";
+import { AuthSessionId, CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type { ImportedHistoryStart } from "@t3tools/contracts/jones/importedHistory";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

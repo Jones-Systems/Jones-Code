@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ReviewState } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { reviewControllersFor, useReviewRegistry } from "./reviewRuntime";

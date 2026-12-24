@@ -2,7 +2,7 @@ import {
   DesktopDeviceMediaTunnelInputSchema,
   type DesktopDeviceMediaTunnel as DeviceMediaTunnel,
   type DesktopDeviceMediaTunnelInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/deviceMedia";
 import * as NetService from "@t3tools/shared/Net";
 import { baseSshArgs, resolveSshCommand } from "@t3tools/ssh/command";
 import * as Context from "effect/Context";
@@ -15,7 +15,8 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopShutdown from "../../app/DesktopShutdown.ts";
 

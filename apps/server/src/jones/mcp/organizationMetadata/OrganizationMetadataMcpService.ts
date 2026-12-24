@@ -1,17 +1,18 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProviderRequestKind } from "@t3tools/contracts";
-import type { EnvironmentId, ThreadId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   NativeInvocationContext,
   OrganizationThreadMetadata,
   OrganizationThreadMetadataPage,
 } from "@t3tools/contracts/jones/organizationMetadata";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
 import { APP_IDENTITY } from "../../runtimeIdentity/AppIdentity.ts";
 import { ServerConfig } from "../../../config.ts";

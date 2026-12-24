@@ -1,4 +1,5 @@
 import { Notice } from "../../components/ui/Notice";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import { RequestPager } from "../../jones/questionAnswer/RequestPager";
 import type { InputRequestPager } from "../../jones/questionAnswer/requestSelection";
@@ -9,7 +10,6 @@ import {
 } from "../../jones/questionAnswer/sequentialQuestions";
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
 import {
   markdownFieldsDirection,

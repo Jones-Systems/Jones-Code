@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps 
 import { Link } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { ThreadId, type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import {
   attentionKey,
   bindingKey,

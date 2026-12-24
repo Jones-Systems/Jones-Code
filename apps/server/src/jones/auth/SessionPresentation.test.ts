@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId, type AuthClientSession } from "@t3tools/contracts";
+import type { AuthClientSession } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -28,6 +29,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: "2026-11-03T11:00:00.000Z",
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
     client: {
       label: "Synthetic",
       ipAddress: null,
@@ -37,10 +39,11 @@ const fixture = Effect.gen(function* () {
       browser: null,
     },
   });
-  yield* sessions.create(record);
+  const { proofKeyThumbprint: _, ...clientRecord } = record;
+  yield* sessions.create(clientRecord);
   const presentation = yield* makeSessionPresentation;
   const authorized: AuthClientSession = {
-    ...record,
+    ...clientRecord,
     current: false,
     connected: true,
     client: { label: "Synthetic", userAgent: "Synthetic test client", deviceType: "desktop" },

@@ -1,4 +1,5 @@
-import type { RemoteAdmissionRecord, RemoteAdmissionSnapshot } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type { RemoteAdmissionSnapshot } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 
 export function deferred<T>() {
   let resolve!: (value: T) => void;

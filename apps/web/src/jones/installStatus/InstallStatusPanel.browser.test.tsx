@@ -5,7 +5,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { it } from "vite-plus/test";
 import { useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,

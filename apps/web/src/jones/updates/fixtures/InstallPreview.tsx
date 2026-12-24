@@ -6,7 +6,7 @@ import { SidebarEnvironmentFilters } from "../../environmentFilters/SidebarEnvir
 import { requestConfirmDialog } from "../../../confirmDialog";
 import { StrictMode, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { APP_SOURCE_SHA, APP_VERSION } from "../../../branding";
 import { ComposerBannerStack } from "../../../components/chat/ComposerBannerStack";
 import { useClientUpdateBanners, type ClientUpdateBannerInput } from "../clientUpdateBanner";

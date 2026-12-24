@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { EventId, CommandId } from "@t3tools/contracts/baseSchemas";
 import {
-  EventId,
-  CommandId,
   OrchestrationV2DomainEvent,
   OrchestrationV2DomainEventJson,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { applyOrchestrationV2ProjectionEvent } from "../state/orchestrationV2Projection.ts";
 import { v2Now, v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 

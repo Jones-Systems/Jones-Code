@@ -1,11 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { createMemoryHistory, createRootRoute, createRouter } from "@tanstack/react-router";
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
-import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   ThreadMonitorNativeState,
   ThreadMonitorPublisherFrame,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render, stubGlobal } from "../../../test/render";
 import { AppRoot } from "../../AppRoot";

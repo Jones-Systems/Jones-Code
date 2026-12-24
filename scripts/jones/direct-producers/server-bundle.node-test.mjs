@@ -76,11 +76,12 @@ assert.equal(config.pack.hooks,undefined);
 // Upstream's ASCII, name-keeping output only: SEA codeSplitting and layout options stay out of the managed profile.
 assert.deepEqual(config.pack.outputOptions,{charset:"ascii",keepNames:true});
 assert.equal(config.pack.exe,undefined);
-assert.deepEqual(config.pack.entry,["src/bin.ts","src/claude-history-worker.ts"]);
+assert.deepEqual(config.pack.entry,["src/bin.ts","src/claude-history-worker.ts","src/server.ts"]);
 assert.equal(config.pack.sourcemap,true);
 assert.deepEqual(config.pack.plugins.map(p=>p.name),[
   "t3code:source-build-version",
   "jones-server-compute-build-identity",
+  "t3code:office-engines",
 ]);
 const root=path.resolve("dist");
 const gitDir=fs.readFileSync(path.resolve("../../.git"),"utf8").trim().slice(8);

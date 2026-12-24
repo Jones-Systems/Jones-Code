@@ -5,7 +5,7 @@ import * as LogLevel from "effect/LogLevel";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import {
   makeDirectoryStore,
   publishedStoreLocation,
@@ -541,7 +541,7 @@ const processTemplate = makeMigrationTemplate(processStore());
 /** Wraps the server's own migrations; it only runs them outside the server's Vitest setup. */
 export const withTestMigrationTemplate = <A, E, R>(
   migrate: Effect.Effect<A, E, R>,
-): Effect.Effect<void, E | SqlError, R | SqlClient.SqlClient> =>
+): Effect.Effect<void, E | SqlError.SqlError, R | SqlClient.SqlClient> =>
   Effect.suspend(() =>
     isTestMigrationTemplateEnabled() ? processTemplate.wrap(migrate) : Effect.asVoid(migrate),
   );

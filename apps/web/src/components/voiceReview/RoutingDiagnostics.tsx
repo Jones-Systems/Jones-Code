@@ -1,4 +1,4 @@
-import type { VoiceReviewDiagnostics } from "@t3tools/contracts";
+import type { VoiceReviewDiagnostics } from "@t3tools/contracts/voiceReview";
 import { msg, T, useGT, Var } from "gt-react";
 import { useEffect, useState } from "react";
 import { m } from "../../jones/i18n/messages";

@@ -5,7 +5,17 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as DateTime from "effect/DateTime";
-import { RemoteAdmissionReceiverPolicy, type RemoteAdmissionRecord } from "@t3tools/contracts";
+import {
+  RemoteAdmissionReceiverPolicy,
+  type RemoteAdmissionRecord,
+} from "@t3tools/contracts/jones/remoteAdmission";
+import {
+  RemoteAdmissionGrantIntent as DTOGrantIntent,
+  RemoteAdmissionRecoveredResult as RecoveredSchema,
+  RemoteAdmissionLaunchResult,
+  RemoteAdmissionRecoveryEvidence,
+  RemoteAdmissionAccessBinding,
+} from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import {
@@ -19,13 +29,6 @@ import { recordedLaunchResult } from "./recordedResult.ts";
 import { canonicalJsonStrict } from "../remoteDelegation/shared.ts";
 
 // Import the runtime schema separately so DTO namespace stays type-only.
-import {
-  RemoteAdmissionGrantIntent as DTOGrantIntent,
-  RemoteAdmissionRecoveredResult as RecoveredSchema,
-  RemoteAdmissionLaunchResult,
-  RemoteAdmissionRecoveryEvidence,
-  RemoteAdmissionAccessBinding,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
 const decodeGrantIntentJson = Schema.decodeSync(Schema.fromJsonString(DTOGrantIntent));
 const decodeRecoveredResult = Schema.decodeEffect(RecoveredSchema);
 const decodeLaunchResultJson = Schema.decodeEffect(

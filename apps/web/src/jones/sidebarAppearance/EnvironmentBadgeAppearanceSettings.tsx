@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { useState } from "react";
 import { T, useGT } from "gt-react";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";

@@ -1,6 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
-import * as C from "@t3tools/contracts";
+import * as BaseSchemasContract from "@t3tools/contracts/baseSchemas";
+import * as GoalContinuityContract from "@t3tools/contracts/jones/goalContinuity";
+import * as OrchestrationV2Contract from "@t3tools/contracts/orchestrationV2";
+import * as ProviderInstanceContract from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeProviderEventProducer } from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import type { RecoveryBoundary } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
@@ -19,20 +22,20 @@ import * as Store from "./GoalContinuityStore.ts";
 import * as Continuity from "./GoalContinuity.ts";
 import { canonicalJson, continuityDigest, snapshotRef } from "./model.ts";
 
-const owner: C.ContinuityOwner = {
-  environmentId: C.EnvironmentId.make("synthetic-environment"),
-  threadId: C.ThreadId.make("synthetic-thread"),
-  providerInstanceId: C.ProviderInstanceId.make("codex"),
-  providerThreadId: C.ProviderThreadId.make("synthetic-provider-thread"),
-  driver: C.ProviderDriverKind.make("codex"),
+const owner: GoalContinuityContract.ContinuityOwner = {
+  environmentId: BaseSchemasContract.EnvironmentId.make("synthetic-environment"),
+  threadId: BaseSchemasContract.ThreadId.make("synthetic-thread"),
+  providerInstanceId: ProviderInstanceContract.ProviderInstanceId.make("codex"),
+  providerThreadId: BaseSchemasContract.ProviderThreadId.make("synthetic-provider-thread"),
+  driver: ProviderInstanceContract.ProviderDriverKind.make("codex"),
   nativeThreadId: "synthetic-native-thread",
 };
-const witness: C.ContinuityWitness = {
+const witness: GoalContinuityContract.ContinuityWitness = {
   ...owner,
-  providerSessionId: C.ProviderSessionId.make("synthetic-runtime-session"),
+  providerSessionId: BaseSchemasContract.ProviderSessionId.make("synthetic-runtime-session"),
   runtimeGeneration: "synthetic-generation",
-  runId: C.RunId.make("synthetic-run"),
-  attemptId: C.RunAttemptId.make("synthetic-attempt"),
+  runId: BaseSchemasContract.RunId.make("synthetic-run"),
+  attemptId: BaseSchemasContract.RunAttemptId.make("synthetic-attempt"),
 };
 const now = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
 const shell = {
@@ -40,7 +43,7 @@ const shell = {
   activeProviderThreadId: owner.providerThreadId,
 };
 const thread = idleThreadProjection(shell).thread;
-const provider: C.OrchestrationV2ProviderThread = {
+const provider: OrchestrationV2Contract.OrchestrationV2ProviderThread = {
   id: owner.providerThreadId,
   driver: owner.driver,
   providerInstanceId: owner.providerInstanceId,
@@ -76,15 +79,15 @@ const provider: C.OrchestrationV2ProviderThread = {
   createdAt: now,
   updatedAt: now,
 };
-const run: C.OrchestrationV2Run = {
+const run: OrchestrationV2Contract.OrchestrationV2Run = {
   id: witness.runId,
   threadId: owner.threadId,
   ordinal: 1,
   providerInstanceId: owner.providerInstanceId,
   providerThreadId: owner.providerThreadId,
   modelSelection: { instanceId: owner.providerInstanceId, model: "synthetic-model" },
-  userMessageId: C.MessageId.make("synthetic-message"),
-  rootNodeId: C.NodeId.make("synthetic-node"),
+  userMessageId: BaseSchemasContract.MessageId.make("synthetic-message"),
+  rootNodeId: BaseSchemasContract.NodeId.make("synthetic-node"),
   activeAttemptId: witness.attemptId,
   status: "running",
   requestedAt: now,
@@ -93,11 +96,11 @@ const run: C.OrchestrationV2Run = {
   checkpointId: null,
   contextHandoffId: null,
 };
-const attempt: C.OrchestrationV2RunAttempt = {
+const attempt: OrchestrationV2Contract.OrchestrationV2RunAttempt = {
   id: witness.attemptId,
   runId: witness.runId,
   attemptOrdinal: 1,
-  rootNodeId: C.NodeId.make("synthetic-node"),
+  rootNodeId: BaseSchemasContract.NodeId.make("synthetic-node"),
   providerInstanceId: owner.providerInstanceId,
   providerThreadId: owner.providerThreadId,
   nativeThreadId: owner.nativeThreadId,
@@ -113,7 +116,7 @@ const projection = {
   runs: [run],
   attempts: [attempt],
 };
-const intent: C.ContinuityIntent = {
+const intent: GoalContinuityContract.ContinuityIntent = {
   goalId: "synthetic-goal",
   revision: "1",
   northStar: "Keep the accepted intent",
@@ -127,7 +130,7 @@ const intent: C.ContinuityIntent = {
     { id: "start", reference: "synthetic-request", assertion: "Explicit initialization" },
   ],
 };
-const initialize: C.ContinuityRequest = {
+const initialize: GoalContinuityContract.ContinuityRequest = {
   action: "initialize",
   clientRequestId: "initialize-1",
   expectedOwner: owner,
@@ -160,11 +163,11 @@ const database = NodeSqliteClient.layer({ filename: ":memory:" });
 // No runtime, provider process, filesystem state or application startup is involved.
 const compiledEncodeEffect1 = Schema.encodeEffect(Schema.fromJsonString(RecordedAppThreadJson));
 const compiledEncodeEffect2 = Schema.encodeEffect(
-  Schema.fromJsonString(C.OrchestrationV2ProviderThreadJson),
+  Schema.fromJsonString(OrchestrationV2Contract.OrchestrationV2ProviderThreadJson),
 );
 const compiledEncodeEffect3 = Schema.encodeEffect(Schema.fromJsonString(RecordedRunJson));
 const compiledEncodeEffect4 = Schema.encodeEffect(
-  Schema.fromJsonString(C.OrchestrationV2RunAttemptJson),
+  Schema.fromJsonString(OrchestrationV2Contract.OrchestrationV2RunAttemptJson),
 );
 
 const setup = Layer.effectDiscard(
@@ -193,17 +196,23 @@ const layer = Continuity.layer.pipe(
   Layer.provideMerge(storeLayer),
   Layer.provideMerge(threadsLayer),
 );
-const expected = (snapshot: C.ContinuitySnapshot): C.ExpectedContinuity => ({
+const expected = (
+  snapshot: GoalContinuityContract.ContinuitySnapshot,
+): GoalContinuityContract.ExpectedContinuity => ({
   ...snapshotRef(snapshot),
   owner: snapshot.owner,
 });
-const target = (snapshot: C.ContinuitySnapshot): C.ContinuityTarget => ({
+const target = (
+  snapshot: GoalContinuityContract.ContinuitySnapshot,
+): GoalContinuityContract.ContinuityTarget => ({
   goalId: snapshot.intent.goalId,
   revision: snapshot.intent.revision,
   generation: snapshot.generation,
   owner: snapshot.owner,
 });
-function applied(result: C.ContinuityResult): C.ContinuitySnapshot {
+function applied(
+  result: GoalContinuityContract.ContinuityResult,
+): GoalContinuityContract.ContinuitySnapshot {
   if (result.outcome !== "receipt" || result.receipt.result.outcome !== "applied")
     throw new Error("Expected applied receipt");
   return result.receipt.result.snapshot;
@@ -347,7 +356,10 @@ it.effect(
         key: permit.identity.deliveryId,
       };
       const originalRow = yield* store.row(originalKey);
-      const fixture = (id: string, other: Partial<C.ContinuityDeliveryIdentity> = {}) => ({
+      const fixture = (
+        id: string,
+        other: Partial<GoalContinuityContract.ContinuityDeliveryIdentity> = {},
+      ) => ({
         ...settled.receipt,
         identity: { ...settled.receipt.identity, ...other, deliveryId: id },
       });
@@ -445,7 +457,7 @@ it.effect(
         key: permit.identity.deliveryId,
       };
       const row = yield* store.row(key);
-      const receipt = JSON.parse(row!.payload) as C.ContinuityDeliveryReceipt;
+      const receipt = JSON.parse(row!.payload) as GoalContinuityContract.ContinuityDeliveryReceipt;
       yield* store.writeRow(
         { ...key, key: "000-valid" },
         null,
@@ -493,7 +505,7 @@ it.effect(
       expect((yield* service.execute(agent, request)).outcome).toBe("deliveries");
       expect(
         (yield* service
-          .authorize(C.ThreadId.make("another-thread"))
+          .authorize(BaseSchemasContract.ThreadId.make("another-thread"))
           .pipe(
             Effect.provideService(
               Invocation.McpInvocationContext,
@@ -516,7 +528,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const { service, caller, snapshot } = yield* start;
-      const checkpoint: C.ContinuityRequest = {
+      const checkpoint: GoalContinuityContract.ContinuityRequest = {
         action: "checkpoint",
         clientRequestId: "checkpoint-1",
         expected: target(snapshot),
@@ -586,7 +598,7 @@ it.effect(
         );
       expect(replacementCaller.actorNamespace).not.toBe(originalCaller.actorNamespace);
       expect(replacementCaller.actorId).not.toBe(originalCaller.actorId);
-      const receiptRequest: C.ContinuityRequest = {
+      const receiptRequest: GoalContinuityContract.ContinuityRequest = {
         action: "receipt",
         clientRequestId: initialize.clientRequestId,
         requestDigest: continuityDigest(initialize),
@@ -649,7 +661,7 @@ it.effect(
           Effect.provideService(Sessions.ProviderSessionManagerV2, manager),
         );
       const initial = applied(yield* service.execute(agent, initialize));
-      const checkpoint: C.ContinuityRequest = {
+      const checkpoint: GoalContinuityContract.ContinuityRequest = {
         action: "checkpoint",
         clientRequestId: "lost-agent-checkpoint",
         expected: target(initial),
@@ -671,7 +683,7 @@ it.effect(
       const ownerCaller = yield* rebuilt
         .authorize(owner.threadId)
         .pipe(Effect.provideService(Invocation.McpInvocationContext, ownerScope));
-      const receiptRequest: C.ContinuityRequest = {
+      const receiptRequest: GoalContinuityContract.ContinuityRequest = {
         action: "receipt",
         clientRequestId: checkpoint.clientRequestId,
         requestDigest: continuityDigest(checkpoint),
@@ -751,7 +763,7 @@ it.effect.each([false, true])(
           Effect.provideService(Invocation.McpInvocationContext, agentScope("concurrent-agent")),
           Effect.provideService(Sessions.ProviderSessionManagerV2, manager),
         );
-      const request: C.ContinuityRequest = {
+      const request: GoalContinuityContract.ContinuityRequest = {
         action: "checkpoint",
         clientRequestId: "shared-request-key",
         expected: target(snapshot),
@@ -1100,7 +1112,7 @@ it.effect(
     Effect.gen(function* () {
       const { service } = yield* start;
       const { permit, ticket } = yield* dispatch(service, boundary());
-      const evidence: C.ContinuityDeliveryEvidence = {
+      const evidence: GoalContinuityContract.ContinuityDeliveryEvidence = {
         outcome: "not_sent",
         proof: { type: "dispatch_precluded", revocationRef: permit.dispatchAttemptId },
       };
@@ -1157,7 +1169,7 @@ it.effect(
     Effect.gen(function* () {
       const service = yield* Continuity.GoalContinuity;
       const caller = yield* service.authorize(owner.threadId);
-      const proposed: C.ContinuityRequest = {
+      const proposed: GoalContinuityContract.ContinuityRequest = {
         ...initialize,
         intent: { ...intent, initializationMode: "confirm_first" },
         initialization: { type: "propose", proposalId: "synthetic-proposal" },

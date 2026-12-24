@@ -1,12 +1,9 @@
+import type { CommandId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  CommandId,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2StoredEvent,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   latestExecutedRun,
   latestRootProviderFailureItem,

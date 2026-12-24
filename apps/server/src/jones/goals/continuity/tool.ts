@@ -1,10 +1,7 @@
-import {
-  ContinuityRequest,
-  ContinuityResult,
-  OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
-import { Tool } from "effect/ai";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ContinuityRequest, ContinuityResult } from "@t3tools/contracts/jones/goalContinuity";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";

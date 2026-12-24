@@ -1,5 +1,8 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { getSuperwhisperTargetKey, type SuperwhisperQuestionTarget } from "@t3tools/contracts";
+import {
+  getSuperwhisperTargetKey,
+  type SuperwhisperQuestionTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { armSuperwhisperTarget, toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
 import { useQuestionCaptures } from "./questionCaptures";
 import { MAX_QUESTION_MARKS, setQuestionMarks } from "./questionMarks";

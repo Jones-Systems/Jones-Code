@@ -1,5 +1,7 @@
 import { hasNativeProcessCustodySchema } from "./ProcessCustodySchema.ts";
-import { OrchestrationV2Command, RunId, ProviderRuntimeBinding } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

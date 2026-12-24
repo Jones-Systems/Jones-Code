@@ -1,11 +1,11 @@
 import { assert, it } from "@effect/vitest";
-import { OrchestratorMcpThreadSendResult } from "@t3tools/contracts";
+import { OrchestratorMcpThreadSendResult } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 
 import { migrationManifest, runMigrations } from "../../../persistence/Migrations.ts";
 import { runJonesMigrations } from "../JonesMigrationGuard.ts";
@@ -225,8 +225,8 @@ it.effect(
       const failed = migration.pipe(
         Effect.andThen(
           Effect.fail(
-            new SqlError({
-              reason: new UnknownError({ cause: "synthetic failure after all 163 DDL" }),
+            new SqlError.SqlError({
+              reason: new SqlError.UnknownError({ cause: "synthetic failure after all 163 DDL" }),
             }),
           ),
         ),

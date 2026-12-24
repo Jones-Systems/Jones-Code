@@ -1,12 +1,12 @@
 import { assert, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
-  AuthOrchestrationOperateScope,
   CommandId,
   ThreadId,
   RunId,
   MessageId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

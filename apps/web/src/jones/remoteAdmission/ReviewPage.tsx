@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   bindingKey,

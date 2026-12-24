@@ -1,5 +1,6 @@
 import { unusedAuthorization } from "../connection/unusedAuthorization.ts";
-import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import { expect, it } from "@effect/vitest";
 import { normalizeDpopHtu } from "@t3tools/shared/dpopCommon";

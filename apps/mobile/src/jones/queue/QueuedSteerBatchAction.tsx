@@ -3,12 +3,8 @@ import {
   createQueuedSteerBatchSubmission,
   deriveQueuedSteerBatch,
 } from "@t3tools/client-runtime/jones/queue";
-import {
-  CommandId,
-  type EnvironmentId,
-  type OrchestrationV2ThreadProjection,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { uuidv4 } from "../../lib/uuid";
 import { useState } from "react";
 import { View } from "react-native";

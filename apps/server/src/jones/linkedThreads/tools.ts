@@ -1,4 +1,3 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   ThreadLinksToolInput,
   LinkedThreadsListResult,
@@ -8,9 +7,10 @@ import {
   ThreadHandoffToolResult,
   type ThreadEndpointRef,
 } from "@t3tools/contracts/jones/linkedThreads";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import { readCaller } from "../../mcp/threadAccess.ts";
@@ -71,7 +71,7 @@ const service = Effect.serviceOption(Links.LinkedThreads).pipe(
 );
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
-const mcpFailure = (error: import("@t3tools/contracts").LinkedThreadsError) =>
+const mcpFailure = (error: import("@t3tools/contracts/jones/linkedThreads").LinkedThreadsError) =>
   new OrchestratorMcpFailure({
     code:
       error.reason === "forbidden" || error.reason === "not_receiver"

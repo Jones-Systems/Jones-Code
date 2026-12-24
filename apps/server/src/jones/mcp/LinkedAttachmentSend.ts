@@ -1,13 +1,13 @@
+import { AttachmentCreateUploadUrlResult } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts/jones/threadAttachmentForwarding";
 import {
-  AttachmentCreateUploadUrlResult,
-  type EnvironmentId,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendReceiptLookupResult,
   type OrchestratorMcpThreadSendResult,
-  THREAD_ATTACHMENT_FORWARDING_VERSION,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";

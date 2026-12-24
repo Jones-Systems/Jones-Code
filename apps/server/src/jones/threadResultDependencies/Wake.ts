@@ -1,4 +1,4 @@
-import type { OrchestrationV2Notification } from "@t3tools/contracts";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import type { Dependency } from "./DependencyStore.ts";
 
 export function notification(dependency: Dependency): OrchestrationV2Notification {

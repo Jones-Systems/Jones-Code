@@ -1,12 +1,11 @@
+import type { ThreadId, CommandId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
 import {
-  EnvironmentAuthenticatedPrincipal,
   ImportedHistoryStart,
   type ImportedHistoryDelivery,
   type ImportedHistoryReview,
   type ImportedHistoryOutcome,
-  type ThreadId,
-  type CommandId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/importedHistory";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

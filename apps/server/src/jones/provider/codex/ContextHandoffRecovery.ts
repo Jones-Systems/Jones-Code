@@ -1,5 +1,5 @@
 import { HistoryNotApplied } from "./HistoryDeliveryOutcome.ts";
-import type { OrchestrationV2ProviderThread } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";

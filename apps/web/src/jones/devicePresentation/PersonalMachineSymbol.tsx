@@ -1,6 +1,6 @@
 import { BrainIcon, HouseIcon, BotIcon, type LucideProps } from "lucide-react";
 import { useId, type FunctionComponent } from "react";
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { resolveMachineIdentity } from "@t3tools/contracts/jones/devicePresentation";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import type { SidebarAppearance } from "../sidebarAppearance/model";

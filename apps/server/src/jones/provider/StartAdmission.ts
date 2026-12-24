@@ -1,12 +1,10 @@
 import { resumeTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
-  ProviderRuntimeBinding,
   OrchestrationV2Run,
   OrchestrationV2ProviderThread,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderAdapterError,
   ProviderAdapterSessionRuntime,

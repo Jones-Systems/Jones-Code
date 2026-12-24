@@ -5,7 +5,7 @@ import { silenceItemKey, type SilenceThread as Thread } from "./CodexSilenceHist
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
-type Turn = CodexSchema.V2ThreadReadResponse__Turn;
+type Turn = CodexSchema.V2Turn;
 type Item = Turn["items"][number];
 type Completion = CodexSchema.V2TurnCompletedNotification;
 

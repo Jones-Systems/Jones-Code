@@ -1,7 +1,8 @@
 import type { AgentScopeShape } from "@t3tools/shared/AgentScope";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { ChildProcess, ChildProcessSpawner } from "effect/process";
+import type * as ChildProcess from "effect/process/ChildProcess";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   awaitCapturedScopedRetirement,
   captureScopedCommandRetirement,

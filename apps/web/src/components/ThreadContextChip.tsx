@@ -2,11 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import {
   isDelegatedAppThread,
   type OrchestrationV2ThreadLinkMetadata,
-  type ThreadContextRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";

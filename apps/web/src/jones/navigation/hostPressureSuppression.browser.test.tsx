@@ -4,21 +4,20 @@ import {
   PrimaryConnectionTarget,
   type ConnectionCatalogEntry,
 } from "@t3tools/client-runtime/connection";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import {
   CALM_HOST_PRESSURE,
-  EnvironmentId,
   type HostPressure,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ServerConfig,
-  ThreadId,
   hostPressureCulprit,
   hostPressureWarningKinds,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { ComponentProps } from "react";
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";

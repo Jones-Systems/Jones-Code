@@ -1,4 +1,5 @@
-import { type CommandId, type ThreadId, SettlementProjectRemaining } from "@t3tools/contracts";
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { SettlementProjectRemaining } from "@t3tools/contracts/jones/settlementOrigins";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

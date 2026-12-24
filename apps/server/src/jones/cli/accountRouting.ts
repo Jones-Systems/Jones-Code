@@ -1,20 +1,21 @@
+import { AuthSettingsWriteScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSettingsWriteScope,
-  AuthProvidersManageScope,
   AccountRoutingControlError,
-  ProjectId,
-  WS_METHODS,
   AccountRoutingPhase,
   AccountRoutingPreview,
   AccountRoutingStatus,
   AutoRoutingFamily,
   type AccountRoutingUpdateInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { connectOwnerRpc, isOwnerServerNotRunning } from "./ownerRpc.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import { projectLocationFlags } from "../../cli/config.ts";
 import {
   ThreadUsageError,

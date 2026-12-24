@@ -1,18 +1,21 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
-  type AttentionInboxEvent,
-  type AttentionInboxItem,
-  AuthOrchestrationReadScope,
-  DestructiveGuardHoldId,
-  DestructiveGuardHoldError,
   EnvironmentId,
   ProjectId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  AttentionInboxEvent,
+  AttentionInboxItem,
+} from "@t3tools/contracts/jones/attentionInbox";
+import {
+  DestructiveGuardHoldId,
+  DestructiveGuardHoldError,
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";

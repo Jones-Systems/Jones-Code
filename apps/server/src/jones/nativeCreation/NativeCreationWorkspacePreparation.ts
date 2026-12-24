@@ -9,7 +9,8 @@ import type {
   NativeWorkspaceVerified,
 } from "./NativeCreationWorkspaceTypes.ts";
 import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
-import { AuthSessionId, NativeCreationGuard } from "@t3tools/contracts";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { NativeCreationGuard } from "@t3tools/contracts/nativeCreation";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

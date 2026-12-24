@@ -1,15 +1,10 @@
-import {
-  CommandId,
-  NodeId,
-  RuntimeRequestId,
-  TurnItemId,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
-import { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+import { CommandId, NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
   UserResponseRequestInput,
   UserResponseRequestResult,
 } from "@t3tools/contracts/jones/userResponseRequest";
+import { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

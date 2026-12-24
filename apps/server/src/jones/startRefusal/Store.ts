@@ -1,17 +1,12 @@
-import {
-  CommandId,
-  MessageId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2StoredEvent,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import {
   acceptedStartWitness,
@@ -39,7 +34,7 @@ export class CertificationObserver extends Context.Service<
         readonly reason: RefusalReason;
         readonly settlement: OrchestrationV2StoredEvent;
       },
-    ) => Effect.Effect<void, SqlError>;
+    ) => Effect.Effect<void, SqlError.SqlError>;
   }
 >()("t3/jones/startRefusal/Store/CertificationObserver") {}
 
@@ -64,7 +59,7 @@ const make = Effect.gen(function* () {
   const holdsPresent = present("jones_start_refusal_holds");
   const readPrefix = Effect.fn("StartRefusal.readPrefix")(function* (
     key: AttemptKey,
-  ): Effect.fn.Return<PrefixEvidence, SqlError> {
+  ): Effect.fn.Return<PrefixEvidence, SqlError.SqlError> {
     if (!(yield* attemptsPresent)) return { state: "unknown" };
     const rows = yield* sql<{
       scope: AttemptScope;

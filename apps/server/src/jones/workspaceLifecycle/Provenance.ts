@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { readBreadcrumb } from "../workspaceRecreation/Native.ts";
-import type { WorktreeProvenanceEntry } from "@t3tools/contracts";
+import type { WorktreeProvenanceEntry } from "@t3tools/contracts/worktreeMcp";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

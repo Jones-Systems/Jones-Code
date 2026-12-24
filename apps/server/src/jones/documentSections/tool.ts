@@ -1,9 +1,9 @@
 import {
   DocumentSectionsInput,
   DocumentSectionsResult,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
-import { Tool } from "effect/ai";
+} from "@t3tools/contracts/jones/documentSections";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";

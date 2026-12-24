@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The fixture writes the exact bytes the descriptor-checked queue reader consumes: a 0600 file replaced atomically via temp file, fsync and rename.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
-import type { WorkQueueMetadataSource } from "@t3tools/contracts";
+import type { WorkQueueMetadataSource } from "@t3tools/contracts/jones/workQueueMetadata";
 
 /** Queue samples older than this are stale for any `T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS` below it. */
 export const FIXTURE_STALE_AGE_MS = 3_600_000;

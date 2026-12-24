@@ -1,23 +1,21 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- deliberate host timer outside the Effect clock; reads the host wall clock deliberately
 // Promise boundary is also exercised without an Effect runtime; timers drive subscriptions and installation progress.
+import { readJonesBuildStartedAt } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesOperationReceipt,
   JonesRecoveryPolicy,
 } from "@t3tools/contracts/jones/jonesOperations";
-import * as Schema from "effect/Schema";
 import {
   JonesCheckClassification,
   sameJonesUpdateAlternative,
+  type JonesUpdatePolicy,
+  type JonesUpdateState,
+  type JonesUpdateDownloadInput,
+  type JonesUpdateExactInput,
+  type JonesUpdateInstallInput,
 } from "@t3tools/contracts/jones/jonesUpdates";
+import * as Schema from "effect/Schema";
 import type { PreparationJoin } from "./preparation/supervisor.ts";
-import { readJonesBuildStartedAt } from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  JonesUpdatePolicy,
-  JonesUpdateState,
-  JonesUpdateDownloadInput,
-  JonesUpdateExactInput,
-  JonesUpdateInstallInput,
-} from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsClient, type JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
 import type { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";

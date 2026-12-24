@@ -2,14 +2,16 @@ import {
   CommandId,
   NodeId,
   ThreadId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendResult,
-  type OrchestrationV2ServerCommand,
   type EnvironmentId,
   type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendResult,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   OrchestratorMcpThreadSendReceiptLookupResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -475,7 +477,10 @@ export const make = Effect.gen(function* () {
         );
         if (outstanding !== undefined) return yield* pending();
         const parent = yield* threads
-          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"])
+          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         const siblings = parent.subagents.filter(isThere);
@@ -615,7 +620,10 @@ export const make = Effect.gen(function* () {
           return false;
         }
         const parent = yield* threads
-          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"])
+          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         if (

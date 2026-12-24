@@ -1,4 +1,5 @@
-import type { OrchestrationV2Run, RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** Message IDs of server-made restart continuations (see `RestartContinuation.ts`). */

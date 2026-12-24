@@ -1,10 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  PullRequestOperationError,
-  SourceControlProviderKind,
-  ThreadId,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PullRequestOperationError } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

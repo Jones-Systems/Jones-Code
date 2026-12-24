@@ -1,3 +1,5 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import {
   HOST_ADMISSION_MAX_BATCH_CAP,
   HOST_ADMISSION_MAX_COOLDOWN_MS,
@@ -10,7 +12,6 @@ import {
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_SWAP_WINDOW_MS,
   HostStartAdmissionConfigError,
-  type EnvironmentMachineKind,
   type HostStartAdmissionCustomConfig,
   type HostStartAdmissionHoldReason,
   type HostStartAdmissionMode,
@@ -18,9 +19,7 @@ import {
   type HostStartAdmissionProfile,
   type HostStartAdmissionSnapshot,
   type HostStartAdmissionStatus,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/hostStartAdmission";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

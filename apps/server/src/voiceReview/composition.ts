@@ -1,10 +1,10 @@
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthOrchestrationReadScope,
-  ThreadId,
   VoiceReviewForbiddenError,
   VoiceReviewUnavailableError,
-  type EnvironmentSessionPrincipalShape,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import * as Effect from "effect/Effect";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";

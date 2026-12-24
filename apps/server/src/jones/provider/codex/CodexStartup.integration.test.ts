@@ -2,16 +2,15 @@ import * as Digest from "effect/crypto/Digest";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  CodexSettings,
   CommandId,
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   hasUnknownRuntimeBinding,
@@ -39,7 +38,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../../config.ts";
 import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
@@ -732,6 +731,10 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
         const attempt = admitted.attempts[0]!;
         assert.equal(run.status, "starting");
         assert.equal(run.activeAttemptId, attempt.id);
+        const refusesNewConversations = sessions.refusesNewConversations!(
+          session.providerSessionId,
+        );
+        assert.isFalse(yield* refusesNewConversations, "a start still in progress is not unknown");
         const admittedEffects = yield* outbox.listByCommandId(command.commandId);
         const starts = admittedEffects.filter(
           (effect) => effect.request.type === "provider-turn.start",
@@ -777,6 +780,11 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
         assert.equal(released.status, "succeeded");
         assert.equal(released.attemptCount, 1);
         assert.isNull(released.leaseOwner);
+        assert.equal(
+          yield* refusesNewConversations,
+          !explicitRejection,
+          "only an unconfirmed start closes the shared process to other new conversations",
+        );
         const failed = yield* orchestrator.getThreadProjection(failedThreadId);
         assert.equal(failed.runs[0]?.id, run.id);
         assert.equal(failed.runs[0]?.status, "failed");

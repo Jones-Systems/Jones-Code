@@ -1,4 +1,10 @@
 import {
+  DesktopUpdateActionResultSchema,
+  DesktopUpdateChannelSchema,
+  DesktopUpdateCheckResultSchema,
+  DesktopUpdateStateSchema,
+} from "@t3tools/contracts/ipc";
+import {
   FleetDesktopRequest,
   FleetDesktopState,
   FleetOperationId,
@@ -8,12 +14,6 @@ import {
   JonesUpdateDownloadInput,
   JonesUpdateProvenance,
 } from "@t3tools/contracts/jones/jonesUpdates";
-import {
-  DesktopUpdateActionResultSchema,
-  DesktopUpdateChannelSchema,
-  DesktopUpdateCheckResultSchema,
-  DesktopUpdateStateSchema,
-} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

@@ -14,7 +14,7 @@ import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
-import { ServerSettingsError, type ServerSettings } from "@t3tools/contracts";
+import { ServerSettingsError, type ServerSettings } from "@t3tools/contracts/settings";
 import { withControlledSettings } from "./ControlledWatch.testkit.ts";
 import {
   makeSettingsFileHealth,

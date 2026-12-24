@@ -1,17 +1,23 @@
 import {
-  applyThreadChecklistItemChange,
   IsoDateTime,
   MessageId,
   RunId,
-  settleListedThreadChecklistOrder,
-  summarizeThreadChecklists,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  summarizeThreadChecklists,
   type ThreadChecklist,
   type ThreadChecklistItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import {
+  applyThreadChecklistItemChange,
+  settleListedThreadChecklistOrder,
+} from "@t3tools/contracts/jones/threadChecklistOrdering";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";

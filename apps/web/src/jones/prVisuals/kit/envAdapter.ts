@@ -1,7 +1,9 @@
 // The camera runs against older revisions, so optional fake-environment helpers are detected
 // at runtime. Record unsupported fixture fields in the frame.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ProjectId, ThreadId, WS_METHODS, type ScopedThreadRef } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";

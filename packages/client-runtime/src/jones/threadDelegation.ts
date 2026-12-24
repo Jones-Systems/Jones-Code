@@ -1,6 +1,7 @@
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { sideChatRequest, subagentRequest } from "@t3tools/shared/jones/threadAttention";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { threadKey } from "../state/entities.ts";
 import { delegatedChildIsWorking } from "../state/models.ts";
 

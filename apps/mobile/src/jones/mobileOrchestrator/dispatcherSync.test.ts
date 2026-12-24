@@ -1,20 +1,18 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type DispatcherFailoverOrder,
-  type DispatcherSlotState,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DispatcherFailoverOrder,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import {
   mergeDispatcherFailoverOrder,
   startDispatcherFailoverReconciliation,
   syncDispatcherFailoverOrder,
 } from "@t3tools/shared/dispatcherFailoverOrder";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import type { AppStateStatus } from "react-native";
 import { describe, expect, it, vi } from "vite-plus/test";
 

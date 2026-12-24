@@ -1,11 +1,24 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { AuthAdministrativeScopes } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpDelegateTaskResult,
-  AuthAdministrativeScopes,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadWaitInput,
-} from "@t3tools/contracts";
+  type OrchestratorMcpThreadReadInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Duration from "effect/Duration";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -16,22 +29,8 @@ import * as AdmissionIntake from "../remoteAdmissionIntegration/RemoteAdmissionI
 import * as AdmissionCancel from "../remoteAdmissionIntegration/cancelTool.ts";
 import { syntheticReceiverLayers } from "../remoteAdmissionIntegration/receiver.testkit.ts";
 import { interruptedSql } from "../liveness/interruptedSql.testkit.ts";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import {
-  CommandId,
-  EventId,
-  MessageId,
-  NodeId,
-  type OrchestrationV2Run,
-  type OrchestratorMcpThreadReadInput,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -252,8 +251,8 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder. The shell hash follows upstream's
-      // Shell query, re-pinned at 8f712c20, which binds one fewer idle /compact filter.
-      const shellDigest = "ebd59306bf70fe637cc1d296be69d28323bd36a97858287ede019b605148cd93";
+      // Shell query, re-pinned at ba148309.
+      const shellDigest = "437b266e6cdacab6a058377bea0f45ef74d32322902e46cb4c9455d1035cba05";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
@@ -271,7 +270,12 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         {
           digest: shellDigest,
           parameters: shellParameters,
-          ancestry: ["sql.transaction", "OrchestratorV2.getThreadShell", "mcp.loadCaller"],
+          ancestry: [
+            "sql.transaction",
+            "OrchestratorV2.getThreadShell",
+            "mcp.loadCaller",
+            "McpToolAccess.callerOnceActive",
+          ],
         },
         {
           digest: shellDigest,

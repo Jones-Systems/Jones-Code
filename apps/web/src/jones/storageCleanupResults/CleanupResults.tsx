@@ -1,4 +1,4 @@
-import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts";
+import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts/settings";
 import { T } from "gt-react";
 import { useId, useState } from "react";
 import { SettingsRow } from "../../components/settings/settingsLayout";

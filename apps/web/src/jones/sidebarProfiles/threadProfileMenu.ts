@@ -3,7 +3,7 @@ import {
   personalThreadKey,
   type PersonalThreadRef,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { msg } from "gt-react";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";

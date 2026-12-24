@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadShellSnapshot } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

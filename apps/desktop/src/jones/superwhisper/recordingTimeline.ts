@@ -2,7 +2,7 @@ import {
   SUPERWHISPER_TIMELINE_MAX_SEGMENT_CHARS,
   SUPERWHISPER_TIMELINE_MAX_SEGMENTS,
   type SuperwhisperTimeline,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 
 import { jsonObject } from "./metaParser.ts";
 

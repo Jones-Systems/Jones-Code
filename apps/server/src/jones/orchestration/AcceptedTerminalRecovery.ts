@@ -1,13 +1,15 @@
 import {
   CommandId,
-  OrchestrationV2DomainEvent,
   TurnItemId,
   type NodeId,
-  type OrchestrationV2TurnItem,
   type ThreadId,
   type RunAttemptId,
   type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { findSqliteReaderAdmissionFailure } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";

@@ -1,14 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { makeLocalFileTracer, type TraceRecord } from "@t3tools/shared/observability";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EventId,
-  ProjectId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import { EventId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

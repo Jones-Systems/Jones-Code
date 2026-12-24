@@ -13,7 +13,7 @@ import {
   resolveServerConfigClientUpdateNotice,
   resolveVersionMismatch,
 } from "./versionSkew";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 const MISMATCH_HINT =
   "Version mismatch. Try syncing the client and server to the same T3 Code version.";

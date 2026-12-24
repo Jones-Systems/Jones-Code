@@ -1,9 +1,7 @@
-import {
-  AuthRequestsManageScope,
-  EnvironmentHttpApi,
-  EnvironmentId,
-  RemoteAdmissionDigest,
-} from "@t3tools/contracts";
+import { AuthRequestsManageScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { RemoteAdmissionDigest } from "@t3tools/contracts/jones/remoteAdmission";
 import * as DTO from "@t3tools/contracts/jones/requestManagement";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
@@ -12,7 +10,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";

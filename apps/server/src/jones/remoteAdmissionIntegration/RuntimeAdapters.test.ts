@@ -3,14 +3,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
-import type {
-  ManagedPolicyDocument,
-  OrchestrationV2ThreadShell,
-  RemoteAdmissionRecord,
-} from "@t3tools/contracts";
 import { ProjectRow } from "../../orchestration-v2/ProjectStore.ts";
 import { makeCurrentAuthority } from "./RuntimeAdapters.ts";
 const decodeProjectRow = Schema.decodeEffect(Schema.toCodecJson(ProjectRow));

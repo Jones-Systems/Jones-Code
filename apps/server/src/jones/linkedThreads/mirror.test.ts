@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LinkedThreadLink } from "@t3tools/contracts/jones/linkedThreads";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import type { PeerForwarding } from "../../peer/PeerForwarding.ts";

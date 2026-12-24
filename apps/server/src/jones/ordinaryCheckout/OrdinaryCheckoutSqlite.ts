@@ -1,9 +1,9 @@
 import { decodeOrchestrationEffectPayloadV2 } from "../../orchestration-v2/EffectOutbox.ts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2RunJson,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";

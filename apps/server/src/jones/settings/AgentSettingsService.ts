@@ -1,14 +1,14 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   isNullableProjectSettingsOverride,
-  ProjectId,
   ProjectSettingsOverrides,
   ServerSettings,
   ServerSettingsError,
   ServerSettingsPatch,
   type ProjectScopedServerSettingKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

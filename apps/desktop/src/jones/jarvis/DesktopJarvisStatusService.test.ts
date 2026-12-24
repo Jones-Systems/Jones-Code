@@ -4,13 +4,12 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DESKTOP_JARVIS_STATUS_CHANNELS,
-  EnvironmentId,
-  ThreadId,
   resolveJarvisPillState,
   type JarvisStatusSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/jarvisStatus";
 import * as Effect from "effect/Effect";
 import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

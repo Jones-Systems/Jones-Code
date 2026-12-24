@@ -1,4 +1,5 @@
-import { OrchestratorMcpFailure, ProviderConsumeResetCreditInput } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderConsumeResetCreditInput } from "@t3tools/contracts/providerUsageLimits";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

@@ -13,11 +13,8 @@ import {
   JonesRecoveryPreflight,
 } from "./jonesOperations.ts";
 
-import {
-  EnvironmentAuthenticatedAuth,
-  EnvironmentHttpApi,
-  EnvironmentHttpConflictError,
-} from "../environmentHttp.ts";
+import { EnvironmentHttpConflictError } from "../environmentConnectHttp.ts";
+import { EnvironmentAuthenticatedAuth, EnvironmentHttpApi } from "../environmentHttp.ts";
 import {
   JonesNativePrepareInput,
   JonesQuitPreparation,

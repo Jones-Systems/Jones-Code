@@ -4,15 +4,13 @@ import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type ScopedThreadRef,
-  type OrchestrationV2ThreadLinkMetadata,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   personalThreadKey,
   type PersonalWorkstreamView,
@@ -25,7 +23,8 @@ import {
   type SettlementArrival,
   type SettlementOriginDetails,
 } from "@t3tools/client-runtime/jones/settlement-notifications";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

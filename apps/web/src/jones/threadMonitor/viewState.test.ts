@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import { MonitorStore, emptyCounts, refOf } from "./store";

@@ -24,6 +24,7 @@ import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMainten
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as DatabaseStorage from "../../persistence/DatabaseStorage.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 
 const layerDatabase = SqlitePersistence.layerMemory;
@@ -163,6 +164,7 @@ it.effect("paces scheduled compaction while preserving retention state and fixed
     }).pipe(
       Effect.provide(
         DatabaseStorage.layer.pipe(
+          Layer.provide(ServerSettings.layerTest()),
           Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "compaction-" })),
           Layer.provide(NodeServices.layer),
         ),

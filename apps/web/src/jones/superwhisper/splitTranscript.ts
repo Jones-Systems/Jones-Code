@@ -1,4 +1,7 @@
-import type { SuperwhisperDeliveryPayload, SuperwhisperTimeline } from "@t3tools/contracts";
+import type {
+  SuperwhisperDeliveryPayload,
+  SuperwhisperTimeline,
+} from "@t3tools/contracts/jones/superwhisper";
 
 /** The question the speaker turned to, and when. Marks are kept in the order they were pressed. */
 export interface QuestionMark {

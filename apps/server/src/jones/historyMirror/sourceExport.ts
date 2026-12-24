@@ -1,14 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- SHA-256 inventory digests.
 import * as NodeCrypto from "node:crypto";
-import {
-  MessageId,
-  ProjectId,
-  RunId,
-  ThreadId,
-  ThreadTimelineAttachment,
-  TurnItemId,
-  type ThreadTimelineAttachment as Attachment,
-} from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   HISTORY_MIRROR_LIMITS,
   type HistoryMirrorCursor,
@@ -18,6 +10,10 @@ import {
   type HistoryMirrorRun,
   HistoryMirrorThread,
 } from "@t3tools/contracts/jones/historyMirror";
+import {
+  ThreadTimelineAttachment,
+  type ThreadTimelineAttachment as Attachment,
+} from "@t3tools/contracts/jones/threadTimelineMetadata";
 import { findSqliteReaderAdmissionFailure } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
