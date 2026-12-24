@@ -24585,5 +24585,69 @@
     "Führe das Update über „Verbindungen“ aus, nachdem der Laptop verifiziert wurde: ",
     ["reason"]
   ],
-  "76d72ecebc92e91f": "Über das Migrationslimit des Laptops"
+  "76d72ecebc92e91f": "Über das Migrationslimit des Laptops",
+  "73c15f415f738522": [
+    "Frage ",
+    ["number"],
+    " von ",
+    ["total"],
+    ", beantwortet, in der laufenden Aufnahme"
+  ],
+  "3dda8226af81c220": ["Frage ", ["number"], " von ", ["total"], ", in der laufenden Aufnahme"],
+  "108289ab8b1a325f": ["Frage ", ["number"], " von ", ["total"], ", beantwortet"],
+  "3d6576c742724523": ["Frage ", ["number"], " von ", ["total"], ", unbeantwortet"],
+  "135e21cde275a0a0": "Fragenfortschritt",
+  "97fe947e4172a4b7": "Superwhisper-Aufnahme wird abgebrochen",
+  "5d4b16777d8d0444": "Wird abgebrochen…",
+  "2659b6822bf48f05": "Aufnahme wird hinzugefügt…",
+  "af7223debbcb2392": "Warten auf deine Aufnahme…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Beantwortet Frage ", ["questions"], "."],
+        "other": ["Beantwortet die Fragen ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Kann noch nicht gesendet werden. Noch zu beantworten: ", ["missing"], "."],
+  "0eb6d103f74cc851": "Wird gesendet, sobald die Aufnahme da ist.",
+  "58f6859506e66583": "Mit Superwhisper antworten",
+  "d5106e43bc19690f": "Superwhisper-Aufnahme wird hinzugefügt",
+  "ef193a8995aea897": "Superwhisper beantwortet diese Frage. Klicke, um sie wieder herauszunehmen.",
+  "f68b9b0820aad278": "Superwhisper beantwortet diese Frage. Zum Abbrechen klicken.",
+  "64dd139de1ad9f2c": "Die Aufnahme umfasst diese Frage",
+  "cb23575890021440": "Die Aufnahme ist beendet",
+  "9d717392f4b02dc7": "Die Aufnahme umfasst diese Frage. Klicke, um sie ab hier weiter zu beantworten.",
+  "107365c6e40ab1ca": "Ab hier diese Frage beantworten",
+  "56550857a6424f45": "Superwhisper-Aufnahme im Entwurf behalten",
+  "d4a193aef3dbfb3e": "Eine der zugehörigen Fragen nimmt keine schriftliche Antwort an.",
+  "42e2757496c04edb": "Die Frage wartet nicht mehr auf eine Antwort.",
+  "b3a065766396e977": "Die Frage konnte nicht geladen werden.",
+  "c5b19e335cce1ca1": [
+    "Hinzugefügt zu ",
+    [
+      "count",
+      "plural",
+      { "one": ["Frage ", ["questions"]], "other": ["den Fragen ", ["questions"]] }
+    ],
+    ". ",
+    [
+      "left",
+      "plural",
+      { "one": [["left"], " Frage offen."], "other": [["left"], " Fragen offen."] }
+    ]
+  ],
+  "f05b18dbe0d29166": [
+    "Hinzugefügt zu ",
+    [
+      "count",
+      "plural",
+      { "one": ["Frage ", ["questions"]], "other": ["den Fragen ", ["questions"]] }
+    ],
+    ". Prüfen und senden."
+  ],
+  "9a34dd738b77cebd": "Deine Antworten konnten nicht gesendet werden. Sie sind noch ausgefüllt.",
+  "28af17939bd1ea03": "Die Aufnahme konnte nicht aufgeteilt werden, daher enthält jede Frage den gesamten Text."
 }

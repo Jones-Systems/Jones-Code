@@ -64,7 +64,7 @@ export function deliveryFixture(
   };
 }
 
-export function bridgeFixture() {
+export function bridgeFixture({ questionTargets }: { questionTargets?: boolean } = {}) {
   const root = {
     status: "ready" as const,
     recordingsDir: "/synthetic/recordings",
@@ -78,6 +78,7 @@ export function bridgeFixture() {
       supported: true,
       root,
       activeArms: [],
+      ...(questionTargets === undefined ? {} : { questionTargets }),
     })),
     arm: vi.fn<DesktopSuperwhisperBridge["arm"]>(async ({ target }) => armFixture(target)),
     cancel: vi.fn<DesktopSuperwhisperBridge["cancel"]>(async () => ({

@@ -1,6 +1,8 @@
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import { QuestionProgress } from "../../jones/questionAnswer/QuestionProgress";
 import { useQuestionCardNavigation } from "../../jones/questionAnswer/questionNavigation";
+import { unansweredQuestionIndexes } from "../../jones/questionAnswer/realAnswers";
+import { useCapturedQuestionIds } from "../../jones/superwhisper/questionCaptures";
 import { questionSummaryLine } from "../../jones/questionAnswer/questionAnswerCard";
 import { QuestionAnswerFooter } from "../../jones/questionAnswer/QuestionAnswerFooter";
 import {
@@ -160,6 +162,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex, {
     notes,
   });
+  const capturedQuestionIds = useCapturedQuestionIds(threadRef, prompt.requestId);
   const activeQuestion = progress.activeQuestion;
   const customAnswerActive = progress.customAnswer.trim().length > 0;
   // Read before later hooks to preserve the question's compiler cache.
@@ -320,6 +323,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             <QuestionProgress
               index={progress.questionIndex}
               answered={progress.answeredByIndex}
+              covered={capturedQuestionIds}
               questionIds={prompt.questions.map((question) => question.id)}
               disabled={disabled || isResponding}
               onSelect={
@@ -474,6 +478,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               disabled={disabled}
               isResponding={isResponding}
               capabilities={attachmentCapabilities}
+              unanswered={unansweredQuestionIndexes(prompt, answers)}
               onChangeCustomAnswer={onChangeCustomAnswer}
               onPrevious={onPrevious}
               onAdvance={onAdvance}

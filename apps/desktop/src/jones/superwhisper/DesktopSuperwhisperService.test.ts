@@ -169,6 +169,45 @@ describe("DesktopSuperwhisperService", () => {
       ),
   );
 
+  it.effect.each([
+    { name: "with usable word timing", end: 0.2, timed: true },
+    { name: "without unusable word timing", end: Number.NaN, timed: false },
+  ])("delivers a question's recording $name", ({ end, timed }) =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, tick } = yield* fixture();
+        const target: SuperwhisperTarget = {
+          kind: "question",
+          environmentId: EnvironmentId.make("test-environment"),
+          threadId: "asks",
+          requestId: "request",
+          questionId: "first",
+        };
+        assert.isTrue((yield* service.getStatus).questionTargets);
+        yield* service.arm({ target });
+        yield* writeFolder("answers", {
+          rawResult: "blue",
+          llmResult: "Blue.",
+          modeName: "Voice",
+          duration: 250,
+          segments: [{ text: "blue", start: 0.05, end }],
+        });
+        yield* tick();
+        yield* tick();
+        yield* tick(500);
+        yield* tick(500);
+        const [delivery] = yield* service.listPendingDeliveries;
+        assert.include(delivery, { text: "Blue.", rawText: "blue" });
+        assert.deepEqual(delivery?.target, target);
+        assert.isNumber(delivery?.recordingEndedAtMs);
+        assert.deepEqual(
+          delivery?.timeline?.segments,
+          timed ? [{ text: "blue", startMs: 50, endMs: 200 }] : undefined,
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "excludes a recording finished five seconds earlier and delivers the next new folder once",
     () =>

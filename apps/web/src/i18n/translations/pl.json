@@ -26182,5 +26182,86 @@
   "7cbdaa5e5b82439a": "Nieaktualny stan",
   "312fd14abb741b80": "Nie można zweryfikować",
   "f6df6fd9b0976840": ["Zaktualizuj w sekcji Połączenia po zweryfikowaniu laptopa: ", ["reason"]],
-  "76d72ecebc92e91f": "Informacje o limicie migracji laptopa"
+  "76d72ecebc92e91f": "Informacje o limicie migracji laptopa",
+  "73c15f415f738522": [
+    "Pytanie ",
+    ["number"],
+    " z ",
+    ["total"],
+    ", z odpowiedzią, w bieżącym nagraniu"
+  ],
+  "3dda8226af81c220": ["Pytanie ", ["number"], " z ", ["total"], ", w bieżącym nagraniu"],
+  "108289ab8b1a325f": ["Pytanie ", ["number"], " z ", ["total"], ", z odpowiedzią"],
+  "3d6576c742724523": ["Pytanie ", ["number"], " z ", ["total"], ", bez odpowiedzi"],
+  "135e21cde275a0a0": "Postęp pytań",
+  "97fe947e4172a4b7": "Anulowanie przechwytywania Superwhisper",
+  "5d4b16777d8d0444": "Anulowanie…",
+  "2659b6822bf48f05": "Dodawanie nagrania…",
+  "af7223debbcb2392": "Oczekiwanie na nagranie…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Odpowiada na pytanie ", ["questions"], "."],
+        "few": ["Odpowiada na pytania ", ["questions"], "."],
+        "many": ["Odpowiada na pytania ", ["questions"], "."],
+        "other": ["Odpowiada na pytania ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Nie można jeszcze wysłać. Pozostało odpowiedzieć: ", ["missing"], "."],
+  "0eb6d103f74cc851": "Zostanie wysłane, gdy dotrze nagranie.",
+  "58f6859506e66583": "Odpowiedz przez Superwhisper",
+  "d5106e43bc19690f": "Dodawanie nagrania Superwhisper",
+  "ef193a8995aea897": "Superwhisper odpowiada na to pytanie. Kliknij, aby je wycofać.",
+  "f68b9b0820aad278": "Superwhisper odpowiada na to pytanie. Kliknij, aby anulować.",
+  "64dd139de1ad9f2c": "Nagranie obejmuje to pytanie",
+  "cb23575890021440": "Nagranie się zakończyło",
+  "9d717392f4b02dc7": "Nagranie obejmuje to pytanie. Kliknij, aby odpowiadać na nie dalej od tego miejsca.",
+  "107365c6e40ab1ca": "Odpowiadaj na to od tego miejsca",
+  "56550857a6424f45": "Nagranie Superwhisper zachowano w wersji roboczej",
+  "d4a193aef3dbfb3e": "Jedno z pytań, których dotyczyło, nie przyjmuje odpowiedzi pisemnej.",
+  "42e2757496c04edb": "Pytanie nie czeka już na odpowiedź.",
+  "b3a065766396e977": "Nie udało się wczytać pytania.",
+  "c5b19e335cce1ca1": [
+    "Dodano do ",
+    [
+      "count",
+      "plural",
+      {
+        "one": ["pytania ", ["questions"]],
+        "few": ["pytań ", ["questions"]],
+        "many": ["pytań ", ["questions"]],
+        "other": ["pytań ", ["questions"]]
+      }
+    ],
+    ". ",
+    [
+      "left",
+      "plural",
+      {
+        "one": ["Pozostało ", ["left"], " pytanie."],
+        "few": ["Pozostały ", ["left"], " pytania."],
+        "many": ["Pozostało ", ["left"], " pytań."],
+        "other": ["Pozostało ", ["left"], " pytania."]
+      }
+    ]
+  ],
+  "f05b18dbe0d29166": [
+    "Dodano do ",
+    [
+      "count",
+      "plural",
+      {
+        "one": ["pytania ", ["questions"]],
+        "few": ["pytań ", ["questions"]],
+        "many": ["pytań ", ["questions"]],
+        "other": ["pytań ", ["questions"]]
+      }
+    ],
+    ". Sprawdź i wyślij."
+  ],
+  "9a34dd738b77cebd": "Nie udało się wysłać odpowiedzi. Nadal są wypełnione.",
+  "28af17939bd1ea03": "Nie udało się podzielić nagrania, więc każde pytanie zawiera je w całości."
 }

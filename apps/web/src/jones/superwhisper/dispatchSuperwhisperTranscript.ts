@@ -38,6 +38,8 @@ import { pendingSends } from "../pendingSends/store";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
+import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
+import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestionTranscript";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { composerTargetForSuperwhisper } from "./superwhisperPresentation";
@@ -55,6 +57,7 @@ type DispatchOptions = {
   bridge: DesktopSuperwhisperBridge;
   router: AnyRouter;
   sendTurn: SendTurn;
+  respondToUserInput: RespondToUserInput;
 };
 
 function resolveTarget(target: ComposerThreadTarget) {
@@ -396,7 +399,8 @@ export async function dispatchSuperwhisperTranscript(
   inFlightDeliveries.add(deliveryId);
   try {
     if (!handledDeliveries.has(deliveryId)) {
-      await sendTranscript(delivery, options);
+      if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
+      else await sendTranscript(delivery, options);
       if (store.isDeliveryBlocked(delivery)) return;
       handledDeliveries.add(deliveryId);
     }
