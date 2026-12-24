@@ -2802,16 +2802,21 @@ const make = Effect.fn("makeWithDatabase")(function* (
               acquire,
               lock,
               claimed: false,
+              claim: 0,
             }),
           ),
         )
       : [];
   let legacyClaims = 0;
-  readerAdmission.outside.trackOwnReaders(() => ({
-    active:
-      readers.filter((reader) => reader.claimed).length + (isReaderRetirementUncertain() ? 1 : 0),
-    granted: legacyClaims,
-  }));
+  readerAdmission.outside.trackOwnReaders(() => {
+    const open = readers.filter((reader) => reader.claimed).map((reader) => reader.claim);
+    if (isReaderRetirementUncertain()) open.push(0);
+    return {
+      active: open.length,
+      granted: legacyClaims,
+      oldest: open.length === 0 ? undefined : Math.min(...open),
+    };
+  });
   // One permit per slot, so a queued read waits for any reader, not one it picked while all were busy.
   const legacyReaderAdmission = yield* Semaphore.make(readers.length);
 
@@ -2854,7 +2859,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           // Holding a permit leaves a slot idle; the lowest wins, so idle slots never start a worker.
           const reader = readers.find((slot) => !slot.claimed)!;
           reader.claimed = true;
-          legacyClaims++;
+          reader.claim = ++legacyClaims;
           const release = Effect.andThen(
             Effect.sync(() => {
               reader.claimed = false;

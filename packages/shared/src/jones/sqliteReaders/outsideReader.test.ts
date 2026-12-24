@@ -321,6 +321,8 @@ it.effect("notices when one of our own readers takes over from the outside one",
       yield* insert(sql);
       yield* outside.close;
       yield* attempts(true, 3);
+      yield* TestClock.adjust("1 second");
+      yield* attempts(true, 3);
       const held = yield* Effect.forkChild(insert(sql), { startImmediately: true });
       yield* stall;
       assert.isUndefined(held.pollUnsafe(), "our own reader holds writes as usual");
@@ -653,7 +655,7 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
   const logs = captureLogs();
   return Effect.gen(function* () {
     const monitor = yield* makeOutsideReaderMonitor;
-    let own: OwnReaders = { active: 0, granted: 0 };
+    let own: OwnReaders = { active: 0, granted: 0, oldest: undefined };
     monitor.trackOwnReaders(() => own);
     const sample = (
       overrides: { checkpointedFrames?: number; writerIdle?: boolean; attempted?: boolean } = {},
@@ -670,13 +672,13 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
 
     sample();
     yield* almost;
-    own = { active: 1, granted: 1 };
+    own = { active: 1, granted: 1, oldest: 1 };
     sample();
-    own = { active: 0, granted: 1 };
+    own = { active: 0, granted: 1, oldest: undefined };
     yield* almost;
     sample();
     yield* almost;
-    own = { active: 0, granted: 2 };
+    own = { active: 0, granted: 2, oldest: undefined };
     sample();
     assert.lengthOf(logs.records, 0, "a lease that opened and closed between samples counts");
     yield* almost;
@@ -696,11 +698,64 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
     sample({ checkpointedFrames: 11 });
     assert.deepEqual(logs.levels(), ["Warn"]);
     assert.isTrue(monitor.active());
-    own = { active: 2, granted: 9 };
+    own = { active: 2, granted: 9, oldest: 8 };
     sample({ checkpointedFrames: 11 });
     assert.deepEqual(logs.levels(), ["Warn"], "one warning until copying moves");
     sample({ checkpointedFrames: 12 });
     assert.deepEqual(logs.levels(), ["Warn", "Info"]);
     assert.isFalse(monitor.active(), "copying progress restores normal gating");
+  }).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("keeps the verdict through short reads and rechecks it only for one that stays", () => {
+  const logs = captureLogs();
+  return Effect.gen(function* () {
+    const monitor = yield* makeOutsideReaderMonitor;
+    let own: OwnReaders = { active: 0, granted: 0, oldest: undefined };
+    monitor.trackOwnReaders(() => own);
+    const sample = (logFrames: number) =>
+      monitor.sample({
+        logFrames,
+        checkpointedFrames: 10,
+        blocked: true,
+        attempted: true,
+        writerIdle: true,
+      });
+    sample(10);
+    yield* TestClock.adjust("1 second");
+    sample(10);
+    assert.isTrue(monitor.active());
+
+    // Some read is open at every sample, but never the same one for long.
+    own = { active: 2, granted: 2, oldest: 1 };
+    sample(12);
+    for (let granted = 3; granted < 12; granted++) {
+      yield* TestClock.adjust("300 millis");
+      own = { active: 2, granted, oldest: granted - 1 };
+      sample(granted + 10);
+    }
+    assert.isTrue(monitor.active(), "passing reads cannot hold copying back");
+    assert.deepEqual(logs.levels(), ["Warn"]);
+
+    // A read opened at the fully copied frame and still open a second later may be the cause.
+    sample(10);
+    own = { active: 1, granted: 12, oldest: 12 };
+    sample(12);
+    yield* TestClock.adjust("900 millis");
+    own = { active: 2, granted: 13, oldest: 12 };
+    sample(13);
+    assert.isTrue(monitor.active());
+    yield* TestClock.adjust("100 millis");
+    sample(13);
+    assert.isFalse(monitor.active());
+    assert.deepEqual(logs.levels(), ["Warn", "Info"]);
+
+    // It closed and the WAL is still stuck, so the outside reader is to blame after all.
+    own = { active: 0, granted: 13, oldest: undefined };
+    sample(13);
+    yield* TestClock.adjust("1 second");
+    sample(13);
+    assert.isTrue(monitor.active());
+    assert.deepEqual(logs.levels(), ["Warn", "Info", "Warn"]);
   }).pipe(Effect.provide(logs.layer));
 });
