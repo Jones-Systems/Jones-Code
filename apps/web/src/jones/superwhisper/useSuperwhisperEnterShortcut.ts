@@ -92,12 +92,8 @@ function replayEnter(target: Element, event: KeyboardEvent) {
 }
 
 /**
- * Plain Enter captures a Superwhisper recording that is already under way, as a click on the
- * button would, but never cancels a capture.
- *
- * Asking the desktop is asynchronous while keydown handling is not. In the empty editor the key
- * is therefore held back and replayed when there is no recording, so Resume, queue steering and
- * newlines keep their own handlers. Elsewhere on the page Enter has no action to hold back.
+ * Plain Enter arms a running recording and never cancels one. The desktop check is asynchronous,
+ * so the empty editor's Enter is held, then replayed to its usual handlers if nothing is recording.
  */
 export function useSuperwhisperEnterShortcut(input: {
   readonly target: SuperwhisperTarget;

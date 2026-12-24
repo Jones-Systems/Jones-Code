@@ -227,6 +227,8 @@ it("arms when nothing or plain page content has focus", async () => {
   await waiting().click();
   await expect.element(waiting()).not.toBeInTheDocument();
 
+  // The desktop gives every capture its own ID; the store ignores a cancelled one.
+  fixture.bridge.arm.mockResolvedValueOnce(armFixture(target, "arm-2"));
   await page.getByTestId("timeline").click();
   await expect.element(page.getByTestId("timeline")).toHaveFocus();
   await userEvent.keyboard("{Enter}");
@@ -234,43 +236,40 @@ it("arms when nothing or plain page content has focus", async () => {
   expect(fixture.bridge.arm).toHaveBeenCalledTimes(2);
 });
 
-it.each<[string, ReactNode]>([
-  ["a button", <button data-testid="focused">Other</button>],
-  [
-    "a link",
+const enterOwners: Record<string, ReactNode> = {
+  "a button": <button data-testid="focused">Other</button>,
+  "a link": (
     <a data-testid="focused" href="#other">
       Other
-    </a>,
-  ],
-  ["an input", <input data-testid="focused" />],
-  [
-    "a terminal",
+    </a>
+  ),
+  "an input": <input data-testid="focused" />,
+  "a terminal": (
     <div data-terminal-owner="drawer">
       <div data-testid="focused" tabIndex={0} />
-    </div>,
-  ],
-  [
-    "a menu",
+    </div>
+  ),
+  "a menu": (
     <div role="menu">
       <div data-testid="focused" role="menuitemradio" aria-checked={false} tabIndex={0} />
-    </div>,
-  ],
-  [
-    "a dialog",
+    </div>
+  ),
+  "a dialog": (
     <div role="dialog" aria-modal="true">
       <div data-testid="focused" tabIndex={0} />
-    </div>,
-  ],
-  [
-    "a control that handles Enter",
-    <div data-testid="focused" tabIndex={0} onKeyDown={(event) => event.preventDefault()} />,
-  ],
-])("leaves Enter to %s", async (_name, control) => {
+    </div>
+  ),
+  "a control that handles Enter": (
+    <div data-testid="focused" tabIndex={0} onKeyDown={(event) => event.preventDefault()} />
+  ),
+};
+
+it.each(Object.keys(enterOwners))("leaves Enter to %s", async (name) => {
   const detect = recording();
   using _fixture = setup(detect);
   await using _screen = await render(
     <>
-      {control}
+      {enterOwners[name]}
       <Composer />
     </>,
   );
