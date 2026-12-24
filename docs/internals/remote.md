@@ -224,6 +224,13 @@ selected run and its restart chain, so unrelated work cannot hold the result.
 Results from nested wakes without that attribution are unavailable.
 A saved result remains readable while fresh remote progress is unavailable.
 
+A thread waiting on an answer from a linked thread keeps waiting while the link
+is expired and retries at least once a minute. The receiver finds the request by
+the environment that sent it, not by link session, so linking again delivers the
+answer. An expired and a revoked link refuse with the same code; the stored end
+tells them apart, with five minutes allowed for clock differences. A refusal of
+a link that has not expired, or a forgotten link, ends the wait as unknown.
+
 The link is routing, not isolation: an agent the link starts runs as the
 receiving environment's user. **A full-access link is therefore not fenced**:
 its agents can already do anything that user can, so the fence would only stop
