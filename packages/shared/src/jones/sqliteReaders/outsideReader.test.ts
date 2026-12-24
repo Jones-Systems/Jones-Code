@@ -280,11 +280,12 @@ it.effect("keeps serving when a second outside reader arrives before the first l
       const second = yield* pinOutside;
       yield* insert(sql);
       yield* first.close;
-      yield* stall;
+      yield* attempts(true, 3);
+      // The clock stands still, so any new diagnosis would hold these for good.
       for (let write = 0; write < 5; write++) yield* insert(sql);
       assert.equal(yield* count(sql, "interactive"), 9);
       assert.equal(yield* count(sql, "background"), 9);
-      assert.deepEqual(logs.levels(), ["Warn", "Info", "Warn"]);
+      assert.deepEqual(logs.levels(), ["Warn"], "one blockage, whoever causes it");
       const reset = yield* Effect.forkChild(attempts(false), { startImmediately: true });
       yield* second.close;
       yield* Fiber.join(reset);
@@ -702,8 +703,14 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
     sample({ checkpointedFrames: 11 });
     assert.deepEqual(logs.levels(), ["Warn"], "one warning until copying moves");
     sample({ checkpointedFrames: 12 });
+    assert.isTrue(monitor.active(), "another outside reader may already hold the next frame");
+    yield* almost;
+    sample({ checkpointedFrames: 13 });
+    assert.isTrue(monitor.active());
+    yield* TestClock.adjust("100 millis");
+    sample({ checkpointedFrames: 14 });
     assert.deepEqual(logs.levels(), ["Warn", "Info"]);
-    assert.isFalse(monitor.active(), "copying progress restores normal gating");
+    assert.isFalse(monitor.active(), "copying that keeps moving restores normal gating");
   }).pipe(Effect.provide(logs.layer));
 });
 
@@ -713,10 +720,10 @@ it.effect("keeps the verdict through short reads and rechecks it only for one th
     const monitor = yield* makeOutsideReaderMonitor;
     let own: OwnReaders = { active: 0, granted: 0, oldest: undefined };
     monitor.trackOwnReaders(() => own);
-    const sample = (logFrames: number) =>
+    const sample = (logFrames: number, checkpointedFrames = 10) =>
       monitor.sample({
         logFrames,
-        checkpointedFrames: 10,
+        checkpointedFrames,
         blocked: true,
         attempted: true,
         writerIdle: true,
@@ -757,5 +764,13 @@ it.effect("keeps the verdict through short reads and rechecks it only for one th
     sample(13);
     assert.isTrue(monitor.active());
     assert.deepEqual(logs.levels(), ["Warn", "Info", "Warn"]);
+
+    // It leaves while one of our reads is open, and copying stops again at that read.
+    own = { active: 1, granted: 14, oldest: 14 };
+    sample(14, 12);
+    assert.isTrue(monitor.active());
+    yield* TestClock.adjust("1 second");
+    sample(14, 12);
+    assert.isFalse(monitor.active(), "our own reader holds work as usual");
   }).pipe(Effect.provide(logs.layer));
 });
