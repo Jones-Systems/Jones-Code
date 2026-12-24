@@ -587,8 +587,6 @@ Every other check is advisory:
   temp space without saving caches, runs `Qualification.test.ts` on OverlayFS, and verifies clean
   teardown);
 - `Jones update qualification`;
-- `Server parallel qualification` (serial Linux/macOS source, bundle, Electron Node
-  and installed SEA measurements; failed or unknown evidence is not qualification);
 - `Server Result Cache` cold and warm pilots (one weighted Linux shard against
   the ordinary fresh run, using GitHub Actions cache);
 - `Server Cache (main R2 publisher)` (after all fresh main server shards pass,

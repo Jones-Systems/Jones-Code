@@ -79,7 +79,7 @@ export const nativeSearchProbeTestLayer = (cwd: string, wholeWord = false) =>
 
 /** Existing domain tests exercise real finder behavior without depending on
  * Vitest's argv being an application bin entry. Process isolation is qualified
- * separately by nativeProcess.integration.test.ts; this is no process evidence.
+ * separately by workerCommand.test.ts; this is no process evidence.
  */
 export const nativeWorkspaceTestLayer = Layer.effect(
   ServerCompute,
