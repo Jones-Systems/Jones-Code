@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   bindingKey,
@@ -49,6 +49,7 @@ import {
   RequestThreadStatus,
 } from "./RequestThreadStatus";
 import { MachineIcon } from "../remoteAgentLineage/MachineIcon";
+import { ReviewedElsewhere } from "./ReviewedElsewhere";
 import { RequestStatusBadge } from "./RequestStatusBadge";
 import { requestTone } from "./requestTone";
 import { useRequestTarget } from "./requestTarget";
@@ -430,6 +431,8 @@ export function ReviewPage({
     (page?.access.length ?? 0) +
     (state.view === "blocked" ? (page?.diagnostics?.length ?? 0) : 0);
   const showDetail = hasSelection || (canDecide && listedCount > 0);
+  // This session can never review here, so the views, Refresh and warnings would lead nowhere.
+  const reviewedElsewhere = capabilities?.canDecide === false && !supportMissing;
   return (
     <section className="@container min-w-0 space-y-3" aria-label={`Requests on ${label}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -452,55 +455,61 @@ export function ReviewPage({
               onClearOlder={runClearOlder}
             />
           ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || state.loading}
-            onClick={() => {
-              void controller.load();
-            }}
-          >
-            <T>Refresh</T>
-          </Button>
+          {reviewedElsewhere ? null : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || state.loading}
+              onClick={() => {
+                void controller.load();
+              }}
+            >
+              <T>Refresh</T>
+            </Button>
+          )}
         </div>
       </div>
-      <nav
-        ref={viewsRef}
-        aria-label="Request views"
-        className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/50 p-0.5"
-      >
-        {requestViews.map(([view, title, count]) => {
-          const active = state.view === view;
-          const value = page && count ? page.counts[count] : null;
-          // Held work that still needs an owner draws the eye; other counts stay quiet.
-          const needsOwner = (view === "current" || view === "blocked") && (value ?? 0) > 0;
-          return (
-            <Button
-              key={view}
-              aria-pressed={active}
-              variant={active ? "outline" : "ghost-muted"}
-              size="sm"
-              disabled={busy}
-              onClick={() => changeView(view)}
-            >
-              {title}
-              {value !== null && (
-                <span
-                  className={`rounded-sm px-1 text-xs tabular-nums ${
-                    needsOwner
-                      ? "bg-info/12 font-medium text-info-foreground dark:bg-info/20"
-                      : "text-muted-foreground"
-                  }`}
-                >
-                  {value}
-                  {view === "access" ? " active" : ""}
-                </span>
-              )}
-            </Button>
-          );
-        })}
-      </nav>
-      {supportMissing || state.error ? (
+      {reviewedElsewhere ? (
+        <ReviewedElsewhere label={label} />
+      ) : (
+        <nav
+          ref={viewsRef}
+          aria-label="Request views"
+          className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/50 p-0.5"
+        >
+          {requestViews.map(([view, title, count]) => {
+            const active = state.view === view;
+            const value = page && count ? page.counts[count] : null;
+            // Held work that still needs an owner draws the eye; other counts stay quiet.
+            const needsOwner = (view === "current" || view === "blocked") && (value ?? 0) > 0;
+            return (
+              <Button
+                key={view}
+                aria-pressed={active}
+                variant={active ? "outline" : "ghost-muted"}
+                size="sm"
+                disabled={busy}
+                onClick={() => changeView(view)}
+              >
+                {title}
+                {value !== null && (
+                  <span
+                    className={`rounded-sm px-1 text-xs tabular-nums ${
+                      needsOwner
+                        ? "bg-info/12 font-medium text-info-foreground dark:bg-info/20"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {value}
+                    {view === "access" ? " active" : ""}
+                  </span>
+                )}
+              </Button>
+            );
+          })}
+        </nav>
+      )}
+      {!reviewedElsewhere && (supportMissing || state.error) ? (
         <div
           role="alert"
           className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-sm dark:bg-warning/12"
@@ -519,7 +528,7 @@ export function ReviewPage({
           {bulkStatus}
         </p>
       ) : null}
-      {state.loading ? (
+      {state.loading && !reviewedElsewhere ? (
         <p role="status" className="text-xs text-muted-foreground">
           Loading requests…
         </p>

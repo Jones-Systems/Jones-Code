@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetDesktopState, FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   ConnectionCatalogEntry,
   NetworkStatus,
@@ -7,7 +8,6 @@ import type {
 } from "@t3tools/client-runtime/connection";
 import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";
 import type { RpcSession } from "@t3tools/client-runtime/rpc";
-import type { FleetDesktopState, FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { fleetDisablements, fleetHost, reconcileFleetDisablement } from "./runtime";

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { settingsFileIssuesOf } from "@t3tools/client-runtime/jones/settings-file-issues";
 import { T, Var } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";

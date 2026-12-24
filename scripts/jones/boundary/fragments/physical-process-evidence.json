@@ -11,7 +11,7 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/runtime/PhysicalProcessEvidence.ts"
     },
     {
@@ -19,7 +19,7 @@
       "to": "apps/server/src/jones/runtime/PhysicalRuntimeEvidence.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "packages/provider-core/src/server/jones/runtimeTypes.ts"
     }
   ]

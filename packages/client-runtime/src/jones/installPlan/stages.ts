@@ -1,4 +1,4 @@
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 import type {
   JonesInstallPlanDevice,
   JonesInstallPlanHostOperation,
@@ -365,7 +365,7 @@ export function deviceStageTimeline(
   } = {},
 ): StageTimelineView {
   const now = options.now ?? receivedAt ?? Number.POSITIVE_INFINITY;
-  const resolve = options.resolve ?? mFallback;
+  const resolve = options.resolve ?? mSource;
   const operations = deviceActiveOperations(device);
   const latest = (key: StageKey) => operations.findLast((item) => item.step === STAGE_STEP[key]);
   const setup = latest("setup");

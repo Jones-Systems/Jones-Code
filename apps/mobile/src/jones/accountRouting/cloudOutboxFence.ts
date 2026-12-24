@@ -1,5 +1,5 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 

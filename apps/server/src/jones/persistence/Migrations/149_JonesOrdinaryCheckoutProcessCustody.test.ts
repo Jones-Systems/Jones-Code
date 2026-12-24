@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import {
   migrationManifest,
   runMigrations as runUpstreamMigrations,
@@ -76,7 +76,9 @@ it.effect(
       const failAfterReplacement = upgrade.pipe(
         Effect.andThen(
           Effect.fail(
-            new SqlError({ reason: new UnknownError({ cause: "injected after replacement" }) }),
+            new SqlError.SqlError({
+              reason: new SqlError.UnknownError({ cause: "injected after replacement" }),
+            }),
           ),
         ),
       );

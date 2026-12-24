@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { DispatcherRecovery } from "./dispatcherFailure";
@@ -45,9 +45,8 @@ describe("dispatcher notice presentation", () => {
   it("clears working on normal completion", () => {
     expect(dispatcherNoticePresentation({ ...defaults, status: "running" })).toEqual({
       tile: "working",
-      notification: null,
     });
-    expect(dispatcherNoticePresentation(defaults)).toEqual({ tile: "clear", notification: null });
+    expect(dispatcherNoticePresentation(defaults)).toEqual({ tile: "clear" });
   });
 
   it("stays quiet when the route is confirmed", () => {
@@ -56,7 +55,7 @@ describe("dispatcher notice presentation", () => {
         ...defaults,
         routing: [{ kind: "routed", target: ref }],
       }),
-    ).toEqual({ tile: "clear", notification: null });
+    ).toEqual({ tile: "clear" });
   });
 
   it.each([
@@ -67,12 +66,32 @@ describe("dispatcher notice presentation", () => {
     [{ routing: [{ kind: "unknown" }] }, "unknown"],
     [{ retryUnconfirmed: true }, "unconfirmed"],
     [{ routingUnconfirmed: true }, "unconfirmed"],
-  ] as const)("preserves an issue and its failure notification for %j", (updates, issue) => {
+  ] as const)("preserves the actionable issue for %j", (updates, issue) => {
     expect(dispatcherNoticePresentation({ ...defaults, ...updates })).toEqual({
       tile: "issue",
       issue,
-      notification: "failure",
     });
+  });
+
+  it("keeps a dismissed issue hidden on replay without hiding a retry or a new issue", () => {
+    const notice = {
+      ...ref,
+      requestId: first.routingRequestId,
+      messageId: first.messageId,
+      issue: "failed",
+      kind: "failure",
+    } as const;
+    const restored = readDispatcherNoticeDismissals(JSON.parse(JSON.stringify([notice, notice])))!;
+    expect(restored).toEqual([notice]);
+    expect(isDispatcherNoticeDismissed(restored, notice)).toBe(true);
+    expect(isDispatcherNoticeDismissed(restored, { ...notice, messageId: "retry" })).toBe(false);
+    expect(isDispatcherNoticeDismissed(restored, { ...notice, issue: "needs-input" })).toBe(false);
+    expect(
+      isDispatcherNoticeDismissed(
+        [{ ...ref, requestId: first.routingRequestId, kind: "failure" }],
+        notice,
+      ),
+    ).toBe(true);
   });
 
   it("coalesces repeat events by scoped request and kind after persistence", () => {

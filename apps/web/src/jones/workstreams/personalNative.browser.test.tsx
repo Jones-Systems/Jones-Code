@@ -1,7 +1,8 @@
 import "~/index.css";
 import { useRef, useState } from "react";
 import { RegistryContext } from "@effect/atom-react";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import {
@@ -9,7 +10,9 @@ import {
   type PersonalWorkstreamsController,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { makeThreadFixture } from "../../test-fixtures";
 import { summarizePersonalThreads } from "./personalPresentation";
@@ -33,7 +36,7 @@ import {
 import { ThreadContextDragGhost } from "../../components/chat/ThreadContextDragGhost";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { collectInlineContextIds } from "../../lib/composerContextReferences";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   insertWorkstreamReference,
   workstreamReferenceDropHandlers,
@@ -47,7 +50,6 @@ import { LAST_USED_PROJECT_STORAGE_KEY } from "../../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { personalWorkstreamsController } from "../../state/workstreamsPersonal";
-import type { PersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
 const env = EnvironmentId.make("synthetic-env");
 const thread = {
   environmentId: env,

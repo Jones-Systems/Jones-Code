@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Generates random request and fence IDs.
 import * as NodeCrypto from "node:crypto";
-import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   WorktreePublishOwnerItem,
   WorktreePublishPreflight,

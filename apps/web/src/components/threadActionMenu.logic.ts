@@ -1,8 +1,11 @@
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
+import type { ProfileMenuId } from "../jones/sidebarProfiles/threadProfileMenu";
 import type { EnvironmentScopeAccess } from "../state/session";
 
 export type ThreadActionMenuId =
@@ -28,6 +31,7 @@ export type ThreadActionMenuId =
   | "unsnooze"
   | "assign-thread"
   | `assign-workstream:${string}`
+  | ProfileMenuId
   | GroupMenuId
   | "rename"
   | "regenerate-title"
@@ -61,7 +65,7 @@ export function buildDraftActionMenuItems(
     readonly hasBranch: boolean;
     readonly hasProject: boolean;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<DraftActionMenuId>> {
   return [
     {
@@ -112,6 +116,8 @@ export function buildDraftActionMenuItems(
 export interface ThreadActionMenuState {
   /** Jones Workstreams: the "Assign thread" submenu's entries. */
   readonly assignmentItems?: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> | undefined;
+  /** Jones sidebar profiles: the "Move to profile" entry. */
+  readonly profileItems?: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>;
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
@@ -201,13 +207,19 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
 }
 
 /**
- * The server marks unread against the latest run's completion, and a stopped run never reads as
- * unread, so only a run that finished on its own can be marked unread.
+ * The server marks unread against the latest run's completion, but a stopped run and a scheduled
+ * check that said nothing never read as unread, so neither can be marked unread.
  */
 export function canMarkLatestRunUnread(
   run: { readonly status: string; readonly completedAt?: string | null } | null | undefined,
+  source?: { readonly latestRunQuiet?: boolean | undefined } | undefined,
 ): boolean {
-  return run?.completedAt != null && run.status !== "interrupted" && run.status !== "cancelled";
+  return (
+    run?.completedAt != null &&
+    run.status !== "interrupted" &&
+    run.status !== "cancelled" &&
+    source?.latestRunQuiet !== true
+  );
 }
 
 export function isThreadTriageAction(action: string): boolean {
@@ -227,7 +239,7 @@ export function buildGroupMenuItems(
     readonly groups: ReadonlyArray<ThreadGroup>;
     readonly disabled?: boolean;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<GroupMenuId>> {
   const { grouped, groups } = state;
   const lock = state.disabled ? { disabled: true } : {};
@@ -329,21 +341,24 @@ function stopThreadItem(
   };
 }
 
-/** Jones Workstreams: the "Assign thread" submenu. */
+/** Jones: the "Assign thread" (Workstream) and "Move to profile" submenus. */
 function assignThreadItems(
-  state: Pick<ThreadActionMenuState, "assignmentItems">,
+  state: Pick<ThreadActionMenuState, "assignmentItems" | "profileItems">,
   icon?: string,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
-  return state.assignmentItems
-    ? [
-        {
-          id: "assign-thread",
-          label: "Assign thread",
-          ...(icon ? { icon } : {}),
-          children: state.assignmentItems,
-        },
-      ]
-    : [];
+  return [
+    ...(state.assignmentItems
+      ? [
+          {
+            id: "assign-thread" as const,
+            label: "Assign thread",
+            ...(icon ? { icon } : {}),
+            children: state.assignmentItems,
+          },
+        ]
+      : []),
+    ...(state.profileItems ?? []),
+  ];
 }
 
 function projectFilterItems(
@@ -495,7 +510,7 @@ function lockForReadOnly(
  */
 export function buildSidebarThreadMenuItems(
   state: SidebarThreadMenuState,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.supports.pinning
@@ -669,7 +684,7 @@ export function buildSidebarThreadMenuItems(
  */
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const assignment = assignThreadItems(state, "folder");
   const groupItems =

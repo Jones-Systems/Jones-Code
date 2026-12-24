@@ -1,6 +1,8 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { GuardHoldListInput } from "@t3tools/contracts/jones/attentionInbox";
 import {
   DESTRUCTIVE_GUARD_DEFAULT_TTL_SECONDS,
-  type ChatAttachment,
   DestructiveGuardHoldError,
   DestructiveGuardHoldId,
   type DestructiveGuardHold,
@@ -9,9 +11,7 @@ import {
   type DestructiveGuardHoldStatus,
   type DestructiveGuardProposal,
   type DestructiveGuardProposalReceipt,
-  type GuardHoldListInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

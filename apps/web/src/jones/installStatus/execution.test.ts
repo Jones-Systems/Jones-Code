@@ -1,20 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlanRequest,
   JonesInstallPlanResult,
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
-import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
-import type { JonesExecutorHost } from "@t3tools/client-runtime/jones/updates/executor";
-import { prepareReviewedInstall } from "@t3tools/client-runtime/jones/updates/executor";
-import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
 import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
+import type { JonesExecutorHost } from "@t3tools/client-runtime/jones/updates/executor";
+import { prepareReviewedInstall } from "@t3tools/client-runtime/jones/updates/executor";
+import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
 import { createWebJonesJournal } from "./executionJournal";
 import {
   createWebJonesExecutor,

@@ -23,10 +23,19 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-16 EST by the write mode of `ToolCatalog.golden.test.ts`
-on `feat/typed-device-mcp-actions`, based on `045b355240`.
-The catalog contains 192 tools. This update adds five typed device interactions
-with the same thread-only visibility as the existing device tools.
+Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
+on `sync/t3-8f712c20-gates-after-main3`, the top of the upstream T3 Code sync
+(upstream `15d46e5a8508` and `b1105c8d8a`) after it merged Jones `main` at
+`f00d51ae72`. The catalog contains 192 tools. Upstream changed the input
+schemas of 16 tools: `ci_logs`, `ci_rerun`, the six `pull_request_*` tools,
+`request_secret`, `schedule_task`, `t3_theme_set`, `t3_thread_group`,
+`t3_thread_import`, `t3_thread_launch`, `t3_thread_list` and
+`t3_thread_send_attachments`. Their toolkit source changes match upstream's
+`597f909ce78f..15d46e5a8508` diff. From `main`, the Dispatcher routing index
+(#1849) adds `t3_routing_index` and changes the input schemas of
+`t3_thread_workstream_set`, `t3_workstream_create`,
+`t3_workstream_definition_apply` and `t3_workstream_update`. No tool is
+dropped, and every Jones schema field from `main` is kept.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

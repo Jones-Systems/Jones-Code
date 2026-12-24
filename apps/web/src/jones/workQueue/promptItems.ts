@@ -1,9 +1,9 @@
+import type { WorkQueueMetadata } from "@t3tools/contracts/jones/workQueueMetadata";
 import type {
   VoiceReviewDraft,
   VoiceReviewQueueDelivery,
   VoiceReviewRecentEntry,
-  WorkQueueMetadata,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import { classifySentPrompts } from "./classifySentPrompts";
 import {
   matchesRememberedDelivery,

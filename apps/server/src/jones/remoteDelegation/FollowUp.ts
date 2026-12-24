@@ -2,14 +2,16 @@ import {
   CommandId,
   NodeId,
   ThreadId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendResult,
-  type OrchestrationV2ServerCommand,
   type EnvironmentId,
   type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendResult,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   OrchestratorMcpThreadSendReceiptLookupResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -219,6 +221,7 @@ export const make = Effect.gen(function* () {
               label: current.envelope.label,
               runId: sent.runId,
             },
+            ...(sent.status === "queued" ? { queued: true } : {}),
           });
           // Core bind preserves a cancelled task's result and establishes stop debt.
           yield* store.finish(current.commandId, "recorded");
@@ -474,7 +477,10 @@ export const make = Effect.gen(function* () {
         );
         if (outstanding !== undefined) return yield* pending();
         const parent = yield* threads
-          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"])
+          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         const siblings = parent.subagents.filter(isThere);
@@ -542,7 +548,11 @@ export const make = Effect.gen(function* () {
           },
         };
         yield* store.prepare(commandId, request, envelope);
-        const recorded = yield* port.dispatch(envelope.request, envelope.scope);
+        // Pending until the bind knows whether the run there started or queued.
+        const recorded = yield* port.dispatch(
+          { ...envelope.request, queued: true },
+          envelope.scope,
+        );
         const event = recorded.storedEvents.find(
           ({ event }) => event.type === "subagent.updated",
         )?.event;
@@ -610,7 +620,10 @@ export const make = Effect.gen(function* () {
           return false;
         }
         const parent = yield* threads
-          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"])
+          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         if (

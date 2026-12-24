@@ -256,7 +256,9 @@ Check the target and use the returned `environmentId`, `transactionId` and
 When available, `migrationEstimate` shows the original forecast for this
 attempt's database work in milliseconds, including the count of steps with
 unknown confidence. It is a total estimate, so avoid treating it as time
-remaining. A null value means there is no matching forecast yet.
+remaining. A null `predictedMs` means the time is unknown: at least one step
+has never been measured on a database of this size, and it could take many
+minutes. A null `migrationEstimate` means there is no matching forecast yet.
 To add two minutes to the **same** attempt before its deadline, run
 
 ```sh
@@ -456,6 +458,8 @@ different value, use **Apply to all** in Settings after it connects.
 T3 Code must start again on that machine;
 the setting does not enable automatic startup. Terminal commands may still be
 interrupted, and threads without saved provider resume state need a new message.
+A new thread's first message is sent for you when a planned restart cut it off before
+the agent received it and T3 Code is back within five minutes. Otherwise, send it again.
 A thread that finished its turn to wait on a subagent, a background task, a Claude
 monitor, or a command or other monitor the agent said it was waiting on is woken and told that this work
 stopped. Other background shells and monitors, such as a dev server and its
@@ -618,9 +622,11 @@ use a separate home directory when a separate server is intended.
 
 Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
 
+Turn on **Automatically update provider CLIs** in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
+
 ## Mobile updates
 
-- Update connected environments and providers from **Settings → Environments** on mobile.
+- Update connected environments and providers from **Settings → Environments** on mobile. A provider's own page in **Settings → Providers** can also install a recommended version and copy the update command.
 - Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
 
 ## Troubleshooting

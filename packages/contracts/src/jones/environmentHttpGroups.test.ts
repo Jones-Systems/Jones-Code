@@ -13,11 +13,8 @@ import {
   JonesRecoveryPreflight,
 } from "./jonesOperations.ts";
 
-import {
-  EnvironmentAuthenticatedAuth,
-  EnvironmentHttpApi,
-  EnvironmentHttpConflictError,
-} from "../environmentHttp.ts";
+import { EnvironmentHttpConflictError } from "../environmentConnectHttp.ts";
+import { EnvironmentAuthenticatedAuth, EnvironmentHttpApi } from "../environmentHttp.ts";
 import {
   JonesNativePrepareInput,
   JonesQuitPreparation,
@@ -50,6 +47,7 @@ describe("Jones environment HTTP registration", () => {
       "orchestration",
       "pullRequests",
       "workstreams",
+      "preview",
       "projects",
       "voice",
       "connect",
@@ -60,7 +58,6 @@ describe("Jones environment HTTP registration", () => {
       "requestManagement",
       "workstreamsPersonal",
       "jonesImportedHistory",
-      "previewCompanion",
       "webhooks",
       "peerLink",
     ]);

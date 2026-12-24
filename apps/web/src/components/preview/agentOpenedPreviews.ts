@@ -3,17 +3,17 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type {
-  DeviceServiceState,
-  EnvironmentId,
-  PreviewSessionSnapshot,
-  ScopedThreadRef,
-  ServerConfig,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DeviceServiceState } from "@t3tools/contracts/device";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { getClientSettings } from "../../hooks/useSettings";
+import { addAgentDeviceTab, closeEndedDeviceTabs } from "../../jones/device/floatingDevicePanel";
 import {
   browserMiniPlayerSource,
   type PreviewMiniPlayerSource,
@@ -77,8 +77,10 @@ export function revealServerTabs(
   }
 }
 
-const isHiddenFromPanel = (session: PreviewSessionSnapshot, closingTabIds: ReadonlySet<string>) =>
-  (session.runtime === "server" && session.reveal === false) || closingTabIds.has(session.tabId);
+export const isHiddenFromPanel = (
+  session: PreviewSessionSnapshot,
+  closingTabIds: ReadonlySet<string>,
+) => (session.runtime === "server" && session.reveal === false) || closingTabIds.has(session.tabId);
 
 /** The tab the browser shortcut opens: never one an agent keeps in the background or one closing. */
 export function panelBrowserTabId(
@@ -246,10 +248,10 @@ function hasLiveSession(
 }
 
 /**
- * A device the agent opens floats over its thread's chat, or becomes a panel tab
- * when floating previews are off; sheet layouts get neither. A session without a
- * device summary yet stays out of the baseline so a later snapshot opens it.
- * Floating devices whose session ended close here.
+ * A device the agent opens floats over its thread's chat and waits in a panel tab,
+ * unless the open panel shows it. With floating previews off, the panel opens on it
+ * instead; sheet layouts get neither. A session without a device summary yet stays out of the baseline so a
+ * later snapshot opens it. Floats and automatic tabs whose session ended close here.
  */
 export function applyDeviceSnapshot(
   environmentId: EnvironmentId,
@@ -274,6 +276,14 @@ export function applyDeviceSnapshot(
     if (ref?.environmentId === environmentId && !hasLiveSession(state, ref.threadId, entry.source))
       miniPlayer.close(ref);
   }
+  const changedPanels = closeEndedDeviceTabs(environmentId, (ref, target) =>
+    hasLiveSession(state, ref.threadId, target),
+  );
+  for (const ref of changedPanels) {
+    const next = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, ref);
+    if (next?.kind === "preview" && next.resourceId) setActivePreviewTab(ref, next.resourceId);
+    dockFloatingPreviewInPanel(ref);
+  }
 
   if (!previous || options.sheetLayout) return;
   for (const session of state.sessions) {
@@ -291,20 +301,12 @@ export function applyDeviceSnapshot(
       platform: device.platform,
       name: device.name,
     };
-    if (options.autoShowFloatingPreview) {
-      usePreviewMiniPlayerStore.getState().open(threadRef, { kind: "device", ...target });
-      continue;
+    addAgentDeviceTab(threadRef, target, options);
+    const source: PreviewMiniPlayerSource = { kind: "device", ...target };
+    if (options.autoShowFloatingPreview && !panelShows(threadRef, source)) {
+      usePreviewMiniPlayerStore.getState().open(threadRef, source);
     }
-    const existing = useRightPanelStore
-      .getState()
-      .byThreadKey[scopedThreadKey(threadRef)]?.surfaces.some(
-        (surface) =>
-          surface.kind === "device" &&
-          surface.target?.hostId === session.hostId &&
-          surface.target.deviceId === session.deviceId,
-      );
-    if (existing) continue;
-    useRightPanelStore.getState().openDevice(threadRef, target, true);
+    dockFloatingPreviewInPanel(threadRef);
   }
 }
 
@@ -344,17 +346,18 @@ export function panelSurfaceMiniPlayerSource(
   return null;
 }
 
+function panelShows(threadRef: ScopedThreadRef, source: PreviewMiniPlayerSource): boolean {
+  const shown = panelSurfaceMiniPlayerSource(
+    selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef),
+  );
+  return shown !== null && previewMiniPlayerSourceKey(shown) === previewMiniPlayerSourceKey(source);
+}
+
 /** Ends the float of a browser or device once the open panel shows it again. */
 export function dockFloatingPreviewInPanel(threadRef: ScopedThreadRef): void {
   const miniPlayer = usePreviewMiniPlayerStore.getState();
   const floating = miniPlayer.byThreadKey[scopedThreadKey(threadRef)]?.source;
-  if (!floating) return;
-  const docked = panelSurfaceMiniPlayerSource(
-    selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef),
-  );
-  if (docked && previewMiniPlayerSourceKey(docked) === previewMiniPlayerSourceKey(floating)) {
-    miniPlayer.close(threadRef);
-  }
+  if (floating && panelShows(threadRef, floating)) miniPlayer.close(threadRef);
 }
 
 /** Floats a panel's browser or device as the panel closes, when Auto-show floating preview is on. */

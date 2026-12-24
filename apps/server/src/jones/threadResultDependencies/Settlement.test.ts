@@ -1,11 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { CommandId, ProviderSessionId, NodeId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  ProviderSessionId,
-  NodeId,
   OrchestrationV2Subagent,
   type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import { selfSettlementTerminalDisposition } from "../../orchestration-v2/SelfSettlement.ts";
 import * as Fixture from "./testkit.ts";

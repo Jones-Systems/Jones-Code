@@ -1,13 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Resolves one registered project root path; Git and filesystem work stays in Checkout.ts.
 import * as NodePath from "node:path";
+import type { NodeId, ProviderThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
-  NodeId,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
-  ProviderThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

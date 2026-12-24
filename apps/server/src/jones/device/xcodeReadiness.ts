@@ -1,4 +1,4 @@
-import type { DevicePlatformAvailability } from "@t3tools/contracts";
+import type { DevicePlatformAvailability } from "@t3tools/contracts/device";
 import { isCommandAvailable } from "@t3tools/shared/shell";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
@@ -8,11 +8,22 @@ import * as ProcessRunner from "../../processRunner.ts";
 
 const messages = {
   required:
-    "Xcode setup is incomplete. Open Xcode on the device host and finish installing its required components, then refresh devices.",
+    "Xcode setup is incomplete. On the device host, run `sudo xcodebuild -runFirstLaunch`, or open Xcode and finish installing its required components. Then refresh devices.",
   missing: "Xcode command line tools were not found. Install and select Xcode on the device host.",
   timeout: "The Xcode setup check timed out. Check Xcode on the device host, then refresh devices.",
   unavailable:
     "Could not verify Xcode setup. Check the selected Xcode on the device host, then refresh devices.",
+};
+
+/**
+ * The setup reason behind a failed host start. `step` is this server's own text. `stderr` can hold
+ * anything the SSH host printed, so only a message defined here is returned from it.
+ */
+export const xcodeSetupFailure = (step: string, stderr = "") => {
+  const reasons = Object.values(messages);
+  return reasons.some((reason) => step.includes(reason))
+    ? step
+    : reasons.find((reason) => stderr.includes(reason));
 };
 
 // simctl can invoke first-launch installation itself and wait indefinitely for authorization.

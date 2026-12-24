@@ -3,7 +3,8 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import { projectLocationFlags } from "../../cli/config.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
 import * as Timing from "./migrationTiming.ts";
@@ -22,7 +23,7 @@ export const migrationTimingCommand = Command.make("history", {
   json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
 }).pipe(
   Command.withDescription(
-    "Read local migration forecasts and actual times offline. Error in ms is actual minus predicted.",
+    "Read local migration forecasts and actual times offline. Error in ms is actual minus predicted. A null forecast means the time is unknown.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -38,7 +39,7 @@ export const migrationTimingCommand = Command.make("history", {
       const encode = Schema.encodeEffect(
         Schema.fromJsonString(Schema.Unknown, flags.json ? {} : { space: 2 }),
       );
-      yield* Console.log(yield* encode(history));
+      yield* Console.log(yield* encode({ ...history, runs: history.runs.map(Timing.reportRun) }));
     }),
   ),
 );

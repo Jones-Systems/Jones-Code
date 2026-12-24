@@ -3,7 +3,7 @@ import type {
   DesktopAppStageLabel,
   DesktopRuntimeArch,
   DesktopRuntimeInfo,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,7 +16,7 @@ import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
-import { COMPANION_PRODUCT } from "../jones/previewCompanion/CompanionProduct.ts";
+import { CLIENT_SETTINGS_FILE_NAME } from "@t3tools/shared/clientSettingsFile";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
 export interface MakeDesktopEnvironmentInput {
@@ -34,7 +34,6 @@ export interface MakeDesktopEnvironmentInput {
 export class DesktopEnvironment extends Context.Service<
   DesktopEnvironment,
   {
-    readonly previewCompanionProduct?: boolean;
     readonly path: Path.Path;
     readonly dirname: string;
     readonly platform: NodeJS.Platform;
@@ -46,8 +45,9 @@ export class DesktopEnvironment extends Context.Service<
     readonly resourcesPath: string;
     readonly homeDirectory: string;
     readonly appDataDirectory: string;
-    readonly userDataDirectoryOverride: Option.Option<string>;
+    readonly userDataDirectoryOverride: string | undefined;
     readonly baseDir: string;
+    readonly configuredT3Home: Option.Option<string>;
     readonly stateDir: string;
     readonly desktopSettingsPath: string;
     readonly clientSettingsPath: string;
@@ -79,7 +79,6 @@ export class DesktopEnvironment extends Context.Service<
     readonly displayName: string;
     readonly appUserModelId: string;
     readonly linuxDesktopEntryName: string;
-    readonly linuxWmClass?: string;
     readonly linuxApplicationsDir: string;
     readonly desktopLauncherPath: Option.Option<string>;
     readonly appImagePath: Option.Option<string>;
@@ -172,16 +171,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
     input.isPackaged && input.platform === "win32"
       ? path.join(input.resourcesPath, "server.asar")
       : appRoot;
-  const branding = config.previewCompanionProduct
-    ? {
-        baseName: COMPANION_PRODUCT.name,
-        stageLabel: "Alpha" as const,
-        displayName: COMPANION_PRODUCT.name,
-      }
-    : resolveDesktopAppBranding({
-        isDevelopment,
-        appVersion: input.appVersion,
-      });
+  const branding = resolveDesktopAppBranding({
+    isDevelopment,
+    appVersion: input.appVersion,
+  });
   const displayName = branding.displayName;
   const stateDir = resolveDesktopStateDir({
     baseDir,
@@ -196,7 +189,6 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const resourcesPath = input.resourcesPath;
 
   return DesktopEnvironment.of({
-    previewCompanionProduct: config.previewCompanionProduct,
     path,
     dirname: input.dirname,
     platform: input.platform,
@@ -208,11 +200,13 @@ const make = Effect.fn("desktop.environment.make")(function* (
     resourcesPath,
     homeDirectory,
     appDataDirectory,
-    userDataDirectoryOverride: config.userDataDirectory,
+    // Jones: an explicit isolated client profile also applies to packaged builds.
+    userDataDirectoryOverride: Option.getOrUndefined(config.userDataDirectoryOverride),
     baseDir,
+    configuredT3Home: config.t3Home,
     stateDir,
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),
-    clientSettingsPath: path.join(stateDir, "client-settings.json"),
+    clientSettingsPath: path.join(stateDir, CLIENT_SETTINGS_FILE_NAME),
     savedEnvironmentRegistryPath: path.join(stateDir, "saved-environments.json"),
     serverSettingsPath: path.join(stateDir, "settings.json"),
     logDir: path.join(stateDir, "logs"),
@@ -241,19 +235,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpProtocol: config.otlpProtocol,
     branding,
     displayName,
-    appUserModelId: config.previewCompanionProduct
-      ? COMPANION_PRODUCT.appId
-      : Option.getOrElse(config.appUserModelIdOverride, () =>
-          isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
-        ),
-    linuxDesktopEntryName: config.previewCompanionProduct
-      ? `${COMPANION_PRODUCT.packageName}.desktop`
-      : resolveLinuxDesktopEntryName(isDevelopment),
-    linuxWmClass: config.previewCompanionProduct
-      ? COMPANION_PRODUCT.packageName
-      : isDevelopment
-        ? "t3code-dev"
-        : "t3code",
+    appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
+      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+    ),
+    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,
     desktopLauncherPath: config.desktopLauncherPath,
     appImagePath: config.appImagePath,

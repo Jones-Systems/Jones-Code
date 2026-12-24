@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,9 @@ export function findProviderControlOutcomeUnknown(
   return undefined;
 }
 
+// Left after the receipts for retiring the exited producer's generation.
+const RETIRE_RESERVE_MS = 2_000;
+
 // These receipts follow exact queued objects, never a wire field. Retirement waits
 // for the raw provider-turn SQL write AND processing of its following root terminal.
 // That second write can intentionally be rejected for superseded history; it must
@@ -68,10 +72,20 @@ export interface ProviderControlTerminalDrain {
       | "subagent.updated";
   }) => void;
   readonly awaitIngested: Effect.Effect<void>;
+  /**
+   * For a producer whose native process has already exited. A lost event consumer never confirms
+   * its receipts, so this stops waiting early enough for retirement to finish by `deadline`.
+   */
+  readonly awaitIngestedUntil: (deadline: number) => Effect.Effect<void>;
 }
 
 export function makeProviderControlTerminalDrain(): ProviderControlTerminalDrain {
   const pending = new Set<Deferred.Deferred<void>>();
+  // The owner joins after its raw stream has drained, without holding a producer
+  // permit. Completed turns leave the set immediately, so healthy reuse is O(1).
+  const awaitIngested = Effect.suspend(() =>
+    Effect.forEach([...pending], Deferred.await, { discard: true }),
+  );
   return {
     capture: (event) => {
       if (terminalIngestion.has(event)) return;
@@ -85,11 +99,19 @@ export function makeProviderControlTerminalDrain(): ProviderControlTerminalDrain
         },
       });
     },
-    // The owner joins after its raw stream has drained, without holding a producer
-    // permit. Completed turns leave the set immediately, so healthy reuse is O(1).
-    awaitIngested: Effect.suspend(() =>
-      Effect.forEach([...pending], Deferred.await, { discard: true }),
-    ),
+    awaitIngested,
+    awaitIngestedUntil: Effect.fnUntraced(function* (deadline) {
+      const remaining = deadline - RETIRE_RESERVE_MS - (yield* Clock.currentTimeMillis);
+      yield* awaitIngested.pipe(
+        Effect.timeoutOrElse({
+          duration: Math.max(0, remaining),
+          orElse: () =>
+            Effect.logWarning("Retiring an exited provider process with unconfirmed final events", {
+              unconfirmed: pending.size,
+            }),
+        }),
+      );
+    }),
   };
 }
 

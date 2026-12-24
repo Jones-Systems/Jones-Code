@@ -1,8 +1,6 @@
-import {
-  OrchestratorMcpFailure,
-  RemoteAdmissionEnvelope,
-  type ThreadResultOutcome,
-} from "@t3tools/contracts";
+import { RemoteAdmissionEnvelope } from "@t3tools/contracts/jones/remoteAdmission";
+import type { ThreadResultOutcome } from "@t3tools/contracts/jones/threadResultDependency";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

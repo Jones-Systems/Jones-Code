@@ -1,8 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   act,
   useImperativeHandle,
@@ -147,7 +147,7 @@ function setup() {
   const root = createRoot(host);
   const open = vi.fn();
   const settle = vi.fn();
-  const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise, resolve } = Promise.withResolvers<{ readonly _tag: "Success" }>();
   mocks.command.mockReturnValue(promise);
   registry.set(mocks.shell, readThread);
   registry.set(
@@ -160,6 +160,7 @@ function setup() {
       thread,
       canOperate: eligible,
       preview: false,
+      onFailure: () => {},
     });
     return (
       <ThreadSwipeable
@@ -227,7 +228,7 @@ function setup() {
     settle,
     resolve,
     [Symbol.dispose]() {
-      resolve();
+      resolve({ _tag: "Success" });
       act(() => root.unmount());
       registry.dispose();
     },
@@ -263,8 +264,8 @@ it("marks unread once, closes in place, and preserves left settle and the row ta
 
   const unread = { ...readThread, lastVisitedAt: "2026-12-06T17:59:00.000Z" };
   row.updateLiveThread(unread);
-  row.resolve();
-  await Promise.resolve();
+  row.resolve({ _tag: "Success" });
+  await Promise.resolve({ _tag: "Success" });
   row.render(unread);
   expect(openButton.textContent).toBe("Unread thread");
   row.activate();

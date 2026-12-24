@@ -46,13 +46,13 @@ import {
   CommandId,
   MessageId,
   NodeId,
-  ProviderDriverKind,
   ProviderTurnId,
   RunId,
   RunAttemptId,
-  type OrchestrationV2StoredEvent,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -67,8 +67,8 @@ import * as Layer from "effect/Layer";
 import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationService from "../../orchestration-v2/ProviderContinuationService.ts";
@@ -80,6 +80,10 @@ const offerKey = (request: Continuations.ProviderContinuationRequest) => ({
   parentRunId: request.delegatedCompletion?.parentRunId,
   generation: request.delegatedCompletion?.generation,
   messageId: request.delegatedCompletion?.messageId,
+});
+
+const layerNoRestarts = Layer.mock(Outbox.EffectOutboxV2)({
+  awaitRestartContinuations: () => Effect.void,
 });
 
 const consumeOffer = Effect.fnUntraced(function* (
@@ -103,7 +107,9 @@ const consumeOffer = Effect.fnUntraced(function* (
     offer: () => Effect.die("The selected sibling delivery must not need a retry"),
     take: Effect.suspend(() => {
       const next = pending.shift();
-      return next === undefined ? Effect.never : Effect.succeed(next);
+      return next === undefined
+        ? Effect.never
+        : Effect.succeed({ request: next, release: () => {}, settle: () => {} });
     }),
   });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -114,7 +120,9 @@ const consumeOffer = Effect.fnUntraced(function* (
   yield* Deferred.await(drained).pipe(
     Effect.provide(
       ProviderContinuationService.layer.pipe(
-        Layer.provide(Layer.mergeAll(requests, threads, layerIdAllocatorWithRandom)),
+        Layer.provide(
+          Layer.mergeAll(requests, threads, layerIdAllocatorWithRandom, layerNoRestarts),
+        ),
       ),
     ),
     Effect.scoped,
@@ -131,13 +139,13 @@ it.effect(
       const adapter = {
         instanceId: Fixture.selection.instanceId,
         driver: Fixture.driver,
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () =>
           Effect.sync(() => providerStarts.push("openSession")).pipe(
             Effect.andThen(Effect.die("Probe never starts a provider")),
           ),
-      } as ProviderAdapter.ProviderAdapterV2["Service"];
+      } as ProviderAdapter.ProviderAdapter["Service"];
       const runtime = Replay.layerWithRegistryAndServices(
         { name: "disposed-original-offer-probe" },
         Registry.layerFromAdapters([adapter]),

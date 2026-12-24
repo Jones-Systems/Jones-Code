@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite resolves the fixed custody artifact synchronously outside an Effect runtime.
 import * as NodePath from "node:path";
-import type { DesktopBridge } from "@t3tools/contracts";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
 
@@ -62,12 +62,6 @@ const sharedForkTests = [
   "src/jones/fleetUpdates/store.test.ts",
   "src/jones/installPlan/store.test.ts",
   "src/jones/jarvis/DesktopJarvisStatusService.test.ts",
-  "src/jones/previewCompanion/CompanionCdpPolicy.test.ts",
-  "src/jones/previewCompanion/CompanionConfig.test.ts",
-  "src/jones/previewCompanion/CompanionProduct.test.ts",
-  "src/jones/previewCompanion/CompanionProductUpdates.test.ts",
-  "src/jones/previewCompanion/CompanionUplink.test.ts",
-  "src/jones/previewCompanion/ipcMethods.test.ts",
   "src/jones/remedies.test.ts",
   "src/jones/sshRunner.test.ts",
   "src/jones/superwhisper/DesktopSuperwhisperService.test.ts",
@@ -167,6 +161,17 @@ const publicConfigDefine = {
   __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
 };
 
+// vp pack uses Rolldown directly, without Vite's ?raw loader.
+const rawAssets: Rolldown.Plugin = {
+  name: "t3code:raw-assets",
+  async load(id) {
+    if (!id.endsWith("?raw")) return null;
+    const file = id.slice(0, -4);
+    this.addWatchFile(file);
+    return { code: await this.fs.readFile(file, { encoding: "utf8" }), moduleType: "text" };
+  },
+};
+
 const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
 
 /**
@@ -245,7 +250,7 @@ export default defineConfig({
       },
       outputOptions: { codeSplitting: false },
       entry: ["src/main.ts"],
-      plugins: [coldCustodyExternal],
+      plugins: [coldCustodyExternal, rawAssets],
       clean: true,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
@@ -328,9 +333,7 @@ export default defineConfig({
       plugins: [coldCustodyExternal],
       clean: false,
       deps: {
-        alwaysBundle: (id) =>
-          id === "@t3tools/shared/jones/previewCompanionProduct" ||
-          id === "@t3tools/shared/jones/nativeWriterFence",
+        alwaysBundle: (id) => id === "@t3tools/shared/jones/nativeWriterFence",
         neverBundle: (id) =>
           id === "ffi-rs" ||
           id.startsWith("@yuuang/ffi-rs-") ||

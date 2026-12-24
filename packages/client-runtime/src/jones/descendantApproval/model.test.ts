@@ -1,12 +1,9 @@
-import {
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type AuthSessionState,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   createDescendantApprovalAtoms,
@@ -14,6 +11,7 @@ import {
   DESCENDANT_APPROVAL_MESSAGES,
   type DescendantApprovalSources,
 } from "./model.ts";
+import { ShellSyncError } from "../../state/environmentShells.ts";
 import type { ThreadPendingApproval } from "../../state/threadRequests.ts";
 
 const parent = {
@@ -168,7 +166,7 @@ describe("descendant approval model", () => {
     reason("environment");
     h.registry.set(h.shells(child().environmentId), {
       status: "live",
-      error: Option.some("shell failed"),
+      error: Option.some(new ShellSyncError({ cause: "shell failed" })),
     });
     reason("environment");
     h.registry.set(h.shells(child().environmentId), { status: "live", error: Option.none() });

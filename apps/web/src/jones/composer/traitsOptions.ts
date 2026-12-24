@@ -1,4 +1,4 @@
-import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import {
   getTraitSelectChange,
   replaceDescriptorCurrentValue,

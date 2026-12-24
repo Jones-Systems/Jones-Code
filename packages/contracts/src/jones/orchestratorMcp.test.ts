@@ -15,6 +15,23 @@ const decodeThreadListItem = Schema.decodeUnknownSync(
   OrchestratorMcp.OrchestratorMcpThreadListItem,
 );
 
+it("keeps legacy MCP failures and validates optional account routing details", () => {
+  const decode = Schema.decodeUnknownSync(OrchestratorMcp.OrchestratorMcpFailure);
+  const old = { _tag: "OrchestratorMcpFailure", code: "provider_unavailable", message: "Held" };
+  expect(decode(old).details).toBeUndefined();
+  const accountRouting = {
+    code: "no_available_allowance",
+    reason: "ruleComplete",
+    nextResetAt: "2026-12-20T00:00:00.000Z",
+  };
+  expect(decode({ ...old, details: { accountRouting, future: true } }).details).toEqual({
+    accountRouting,
+  });
+  expect(() =>
+    decode({ ...old, details: { accountRouting: { reason: "missing code" } } }),
+  ).toThrow();
+});
+
 describe("orchestrator MCP thread evidence contracts", () => {
   const threadListItem = {
     threadId: "thread:background-work",

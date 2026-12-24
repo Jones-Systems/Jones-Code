@@ -136,3 +136,19 @@ export class DispatcherSlotError extends Schema.TaggedError<DispatcherSlotError>
     }
   }
 }
+
+export const mobileDispatcherRequestPrefix =
+  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: ";
+
+export function readMobileDispatcherEnvelope(text: string) {
+  if (!text.startsWith(mobileDispatcherRequestPrefix)) return null;
+  const end = text.indexOf("\n", mobileDispatcherRequestPrefix.length);
+  if (end <= mobileDispatcherRequestPrefix.length) return null;
+  const separator = text.indexOf("\n\n", end);
+  if (separator <= end) return null;
+  return {
+    id: text.slice(mobileDispatcherRequestPrefix.length, end),
+    preamble: text.slice(end + 1, separator),
+    body: text.slice(separator + 2),
+  };
+}

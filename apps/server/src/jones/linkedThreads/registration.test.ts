@@ -1,14 +1,11 @@
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-import { Tool } from "effect/ai";
-import {
-  CLIENT_GUARDED_RPC_SCOPES,
-  ORCHESTRATION_V2_WS_METHODS,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-} from "@t3tools/contracts";
+import * as Tool from "effect/ai/Tool";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissions";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { RPC_REQUIRED_SCOPES } from "../../auth/RpcAuthorization.ts";
-import { CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import { screensRemoteOperation } from "../remoteAdmissionIntegration/operations.ts";
 

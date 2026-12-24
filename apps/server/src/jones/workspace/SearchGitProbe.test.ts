@@ -6,7 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { make, probeCommand, SearchProbeClock, type ProbeClock } from "./SearchGitProbe.ts";
 import type { Bootstrap } from "../serverCompute/protocol.ts";

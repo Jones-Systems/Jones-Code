@@ -21,7 +21,7 @@ import {
   poolSetTargetHandler,
   poolStatusHandler,
 } from "../../../jones/slotPool/tools.ts";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -83,12 +83,12 @@ export const handlers = {
       return yield* service.capabilities(scope, input);
     }),
   ),
-  delegate_task: McpToolAccess.actsAsCaller(
-    (input) =>
+  delegate_task: McpToolAccess.actsAsCallerWithReceipt(
+    (input, beforeWrite) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.delegateTask(scope, input);
+        return yield* service.delegateTask(scope, input, beforeWrite);
       }),
     {
       // A new checkout cannot share the parent's pending worktree. Existing
@@ -211,6 +211,7 @@ export const handlers = {
         enabled,
         freshSession,
         bindToCurrentThread,
+        sendMode,
       }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
@@ -225,6 +226,7 @@ export const handlers = {
             enabled,
             freshSession,
             bindToCurrentThread,
+            sendMode,
           });
         }),
     ),

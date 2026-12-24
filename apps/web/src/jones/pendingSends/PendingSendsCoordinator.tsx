@@ -3,7 +3,7 @@ import { usePendingPreviewRelease } from "./previews";
 import { useEffect } from "react";
 import { useGT } from "gt-react";
 import * as Option from "effect/Option";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import { usePendingSends } from "./hooks";
 import { pendingSends } from "./store";
@@ -19,7 +19,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readSavedAutoLaunch } from "../accountRouting/autoLaunchRecovery";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { bindRecoveredPendingTurn } from "./send";
-import { presentThreadShellFromProjection } from "../../components/ChatView.logic";
+import { presentLaunchedThreadShell } from "./launchedThreadShell";
 
 function useRecoverAutoLaunches() {
   const gt = useGT();
@@ -95,10 +95,7 @@ function useRecoverAutoLaunches() {
                 pendingSends.attachThread(
                   environmentId,
                   threadId,
-                  presentThreadShellFromProjection(environmentId, threadId, projection, {
-                    updatedAt: projection.updatedAt,
-                    lastVisitedAt: projection.thread.lastVisitedAt,
-                  }),
+                  presentLaunchedThreadShell(environmentId, projection),
                 );
                 pendingSends.confirmThreadCreation(environmentId, threadId, messageId);
               }

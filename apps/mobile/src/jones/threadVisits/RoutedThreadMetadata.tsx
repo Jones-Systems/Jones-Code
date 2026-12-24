@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { T } from "gt-react-native";
 import { View } from "react-native";
 

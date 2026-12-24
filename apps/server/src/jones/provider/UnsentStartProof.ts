@@ -1,11 +1,11 @@
 import { sameOperationRequest } from "../workspaceLifecycle/NativeOperation.ts";
-import {
-  CommandId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-} from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -132,7 +132,7 @@ export function makeUnsentStartProof(
     }).pipe(Effect.catchCause(() => Effect.succeed(false)));
 }
 
-const resendCommandId = (run: OrchestrationV2Run) =>
+export const resendCommandId = (run: OrchestrationV2Run) =>
   CommandId.make(`command:restart-resend:${run.id}`);
 const resendEffectPrefix = (run: OrchestrationV2Run) => `effect:restart-resend:${run.id}:`;
 const decodePayloadIdentity = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -161,6 +161,49 @@ export function recoveryResendEffect(
     threadId: run.threadId,
     request: { type: "provider-turn.start", runId: run.id },
   };
+}
+
+const MAX_USER_RESENDS = 3;
+// A planned update restart finishes within minutes; an older shutdown resend is a normal quit.
+const MAX_USER_RESEND_AGE_MS = 5 * 60 * 1_000;
+
+/**
+ * Whether a planned restart may send a user's message again. Only a thread's first message
+ * qualifies, and only while the latest recorded resend is a recent planned shutdown's: after a
+ * crash, a stale quit or three restarts the user decides. This bounds the resend and proves
+ * nothing about delivery; callers must also hold the unsent start proof.
+ */
+export function admitsPlannedUserResend(input: {
+  readonly run: OrchestrationV2Run;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly trigger: "startup" | "shutdown";
+  readonly now: DateTime.Utc;
+  /** Outbox rows of the run's resend command. */
+  readonly resends: ReadonlyArray<Pick<Outbox.OrchestrationEffectV2, "id" | "createdAt">>;
+}) {
+  const { run, runs, trigger, now, resends } = input;
+  if (
+    run.ordinal !== 1 ||
+    runs.length !== 1 ||
+    run.status !== "starting" ||
+    run.startedAt !== null ||
+    run.queueHeld === true
+  )
+    return false;
+  const recordedAt = (from: "startup" | "shutdown") =>
+    resends
+      .filter((row) =>
+        row.id.startsWith(`${resendEffectPrefix(run)}command:runtime-reconcile:${from}:`),
+      )
+      .map((row) => Date.parse(row.createdAt));
+  const startups = recordedAt("startup");
+  if (startups.length >= MAX_USER_RESENDS) return false;
+  if (trigger === "shutdown") return true;
+  const shutdown = Math.max(...recordedAt("shutdown"));
+  return (
+    shutdown > Math.max(...startups) &&
+    DateTime.toEpochMillis(now) - shutdown <= MAX_USER_RESEND_AGE_MS
+  );
 }
 
 class RecoveryResendCommitError extends Schema.TaggedError<RecoveryResendCommitError>()(

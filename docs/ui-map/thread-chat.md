@@ -51,7 +51,12 @@ Known shared consumers:
   [the status-filter model](../../apps/web/src/jones/threadStatusFilter/model.ts).
   A proposed plan alone creates no input status; explicit own/child requests and
   native approvals retain precedence. Working includes displayed Waiting rows in
-  its count and selection; double-click Hide working excludes both. Filtering
+  its count and selection; double-click Hide working excludes both. Triple-click
+  opens Recent: one list of unsettled, awake threads by the user's own latest message,
+  without groups, pins or reordering; the next click returns to All. Its cards still drag
+  out to a composer, chat or Focus Mode gutter. Recent cards name
+  their open Workstream after the device through
+  [RecentWorkstreamLabel](../../apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx). Other filtering
   preserves the roster order, including pin order. Counts and positive status
   selections include only unsettled top-level threads, excluding forks, subagents and
   delegated tasks even when their parent is unavailable. The optional activity window
@@ -198,8 +203,10 @@ Settings, legacy navigation and packaged native shells were not exercised.
 mounts [ThreadRelationshipsControl](../../apps/web/src/components/chat/ThreadRelationshipsControl.tsx).
 Its [Linked section](../../apps/web/src/jones/linkedThreads/LinkedThreadsSection.tsx)
 starts collapsed and resets closed when the selected thread changes. The header
-shows distinct related threads, a plus sign for incomplete results, the running
-agent count and a Continued shortcut when a successor exists. Expanding it
+shows distinct related threads, a plus sign for incomplete results and a Continued
+shortcut when a successor exists. It counts pending, starting and queued tasks
+as pending, separately from running agents, even before a child thread appears.
+For retries, the latest task owns the child row after reconnect. Expanding it
 exposes Continuations, Parents, Delegated tasks, Side chats, Children, and Siblings & peers.
 The groups retain fork ancestry, context transfers, previous agents and their
 existing task controls. A related thread appears once, with additional
@@ -264,6 +271,27 @@ Retry and allow the fixture to deliver once. **Sending…** blocks a second acti
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
+
+While Superwhisper is recording or transcribing, plain Enter does the same as the
+idle button when the composer is empty, or when focus is on the page rather than
+a control. It never cancels a capture. Without a recording, Enter keeps its usual
+action, including **Resume thread**. The
+same fixture file covers both, and two threads open side by side.
+
+#### Answer questions with one recording
+
+The same waveform sits beside the paperclip in each
+[question's answer box](../../apps/web/src/jones/questionAnswer/QuestionAnswerFooter.tsx)
+when the desktop reports `questionTargets`. In the
+[question fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
+press it on question 1, move to question 2 and press it there. One capture stays
+active, both progress marks turn into waveforms, and the line under the box names
+the covered questions and those still missing. Neither a choice, Enter nor Send
+submits meanwhile. When the recording arrives, each question gets the words spoken
+after its press. The request sends once if every question then has an answer;
+otherwise the card opens the first missing one. Press the active question again
+to take it back out. If the request ended meanwhile, the text is in the thread's
+draft. Splitting a real recording remains unverified.
 
 ### Queued-message batch steering
 

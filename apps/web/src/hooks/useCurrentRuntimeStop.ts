@@ -1,10 +1,12 @@
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ExecutionEnvironmentCapabilities,
+  ScopedThreadRef,
+} from "@t3tools/contracts/environment";
 import {
-  CommandId,
   StopCurrentThreadRuntimeInput,
-  type ExecutionEnvironmentCapabilities,
   type CurrentRuntimeStopTarget,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/runtimeStop";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   restartCapturedCurrentRuntime,

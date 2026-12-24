@@ -1,15 +1,12 @@
 import { afterEach, describe, expect, it, onTestFinished } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  OrchestrationV2Command,
-} from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EMPTY_SHELL_STATE } from "@t3tools/client-runtime/state/shell";
 import {

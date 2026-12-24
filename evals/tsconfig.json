@@ -1,6 +1,9 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    // The thread-search eval imports the mobile palette filter, whose package is not an ES module.
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },

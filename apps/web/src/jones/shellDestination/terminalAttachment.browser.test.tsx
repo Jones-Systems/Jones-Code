@@ -1,8 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { nextTerminalAttachSeedState } from "@t3tools/client-runtime/state/terminal";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { focusTerminal } from "../../lib/terminalFocus";
@@ -32,7 +32,7 @@ vi.mock(import("../../state/terminalSessions"), async (original) => ({
   attachedTerminalSessionAtom: (environmentId, terminal) =>
     Atom.make(state.attach({ environmentId, terminal })),
 }));
-vi.mock(import("../../terminal/ghostty/surface"), async (original) => ({
+vi.mock(import("@t3tools/terminal-ghostty/surface"), async (original) => ({
   ...(await original()),
   GhosttyTerminalSurface: { create: state.surface } as never,
 }));

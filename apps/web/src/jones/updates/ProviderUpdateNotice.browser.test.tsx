@@ -3,18 +3,15 @@ import { act, render as renderTest, fakeTimers } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProviderVersionAdvisory,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderVersionAdvisory, ServerProvider } from "@t3tools/contracts/server";
 import {
   collectProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "@t3tools/client-runtime/jones/provider-updates";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { createContext, useContext } from "react";
 import type { useJonesProviderUpdates } from "./useProviderUpdates";
 import { SharedTooltipProvider } from "~/components/ui/shared-tooltip";

@@ -1,7 +1,9 @@
 // The camera runs against older revisions, so optional fake-environment helpers are detected
 // at runtime. Record unsupported fixture fields in the frame.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ProjectId, ThreadId, WS_METHODS, type ScopedThreadRef } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -61,6 +63,8 @@ export interface SeedDiff {
 
 export interface VisualSeed {
   readonly threads: ReadonlyArray<SeedThread>;
+  /** Synthetic same-origin reads a scene needs in addition to the standard fake. */
+  readonly http?: (path: string, fallback: () => Promise<Response>) => Promise<Response>;
   readonly projects?: ReadonlyArray<SeedProject>;
   /** The thread the memory router opens, or null for the app's index. */
   readonly route: { readonly threadId: string } | null;
@@ -309,6 +313,26 @@ export async function installSeed(seed: VisualSeed): Promise<InstalledEnvironmen
   const disposables: Disposable[] = [installation];
 
   try {
+    const http = seed.http;
+    if (http) {
+      const fallback = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+          window.location.href,
+        );
+        const read = () => fallback(input, init);
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        return url.origin === window.location.origin && method === "GET"
+          ? http(url.pathname, read)
+          : read();
+      };
+      disposables.push({
+        [Symbol.dispose]: () => {
+          globalThis.fetch = fallback;
+        },
+      });
+    }
     const capabilities = seed.serverCapabilities;
     if (capabilities !== undefined && Object.keys(capabilities).length > 0) {
       if (hasFakeExport("updateFakeServerConfig")) {

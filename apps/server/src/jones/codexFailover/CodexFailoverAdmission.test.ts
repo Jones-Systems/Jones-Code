@@ -1,14 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type ModelSelection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 
 import type { ProviderSwitchPlanV2 } from "../../orchestration-v2/ProviderSwitchService.ts";

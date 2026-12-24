@@ -22,20 +22,22 @@ import {
   correctThreadRegistryAssociation,
   VoiceReviewNotDispatchedError,
 } from "@t3tools/client-runtime/voice-review";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
+  ThreadRegistryAssociationPayload,
+  ThreadRegistryComposedSnapshot,
+} from "@t3tools/contracts/threadRegistry";
+import type {
   VoiceReviewAction,
   VoiceReviewHoldSettingsPayload,
   VoiceReviewMutationPayload,
   VoiceReviewSendReviewedPayload,
-  ThreadRegistryAssociationPayload,
-  ThreadRegistryComposedSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Cause from "effect/Cause";
-import type { AtomRegistry } from "effect/reactivity";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useContext } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";

@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import taskFoldersMigration from "../../persistence/Migrations/105_TaskFolders.ts";
+import taskFolderBaseBranchMigration from "../../persistence/Migrations/170_TaskFolderBaseBranch.ts";
 import migration from "../persistence/Migrations/166_JonesTaskFolderTeardown.ts";
 import * as Receipts from "./ReceiptStore.ts";
 
@@ -73,6 +74,7 @@ it.live("commits a single claim, retains it on reopen, and forgets only proven s
     const filename = path.join(dir, "test.sqlite");
     const claimId = yield* Effect.gen(function* () {
       yield* taskFoldersMigration;
+      yield* taskFolderBaseBranchMigration;
       yield* migration;
       yield* insert(fixtureOwner);
       const sql = yield* SqlClient.SqlClient;
@@ -133,6 +135,7 @@ it.live("commits a single claim, retains it on reopen, and forgets only proven s
 it.effect("holds a proposed claim while the Jones migration is unavailable", () =>
   Effect.gen(function* () {
     yield* taskFoldersMigration;
+    yield* taskFolderBaseBranchMigration;
     yield* insert(fixtureOwner);
     const sql = yield* SqlClient.SqlClient;
     const store = Receipts.make(sql);

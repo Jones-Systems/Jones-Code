@@ -1,15 +1,17 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Deterministic synchronous UTF-16LE hashing keeps this bounded helper pure, without a runtime service.
 import * as NodeCrypto from "node:crypto";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
-  type OrchestratorMcpThreadReadInput,
-  type OrchestratorMcpThreadTimelineItem,
-  OrchestratorMcpFailure,
   THREAD_CONTENT_EVIDENCE_CAPABILITY,
   ThreadContentEvidenceRequest,
   type ThreadContentEvidence,
   isThreadContentEvidenceSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadContentEvidence";
+import {
+  type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadTimelineItem,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 

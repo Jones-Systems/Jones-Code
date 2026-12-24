@@ -3,20 +3,23 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
-import { ChildProcessSpawner } from "effect/process";
+import * as Fiber from "effect/Fiber";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { VcsProcessStdinWriteError } from "@t3tools/contracts";
+import { VcsProcessStdinWriteError } from "@t3tools/contracts/vcs";
 import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
-import * as TestClock from "effect/testing/TestClock";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Distinguishes the explicit synthetic finder fixture from task-owned temporary real workspaces.
 import * as NodeFS from "node:fs";
 import * as NativeRuntime from "../jones/workspace/nativeSearchRuntime.ts";
-import { nativeSearchProbeTestLayer } from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
+import {
+  nativeSearchProbeTestLayer,
+  withFixtureContentSearch,
+} from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
 import { WorkspaceSearchProbe } from "../jones/serverCompute/searchProbeClient.ts";
 
 const WorkspaceSearchIndex = {
@@ -43,6 +46,7 @@ const WorkspaceSearchIndex = {
               }),
             }),
       ),
+      Effect.map(withFixtureContentSearch),
     ),
 };
 
@@ -52,17 +56,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.live("keeps leading file filters in case-insensitive regex searches", () =>
+it.live("keeps file filters and whitespace in regex searches", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-regex-filters-" });
     yield* fileSystem.makeDirectory(path.join(cwd, "src"));
     yield* fileSystem.makeDirectory(path.join(cwd, "other"));
-    yield* fileSystem.writeFileString(path.join(cwd, "src/app.ts"), "HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "src/app.ts"), "  HELLO\n");
     yield* fileSystem.writeFileString(path.join(cwd, "src/api.ts"), "fetch('/API/Users')\n");
     yield* fileSystem.writeFileString(path.join(cwd, "other/app.ts"), "HELLO\n");
-    yield* fileSystem.writeFileString(path.join(cwd, "other/app.js"), "HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other/app.js"), " HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other/crlf.txt"), "tail;\r\n");
 
     const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
     const search = (query: string) =>
@@ -78,12 +83,60 @@ it.live("keeps leading file filters in case-insensitive regex searches", () =>
         Effect.map((result) => result.matches.map((match) => match.path).toSorted()),
       );
 
+    expect(yield* paths("^  hello")).toEqual(["src/app.ts"]);
+    expect(yield* paths("src/ ^  hello")).toEqual(["src/app.ts"]);
+    expect(yield* paths("^  hello src/")).toEqual(["src/app.ts"]);
+    expect(yield* paths("(?x)^  hello")).toEqual(["other/app.ts"]);
+    expect(yield* paths("(?-x)^  hello")).toEqual(["src/app.ts"]);
+    const caseSensitive = yield* searchIndex.searchContents({
+      query: "^  HELLO",
+      limit: 10,
+      caseSensitive: true,
+      wholeWord: false,
+      useRegex: true,
+    });
+    expect(caseSensitive.matches.map((match) => match.path)).toEqual(["src/app.ts"]);
     expect(yield* paths("src/ hello")).toEqual(["src/app.ts"]);
     expect(yield* paths("!other/ hello")).toEqual(["src/app.ts"]);
     expect(yield* paths("*.js hel+o")).toEqual(["other/app.js"]);
     expect(yield* paths("Api/uSERS")).toEqual(["src/api.ts"]);
     expect(yield* paths("src/ api/users")).toEqual(["src/api.ts"]);
     expect(yield* paths("/api/")).toEqual(["src/api.ts"]);
+    expect(yield* paths("tail;$")).toEqual(["other/crlf.txt"]);
+    expect(yield* paths("other/ tail;$")).toEqual(["other/crlf.txt"]);
+    expect(yield* paths("tail;.$")).toEqual([]);
+    const invalid = yield* search("a.b(");
+    expect(invalid.regexFallbackError).toBeDefined();
+    expect(invalid.regexFallbackError).not.toContain("(?R");
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("skips .git segments but keeps .gitignore and .github searchable", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-git-segment-" });
+    yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
+    yield* fileSystem.makeDirectory(path.join(cwd, ".github"));
+    yield* fileSystem.makeDirectory(path.join(cwd, "linked"));
+    yield* fileSystem.writeFileString(path.join(cwd, ".github/ci.yml"), "needle\n");
+    yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "# needle\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "linked/.git"), "gitdir: needle\n");
+
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
+    const result = yield* searchIndex.searchContents({
+      query: "needle",
+      limit: 10,
+      caseSensitive: false,
+      wholeWord: false,
+      useRegex: false,
+    });
+
+    expect(result.matches.map((match) => match.path).toSorted()).toEqual([
+      ".github/ci.yml",
+      ".gitignore",
+    ]);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
@@ -228,6 +281,10 @@ it.live("answers content searches with git grep while a slow content index build
       (yield* search({ query: "\\r", useRegex: true })).matches.map((match) => match.matchRanges),
     ).toEqual([[]]);
     expect(
+      (yield* search({ query: "1;$", useRegex: true })).matches.map((match) => match.matchRanges),
+    ).toEqual([[{ start: 15, end: 17 }]]);
+    expect((yield* search({ query: "1;.$", useRegex: true })).matches).toEqual([]);
+    expect(
       (yield* search({ query: "[a-z]e", useRegex: true })).matches.map(
         (match) => match.matchRanges,
       ),
@@ -246,6 +303,7 @@ it.live("answers content searches with git grep while a slow content index build
     const invalid = yield* search({ query: "a.b(", useRegex: true });
     expect(invalid.matches).toEqual([]);
     expect(invalid.regexFallbackError).toBeDefined();
+    expect(invalid.regexFallbackError).not.toContain("(*ANYCRLF)");
     expect(yield* search({ limit: 1 })).toMatchObject({ truncated: true });
     expect(grep).not.toHaveBeenCalled();
 
@@ -348,6 +406,28 @@ it.live("answers content searches with git grep while a slow content index build
       ["src/cjk.ts", [{ start: 0, end: 2 }]],
     ]);
     yield* fileSystem.remove(path.join(cwd, "src/cjk.ts"));
+
+    // Git only folds ASCII in the C locale; the ready index also folds accented letters.
+    yield* fileSystem.writeFileString(path.join(cwd, "src/accents.ts"), "CAFÉ\ncaféine\ncafé\n");
+    vi.stubEnv("LC_ALL", "C");
+    const accented = yield* search({ query: "café", wholeWord: true }).pipe(
+      Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())),
+    );
+    expect(accented.matches).toEqual([
+      {
+        path: "src/accents.ts",
+        lineNumber: 1,
+        lineContent: "CAFÉ",
+        matchRanges: [{ start: 0, end: 4 }],
+      },
+      {
+        path: "src/accents.ts",
+        lineNumber: 3,
+        lineContent: "café",
+        matchRanges: [{ start: 0, end: 4 }],
+      },
+    ]);
+    yield* fileSystem.remove(path.join(cwd, "src/accents.ts"));
 
     // Lines longer than the 512-character cap are matched whole, then show only ranges that fit.
     yield* fileSystem.writeFileString(
@@ -860,7 +940,7 @@ it.live("finds non-ASCII capitals as typed with match case off", () =>
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-capitals-" });
     yield* fileSystem.writeFileString(
       path.join(cwd, "notes.md"),
-      "Über alles\nÜBER\nCafé au lait\nη οδος εδω\nÉCOLE/X\nécole/x\nStraße\nSTRAẞE\n",
+      "Über alles\nÜBER?\nCafé au lait\nη οδος εδω\nÉCOLE/X\nécole/x\nStraße\nSTRAẞE\néfoo\né\u00a0*foo\n",
     );
     yield* fileSystem.writeFileString(
       path.join(cwd, "words.md"),
@@ -868,15 +948,27 @@ it.live("finds non-ASCII capitals as typed with match case off", () =>
     );
 
     yield* fileSystem.makeDirectory(path.join(cwd, "src"));
-    yield* fileSystem.writeFileString(path.join(cwd, "src", "notes.rs"), "café");
+    yield* fileSystem.writeFileString(
+      path.join(cwd, "src", "notes.rs"),
+      "café\nCAFÉ\nCafé au\nCafé  au\nfoo ÉCOLE/X\n",
+    );
+    yield* fileSystem.writeFileString(path.join(cwd, "élan.txt"), "!élan\nhello\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other.txt"), "!élan\nhello\nfunción {a,b}\n");
+    const loneWords = ["!lone", "src/*", "*.md", "!x\\new"];
+    const loneFiles = ["lone.md", "other.md", "src/lone.rs"];
+    for (const file of loneFiles) {
+      yield* fileSystem.writeFileString(path.join(cwd, file), loneWords.join("\n"));
+    }
     const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
+    // fff reads files newest first, so words.md's 100 capped matches can come before notes.md.
     const search = (query: string, wholeWord = false, caseSensitive = false) =>
       searchIndex
-        .searchContents({ query, limit: 10, caseSensitive, wholeWord, useRegex: false })
+        .searchContents({ query, limit: 200, caseSensitive, wholeWord, useRegex: false })
         .pipe(
           Effect.map((result) =>
             result.matches
               .filter((match) => wholeWord || match.path === "notes.md")
+              .toSorted((a, b) => a.path.localeCompare(b.path) || a.lineNumber - b.lineNumber)
               .map(({ path, lineNumber, matchRanges }) => [path, lineNumber, matchRanges]),
           ),
         );
@@ -888,6 +980,7 @@ it.live("finds non-ASCII capitals as typed with match case off", () =>
     expect(yield* search("Über")).toEqual(ueber);
     expect(yield* search("ÜBER")).toEqual(ueber);
     expect(yield* search("über")).toEqual(ueber);
+    expect(yield* search("ÜBER?")).toEqual([["notes.md", 2, [{ start: 0, end: 5 }]]]);
     expect(yield* search("café")).toEqual([["notes.md", 3, [{ start: 0, end: 4 }]]]);
     expect(yield* search("uber")).toEqual([]);
     expect(yield* search("über", false, true)).toEqual([]);
@@ -917,7 +1010,17 @@ it.live("finds non-ASCII capitals as typed with match case off", () =>
     ];
     expect(yield* search("ÉCOLE/X")).toEqual(school);
     expect(yield* search("école/x")).toEqual(school);
-    for (const query of ["src/ café", "café src/", "*.rs café"]) {
+    for (const query of [
+      "src/ café",
+      "src/ CAFÉ",
+      "café src/",
+      "CAFÉ src/",
+      "*.rs café",
+      "*.rs CAFÉ",
+      "!notes.md café",
+      "!notes.md CAFÉ",
+      "src/*.RS CAFÉ",
+    ]) {
       const result = yield* searchIndex.searchContents({
         query,
         limit: 10,
@@ -925,9 +1028,59 @@ it.live("finds non-ASCII capitals as typed with match case off", () =>
         wholeWord: false,
         useRegex: false,
       });
-      expect(result.matches.map(({ path, lineNumber }) => [path, lineNumber])).toEqual([
-        ["src/notes.rs", 1],
-      ]);
+      expect({
+        query,
+        matches: result.matches.map(({ path, lineNumber }) => [path, lineNumber]),
+      }).toEqual({
+        query,
+        matches: [
+          ["src/notes.rs", 1],
+          ["src/notes.rs", 2],
+          ["src/notes.rs", 3],
+          ["src/notes.rs", 4],
+        ],
+      });
+    }
+    for (const [query, expected] of [
+      ["foo ÉCOLE/X", [["src/notes.rs", 5]]],
+      ["foo école/x", [["src/notes.rs", 5]]],
+      ["café  au", [["src/notes.rs", 4]]],
+      ["é\n*foo", []],
+      ["É\u00a0*FOO", [["notes.md", 10]]],
+      // A lone word is text, so it finds the file it would leave out as a filter.
+      [
+        "!élan",
+        [
+          ["other.txt", 1],
+          ["élan.txt", 1],
+        ],
+      ],
+      ["élan !ÉLAN.TXT", [["other.txt", 1]]],
+      ["FUNCIÓN {A,B}", [["other.txt", 3]]],
+    ] as const) {
+      const result = yield* searchIndex.searchContents({
+        query,
+        limit: 10,
+        caseSensitive: false,
+        wholeWord: false,
+        useRegex: false,
+      });
+      expect(result.matches.map(({ path, lineNumber }) => [path, lineNumber]).toSorted()).toEqual(
+        expected,
+      );
+    }
+    for (const query of loneWords) {
+      for (const caseSensitive of [false, true]) {
+        const result = yield* searchIndex.searchContents({
+          query,
+          limit: 10,
+          caseSensitive,
+          wholeWord: false,
+          useRegex: false,
+        });
+        const files = result.matches.map((match) => match.path).toSorted();
+        expect({ query, caseSensitive, files }).toEqual({ query, caseSensitive, files: loneFiles });
+      }
     }
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
@@ -1015,6 +1168,11 @@ it.live(
         path.join(cwd, "whole.ts"),
         `${"wordcap\n".repeat(100)}${"wordcapExtra\n".repeat(20)}`,
       );
+      yield* fileSystem.writeFileString(
+        path.join(cwd, "fields.ts"),
+        `${"user.identity, user.name字段\n".repeat(110)}userXid, user.id, user.name\n`,
+      );
+      yield* fileSystem.writeFileString(path.join(cwd, "dashes.ts"), "xa-a-a\n");
       yield* fileSystem.writeFileString(path.join(cwd, "out/dense.ts"), "igncap\n".repeat(150));
       yield* fileSystem.writeFileString(path.join(cwd, "other.ts"), "overcap\nexactcap\nigncap\n");
 
@@ -1032,13 +1190,13 @@ it.live(
         });
       const grep = vi.spyOn(FileFinder.prototype, "grepAsync");
       const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
-      const search = (query: string, wholeWordRegex = false) =>
+      const search = (query: string, { wholeWord = false, useRegex = false } = {}) =>
         searchIndex.searchContents({
           query,
           limit: 500,
           caseSensitive: true,
-          wholeWord: wholeWordRegex,
-          useRegex: wholeWordRegex,
+          wholeWord,
+          useRegex,
         });
       const runChecks = Effect.fn(function* () {
         const over = yield* search("overcap");
@@ -1050,9 +1208,18 @@ it.live(
         expect(exact.matches).toHaveLength(101);
         expect(exact.truncated).toBe(false);
 
-        const whole = yield* search("wordcap", true);
+        const whole = yield* search("wordcap", { wholeWord: true, useRegex: true });
         expect(whole.matches).toHaveLength(100);
         expect(whole.truncated).toBe(false);
+
+        expect(yield* search("user.id", { wholeWord: true })).toMatchObject({
+          matches: [{ lineNumber: 111, matchRanges: [{ start: 9, end: 16 }] }],
+          truncated: false,
+        });
+
+        expect(yield* search("a-a", { wholeWord: true })).toMatchObject({
+          matches: [{ path: "dashes.ts", matchRanges: [{ start: 3, end: 6 }] }],
+        });
 
         const ignored = yield* search("igncap");
         expect(ignored.matches.map((match) => match.path)).toEqual(["other.ts"]);
@@ -1070,5 +1237,9 @@ it.live(
       });
       yield* runChecks();
       expect(grep).toHaveBeenCalled();
+      expect(yield* search("user.name", { wholeWord: true })).toMatchObject({
+        matches: [{ lineNumber: 111, matchRanges: [{ start: 18, end: 27 }] }],
+        truncated: false,
+      });
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );

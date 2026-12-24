@@ -1,8 +1,8 @@
 import * as NodeURL from "node:url";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -515,15 +515,15 @@ it.effect("relabel, renew, replace and revoke a Jones link alongside an upstream
       assert.deepStrictEqual(yield* rows, restored);
       assert.deepStrictEqual(yield* upstreamRows, upstreamBefore);
 
-      assert.lengthOf(yield* peer.linkedSessions, 2);
+      // Linking again ends the replaced session at the peer.
+      const relinkedSessions = yield* peer.linkedSessions;
+      assert.lengthOf(relinkedSessions, 1);
+      assert.notStrictEqual(relinkedSessions[0]?.sessionId, originalSessions[0]?.sessionId);
       assert.deepStrictEqual(yield* links.unlink(linked.environmentId), {
         removed: true,
         endedThere: true,
       });
-      assert.deepStrictEqual(
-        (yield* peer.linkedSessions).map(({ sessionId }) => sessionId),
-        originalSessions.map(({ sessionId }) => sessionId),
-      );
+      assert.deepStrictEqual(yield* peer.linkedSessions, []);
       assert.deepStrictEqual(yield* rows, []);
       assert.isTrue(Option.isNone(yield* links.get(linked.environmentId)));
       assert.strictEqual(

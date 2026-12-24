@@ -1,9 +1,7 @@
-import {
-  RuntimeIdentityAttestation,
-  type ProviderInstanceId,
-  type ThreadId,
-  type ProviderGoalStateObservation,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderGoalStateObservation } from "@t3tools/contracts/environmentHttp";
+import { RuntimeIdentityAttestation } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

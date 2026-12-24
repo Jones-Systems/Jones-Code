@@ -1,28 +1,29 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { FetchHttpClient } from "effect/http";
-import { SETTLEMENT_RESTORE_CAPABILITY } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import {
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2Command,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  SETTLEMENT_RESTORE_CAPABILITY,
   type SettlementRestoreCommand,
   type SettlementRestoreInspectQuery,
   type SettlementRestoreInspection,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -39,7 +40,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -47,7 +48,7 @@ import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMainten
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -78,10 +79,10 @@ const providerInstance = {
   orchestrationAdapter: {
     instanceId: modelSelection.instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: () => Effect.die("sessions are not used by settlement restore tests"),
-  } as ProviderAdapterV2Shape,
+  } as ProviderAdapterShape,
   textGeneration: {} as ProviderInstance["textGeneration"],
 } satisfies ProviderInstance;
 
@@ -311,7 +312,8 @@ it.layer(TestLayer)("settlement restore", (it) => {
 
         // MCP other-thread settlement goes through the thread management service.
         const threads = yield* ThreadManagement.ThreadManagementService;
-        yield* threads.settleThread({
+        yield* threads.closeThread({
+          action: "settle",
           threadId,
           commandId: CommandId.make("keyed-settle"),
           byOwnAgent: false,
@@ -423,7 +425,7 @@ it.layer(TestLayer)("settlement restore", (it) => {
                 status: "running",
                 cwd: process.cwd(),
                 model: modelSelection.model,
-                capabilities: CodexProviderCapabilitiesV2,
+                capabilities: CodexProviderCapabilities,
                 createdAt: now,
                 updatedAt: now,
                 lastError: null,
@@ -465,7 +467,8 @@ it.layer(TestLayer)("settlement restore", (it) => {
         // Upstream settle-after-run commands carry the thread event sequence they settle at.
         const settleSequence = yield* orchestrator.getThreadEventSequence(threadId);
         if (mode === "after-run")
-          yield* (yield* ThreadManagement.ThreadManagementService).settleAfterRun({
+          yield* (yield* ThreadManagement.ThreadManagementService).closeAfterRun({
+            action: "settle",
             projectId,
             threadId,
             runId: run.id,
@@ -553,7 +556,7 @@ it.layer(TestLayer)("settlement restore", (it) => {
               status: "running",
               cwd: process.cwd(),
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,

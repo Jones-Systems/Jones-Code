@@ -11,26 +11,27 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   MessageId,
-  GitCommandError,
-  type ModelSelection,
   NodeId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
   TurnItemId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -177,7 +178,7 @@ const modelSelection = {
 } satisfies ModelSelection;
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 
-const isProviderEvent = Schema.is(ProviderAdapter.ProviderAdapterV2Event);
+const isProviderEvent = Schema.is(ProviderAdapter.ProviderAdapterEvent);
 
 function threadCreatedEvent(
   now: DateTime.Utc,
@@ -244,9 +245,9 @@ const layer = it.layer(layerTest);
 it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the snapshot", () =>
   Effect.gen(function* () {
     const refreshed = yield* Deferred.make<void>();
-    const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
+    const adapter = yield* ProviderAdapter.ProviderAdapter.pipe(
       Effect.provide(
-        Layer.mock(ProviderAdapter.ProviderAdapterV2)({
+        Layer.mock(ProviderAdapter.ProviderAdapter)({
           instanceId: ProviderInstanceId.make("cursor-work"),
           driver: ProviderDriverKind.make("cursor"),
         }),
@@ -454,6 +455,8 @@ it.effect("records accepted billed turn usage once without billing the context w
       driver: CODEX_DRIVER,
       providerTurn,
       context: input.analyticsContext,
+      toolCounts: {},
+      toolNameCounts: {},
     });
   }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerAnalytics))));
 });
@@ -500,7 +503,7 @@ it.effect(
         type: "turn_item.updated",
         driver: ProviderDriverKind.make("pi"),
         turnItem: item,
-      } satisfies ProviderAdapter.ProviderAdapterV2Event;
+      } satisfies ProviderAdapter.ProviderAdapterEvent;
       const input = { providerSessionId, providerInstanceId, threadId, event };
 
       assert.isFalse(isProviderEvent(event));
@@ -1606,7 +1609,7 @@ layer("ProviderEventIngestorV2", (it) => {
         attachments: [],
       };
       yield* eventSink.write({ events: [threadEvent] });
-      const ingest = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      const ingest = (event: ProviderAdapter.ProviderAdapterEvent) =>
         ingestor.ingestNormalized({
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,

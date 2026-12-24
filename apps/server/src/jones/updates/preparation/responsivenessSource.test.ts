@@ -24,6 +24,15 @@ import {
   startResponsivenessSource,
 } from "./responsivenessSource.ts";
 
+// The worker must exercise its own cache even when the test runner disables or redirects its cache.
+function workerEnv(root: string) {
+  const env = { ...process.env };
+  env.XDG_CACHE_HOME = NodePath.join(root, "compile-cache");
+  delete env.NODE_DISABLE_COMPILE_CACHE;
+  delete env.NODE_COMPILE_CACHE;
+  return env;
+}
+
 const id = "b00b7327-997d-4101-b3f0-41fb3538589c";
 const cost = {
   elapsedMs: 100,
@@ -91,7 +100,7 @@ it("does not enumerate or clean material until the captured settlement resolves"
     baseDir: home.base,
     cacheRoot: home.cacheRoot,
     command: sourceWorkerCommand,
-    env: { ...process.env, XDG_CACHE_HOME: NodePath.join(home.root, "compile-cache") },
+    env: workerEnv(home.root),
   });
   let resolve!: (join: PreparationJoin) => void;
   const settled = new Promise<PreparationJoin>((done) => {
@@ -123,7 +132,7 @@ it("joins a real failed source job and its queued automatic sweep before the fin
     baseDir: home.base,
     cacheRoot: home.cacheRoot,
     command: sourceWorkerCommand,
-    env: { ...process.env, XDG_CACHE_HOME: NodePath.join(home.root, "compile-cache") },
+    env: workerEnv(home.root),
     observe: (exit) => exits.push(exit),
   });
   const running = supervisor.start(
@@ -149,10 +158,10 @@ it("joins a real failed source job and its queued automatic sweep before the fin
   expect(exits.map((exit) => exit.kind)).toEqual(["verify", "sweep", "sweep"]);
   expect(exits.every((exit) => exit.reaped && exit.pid !== undefined)).toBe(true);
   expect(await supervisor.unreleasedJobs?.()).toEqual([]);
+  onTestFinished(home.remove);
   const cache = NodePath.join(home.root, "compile-cache", "t3code", "compile-cache");
   expect(await NodeFSP.realpath(cache)).toBe(cache);
   expect((await NodeFSP.stat(cache)).isDirectory()).toBe(true);
-  await home.remove();
 });
 
 it("refuses unknown ownership without removing the captured material", async () => {
@@ -161,7 +170,7 @@ it("refuses unknown ownership without removing the captured material", async () 
     baseDir: home.base,
     cacheRoot: home.cacheRoot,
     command: sourceWorkerCommand,
-    env: { ...process.env, XDG_CACHE_HOME: NodePath.join(home.root, "compile-cache") },
+    env: workerEnv(home.root),
   });
   await expect(
     joinResponsivenessJobs({

@@ -1,12 +1,10 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import {
   createMemoryHistory,
@@ -16,7 +14,6 @@ import {
   RouterProvider,
   type AnyRouter,
 } from "@tanstack/react-router";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -48,7 +45,7 @@ import { pendingSends } from "./store";
 import { pendingNewThread } from "./newThread";
 import { sendPendingTurn } from "./send";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
-import { readThreadShell } from "../../state/entities";
+import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 // Load the lazy chat UI during collection so module loading doesn't consume the recovery deadline.
 import "../../components/ChatView";
@@ -269,7 +266,10 @@ it("opens an uncreated pending target, keeps Retry, then replaces it with one au
   const messageId = MessageId.make("pending-fanout-message");
   const text = "Unique uncreated target message";
   const createdAt = "2026-03-17T19:12:28.000Z";
-  const template = readThreadShell(scopeThreadRef(ENVIRONMENT_ID, thread.id))!;
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  // The thread's detail can open the composer before the shell list arrives.
+  await waitForThreadShell(threadRef);
+  const template = readThreadShell(threadRef)!;
   const input = {
     threadId: targetThreadId,
     message: { messageId, role: "user" as const, text, attachments: [] },

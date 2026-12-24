@@ -3,9 +3,20 @@ import * as RemoteFollowUp from "../remoteDelegation/FollowUp.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { canonicalJson } from "../remoteDelegation/shared.ts";
 import type { FollowUpIntent } from "../remoteDelegation/IntentStore.ts";
-import { OrchestratorMcpThreadSendResult } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ClientLaunchSuccess } from "@t3tools/contracts/jones/clientLaunch";
+import type { LinkedSendReceiptInput } from "@t3tools/contracts/jones/linkedSendReceipt";
+import { LinkedThreadOriginLink } from "@t3tools/contracts/jones/linkedThreads";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
+import {
+  OrchestratorMcpThreadSendResult,
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
-import { RuntimeMode } from "@t3tools/contracts";
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
@@ -14,17 +25,6 @@ import {
 } from "../threadResultDependencies/DependencyStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as DependencyChanges from "../threadResultDependencies/DependencyChanges.ts";
-import {
-  ClientLaunchSuccess,
-  EnvironmentId,
-  OrchestratorMcpCapabilitiesResult,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadReadResult,
-  ThreadRequestObservation,
-  ThreadId,
-  LinkedThreadOriginLink,
-  type LinkedSendReceiptInput,
-} from "@t3tools/contracts";
 import * as LinkedThreads from "../linkedThreads/LinkedThreads.ts";
 import { actorFromCaller } from "../linkedThreads/authorization.ts";
 import * as Option from "effect/Option";
@@ -44,7 +44,6 @@ import * as RequestContextSender from "./RequestContextSender.ts";
 import * as SendOrigin from "./SendOrigin.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
-import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import {
   intent,
   isDefiniteLaunchRefusal,
@@ -87,7 +86,8 @@ export const make = Effect.gen(function* () {
           const sequence = yield* dependencies.sequence;
           yield* dependencyChanges.value.publish({ threadIds: [threadId], sequence });
         }).pipe(Effect.orDie);
-  const projects = yield* ProjectService.ProjectService;
+  // Request context names the caller's project; a host without projects sends none.
+  const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
   // Durable follow-ups keep their intents in the same database the dependency store reads;
   // without one (a fixture with no SQL), follow-ups stay off rather than borrowing another.
   const followUps = Option.isSome(dependencySql)
@@ -147,6 +147,7 @@ export const make = Effect.gen(function* () {
     expectedGeneration?: string,
     handoffFingerprintInput?: string,
     recordLinkMetadata?: false,
+    questionCursor?: string,
   ) {
     const waiterGeneration =
       scope.thread &&
@@ -201,7 +202,7 @@ export const make = Effect.gen(function* () {
       | {
           readonly createdAt: string;
           readonly runtimeMode: RuntimeMode;
-          readonly interactionMode: import("@t3tools/contracts").ProviderInteractionMode;
+          readonly interactionMode: import("@t3tools/contracts/providerPolicy").ProviderInteractionMode;
         }
       | undefined;
     let launchObservation: ObservationRow | undefined;
@@ -604,13 +605,15 @@ export const make = Effect.gen(function* () {
               },
             }),
       };
-    const context = yield* RequestContextSender.contextFor({
-      scope,
-      caller,
-      toolName,
-      args,
-      readOnly,
-    }).pipe(Effect.provideService(ProjectService.ProjectService, projects));
+    const context = Option.isNone(projects)
+      ? undefined
+      : yield* RequestContextSender.contextFor({
+          scope,
+          caller,
+          toolName,
+          args,
+          readOnly,
+        }).pipe(Effect.provideService(ProjectService.ProjectService, projects.value));
     let followUpIntent: FollowUpIntent | undefined;
     let replayedSend: OrchestratorMcpThreadSendResult | undefined;
     const ordinary = yield* prepareOrigin;
@@ -682,6 +685,7 @@ export const make = Effect.gen(function* () {
           tool: toolName,
           ...(boundGeneration === undefined ? {} : { expectedGeneration: boundGeneration }),
           ...(recordLinkMetadata === false ? { recordLinkMetadata } : {}),
+          ...(questionCursor === undefined ? {} : { questionCursor }),
           arguments: sendArgs,
           limits: sendLimits,
           ...(sendOrigin === undefined ? {} : { origin: sendOrigin }),

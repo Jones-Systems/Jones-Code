@@ -1,6 +1,6 @@
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -11,9 +11,12 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -43,10 +46,54 @@ const toolkit = Toolkit.make(
   }),
 );
 
-/** The calling environment, as the mocked links see it. */
-const layerHere = Layer.mock(ServerEnvironment.ServerEnvironment)({
-  getDescriptor: Effect.succeed(descriptorOf("environment-a", "A")),
-});
+const hereDescriptor = descriptorOf("environment-a", "A");
+const layerHere = Layer.succeed(
+  ServerEnvironment.ServerEnvironment,
+  ServerEnvironment.ServerEnvironment.of({
+    getEnvironmentId: Effect.succeed(hereDescriptor.environmentId),
+    getDescriptor: Effect.succeed(hereDescriptor),
+  }),
+);
+
+const layerFixedPeerLink = (
+  box: ReturnType<typeof descriptorOf>,
+  overrides: Partial<PeerLinks.PeerLinks["Service"]> = {},
+) =>
+  Layer.succeed(
+    PeerLinks.PeerLinks,
+    PeerLinks.PeerLinks.of({
+      enabled: Effect.succeed(true),
+      link: () => Effect.die("unused"),
+      linkUnlessLinked: () => Effect.die("unused"),
+      describe: () => Effect.succeedNone,
+      // Jones: every call checks that the link it resolved is still the current one.
+      currentGeneration: () => Effect.succeedSome("fixture-generation"),
+      list: Effect.succeed([]),
+      names: Effect.succeed([]),
+      get: () => Effect.succeedNone,
+      unlink: () => Effect.die("unused"),
+      resolve: () =>
+        Effect.succeed({
+          link: {
+            environmentId: box.environmentId,
+            label: box.label,
+            urls: ["https://peer.example"],
+            access: "auto",
+            linkedAt: DateTime.makeUnsafe(0),
+            expiresAt: DateTime.makeUnsafe(1),
+            lastReachedAt: null,
+            lastError: null,
+          },
+          url: "https://peer.example",
+          token: "fixture",
+          generation: "fixture-generation",
+          capabilities: box.capabilities,
+        }),
+      recordOutcome: () => Effect.void,
+      recordExpiry: () => Effect.void,
+      ...overrides,
+    }),
+  );
 
 /** One `probe` call to a linked peer at a remote address, answered by `http`. */
 const probeThrough = Effect.fn(function* (
@@ -60,29 +107,7 @@ const probeThrough = Effect.fn(function* (
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, http),
           layerHere,
-          Layer.mock(PeerLinks.PeerLinks)({
-            resolve: () =>
-              Effect.succeed({
-                link: {
-                  environmentId: box.environmentId,
-                  label: box.label,
-                  urls: ["https://peer.example"],
-                  access: "auto",
-                  linkedAt: DateTime.makeUnsafe(0),
-                  expiresAt: DateTime.makeUnsafe(1),
-                  lastReachedAt: null,
-                  lastError: null,
-                },
-                url: "https://peer.example",
-                token: "fixture",
-                generation: "fixture-generation",
-                capabilities: box.capabilities,
-              }),
-            // Every call checks that the link it resolved is still the current one.
-            currentGeneration: () => Effect.succeedSome("fixture-generation"),
-            recordOutcome: () => Effect.void,
-            ...links,
-          }),
+          layerFixedPeerLink(box, links),
         ),
       ),
     ),
@@ -265,25 +290,7 @@ it.effect(
             Layer.mergeAll(
               layerHere,
               Layer.succeed(HttpClient.HttpClient, http),
-              Layer.mock(PeerLinks.PeerLinks)({
-                resolve: () =>
-                  Effect.succeed({
-                    link: {
-                      environmentId: box.environmentId,
-                      label: box.label,
-                      urls: ["https://peer.example"],
-                      access: "auto",
-                      linkedAt: DateTime.makeUnsafe(0),
-                      expiresAt: DateTime.makeUnsafe(1),
-                      lastReachedAt: null,
-                      lastError: null,
-                    },
-                    url: "https://peer.example",
-                    token: "fixture",
-                    generation: "fixture-generation",
-                    capabilities: box.capabilities,
-                  }),
-                currentGeneration: () => Effect.succeedSome("fixture-generation"),
+              layerFixedPeerLink(box, {
                 recordOutcome: (_environmentId, generation, outcome) =>
                   Effect.sync(() => {
                     outcomes.push({ generation, error: outcome.error });

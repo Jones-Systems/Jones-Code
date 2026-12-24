@@ -1,4 +1,4 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesignRequestBinding } from "@t3tools/contracts/jones/designRequests";
 import {
   createDesignRequestGateway,
@@ -9,14 +9,14 @@ import {
 } from "@t3tools/client-runtime/jones/design-requests";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { PrimaryEnvironmentHttpClient } from "../../environments/primary/httpClient";
 import { runPrimaryHttp } from "../../lib/runtime";
-import { useThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { loadDesignRequestRegistry, type DesignRequestRegistrySnapshot } from "./registry";
@@ -47,7 +47,8 @@ export interface DesignRequestRouter {
  * shipped `startThreadTurn` command. Submit re-reads controller state before dispatching.
  */
 export function useDesignRequestRouter(binding: DesignRequestBinding | null): DesignRequestRouter {
-  const shells = useThreadShells();
+  // Every shell, including tag-hidden ones (upstream removed useThreadShells).
+  const shells = useAtomValue(environmentThreadShells.threadShellsAtom);
   const personal = usePersonalWorkstreams();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });

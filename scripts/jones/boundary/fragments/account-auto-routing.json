@@ -8,45 +8,50 @@
     "apps/server/src/jones/mcp/launchModelSelection.ts",
     "apps/web/src/jones/accountRouting/",
     "apps/server/src/jones/cli/accountRouting.ts",
+    "apps/server/src/jones/cli/ownerRpc.ts",
     "apps/server/src/jones/mcp/accountRoutingControl.ts"
   ],
   "hookPaths": [
-    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts",
     "apps/server/src/provider/Drivers/AntigravityDriver.ts",
     "packages/provider-core/src/server/failure.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+      "to": "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/persistence/Migrations/187_JonesAccountRoutingPolicies.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/antigravityEvidence.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/accountRouting/reactiveAccountLimits.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
-      "to": "apps/server/src/jones/accountRouting/policy.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/reactiveAccountLimits.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
     },
     {
@@ -90,7 +95,7 @@
       "to": "apps/mobile/src/jones/accountRouting/selection.ts"
     },
     {
-      "from": "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+      "from": "apps/mobile/src/features/threads/thread-list-items.tsx",
       "to": "apps/mobile/src/jones/threadConfiguration/outboxDelivery.ts"
     },
     {
@@ -162,32 +167,36 @@
       "to": "apps/server/src/jones/mcp/launchModelSelection.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/accountRouting/claudeEvidence.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/claudeEvidence.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/codexEvidence.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+      "to": "packages/provider-core/src/server/jones/startRefusal.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
@@ -206,6 +215,10 @@
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/accountRouting/codexPrePromptFailover.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",
       "to": "apps/server/src/jones/accountRouting/codexEvidence.ts"
     },
@@ -216,6 +229,10 @@
     {
       "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
       "to": "apps/server/src/jones/accountRouting/launchIngress.ts"
+    },
+    {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "packages/shared/src/jones/sqliteReaders/admissionFailure.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",

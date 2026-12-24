@@ -1,4 +1,5 @@
-import { AuthSettingsWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RepoFreshnessStatus } from "@t3tools/contracts/jones/repoFreshness";
 import { supportsRepoFreshness } from "@t3tools/client-runtime/jones/repo-freshness";
 import { useRef, useState } from "react";

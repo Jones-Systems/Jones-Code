@@ -7,14 +7,18 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-  type ChatAttachment,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2TurnItem,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -585,6 +589,23 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(sheet!.querySelector("pre")?.textContent).toContain(markdown);
     await click("Open Thread");
     expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
+  });
+
+  it("keeps a failed request dismissed through preference hydration and projection replay", async () => {
+    projection = {
+      ...completed,
+      runs: [{ ...completed.runs[0]!, status: "failed" }],
+      messages: [request],
+    };
+    await renderStatus();
+    expect(container.textContent).toContain("Dispatcher failed");
+    await click("Full left swipe: Dismiss failure notification");
+    expect(container.textContent).not.toContain("Dispatcher failed");
+    await restart();
+    expect(container.textContent).not.toContain("Dispatcher failed");
+    projection = completed;
+    await renderStatus();
+    expect(container.querySelectorAll('[aria-label="Open the full answer"]')).toHaveLength(1);
   });
 
   it("clears the working tile after normal completion", async () => {

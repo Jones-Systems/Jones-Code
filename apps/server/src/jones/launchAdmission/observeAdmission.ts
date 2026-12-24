@@ -1,4 +1,4 @@
-import type { HostStartAdmissionSnapshot } from "@t3tools/contracts";
+import type { HostStartAdmissionSnapshot } from "@t3tools/contracts/jones/hostStartAdmission";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

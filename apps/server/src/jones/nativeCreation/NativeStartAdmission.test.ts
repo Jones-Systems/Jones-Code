@@ -4,16 +4,18 @@ import {
   CommandId,
   EventId,
   MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -67,6 +69,8 @@ function fixture(
     originalNativeId?: string;
     prefix?: "refused" | "crossed" | "unknown";
     unclaimed?: number;
+    /** Settles the source start instead of cancelling it, with this failure code. */
+    settledCode?: string | null;
     pruned?: boolean;
     generation?: string;
     chained?: boolean;
@@ -153,7 +157,7 @@ function fixture(
     commandId: sourceCommandId,
     id: `effect:${sourceCommandId}:provider-turn.start:${sourceId}`,
     request: { type: "provider-turn.start" as const, runId: sourceId },
-    status: "cancelled" as const,
+    status: options.settledCode === undefined ? ("cancelled" as const) : ("succeeded" as const),
     leaseOwner: null,
     attemptCount: options.unclaimed ?? 0,
     payloadIdentity: JSON.stringify({ type: "provider-turn.start", runId: sourceId }),
@@ -179,7 +183,9 @@ function fixture(
         payload: { ...sourceAttempt, startedAt: null },
       },
     },
-  ] as unknown as ReadonlyArray<import("@t3tools/contracts").OrchestrationV2StoredEvent>;
+  ] as unknown as ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+  >;
   const parentThreadId = ThreadId.make("thread:delegating-parent");
   const taskId = "node:delegated-start";
   let delegationPruned = false;
@@ -226,7 +232,9 @@ function fixture(
       sequence: index + 1,
       commandId: effect.commandId,
       event,
-    })) as unknown as ReadonlyArray<import("@t3tools/contracts").OrchestrationV2StoredEvent>;
+    })) as unknown as ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+  >;
   const check = Effect.suspend(() =>
     lost ? Effect.fail(new EffectClaimLost({ effectId: effect.id })) : Effect.void,
   );
@@ -317,6 +325,7 @@ function fixture(
           runs: [source],
           attempts: [sourceAttempt],
           providerThreads: [provider],
+          turnItems: [{ type: "error", failure: { code: options.settledCode ?? null } }],
         } as never),
     }),
     Layer.mock(PreparedStartCheckout)({
@@ -459,6 +468,22 @@ it.effect.each([
         attemptId,
         providerThread: provider,
       });
+      assert.equal(yield* capture.classifyResume, expected);
+    }).pipe(Effect.provide(f.layer));
+  },
+);
+
+it.effect.each([
+  [1, WORKSPACE_MISSING_ERROR_CODE, "unsent"],
+  [2, WORKSPACE_MISSING_ERROR_CODE, "held"],
+  [1, null, "held"],
+] as const)(
+  "original settled effect count=%s, failure=%s classifies %s",
+  ([count, settledCode, expected]) => {
+    const f = fixture({ unclaimed: count, settledCode });
+    return Effect.gen(function* () {
+      const owner = yield* StartAdmission.StartAdmission;
+      const capture = yield* owner.capture({ threadId, run, attemptId, providerThread: provider });
       assert.equal(yield* capture.classifyResume, expected);
     }).pipe(Effect.provide(f.layer));
   },

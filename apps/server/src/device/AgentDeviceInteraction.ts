@@ -6,7 +6,7 @@ import {
   type DeviceToolScrollInput,
   type DeviceToolSnapshotResult,
   DeviceToolUnavailableError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -153,9 +153,15 @@ const interactions = new WeakMap<
   Map<string, InteractionState>
 >();
 
-const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
+/** Releases other threads' claims on a device when those threads are no longer using it. */
+type SettleClaims<R> = (
+  target: Pick<DeviceSession, "threadId" | "hostId" | "deviceId">,
+) => Effect.Effect<unknown, never, R>;
+
+const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* <R>(
   session: DeviceSession,
   action: Interaction,
+  settleClaims: SettleClaims<R>,
   awaitingSnapshot: InteractionState["awaitingSnapshot"],
   onSpawn: () => void,
 ) {
@@ -176,19 +182,19 @@ const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
   const live = devices
     .sessionsForThread(threadId)
     .pipe(Effect.map((sessions) => sessions.includes(session)));
-  const assertClaim = devices
-    .agentClaims(target)
-    .pipe(
-      Effect.flatMap((claims) =>
-        claims.length === 0
-          ? Effect.void
-          : Effect.fail(
-              unavailable(
-                "Another thread has a claim on this device. Wait for it to finish or use another device.",
-              ),
+  // Read the claims again after settling: a holder that reopened the device has a new one.
+  const assertClaim = settleClaims(target).pipe(
+    Effect.andThen(devices.agentClaims(target)),
+    Effect.flatMap((claims) =>
+      claims.length === 0
+        ? Effect.void
+        : Effect.fail(
+            unavailable(
+              "Another thread has a claim on this device. Wait for it to finish or use another device.",
             ),
-      ),
-    );
+          ),
+    ),
+  );
   if (!(yield* live)) return yield* sessionClosed();
   yield* assertClaim;
   const agent = yield* devices.agentTarget(target);
@@ -273,9 +279,10 @@ const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
 
 const interactionKey = ({ hostId, deviceId }: DeviceSession) => JSON.stringify([hostId, deviceId]);
 
-const interact = Effect.fn("AgentDeviceInteraction.interact")(function* <A, E, R>(
+const interact = Effect.fn("AgentDeviceInteraction.interact")(function* <A, E, R, R2>(
   session: DeviceSession,
   action: Interaction,
+  settleClaims: SettleClaims<R2>,
   readResult: (data: unknown) => Effect.Effect<A, E, R>,
 ) {
   const devices = yield* DeviceService.DeviceService;
@@ -304,7 +311,7 @@ const interact = Effect.fn("AgentDeviceInteraction.interact")(function* <A, E, R
   return yield* Effect.acquireUseRelease(
     acquire,
     ({ state, active }) =>
-      dispatch(session, action, state.awaitingSnapshot, () => {
+      dispatch(session, action, settleClaims, state.awaitingSnapshot, () => {
         if (action.kind !== "snapshot" && !active.closed) {
           state.awaitingSnapshot.set(session.threadId, action.kind);
         }
@@ -341,8 +348,8 @@ export const close = Effect.fn("AgentDeviceInteraction.close")(function* (
   }
 });
 
-export const snapshot = (session: DeviceSession) =>
-  interact(session, { kind: "snapshot" }, (data) =>
+export const snapshot = <R>(session: DeviceSession, settleClaims: SettleClaims<R>) =>
+  interact(session, { kind: "snapshot" }, settleClaims, (data) =>
     decodeSnapshot(data).pipe(
       Effect.mapError(
         (cause) =>
@@ -365,7 +372,11 @@ export const snapshot = (session: DeviceSession) =>
     ),
   );
 
-export const mutate = (session: DeviceSession, action: Mutation) =>
-  interact(session, action, () =>
+export const mutate = <R>(
+  session: DeviceSession,
+  action: Mutation,
+  settleClaims: SettleClaims<R>,
+) =>
+  interact(session, action, settleClaims, () =>
     Effect.succeed({ hostId: session.hostId, deviceId: session.deviceId }),
   );

@@ -1,22 +1,37 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Playwright callbacks run outside the Effect runtime.
 // Screencasts ignore emulated device scale; real 2x keeps captures sharp.
 // --disable-gpu uses cheaper software compositing while preserving SwiftShader WebGL.
+import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BrowserProfile,
   BrowserProfileId,
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_PROFILE_ID,
-  DEFAULT_BROWSER_RECORDING_FRAME_RATE,
-  FILL_PREVIEW_VIEWPORT,
   findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
   isBuiltInBrowserProfileId,
   resolveBrowserProfiles,
+} from "@t3tools/contracts/browserProfile";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import {
+  DEFAULT_BROWSER_RECORDING_FRAME_RATE,
+  FILL_PREVIEW_VIEWPORT,
+  PreviewViewportSetting as PreviewViewportSettingSchema,
+  PreviewClearProfileError,
+  PREVIEW_TITLE_MAX_LENGTH,
+  truncatePreviewTitle,
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
+  type PreviewEvent,
+  type PreviewNavStatus,
+  type PreviewSessionSnapshot,
+  type PreviewViewportSetting,
+  type PreviewAppearancePreference,
+} from "@t3tools/contracts/preview";
+import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
-  PreviewViewportSetting as PreviewViewportSettingSchema,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   type PreviewAutomationActionEvent,
   type PreviewAutomationClickInput,
   type PreviewAutomationDialogInput,
@@ -39,17 +54,7 @@ import {
   type PreviewAutomationTypeInput,
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
-  PreviewClearProfileError,
-  type PreviewEvent,
-  type PreviewNavStatus,
-  type PreviewSessionSnapshot,
-  type PreviewViewportSetting,
-  ThreadId,
-  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
-  type PreviewAppearancePreference,
-  PREVIEW_TITLE_MAX_LENGTH,
-  truncatePreviewTitle,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/previewAutomation";
 import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -63,7 +68,7 @@ import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { constVoid } from "effect/Function";
+import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
@@ -75,14 +80,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import type {
-  BrowserContext,
-  CDPSession,
-  Download,
-  FileChooser,
-  Frame,
-  Page,
-} from "playwright-core";
+import type { CDPSession, Download, FileChooser, Frame, Page } from "playwright-core";
 
 import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -91,36 +89,43 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
-import * as RenderPlacement from "../jones/previewCompanion/RenderPlacement.ts";
-import {
-  assertCompanionCapability,
-  cancelCompanionDownload,
-  cancelCompanionChooser,
-  CompanionOperationUnsupported,
-} from "../jones/previewCompanion/companionCapabilities.ts";
-import {
-  type RecordingAttempt,
-  RecordingAttempts,
-  RecordingAttemptUnresolved,
-  RecordingCaptureRefused,
-  recordingDeadline,
-  fireRecordingCleanup,
-} from "../jones/previewRecordingOperation/recordingAttempt.ts";
-import { companionOutcome } from "../jones/previewCompanion/outcome.ts";
-import { runPlacement } from "../jones/previewCompanion/serverBrowserAdapter.ts";
-import { CompanionHostUnavailable } from "../jones/previewCompanion/CompanionHostRegistry.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
-import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
-import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import {
-  BrowserRequestDeadline,
-  BrowserActionNotStarted,
-  assertBrowserActionDeadline,
-} from "./SessionControl.ts";
+  grantPreviewPermissions,
+  pagePainting,
+  presentAsChrome,
+  ServerBrowserContexts,
+} from "./ServerBrowserContexts.ts";
+import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
+import { rawAsset } from "../rawAsset.ts";
+
+type ServerBrowserContextsLike = Pick<
+  ServerBrowserContexts,
+  "contextFor" | "scratchPage" | "connectDesktopPage" | "clearProfile" | "close"
+>;
+
+interface ServerBrowserContextsFactory {
+  readonly create: (
+    options: ConstructorParameters<typeof ServerBrowserContexts>[0],
+  ) => ServerBrowserContextsLike;
+  readonly grantPreviewPermissions: typeof grantPreviewPermissions;
+  readonly presentAsChrome: typeof presentAsChrome;
+}
+
+export const ServerBrowserContextsProvider = Context.Reference<ServerBrowserContextsFactory>(
+  "t3/preview/ServerBrowser/ServerBrowserContextsProvider",
+  {
+    defaultValue: () => ({
+      create: (options) => new ServerBrowserContexts(options),
+      grantPreviewPermissions,
+      presentAsChrome,
+    }),
+  },
+);
 
 const SERVER_HOST_CLIENT_ID = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
 // Each client's report is capped, but the saved catalog is their union, so it has no cap.
@@ -129,7 +134,6 @@ const SavedProfilesJson = Schema.fromJsonString(
 );
 const decodeSavedProfiles = Schema.decodeUnknownEffect(SavedProfilesJson);
 const encodeSavedProfiles = Schema.encodeSync(SavedProfilesJson);
-const isCompanionHostUnavailable = Schema.is(CompanionHostUnavailable);
 const RENDER_SCALE = 2;
 // Chromium sends its next frame once one is acked, so the spacing of acks caps viewers near
 // 30 fps however many unacked frames the host allows (headless Chromium three, desktop one).
@@ -178,124 +182,20 @@ const DESKTOP_MISSED_WARNING =
 const sleepUntil = (deadline: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now())));
 
-const awaitViewer = async (tab: ServerTab, timeoutMs: number) => {
-  const attached = (tab.viewerAttached ??= Promise.withResolvers());
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    attached.promise,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, Math.max(0, timeoutMs));
-    }),
-  ]);
-  clearTimeout(timer);
-};
-
-const EDITABLE_AT_POINT_SCRIPT = `(x, y) => {
-  let element = document.elementFromPoint(x, y);
-  while (element && element.shadowRoot) {
-    const inner = element.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === element) break;
-    element = inner;
-  }
-  if (element && element.tagName === "LABEL" && element.control) element = element.control;
-  if (!element) return false;
-  if (element.tagName === "IFRAME" || element.tagName === "FRAME") return true;
-  if (element.isContentEditable) return true;
-  if (element.tagName === "TEXTAREA") return !element.disabled && !element.readOnly;
-  if (element.tagName !== "INPUT") return false;
-  const nonText = ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"];
-  return !nonText.includes(element.type) && !element.disabled && !element.readOnly;
-}`;
+const EDITABLE_AT_POINT_SCRIPT = rawAsset("preview/editableAtPoint.raw.js");
 // Larger selects keep the real press: their options would not fit the 8 MB viewer socket bound.
 const SELECT_MENU_OPTION_LIMIT = 10_000;
 const SELECT_MENU_LABEL_LIMIT = 150;
 /**
  * Guards the dropdown select at a viewport point so the trusted press that follows runs page
  * handlers, then is cancelled after them; `pressed` records whether the page cancelled it first.
- * Returns null where the native popup should open, including selects in frames.
+ * Follows same-origin frames; returns null where the native popup should open, including selects
+ * in cross-origin, sandboxed, or rotated and skewed frames.
  */
-const GUARD_SELECT_AT_POINT_SCRIPT = `(x, y, optionLimit) => {
-  let element = document.elementFromPoint(x, y);
-  while (element && element.shadowRoot) {
-    const inner = element.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === element) break;
-    element = inner;
-  }
-  if (element && element.tagName === "OPTION") element = element.closest("select");
-  if (!element || element.tagName !== "SELECT") return null;
-  if (element.multiple || element.size > 1 || element.matches(":disabled")) return null;
-  // A customizable select draws its picker in the page, where the stream already shows it.
-  if (
-    getComputedStyle(element).appearance === "base-select" &&
-    getComputedStyle(element, "::picker(select)").appearance === "base-select"
-  )
-    return null;
-  if (element.options.length > optionLimit) return null;
-  const state = { select: element, pressed: false, cancelled: false };
-  let settled = false;
-  const settle = (event) => {
-    if (settled || !event.composedPath().includes(element)) return;
-    settled = true;
-    state.pressed = !event.defaultPrevented;
-    Event.prototype.preventDefault.call(event);
-    if (state.pressed) element.focus({ preventScroll: true });
-  };
-  // A page that stops the press keeps it from the bubbling guard, so stopping it settles it;
-  // the page may still cancel it afterwards, which cancelled records.
-  const watch = (event) => {
-    event.preventDefault = function () {
-      if (this.composedPath().includes(element)) state.cancelled = true;
-      return Event.prototype.preventDefault.call(this);
-    };
-    for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
-      const stop = event[name];
-      event[name] = function () {
-        settle(this);
-        return stop.call(this);
-      };
-    }
-  };
-  addEventListener("mousedown", watch, true);
-  addEventListener("mousedown", settle);
-  state.stop = () => {
-    removeEventListener("mousedown", watch, true);
-    removeEventListener("mousedown", settle);
-  };
-  return state;
-}`;
+const GUARD_SELECT_AT_POINT_SCRIPT = rawAsset("preview/guardSelectAtPoint.raw.js");
 /** Describes a pressed select in viewport CSS px and keeps the offered options. */
-const OFFER_SELECT_MENU_SCRIPT = `function (labelLimit, optionLimit) {
-  const select = this.select;
-  // Page handlers ran in between: they may have added options or removed the select.
-  if (!this.pressed || this.cancelled || !select.isConnected || !select.ownerDocument.defaultView) return null;
-  if (select.options.length > optionLimit) return null;
-  const { left, top, width, height } = select.getBoundingClientRect();
-  const view = select.ownerDocument.defaultView;
-  const shown = (element) => !element.hidden && view.getComputedStyle(element).display !== "none";
-  this.offered = Array.from(select.options).filter(
-    (option) => shown(option) && (option.parentElement.tagName !== "OPTGROUP" || shown(option.parentElement)),
-  );
-  return {
-    options: this.offered.map((option) => ({
-      label: option.label.slice(0, labelLimit).replace(/[\\uD800-\\uDBFF]$/u, ""),
-      disabled: option.matches(":disabled"),
-    })),
-    selectedIndex: this.offered.indexOf(select.options[select.selectedIndex]),
-    x: left,
-    y: top,
-    width,
-    height,
-  };
-}`;
-const CHOOSE_SELECT_OPTION_SCRIPT = `function (index) {
-  const { select, offered } = this;
-  const option = offered && offered[index];
-  if (!option || !option.isConnected || !select.ownerDocument.defaultView || option.closest("select") !== select) return;
-  if (option.matches(":disabled") || select.matches(":disabled") || option.selected) return;
-  option.selected = true;
-  select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-}`;
+const OFFER_SELECT_MENU_SCRIPT = rawAsset("preview/offerSelectMenu.raw.js");
+const CHOOSE_SELECT_OPTION_SCRIPT = rawAsset("preview/chooseSelectOption.raw.js");
 const UNATTACHED_FILL_VIEWPORT = { width: 1280, height: 800 } as const;
 const NAVIGATION_TIMEOUT_MS = 15_000;
 // Status reads run in the renderer; a busy page must not hold a status past the broker's grace.
@@ -483,13 +383,20 @@ interface EncoderWindow {
 }
 
 interface Recording {
-  readonly attempt: RecordingAttempt<ServerTab>;
   readonly encoder: Page;
   readonly session: CDPSession;
   readonly startedAt: string;
   readonly framesInFlight: Set<Promise<void>>;
   screencastParams: Promise<void>;
+  stopping: boolean;
+  crashed: boolean;
 }
+
+const recorderCrashed = (stage: string) =>
+  new ServerBrowserPage.ServerBrowserOperationError({
+    tag: "PreviewAutomationExecutionError",
+    message: `The recording encoder crashed ${stage}; the recording was discarded.`,
+  });
 
 interface DialogResponse {
   readonly accept: boolean;
@@ -522,25 +429,18 @@ interface ServerTab {
   readonly createdAt: number;
   usedAt: number;
   readonly viewers: Set<ViewerState>;
-  viewerAttached: PromiseWithResolvers<void> | null;
+  onViewerActive: (() => void) | null;
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
   readonly networkEntries: Array<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: Array<PreviewAutomationActionEvent>;
   readonly control: SessionControl;
   agentOperating: boolean;
   fileChooserIntercepted: boolean;
-  readonly onFileChooser: (chooser: FileChooser) => Promise<void>;
+  readonly onFileChooser: (chooser: FileChooser) => void;
 
   readonly isolatedContext: boolean;
-  /**
-   * Set when a local desktop or companion renders this tab. The server drives
-   * its page; that host owns the page's size, storage, and window.
-   */
-  readonly desktop: {
-    readonly close: () => Promise<void>;
-    readonly origin: "local" | RenderPlacement.CompanionOrigin;
-    readonly attachmentGeneration: number | null;
-  } | null;
+
+  readonly desktop: { readonly close: () => Promise<void> } | null;
   /** A desktop app was connected but did not take the tab, so it runs without the user's profile. */
   readonly desktopMissed: boolean;
   readonly profileId: string | undefined;
@@ -600,6 +500,16 @@ interface ServerTab {
   recordingStart: Promise<Recording> | null;
   captureLock: Promise<void>;
   capturing: number;
+
+  /** Absent for a desktop page, which its window paints. */
+  readonly setPainting: ((painting: boolean) => void) | undefined;
+  painting: boolean;
+  /** When someone last started or stopped to need the page. */
+  neededAt: number;
+  /** Pieces of work on the page now. A page that does not paint never answers a click. */
+  working: number;
+  /** Settles once a page that paints again has caught up. */
+  caughtUp: Promise<unknown>;
 }
 
 interface ServerDownload {
@@ -622,25 +532,13 @@ const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
 const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
 const IDLE_SWEEP_INTERVAL = "1 minute";
+/** Longer than almost every pause between two steps of an agent. */
+const UNWATCHED_PAINT_MS = 2 * 60 * 1000;
 
 const DOWNLOAD_LIMIT = 20;
 const ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS = 5_000;
 const PAGE_CLOSE_GRACE_MS = 5_000;
 const DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024;
-
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-// Cut between grapheme clusters: half an emoji serializes to a lone surrogate escape, which
-// provider JSON parsers reject, and half a flag or joined emoji draws as a different character.
-const cutText = (text: string, limit: number) => {
-  if (text.length <= limit) return text;
-  let kept = "";
-  for (const { segment } of graphemes.segment(text)) {
-    if (kept.length + segment.length > limit) break;
-    kept += segment;
-  }
-  return kept;
-};
 
 const tabKey = (threadId: string, tabId: string) => `${threadId}\u0000${tabId}`;
 
@@ -696,111 +594,30 @@ const editingCommand = (key: string, modifiers: number) => {
 
 const TITLE_WORLD = "t3-preview-title";
 const TITLE_BINDING = "__t3PreviewTitleChanged";
+const titleTemplate = rawAsset("preview/titleChange.raw.js");
 // Observe root replacement without subscribing to body subtree mutations.
-const titleChange = (reported: string) => `void new Promise((resolve) => {
-  const truncate = (title) => {
-    const cut = title.slice(0, ${PREVIEW_TITLE_MAX_LENGTH}).replace(/[\\uD800-\\uDBFF]$/u, '');
-    const indicators = /\\p{RI}+$/u.exec(cut)?.[0].length ?? 0;
-    return indicators % 4 === 2 && /^\\p{RI}/u.test(title.slice(cut.length)) ? cut.slice(0, -2) : cut;
-  };
-  const changed = () => truncate(document.title) !== ${JSON.stringify(reported)};
-  if (changed()) return resolve();
-  let head;
-  let root;
-  let title;
-  const observer = new MutationObserver(() => {
-    if (changed()) {
-      observer.disconnect();
-      resolve();
-    } else if (head !== document.head || root !== document.documentElement || title !== document.querySelector('title')) {
-      observe();
-    }
-  });
-  const observe = () => {
-    observer.disconnect();
-    observer.observe(document, { childList: true });
-    root = document.documentElement;
-    head = document.head;
-    title = document.querySelector('title');
-    if (root) observer.observe(root, { childList: true });
-    if (head) observer.observe(head, { subtree: true, childList: true, characterData: true });
-    if (title && !head?.contains(title)) {
-      observer.observe(title, { subtree: true, childList: true, characterData: true });
-      for (let ancestor = title.parentElement; ancestor; ancestor = ancestor.parentElement) {
-        observer.observe(ancestor, { childList: true });
-      }
-    }
-  };
-  observe();
-}).then(() => ${TITLE_BINDING}(""))`;
+const titleChange = (reported: string) =>
+  titleTemplate
+    .replace("__limit__", String(PREVIEW_TITLE_MAX_LENGTH))
+    .replace("__binding__", TITLE_BINDING)
+    .replace("__reported__", () => JSON.stringify(reported));
 
-const CLIPBOARD_TEXT_LIMIT = 1024 * 1024;
 const CLIPBOARD_WORLD = "t3-preview-clipboard";
 // Chromium shares its clipboard across contexts; capture real copy/cut keys in a page-inaccessible world instead.
-const CLIPBOARD_SCRIPT = `(() => {
-  let keying = false;
-  // One entry per copy or cut key, oldest first, so a later key cannot overwrite an unread copy.
-  const copies = [];
-  // The same Ctrl or Cmd + C or X that editingCommand sends as copy or cut.
-  addEventListener("keydown", (event) => {
-    if (!event.isTrusted || event.altKey || event.ctrlKey === event.metaKey) return;
-    const key = event.key.toLowerCase();
-    if (key !== "c" && key !== "x") return;
-    keying = true;
-    copies.push({ at: Date.now(), text: "" });
-    setTimeout(() => { keying = false; });
-  }, true);
-  const selection = () => {
-    let field = document.activeElement;
-    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
-    if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.selectionStart !== null)
-      return field.value.slice(field.selectionStart, field.selectionEnd ?? field.selectionStart);
-    return String(document.getSelection() ?? "");
-  };
-  const record = (text) => {
-    const copy = copies.at(-1);
-    if (copy) copy.text = String(text ?? "").slice(0, ${CLIPBOARD_TEXT_LIMIT});
-  };
-  // Capturing at window runs before page handlers can stop the event, and
-  // before cut removes the selection.
-  const snapshot = (event) => {
-    if (keying && event.isTrusted) record(selection());
-  };
-  // Bubbling back to window picks up text a page handler set instead.
-  const replace = (event) => {
-    if (keying && event.isTrusted && event.defaultPrevented) record(event.clipboardData?.getData("text/plain"));
-  };
-  for (const type of ["copy", "cut"]) {
-    addEventListener(type, snapshot, true);
-    addEventListener(type, replace);
-  }
-  // A key's copy was keyed between its dispatch and acknowledgement; older copies are stale.
-  globalThis.takeCopy = (since, until) => {
-    while (copies.length > 0 && copies[0].at < since) copies.shift();
-    return copies[0] && copies[0].at <= until ? copies.shift().text : "";
-  };
-})();`;
-
-const isCompanionOperationUnsupported = Schema.is(CompanionOperationUnsupported);
+const CLIPBOARD_SCRIPT = rawAsset("preview/previewClipboard.raw.js");
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
-  const browserHost = {
-    platform: yield* HostProcess.Platform,
-    arch: yield* HostProcess.Architecture,
-  };
+  const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
-  const placementOption = yield* Effect.serviceOption(RenderPlacement.RenderPlacement);
-  const placement = Option.getOrUndefined(placementOption);
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
-  const callbackContext = yield* Effect.context<never>();
-  const runPromise = Effect.runPromiseWith(callbackContext);
-  const runSyncExit = Effect.runSyncExitWith(callbackContext);
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+  const runSyncExit = Effect.runSyncExitWith(yield* Effect.context<never>());
   const launchServices = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
   // sudo resets the environment, so the command has to name this server's home.
   const setupCommand = yield* resolveRootCliCommand(PreviewBrowserHost.SETUP_SUBCOMMAND, [
@@ -811,14 +628,11 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
-  const recordingAttempts = new RecordingAttempts<ServerTab>();
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
   >();
 
-  // Runtime detach keeps this logical-session provenance until the ordered close event.
-  const admissions = new Map<string, { established: boolean; failed: boolean; closed: boolean }>();
   const closedPendingTabs = new Set<string>();
   const adoptedPages = new Map<
     string,
@@ -828,11 +642,12 @@ const make = Effect.gen(function* () {
   let hostConnectionId: string | null = null;
   let viewerResizeOrder = 0;
 
-  const contexts = new ServerBrowserContexts({
+  const contextsProvider = yield* ServerBrowserContextsProvider;
+  const contexts = contextsProvider.create({
     profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
     idleBrowserMs: 5 * 60_000,
     executable: () => runPromise(previewBrowser.executable),
-    chrome: { version: PreviewBrowser.VERSION, platform: browserHost.platform },
+    chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
     // An agent scope keeps Chrome out of the server's memory protection and OOM score.
     launcher: async (executable) => {
       const launch = await runPromise(
@@ -889,7 +704,7 @@ const make = Effect.gen(function* () {
       );
       dropTab(tab, false, true);
       // A context that is still closing would take the new page down with it.
-      if (tab.isolatedContext) await tab.page.context().close().catch(constVoid);
+      if (tab.isolatedContext) await tab.page.context().close().catch(Function.constVoid);
       const { sessions } = await runPromise(manager.list({ threadId: tab.threadId }));
       const snapshot = sessions.find(
         (session) => session.tabId === tab.tabId && session.runtime === "server",
@@ -904,15 +719,15 @@ const make = Effect.gen(function* () {
     });
     // Reserved before the dead page leaves, so a lookup in between waits for its replacement.
     pendingTabs.set(key, { agentId: tab.control.agentId, promise: reopening });
-    await reopening.catch(constVoid);
+    await reopening.catch(Function.constVoid);
   };
 
   const dialogStatus = (tab: ServerTab) =>
     tab.dialog
       ? {
           type: tab.dialog.type,
-          message: cutText(tab.dialog.message, 4_000),
-          defaultValue: cutText(tab.dialog.defaultValue, 4_000),
+          message: graphemePrefix(tab.dialog.message, 4_000),
+          defaultValue: graphemePrefix(tab.dialog.defaultValue, 4_000),
           ...(tab.dialog.authChallengeId ? { authChallengeId: tab.dialog.authChallengeId } : {}),
         }
       : null;
@@ -953,17 +768,12 @@ const make = Effect.gen(function* () {
       });
   };
 
-  const resolveDialog = async (
-    tab: ServerTab,
-    input: DialogResponse,
-    onDispatch: () => void = constVoid,
-  ) => {
+  const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
     const dialog = tab.dialog;
     if (!dialog) throw new Error("No dialog is pending.");
     if (dialog.authChallengeId !== input.authChallengeId) {
       throw new Error("The browser dialog has changed. Read its current status before responding.");
     }
-    onDispatch();
     // A wrong password is challenged again at once, and an abandoned request cannot be answered.
     if (dialog.type === "auth") tab.dialog = null;
     try {
@@ -989,10 +799,12 @@ const make = Effect.gen(function* () {
         | { response: "CancelAuth" }
         | { response: "ProvideCredentials"; username: string; password: string },
     ) =>
-      tab.cdp.send("Fetch.continueWithAuth", { requestId, authChallengeResponse }).then(constVoid);
+      tab.cdp
+        .send("Fetch.continueWithAuth", { requestId, authChallengeResponse })
+        .then(Function.constVoid);
     // Only one dialog can be answered at a time.
     if (tab.closing || tab.dialog) {
-      void respond({ response: "CancelAuth" }).catch(constVoid);
+      void respond({ response: "CancelAuth" }).catch(Function.constVoid);
       return;
     }
     tab.dialog = {
@@ -1015,19 +827,24 @@ const make = Effect.gen(function* () {
 
   /** A sign-in prompt holds its navigation, so waiting for one ends when the prompt shows. */
   const settleOnAuth = (tab: ServerTab, start: () => Promise<unknown>): Promise<void> => {
-    let release = constVoid;
+    let release = Function.constVoid;
     const challenged = new Promise<void>((resolve) => {
       release = resolve;
       tab.authWaiters.add(resolve);
     });
     return Promise.race([
-      Promise.resolve()
-        .then(start)
-        .then(constVoid)
+      start()
+        .then(Function.constVoid)
         .finally(() => tab.authWaiters.delete(release)),
       challenged,
     ]);
   };
+
+  // A tab's page starts on about:blank; going back there shows a blank page under the old URL.
+  const canGoBack = (history: { currentIndex: number; entries: Array<{ url: string }> } | null) =>
+    history !== null &&
+    history.currentIndex > 0 &&
+    !(history.currentIndex === 1 && history.entries[0]?.url === "about:blank");
 
   const report = (tab: ServerTab, navStatus: PreviewNavStatus) => {
     const generation = tab.navigationGeneration;
@@ -1049,14 +866,8 @@ const make = Effect.gen(function* () {
           threadId: tab.threadId,
           tabId: tab.tabId,
           serverControlled: true,
-          navStatus:
-            navStatus._tag === "Idle"
-              ? navStatus
-              : {
-                  ...navStatus,
-                  url: ServerBrowserPage.withoutDataPayload(navStatus.url),
-                },
-          canGoBack: index > 0,
+          navStatus,
+          canGoBack: canGoBack(history),
           canGoForward: index < count - 1,
         };
         if (NodeUtil.isDeepStrictEqual(tab.lastReport, input)) return;
@@ -1286,24 +1097,27 @@ const make = Effect.gen(function* () {
 
   // Closing the session makes the desktop destroy its webview, which drops an unload still in
   // progress, and `runBeforeUnload` resolves before it runs. So wait for the page's `pagehide`.
-  const unloadDesktopPage = async (page: Page) => {
+  // A CDP binding, not `exposeFunction`: Playwright creates that one's disposable under the page,
+  // and when the desktop destroys the webview first, the orphaned create throws uncaught.
+  const unloadDesktopPage = async ({ page, cdp }: ServerTab) => {
     const unloaded = Promise.withResolvers<void>();
     const timeout = setTimeout(unloaded.resolve, PAGE_CLOSE_GRACE_MS);
     const binding = `__t3PreviewUnloaded${NodeCrypto.randomUUID().replaceAll("-", "")}`;
+    const onBinding = ({ name }: { name: string }) => {
+      if (name === binding) unloaded.resolve();
+    };
+    cdp.on("Runtime.bindingCalled", onBinding);
     void (async () => {
-      await page.exposeFunction(binding, unloaded.resolve);
-      await page.evaluate((name) => {
-        const target = globalThis as unknown as {
-          addEventListener: (type: string, listener: () => void) => void;
-        };
-        target.addEventListener("pagehide", () =>
-          Reflect.apply(Reflect.get(target, name), target, []),
-        );
-      }, binding);
+      await cdp.send("Runtime.addBinding", { name: binding });
+      const { exceptionDetails } = await cdp.send("Runtime.evaluate", {
+        expression: `addEventListener("pagehide", () => ${binding}(""))`,
+      });
+      if (exceptionDetails) throw new Error(exceptionDetails.text);
       await page.close({ runBeforeUnload: true });
     })().catch(unloaded.resolve);
     await unloaded.promise;
     clearTimeout(timeout);
+    cdp.off("Runtime.bindingCalled", onBinding);
   };
 
   const unloadingTabs = new WeakMap<ServerTab, Promise<void>>();
@@ -1315,20 +1129,20 @@ const make = Effect.gen(function* () {
           const tab = tabs.get(key);
           if (!tab) {
             const opening = pendingTabs.get(key);
-            if (!opening || admissions.get(key)?.failed) return;
+            if (!opening) return;
             closedPendingTabs.add(key);
             if (!opening.promise) return;
             const settled = Promise.withResolvers<void>();
             const timeout = setTimeout(settled.resolve, PAGE_CLOSE_GRACE_MS);
-            void opening.promise.finally(settled.resolve).catch(constVoid);
+            void opening.promise.finally(settled.resolve).catch(Function.constVoid);
             return settled.promise.finally(() => clearTimeout(timeout));
           }
-          void tab.control.close().catch(constVoid);
+          void tab.control.close().catch(Function.constVoid);
           if (!tab.desktop || tab.dialog !== null) return;
           const pending = unloadingTabs.get(tab);
           if (pending) return pending;
           tab.closing = true;
-          const unloading = unloadDesktopPage(tab.page);
+          const unloading = unloadDesktopPage(tab);
           unloadingTabs.set(tab, unloading);
           return unloading;
         }),
@@ -1341,18 +1155,16 @@ const make = Effect.gen(function* () {
   const dropTab = (tab: ServerTab, closeSession: boolean, reopening = false) => {
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
-    const wasRecording = tab.recording?.attempt.phase === "active";
-    recordingAttempts.drop(tab);
     tabs.delete(key);
     tab.closing = true;
-    tab.viewerAttached?.resolve();
+    tab.onViewerActive?.();
     clearAbortedNavigation(tab);
     // A desktop page outlives the connection unless its session closed with it.
     const end =
       (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
     for (const viewer of tab.viewers) viewer.push({ _tag: end });
-    void tab.control.close().catch(constVoid);
-    if (tab.desktop) void tab.desktop.close().catch(constVoid);
+    void tab.control.close().catch(Function.constVoid);
+    if (tab.desktop) void tab.desktop.close().catch(Function.constVoid);
     else {
       const page = tab.page;
       // `runBeforeUnload` returns before the page closes, so closing an isolated context
@@ -1361,22 +1173,21 @@ const make = Effect.gen(function* () {
         ? Promise.resolve()
         : new Promise<void>((resolve) => page.once("close", () => resolve()));
       // A renderer that never finishes unloading would outlive its tab, so force it closed.
-      const forceClose = setTimeout(() => void page.close().catch(constVoid), PAGE_CLOSE_GRACE_MS);
+      const forceClose = setTimeout(
+        () => void page.close().catch(Function.constVoid),
+        PAGE_CLOSE_GRACE_MS,
+      );
       void closed.then(() => clearTimeout(forceClose));
       void page
         // A crashed page never answers `beforeunload`, so that close would not finish.
         .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
         .catch(() => page.close())
-        .catch(constVoid);
-      if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(constVoid);
+        .catch(Function.constVoid);
+      if (tab.isolatedContext)
+        void closed.then(() => page.context().close()).catch(Function.constVoid);
     }
-    const recording = tab.recording;
-    if (recording && wasRecording)
-      void recording.attempt.commands.drain().then(() => {
-        fireRecordingCleanup(recording.encoder, recording.session);
-        if (!tab.desktop && tab.page.isClosed()) recordingAttempts.clear(key, recording.attempt);
-      });
-    void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
+    void tab.recording?.encoder.close().catch(Function.constVoid);
+    void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(Function.constVoid);
     reportLiveTabs();
     if (closeSession) {
       runFork(manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore));
@@ -1400,29 +1211,19 @@ const make = Effect.gen(function* () {
         )
       : Promise.resolve(false);
 
-  /** Connects to the desktop's page for a tab, which it renders and the server drives. */
-  const connectDesktop = async (
-    snapshot: PreviewSessionSnapshot,
-    channel = desktopChannel,
-    origin: "local" | RenderPlacement.CompanionOrigin = "local",
-  ) => {
+  const connectDesktop = async (snapshot: PreviewSessionSnapshot) => {
     const scope = await runPromise(Scope.make());
     try {
-      const evidence = await runPromise(
-        channel.runtimeEvidence({ threadId: snapshot.threadId, tabId: snapshot.tabId }),
-      );
       const endpoint = await runPromise(
-        channel
+        desktopChannel
           .endpoint({ threadId: snapshot.threadId, tabId: snapshot.tabId })
           .pipe(Scope.provide(scope)),
       );
       const connected = await contexts.connectDesktopPage(endpoint);
       return {
         page: connected.page,
-        origin,
-        attachmentGeneration: evidence?.attachmentGeneration ?? null,
         close: async () => {
-          await connected.browser.close().catch(constVoid);
+          await connected.browser.close().catch(Function.constVoid);
           await runPromise(Scope.close(scope, Exit.void));
         },
       };
@@ -1441,7 +1242,7 @@ const make = Effect.gen(function* () {
       return await setUpTab(snapshot, opened, crashedUrl);
     } catch (cause) {
       // An unpublished tab is in no list, so nothing else would ever close it.
-      for (const close of opened.reverse()) await close().catch(constVoid);
+      for (const close of opened.reverse()) await close().catch(Function.constVoid);
       throw cause;
     }
   };
@@ -1453,34 +1254,10 @@ const make = Effect.gen(function* () {
   ): Promise<ServerTab> => {
     const adopted = adoptedPages.get(tabKey(snapshot.threadId, snapshot.tabId));
     adoptedPages.delete(tabKey(snapshot.threadId, snapshot.tabId));
-    const host = placement
-      ? await runPlacement(placement.place(snapshot))
-      : { _tag: "local" as const };
-    // An adopted page already belongs to its opener's browser; never mount a second attachment.
-    if (adopted && host._tag === "companion")
-      throw new Error("Companion popup adoption is unavailable without the opener's attachment.");
     const desktop =
-      host._tag === "companion" && placement
-        ? await (async () => {
-            await runPlacement(placement.awaitCompanion(host, snapshot));
-            try {
-              return await connectDesktop(
-                snapshot,
-                { ...desktopChannel, ...placement.channel },
-                host,
-              );
-            } catch {
-              await runPromise(placement.channel.unmount(host.hostId, snapshot));
-              throw new CompanionHostUnavailable({
-                hostId: host.hostId,
-                label: host.label,
-                state: "timeout",
-              });
-            }
-          })()
-        : adopted === undefined && host._tag === "local" && (await desktopRenders(snapshot))
-          ? await connectDesktop(snapshot)
-          : null;
+      adopted === undefined && (await desktopRenders(snapshot))
+        ? await connectDesktop(snapshot)
+        : null;
     if (desktop) opened.push(desktop.close);
     // Attaching over CDP emulates a light scheme; a tab on System follows the desktop's.
     if (desktop) await desktop.page.emulateMedia({ colorScheme: null });
@@ -1498,23 +1275,26 @@ const make = Effect.gen(function* () {
       ((snapshot.automationOwner !== undefined && snapshot.profileId === undefined) ||
         snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID);
     const context =
-      desktop?.page.context() ??
       adopted?.page.context() ??
+      desktop?.page.context() ??
       (await contexts.contextFor(
         snapshot.profileId ?? "default",
         isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
       ));
     if (isolatedContext) opened.push(() => context.close());
     if (adopted?.page.isClosed()) throw new Error("The popup closed before it opened.");
-    // The desktop page already has its own clipboard.
-    if (!desktop || desktop.origin !== "local") await prepareContext(context);
     const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
     if (!desktop) opened.push(() => page.close());
+    if (!desktop) await contextsProvider.grantPreviewPermissions(context, page);
     const cdp = await context.newCDPSession(page);
+    // Tried on Linux only. A page that does not draw again after a stop is lost to everyone.
+    const setPainting = desktop || host.platform !== "linux" ? undefined : await pagePainting(page);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
-    const control = new SessionControl(snapshot.automationOwner ?? null, () =>
-      ServerBrowserPage.invalidateRefs(page),
+    const control = new SessionControl(
+      snapshot.automationOwner ?? null,
+      () => ServerBrowserPage.invalidateRefs(page),
+      (run, agent) => whilePainting(tab, run, agent),
     );
     let pendingFileChooserOffer = Promise.resolve();
     const tab: ServerTab = {
@@ -1528,7 +1308,7 @@ const make = Effect.gen(function* () {
       createdAt: Date.now(),
       usedAt: Date.now(),
       viewers: new Set(),
-      viewerAttached: null,
+      onViewerActive: null,
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
@@ -1538,18 +1318,10 @@ const make = Effect.gen(function* () {
       onFileChooser: (chooser) => {
         pendingFileChooserOffer = pendingFileChooserOffer
           .then(() => offerFileChooser(tab, chooser))
-          .catch(constVoid);
-        return pendingFileChooserOffer;
+          .catch(Function.constVoid);
       },
       isolatedContext,
-      desktop:
-        desktop === null
-          ? null
-          : {
-              close: desktop.close,
-              origin: desktop.origin,
-              attachmentGeneration: desktop.attachmentGeneration,
-            },
+      desktop: desktop === null ? null : { close: desktop.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
@@ -1593,6 +1365,11 @@ const make = Effect.gen(function* () {
       abortedNavigation: null,
       captureLock: Promise.resolve(),
       capturing: 0,
+      setPainting,
+      painting: true,
+      neededAt: Date.now(),
+      working: 0,
+      caughtUp: Promise.resolve(),
     };
     if (!desktop)
       cdp.on("Fetch.authRequired", (event) =>
@@ -1602,8 +1379,8 @@ const make = Effect.gen(function* () {
     await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
     // The desktop's page is already a normal browser. A popup's first request
     // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
-    if (!desktop) await presentAsChrome(cdp, browserHost);
-    if (!desktop || desktop.origin !== "local") await recordCopies(cdp);
+    if (!desktop) await contextsProvider.presentAsChrome(cdp, host);
+    if (!desktop) await recordCopies(cdp);
     cdp.on("Runtime.bindingCalled", ({ name, executionContextId }) => {
       if (name === TITLE_BINDING) return titleChanged(tab, executionContextId);
     });
@@ -1616,9 +1393,9 @@ const make = Effect.gen(function* () {
       const remeasure = () => {
         tab.desktopViewportStale = true;
         tab.desktopViewportChanges += 1;
-        if (tab.viewers.size > 0) return broadcastViewport(tab).catch(constVoid);
+        if (tab.viewers.size > 0) return broadcastViewport(tab).catch(Function.constVoid);
         // Recording frames scale the cursor by this width, so keep it current mid-recording.
-        if (tab.recording) return layoutSize(tab).catch(constVoid);
+        if (tab.recording) return layoutSize(tab).catch(Function.constVoid);
       };
       cdp.on("Page.frameResized", () => {
         const drawn = tab.desktopResize;
@@ -1675,7 +1452,7 @@ const make = Effect.gen(function* () {
       clearAbortedNavigation(tab);
       // A new navigation abandons a pending sign-in; release its paused request.
       if (tab.dialog?.type === "auth") {
-        void tab.dialog.dismiss().catch(constVoid);
+        void tab.dialog.dismiss().catch(Function.constVoid);
         tab.dialog = null;
         broadcastControl(tab);
       }
@@ -1772,13 +1549,22 @@ const make = Effect.gen(function* () {
         timestamp: new Date().toISOString(),
       });
     });
+    // Playwright reports what a page throws and never catches here, not as a console message.
+    page.on("pageerror", (error) => {
+      pushBounded(tab.consoleEntries, {
+        level: "error",
+        text: `Uncaught ${String(error)}`.slice(0, 2_000),
+        timestamp: new Date().toISOString(),
+        source: "exception",
+      });
+    });
     page.on("dialog", (dialog) => {
       // Closing is already decided, so an unsaved-changes guard must not keep the page open.
       if (tab.closing && dialog.type() === "beforeunload") {
-        void dialog.accept().catch(constVoid);
+        void dialog.accept().catch(Function.constVoid);
         return;
       }
-      if (tab.dialog?.type === "auth") void tab.dialog.dismiss().catch(constVoid);
+      if (tab.dialog?.type === "auth") void tab.dialog.dismiss().catch(Function.constVoid);
       tab.dialog = {
         dialogId: NodeCrypto.randomUUID(),
         type: dialog.type(),
@@ -1797,20 +1583,18 @@ const make = Effect.gen(function* () {
     if (closedPendingTabs.delete(key)) {
       if (desktop) {
         tab.closing = true;
-        await unloadDesktopPage(page).catch(constVoid);
+        await unloadDesktopPage(tab).catch(Function.constVoid);
       }
-      await control.close().catch(constVoid);
+      await control.close().catch(Function.constVoid);
       throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
     }
     page.on("close", () => dropTab(tab, true));
     page.on("crash", () => reopenCrashedTab(tab));
     tabs.set(key, tab);
-    const admission = admissions.get(key);
-    if (admission) admission.established = true;
     reportLiveTabs();
-    // Desktop pages and popups can finish loading before these listeners attach.
+    // Desktop pages and popups navigate on their own and can finish loading before these listeners attach.
     if (desktop || adopted)
-      void page.waitForLoadState("load").then(() => reportLoaded(tab), constVoid);
+      void page.waitForLoadState("load").then(() => reportLoaded(tab), Function.constVoid);
     // Existing desktop and popup PDFs can start loading before interception attaches.
     if (
       snapshot.navStatus._tag === "Loading" &&
@@ -1832,7 +1616,7 @@ const make = Effect.gen(function* () {
       );
 
       if (tab.control.agentId !== null) tab.control.track(tab.initialNavigation);
-      else void tab.initialNavigation.catch(constVoid);
+      else void tab.initialNavigation.catch(Function.constVoid);
     }
     return tab;
   };
@@ -1890,9 +1674,13 @@ const make = Effect.gen(function* () {
   };
 
   const saveDownload = async (tab: ServerTab, download: Download) => {
-    if (await cancelCompanionDownload(tab.desktop?.origin ?? null, download)) return;
     const id = NodeCrypto.randomUUID();
-    const path = NodePath.join(downloadDir(tab), id);
+    // Clients and asset previews pick a viewer from the path's extension.
+    const extension = NodePath.extname(download.suggestedFilename()).toLowerCase();
+    const path = NodePath.join(
+      downloadDir(tab),
+      /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
+    );
     const navigation =
       download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
     if (navigation !== null) clearAbortedNavigation(tab);
@@ -1920,7 +1708,7 @@ const make = Effect.gen(function* () {
       };
       tab.downloads.push(saved);
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
-        await NodeFSP.rm(evicted.path, { force: true }).catch(constVoid);
+        await NodeFSP.rm(evicted.path, { force: true }).catch(Function.constVoid);
       }
       offered = { id, fileName: saved.fileName };
       const shownInTab =
@@ -1934,14 +1722,14 @@ const make = Effect.gen(function* () {
         sizeBytes: saved.sizeBytes,
       });
     } catch (cause) {
-      await NodeFSP.rm(path, { force: true }).catch(constVoid);
+      await NodeFSP.rm(path, { force: true }).catch(Function.constVoid);
       runFork(Effect.logWarning("server preview download failed", { cause }));
     } finally {
       if (navigation !== null && !tab.closing) {
         settleAbortedNavigation(tab, navigation, download.url(), offered);
       }
       // saveAs copies the artifact; cached profile contexts otherwise retain the original.
-      await download.delete().catch(constVoid);
+      await download.delete().catch(Function.constVoid);
     }
   };
 
@@ -1967,14 +1755,6 @@ const make = Effect.gen(function* () {
       .catch(() => false);
 
   const offerFileChooser = async (tab: ServerTab, chooser: FileChooser) => {
-    if (
-      await cancelCompanionChooser(tab.desktop?.origin ?? null, chooser, () => {
-        const id = tab.fileChooser?.id ?? NodeCrypto.randomUUID();
-        tab.fileChooser = null;
-        for (const viewer of tab.viewers) viewer.push({ _tag: "fileChooserClosed", id });
-      })
-    )
-      return;
     const previous = tab.fileChooser;
     const accept =
       (await chooser
@@ -2025,7 +1805,6 @@ const make = Effect.gen(function* () {
       open.offeredTo !== tab.control.controller
     )
       return false;
-    assertCompanionCapability(tab.desktop?.origin ?? null, "upload");
     if (input.files.length > 0) {
       await open.chooser.setFiles(
         open.chooser.isMultiple() ? [...input.files] : input.files.slice(0, 1),
@@ -2035,7 +1814,6 @@ const make = Effect.gen(function* () {
     return true;
   };
   const uploadFiles = async (tab: ServerTab, input: PreviewAutomationUploadInput) => {
-    assertCompanionCapability(tab.desktop?.origin ?? null, "upload");
     const relative = input.paths.find((path) => !NodePath.isAbsolute(path));
     if (relative !== undefined)
       throw new ServerBrowserPage.ServerBrowserOperationError({
@@ -2076,13 +1854,6 @@ const make = Effect.gen(function* () {
         : Option.some({ path: download.path, fileName: download.fileName });
     });
 
-  const preparedContexts = new WeakSet<BrowserContext>();
-  const prepareContext = async (context: BrowserContext) => {
-    if (preparedContexts.has(context)) return;
-    preparedContexts.add(context);
-    await context.grantPermissions(["clipboard-write"]);
-  };
-
   const recordCopies = async (cdp: CDPSession) => {
     // Scripts for new documents run only while this session's Page domain is on.
     await cdp.send("Page.enable");
@@ -2103,7 +1874,7 @@ const make = Effect.gen(function* () {
       .catch(() => null);
     if (!cdp) return;
     if (tab.frameSessions.has(frame) || frame.isDetached()) {
-      await cdp.detach().catch(constVoid);
+      await cdp.detach().catch(Function.constVoid);
       return;
     }
     tab.frameSessions.set(frame, cdp);
@@ -2113,7 +1884,7 @@ const make = Effect.gen(function* () {
 
       if (!frame.isDetached()) void recordFrameCopies(tab, frame);
     });
-    await recordCopies(cdp).catch(constVoid);
+    await recordCopies(cdp).catch(Function.constVoid);
   };
 
   const takeSessionCopies = async (cdp: CDPSession, since: number, until: number) => {
@@ -2151,7 +1922,7 @@ const make = Effect.gen(function* () {
 
   const adoptPopup = async (opener: ServerTab, popup: Page) => {
     if (opener.closing) {
-      await popup.close().catch(constVoid);
+      await popup.close().catch(Function.constVoid);
       return;
     }
     const url = popup.url();
@@ -2182,37 +1953,19 @@ const make = Effect.gen(function* () {
         if (opener.control.agentId === null) controller?.push({ _tag: "popup", tabId: tab.tabId });
       },
       async () => {
-        await popup.close().catch(constVoid);
+        await popup.close().catch(Function.constVoid);
       },
     );
   };
 
   const ensureTab = (snapshot: PreviewSessionSnapshot): Promise<ServerTab> => {
     const key = tabKey(snapshot.threadId, snapshot.tabId);
-    const admission = admissions.get(key) ?? { established: false, failed: false, closed: false };
-    if (admission.failed || admission.closed)
-      return Promise.reject(
-        new ServerBrowserTabNotFoundError({ threadId: snapshot.threadId, tabId: snapshot.tabId }),
-      );
     const pending = pendingTabs.get(key);
     if (pending?.promise) return pending.promise;
     const existing = tabs.get(key);
     if (existing) return Promise.resolve(existing);
-    admissions.set(key, admission);
     const opening = createTab(snapshot)
-      .catch(async (cause: unknown) => {
-        if (placement && (admission.closed || !admission.established)) {
-          // Fence queued opens before release can let them bind to a different default.
-          admission.failed = true;
-          await runPromise(placement.release(snapshot));
-          if (!admission.closed)
-            await runPromise(
-              manager.close({
-                threadId: ThreadId.make(snapshot.threadId),
-                tabId: snapshot.tabId,
-              }),
-            );
-        }
+      .catch((cause: unknown) => {
         runFork(
           Effect.logWarning(
             isHostSetupError(cause) ? cause.message : "server preview tab failed to start",
@@ -2221,14 +1974,9 @@ const make = Effect.gen(function* () {
         );
         throw cause;
       })
-      .finally(async () => {
-        if (pendingTabs.get(key)?.promise !== opening) return;
-        if (placement && admission.closed && !admission.failed)
-          await runPromise(placement.release(snapshot));
-        if (pendingTabs.get(key)?.promise !== opening) return;
+      .finally(() => {
         pendingTabs.delete(key);
         closedPendingTabs.delete(key);
-        if (admission.closed && admissions.get(key) === admission) admissions.delete(key);
       });
     pendingTabs.set(key, { agentId: snapshot.automationOwner ?? null, promise: opening });
     return opening;
@@ -2266,9 +2014,10 @@ const make = Effect.gen(function* () {
       });
   };
 
-  // The desktop draws its tabs in its own webview, so they never get a streamed viewer.
-  const isVisible = (tab: ServerTab) =>
-    tab.viewers.size > 0 || (tab.desktop !== null && desktopChannel.isShown(tab));
+  const hasActiveViewer = (tab: ServerTab) => tab.viewers.values().some((viewer) => !viewer.paused);
+
+  const isVisible = (tab: ServerTab, explicitReveal = false) =>
+    hasActiveViewer(tab) || (tab.desktop !== null && desktopChannel.isShown(tab, !explicitReveal));
 
   const reclaimingTabs = new Set<ServerTab>();
   const idleAgentTabs = () => {
@@ -2277,6 +2026,8 @@ const make = Effect.gen(function* () {
       (tab) =>
         tab.control.agentId !== null &&
         !reclaimingTabs.has(tab) &&
+        // A paused viewer still holds the tab open.
+        tab.viewers.size === 0 &&
         !isVisible(tab) &&
         tab.usedAt < cutoff,
     );
@@ -2307,8 +2058,6 @@ const make = Effect.gen(function* () {
     options: { readonly reclaimIdleSlot?: boolean } = {},
   ) {
     let key: string = NodeCrypto.randomUUID();
-    let admitted: PreviewSessionSnapshot | undefined;
-    let placementStarted = false;
     const reservation = { agentId: input.automationOwner ?? null };
     return yield* Effect.acquireUseRelease(
       Effect.tryPromise({
@@ -2333,55 +2082,29 @@ const make = Effect.gen(function* () {
           .open({
             ...input,
             beforePublish: (snapshot) => {
-              admitted = snapshot;
               pendingTabs.delete(key);
               key = tabKey(snapshot.threadId, snapshot.tabId);
               pendingTabs.set(key, reservation);
               input.beforePublish?.(snapshot);
-              const adopted = adoptedPages.get(key);
-              placement?.bindAtOpen(
-                snapshot,
-                adopted && {
-                  threadId: snapshot.threadId,
-                  tabId: adopted.openerTabId,
-                },
-              );
             },
           })
           .pipe(
             Effect.flatMap((snapshot) =>
               Effect.tryPromise({
-                try: () => {
-                  placementStarted = true;
-                  return ensureTab(snapshot);
-                },
-                catch: (cause) =>
-                  isCompanionHostUnavailable(cause)
-                    ? cause
-                    : ServerBrowserPage.toOperationError(cause),
+                try: () => ensureTab(snapshot),
+                catch: ServerBrowserPage.toOperationError,
               }).pipe(
                 Effect.onError(() =>
-                  placement
-                    ? Effect.void
-                    : manager
-                        .close({
-                          threadId: ThreadId.make(snapshot.threadId),
-                          tabId: snapshot.tabId,
-                        })
-                        .pipe(Effect.ignore),
+                  manager
+                    .close({ threadId: ThreadId.make(snapshot.threadId), tabId: snapshot.tabId })
+                    .pipe(Effect.ignore),
                 ),
               ),
-            ),
-            Effect.onError(() =>
-              Effect.gen(function* () {
-                adoptedPages.delete(key);
-                if (placement && admitted && !placementStarted) yield* placement.release(admitted);
-              }),
             ),
           ),
       () =>
         Effect.sync(() => {
-          if (pendingTabs.get(key) === reservation) pendingTabs.delete(key);
+          pendingTabs.delete(key);
         }),
     );
   }, Effect.uninterruptible);
@@ -2390,6 +2113,46 @@ const make = Effect.gen(function* () {
   // so these idle signals only apply to headless tabs.
   const closeIdleAgentTabs = () => {
     for (const tab of idleAgentTabs()) if (tab.desktop === null) dropTab(tab, true);
+  };
+
+  const needsPainting = (tab: ServerTab) =>
+    tab.working > 0 || tab.recording !== null || [...tab.viewers].some((viewer) => !viewer.paused);
+
+  const syncPainting = (tab: ServerTab) => {
+    tab.neededAt = Date.now();
+    if (tab.painting || !needsPainting(tab)) return;
+    tab.painting = true;
+    tab.setPainting?.(true);
+    tab.caughtUp = ServerBrowserPage.catchUp(tab.page, tab.cdp);
+  };
+
+  // A headless page paints on the CPU whether or not anyone sees it, so an unwatched one stops.
+  // Every sweep says so again, so a stop that got lost does not last.
+  const stopUnwatchedTabs = () => {
+    const cutoff = Date.now() - UNWATCHED_PAINT_MS;
+    for (const tab of tabs.values()) {
+      if (!tab.setPainting || needsPainting(tab) || tab.neededAt > cutoff) continue;
+      tab.painting = false;
+      tab.setPainting(false);
+    }
+  };
+
+  const whilePainting = async <A>(
+    tab: ServerTab,
+    run: () => Promise<A>,
+    agent: boolean,
+  ): Promise<A> => {
+    tab.working += 1;
+    if (agent) tab.usedAt = Date.now();
+    syncPainting(tab);
+    try {
+      // `run` then checks that the request has time left and the tab still the same owner.
+      if (agent && !tab.dialog) await tab.caughtUp;
+      return await run();
+    } finally {
+      tab.working -= 1;
+      syncPainting(tab);
+    }
   };
 
   const latestThreadTab = (threadId: string, agentSessionId?: string) => {
@@ -2587,17 +2350,10 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const withinStatusDeadline = <A>(
-    read: Promise<A>,
-    late: () => A,
-    deadlineMs?: number,
-  ): Promise<A> => {
+  const withinStatusDeadline = <A>(read: Promise<A>, late: () => A): Promise<A> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<A>((resolve) => {
-      timer = setTimeout(
-        () => resolve(late()),
-        Math.max(0, Math.min(STATUS_READ_MS, (deadlineMs ?? Infinity) - Date.now())),
-      );
+      timer = setTimeout(() => resolve(late()), STATUS_READ_MS);
     });
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
   };
@@ -2607,71 +2363,47 @@ const make = Effect.gen(function* () {
     return loadError?.url ?? (url === "about:blank" ? null : url);
   };
 
-  const emptyStatus = (): PreviewAutomationStatus => ({
-    available: true,
-    visible: false,
-    tabId: null,
-    url: null,
-    title: null,
-    loading: false,
-    ...profileStatus(),
-  });
-
   const statusWithTitle = async (
-    initialTab: ServerTab | undefined,
+    tab: ServerTab | undefined,
     agentSessionId?: string,
-    read?: { readonly deadlineMs: number; readonly onStart: () => void },
+    explicitReveal = false,
   ): Promise<PreviewAutomationStatus> => {
-    if (!initialTab) return emptyStatus();
-    read?.onStart();
-    const [measuredViewport, title] = await Promise.all([
-      // A late measurement still lands in desktopViewport for the next status.
-      initialTab.desktop
-        ? withinStatusDeadline(
-            desktopStatusViewport(initialTab),
-            () => initialTab.desktopViewport,
-            read?.deadlineMs,
-          )
-        : initialTab.page.viewportSize(),
-      statusUrlOf(initialTab) === null || initialTab.dialog
-        ? null
-        : withinStatusDeadline(
-            initialTab.page.title().catch(() => ""),
-            () => "",
-            read?.deadlineMs,
-          ).then((title) => title || null),
-    ]);
-    const tab = tabs.get(tabKey(initialTab.threadId, initialTab.tabId));
-    const replaced = tab !== initialTab;
-    // A mutation cannot confirm its result from a replacement tab.
-    if (replaced && !read)
-      throw new BrowserControlInterrupted({
-        message: "The preview tab changed while its status was being read.",
-        reason: "closed",
-      });
-    if (!tab) return emptyStatus();
+    if (!tab) {
+      return {
+        available: true,
+        visible: false,
+        tabId: null,
+        url: null,
+        title: null,
+        loading: false,
+        ...profileStatus(),
+      };
+    }
     const loadError = loadErrorOf(tab);
     const statusUrl = statusUrlOf(tab, loadError);
-    const viewport = replaced
-      ? tab.desktop
-        ? tab.desktopViewport
-        : tab.page.viewportSize()
-      : measuredViewport;
-    const visible = isVisible(tab);
-    const status = {
+    const [viewport, title] = await Promise.all([
+      // A late measurement still lands in desktopViewport for the next status.
+      tab.desktop
+        ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
+        : tab.page.viewportSize(),
+      statusUrl === null || tab.dialog
+        ? null
+        : withinStatusDeadline(
+            tab.page.title().catch(() => ""),
+            () => "",
+          ).then((title) => title || null),
+    ]);
+    tab.control.assertOpen();
+    // Viewers and desktop reports can change during the title and viewport reads.
+    const visible = isVisible(tab, explicitReveal);
+    return {
       available: true,
       visible,
       ...(visible ? {} : { notVisibleReason: NOT_VISIBLE_REASON }),
       ...(tab.desktopMissed ? { profileWarning: DESKTOP_MISSED_WARNING } : {}),
       tabId: tab.tabId,
       url: statusUrl,
-      title: replaced ? null : title,
-      recording: recordingAttempts.project(
-        tabKey(tab.threadId, tab.tabId),
-        tab,
-        !replaced,
-        tab.desktop !== null && tab.desktop.origin !== "local",
-      ),
+      title,
       loading: tab.loading,
       ...(loadError ? { loadError } : {}),
       control: {
@@ -2686,14 +2418,14 @@ const make = Effect.gen(function* () {
       viewportSetting: tab.setting,
       ...(viewport ? { viewport } : {}),
       tabs: [...tabs.values()]
-        .filter((candidate) => candidate.threadId === tab.threadId)
+        .filter((candidate) => candidate.threadId === tab.threadId && candidate.control.isOpen)
         .map((candidate) => ({
           tabId: candidate.tabId,
           url: statusUrlOf(candidate),
           ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
           owner: tabOwner(candidate),
           ownedByCaller: candidate.control.agentId === agentSessionId,
-          visible: isVisible(candidate),
+          visible: candidate === tab ? visible : isVisible(candidate),
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
       ...profileStatus(),
@@ -2705,7 +2437,6 @@ const make = Effect.gen(function* () {
         completedAt,
       })),
     };
-    return status;
   };
 
   const resolveNavigationUrl = (input: PreviewAutomationNavigateInput) => {
@@ -2726,11 +2457,14 @@ const make = Effect.gen(function* () {
     url: string,
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
+    startedAt = performance.now(),
   ) => {
     tab.pendingInitialRequestUrl = null;
-    const startedAt = performance.now();
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
-    await leaveBusyPage(tab, tab.cdp, timeout / 2);
+    await leaveBusyPage(tab, tab.cdp, remaining() / 2);
+    // Chromium would still open the page, although the agent hears that it did not.
+    if (performance.now() - startedAt >= timeout)
+      throw new DOMException("This navigation expired before it could start.", "TimeoutError");
     const navigation = settleOnAuth(tab, () =>
       tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" }),
     );
@@ -2770,50 +2504,15 @@ const make = Effect.gen(function* () {
     assertNavigationSucceeded(tab);
   };
 
-  const assertRecordingCapture = (tab: ServerTab, own?: RecordingAttempt<ServerTab>) =>
-    recordingAttempts.assertCapture(tabKey(tab.threadId, tab.tabId), tab, own);
-
-  const withCaptureLock = <A>(
-    tab: ServerTab,
-    operation: () => Promise<A>,
-    own?: RecordingAttempt<ServerTab>,
-  ): Promise<A> => {
-    try {
-      assertRecordingCapture(tab, own);
-    } catch (cause) {
-      return Promise.reject(cause);
-    }
+  const withCaptureLock = <A>(tab: ServerTab, operation: () => Promise<A>): Promise<A> => {
     const run = tab.captureLock.then(() => {
-      assertRecordingCapture(tab, own);
       if (tab.closing) throw new Error("The preview tab closed.");
       return operation();
     });
-    tab.captureLock = run.then(constVoid, constVoid);
+    tab.captureLock = run.then(Function.constVoid, Function.constVoid);
     return run;
   };
 
-  // CDPSession.close and Browser.isConnected are public Playwright lifecycle evidence.
-  const closedRecordingSessions = new WeakSet<CDPSession>();
-  const watchedRecordingSessions = new WeakSet<CDPSession>();
-  const recordingCommand = <A>(
-    tab: ServerTab,
-    attempt: RecordingAttempt<ServerTab>,
-    session: CDPSession | null,
-    send: () => Promise<A>,
-  ) => {
-    if (session && !watchedRecordingSessions.has(session)) {
-      watchedRecordingSessions.add(session);
-      session.on("close", () => closedRecordingSessions.add(session));
-    }
-    return attempt.commands.track(
-      send,
-      () =>
-        (!tab.desktop && tab.page.isClosed()) ||
-        (!tab.page.isClosed() &&
-          (tab.page.context().browser()?.isConnected() ?? true) &&
-          (!session || !closedRecordingSessions.has(session))),
-    );
-  };
   // Pointer positions are page CSS pixels, so zoom shrinks the width they scale against.
   const recordingCssWidth = (tab: ServerTab, fallback: number = UNATTACHED_FILL_VIEWPORT.width) => {
     if (tab.desktop) {
@@ -2837,178 +2536,109 @@ const make = Effect.gen(function* () {
     if (data !== undefined && changes === tab.desktopViewportChanges) return [data, width] as const;
   };
 
-  const startRecording = (tab: ServerTab, deadlineMs: number): Promise<Recording> => {
-    assertCompanionCapability(tab.desktop?.origin ?? null, "recording");
-    assertRecordingCapture(tab);
-    if (tab.recording) return Promise.resolve(tab.recording);
-    const key = tabKey(tab.threadId, tab.tabId);
-    const attempt = recordingAttempts.create(key, tab);
-    let encoder: Page | null = null;
-    let session: CDPSession | null = null;
-    const current = () => !attempt.abandoned && !tab.closing && tabs.get(key) === tab;
-    const check = () => {
-      if (!current()) throw new BrowserActionNotStarted();
-    };
-    const clear = () => recordingAttempts.clear(key, attempt);
-    const started = recordingDeadline({
-      attempt,
-      deadlineMs,
-      notStarted: () => new BrowserActionNotStarted(),
-      abandon: () => {
-        void encoder?.close().catch(constVoid);
-        if (!attempt.tabWorkStarted) clear();
-      },
-      run: async () => {
-        try {
-          encoder = await contexts.scratchPage();
-          check();
-          await encoder.evaluate(ServerBrowserPage.recordingEncoderScript(recordingFrameRate));
-          check();
-          attempt.phase = "queued";
-          return await withCaptureLock(
-            tab,
-            async () => {
-              check();
-              if (tab.recording) {
-                recordingAttempts.restore(key, attempt, tab.recording.attempt);
-                fireRecordingCleanup(encoder, null);
-                return tab.recording;
-              }
-              attempt.phase = "capturing";
-              attempt.tabWorkStarted = true;
-              try {
-                const firstFrame = await captureRecordingFrame(tab, () =>
-                  recordingCommand(tab, attempt, tab.cdp, () =>
-                    ServerBrowserPage.captureViewport(tab.cdp, {
-                      format: "jpeg",
-                      quality: RECORDING_SCREENCAST.quality,
-                    }),
-                  ),
-                );
-                check();
-                if (firstFrame) {
-                  await encoder!.evaluate(
-                    ([data, width]) =>
-                      (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-                    firstFrame,
-                  );
-                }
-                check();
-                session = await recordingCommand(tab, attempt, null, () =>
-                  tab.page.context().newCDPSession(tab.page),
-                );
-                check();
-                const opened = session;
-                const ownEncoder = encoder!;
-                const framesInFlight = new Set<Promise<void>>();
-                let pendingFrame: {
-                  data: string;
-                  width: number | undefined;
-                  changes: number;
-                } | null = null;
-                const deliverPending = async () => {
-                  while (pendingFrame && attempt.frames && current()) {
-                    const next = pendingFrame;
-                    pendingFrame = null;
-                    let width = next.width;
-                    if (next.changes !== tab.desktopViewportChanges) continue;
-                    if (width === undefined && !tab.dialog) {
-                      await (tab.desktopViewportNext ?? tab.desktopViewportRead);
-                      if (next.changes !== tab.desktopViewportChanges) continue;
-                      if (tab.desktopViewportStale && !tab.dialog)
-                        await measureDesktopViewport(tab);
-                      if (next.changes !== tab.desktopViewportChanges) continue;
-                      width = recordingCssWidth(tab);
-                    }
-                    if (width === undefined) continue;
-                    const accepted = await ownEncoder
-                      .evaluate(
-                        ([data, width]) =>
-                          (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-                        [next.data, width] as const,
-                      )
-                      .catch(() => true);
-                    if (!accepted && attempt.frames && current()) {
-                      pendingFrame = null;
-                      // The command log drains the native stop independently of encoder writes.
-                      void recordingCommand(tab, attempt, opened, () =>
-                        opened.send("Page.stopScreencast"),
-                      ).catch(constVoid);
-                    }
-                  }
-                };
-                opened.on("Page.screencastFrame", (frame) => {
-                  if (!attempt.frames || !current()) return;
-                  void recordingCommand(tab, attempt, opened, () =>
-                    opened.send("Page.screencastFrameAck", { sessionId: frame.sessionId }),
-                  ).catch(constVoid);
-                  pendingFrame = {
-                    data: frame.data,
-                    width: recordingCssWidth(tab, frame.metadata.deviceWidth),
-                    changes: tab.desktopViewportChanges,
-                  };
-                  if (framesInFlight.size > 0) return;
-                  const delivered = deliverPending().finally(() =>
-                    framesInFlight.delete(delivered),
-                  );
-                  framesInFlight.add(delivered);
-                });
-                check();
-                attempt.startSubmitted = true;
-                await recordingCommand(tab, attempt, opened, () =>
-                  opened.send("Page.startScreencast", RECORDING_SCREENCAST),
-                );
-                check();
-                const recording: Recording = {
-                  attempt,
-                  encoder: ownEncoder,
-                  session: opened,
-                  startedAt: new Date().toISOString(),
-                  framesInFlight,
-                  screencastParams: Promise.resolve(),
-                };
-                attempt.phase = "active";
-                attempt.startedAt = recording.startedAt;
-                tab.recording = recording;
-                return recording;
-              } catch (cause) {
-                attempt.revoke();
-                attempt.phase = "abandoning";
-                if (attempt.startSubmitted && session) {
-                  await recordingCommand(tab, attempt, session, () =>
-                    session!.send("Page.stopScreencast"),
-                  ).then(() => {
-                    attempt.stopConfirmed = true;
-                  }, constVoid);
-                }
-                await attempt.commands.drain();
-                fireRecordingCleanup(encoder, session);
-                if (
-                  !attempt.startSubmitted ||
-                  attempt.stopConfirmed ||
-                  (!tab.desktop && tab.page.isClosed())
-                ) {
-                  clear();
-                  if (cause instanceof BrowserActionNotStarted)
-                    throw new Error("The recording start was cancelled; no recording is active.", {
-                      cause,
-                    });
-                  throw cause;
-                }
-                attempt.phase = "unknown";
-                throw new RecordingAttemptUnresolved();
-              }
-            },
-            attempt,
+  const startRecording = (tab: ServerTab): Promise<Recording> => {
+    const started = withCaptureLock(tab, async () => {
+      if (tab.recording?.crashed) {
+        await retireRecording(tab, tab.recording);
+        throw recorderCrashed("during the recording");
+      }
+      if (tab.recording) return tab.recording;
+      const encoder = await contexts.scratchPage();
+      let session: CDPSession | null = null;
+      let encoderCrashed = false;
+      let recording: Recording | null = null;
+      encoder.once("crash", () => {
+        encoderCrashed = true;
+        if (!recording) return;
+        recording.crashed = true;
+        void recording.session.send("Page.stopScreencast").catch(Function.constVoid);
+      });
+      try {
+        await encoder.evaluate(ServerBrowserPage.recordingEncoderScript(recordingFrameRate));
+        // Seed idle pages before returning so an immediate stop has a frame to encode.
+        const firstFrame = await captureRecordingFrame(tab, () =>
+          ServerBrowserPage.captureViewport(tab.cdp, {
+            format: "jpeg",
+            quality: RECORDING_SCREENCAST.quality,
+          }),
+        );
+        if (firstFrame) {
+          await encoder.evaluate(
+            ([data, width]) =>
+              (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
+            firstFrame,
           );
-        } catch (cause) {
-          if (!attempt.tabWorkStarted) {
-            clear();
-            fireRecordingCleanup(encoder, session);
-          }
-          throw cause;
         }
-      },
+        const opened = await tab.page.context().newCDPSession(tab.page);
+        session = opened;
+        const framesInFlight = new Set<Promise<void>>();
+        // Chrome withholds frames while acks are outstanding, so ack on arrival and let a
+        // slow encoder skip to the newest frame instead of throttling the capture.
+        let pendingFrame: { data: string; width: number | undefined; changes: number } | null =
+          null;
+        const deliverPending = async () => {
+          while (pendingFrame) {
+            const next = pendingFrame;
+            pendingFrame = null;
+            let width = next.width;
+            if (next.changes !== tab.desktopViewportChanges) continue;
+            if (width === undefined && !tab.dialog) {
+              await (tab.desktopViewportNext ?? tab.desktopViewportRead);
+              if (next.changes !== tab.desktopViewportChanges) continue;
+              if (tab.desktopViewportStale && !tab.dialog) await measureDesktopViewport(tab);
+              if (next.changes !== tab.desktopViewportChanges) continue;
+              width = recordingCssWidth(tab);
+            }
+            if (width === undefined) continue;
+            const accepted = await encoder
+              .evaluate(
+                ([data, width]) =>
+                  (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
+                [next.data, width] as const,
+              )
+              .catch(() => !encoderCrashed);
+            if (!accepted) {
+              pendingFrame = null;
+              await opened.send("Page.stopScreencast").catch(Function.constVoid);
+            }
+          }
+        };
+        opened.on("Page.screencastFrame", (frame) => {
+          void opened
+            .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
+            .catch(Function.constVoid);
+          if (recording?.stopping) return;
+          const delivering = framesInFlight.size > 0;
+          pendingFrame = {
+            data: frame.data,
+            width: recordingCssWidth(tab, frame.metadata.deviceWidth),
+            changes: tab.desktopViewportChanges,
+          };
+          if (delivering) return;
+          const delivered: Promise<void> = deliverPending().finally(() =>
+            framesInFlight.delete(delivered),
+          );
+          framesInFlight.add(delivered);
+        });
+        await opened.send("Page.startScreencast", RECORDING_SCREENCAST);
+        if (tab.closing) throw new Error("The tab closed while the recording started.");
+        if (encoderCrashed) throw recorderCrashed("while the recording started");
+        recording = {
+          encoder,
+          session: opened,
+          startedAt: new Date().toISOString(),
+          framesInFlight,
+          screencastParams: Promise.resolve(),
+          stopping: false,
+          crashed: false,
+        };
+        tab.recording = recording;
+        return recording;
+      } catch (cause) {
+        await encoder.close().catch(Function.constVoid);
+        await session?.detach().catch(Function.constVoid);
+        throw encoderCrashed ? recorderCrashed("while the recording started") : cause;
+      }
     }).finally(() => {
       if (tab.recordingStart === started) tab.recordingStart = null;
     });
@@ -3020,18 +2650,18 @@ const make = Effect.gen(function* () {
   // after the snapshot stops waiting for that session.
   const setRecordingScreencast = (tab: ServerTab, recording: Recording, paused: boolean) => {
     recording.screencastParams = recording.screencastParams.then(async () => {
-      // A stopping attempt no longer takes frames, so a queued restart must not revive it.
       if (
         tab.recording !== recording ||
-        (!paused && (tab.capturing > 0 || !recording.attempt.frames))
+        recording.crashed ||
+        (!paused && (tab.capturing > 0 || recording.stopping))
       )
         return;
-      await recordingCommand(tab, recording.attempt, recording.session, () =>
-        recording.session.send(
+      await recording.session
+        .send(
           paused ? "Page.stopScreencast" : "Page.startScreencast",
           paused ? undefined : RECORDING_SCREENCAST,
-        ),
-      ).catch(constVoid);
+        )
+        .catch(Function.constVoid);
     });
     return recording.screencastParams;
   };
@@ -3062,14 +2692,11 @@ const make = Effect.gen(function* () {
       } finally {
         tab.capturing -= 1;
 
-        // The recording's submitted commands stay owned until answered, but one that stays
-        // unanswered past the settle window does not hold the tab: its late answer is inert.
         await settleScreencasts([
           ...[...tab.viewers].map((viewer) => viewer.resume()),
           recording && tab.recording === recording
             ? setRecordingScreencast(tab, recording, false)
             : undefined,
-          recording?.attempt.commands.drain(),
         ]);
       }
     });
@@ -3083,40 +2710,25 @@ const make = Effect.gen(function* () {
           message: "No recording is active for this tab.",
         });
       }
-      const attempt = recording.attempt;
-      attempt.phase = "stopping";
-      attempt.revoke();
-      // An earlier pause or resume the session never answered means its screencast cannot be
-      // stopped in time. Discard the recording instead of holding the tab behind that answer:
-      // retire it first so a late queued restart cannot revive it, and fire its cleanup.
-      if (!(await settleScreencasts([recording.screencastParams]))) {
-        if (tab.recording === recording) tab.recording = null;
-        recordingAttempts.clear(tabKey(tab.threadId, tab.tabId), attempt);
-        fireRecordingCleanup(recording.encoder, recording.session);
-        throw new ServerBrowserPage.ServerBrowserOperationError({
-          tag: "PreviewAutomationExecutionError",
-          message: "The recording's screencast stop timed out; the recording was discarded.",
-        });
-      }
-      const stoppedNative = recordingCommand(tab, attempt, recording.session, () =>
-        recording.session.send("Page.stopScreencast"),
-      ).then(() => {
-        attempt.stopConfirmed = true;
-      }, constVoid);
-      let artifact;
-      let bytes = 0;
-      let encoderError: unknown;
+      const crashedBeforeStop = recording.crashed;
       try {
-        // Save the encoder's bytes even when the native stop has no answer yet.
-        // The stop and all submitted commands still gate success and the next recording.
-        await Promise.all(recording.framesInFlight);
-
+        if (crashedBeforeStop) throw recorderCrashed("during the recording");
+        recording.stopping = true;
+        const screencastStopped = await settleScreencasts([
+          setRecordingScreencast(tab, recording, true),
+        ]);
+        if (!screencastStopped) {
+          runFork(
+            Effect.logWarning("preview recording screencast stop timed out", { tabId: tab.tabId }),
+          );
+        }
+        await (screencastStopped
+          ? Promise.all(recording.framesInFlight)
+          : settleScreencasts([...recording.framesInFlight]));
         // A screencast can miss the last paint when the page goes idle.
-        if (!tab.closing && !tab.dialog) {
+        if (screencastStopped && !tab.closing && !tab.dialog) {
           const finalFrame = await captureRecordingFrame(tab, () =>
-            recordingCommand(tab, attempt, tab.cdp, () =>
-              ServerBrowserPage.captureFinalRecordingFrame(tab.cdp, RECORDING_SCREENCAST.quality),
-            ),
+            ServerBrowserPage.captureFinalRecordingFrame(tab.cdp, RECORDING_SCREENCAST.quality),
           );
           if (finalFrame) {
             await recording.encoder
@@ -3125,14 +2737,13 @@ const make = Effect.gen(function* () {
                   (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
                 finalFrame,
               )
-              .catch(constVoid);
+              .catch(Function.constVoid);
           }
         }
-        const stopped = await recording.encoder.evaluate(() =>
-          (globalThis as unknown as EncoderWindow).__t3Recorder.stop(),
-        );
-        const { mimeType, count } = stopped;
-        bytes = stopped.bytes;
+        const { mimeType, count, bytes } = (await stopRecordingEncoder(
+          recording,
+          screencastStopped,
+        )) ?? { mimeType: null, count: 0, bytes: 0 };
         // Checked before the transfer so an oversized video never lands in this process.
         if (bytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
           throw new ServerBrowserPage.ServerBrowserOperationError({
@@ -3143,7 +2754,9 @@ const make = Effect.gen(function* () {
         if (!mimeType || bytes === 0) {
           throw new ServerBrowserPage.ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
-            message: "The recording captured no frames.",
+            message: screencastStopped
+              ? "The recording captured no frames."
+              : "The recording's screencast stop timed out; the recording was discarded.",
           });
         }
         const extension = mimeType.startsWith("video/mp4") ? "mp4" : "webm";
@@ -3167,7 +2780,7 @@ const make = Effect.gen(function* () {
             }
             await NodeFSP.rename(stagedPath, path);
           } finally {
-            await NodeFSP.rm(stagedPath, { force: true }).catch(constVoid);
+            await NodeFSP.rm(stagedPath, { force: true }).catch(Function.constVoid);
           }
         } else {
           const chunks: Array<Buffer> = [];
@@ -3183,7 +2796,7 @@ const make = Effect.gen(function* () {
           if (data.byteLength !== bytes) throw new Error("The recording transfer is incomplete.");
           await NodeFSP.writeFile(path, data);
         }
-        artifact = {
+        return {
           id: pendingId,
           tabId: tab.tabId,
           path,
@@ -3193,29 +2806,54 @@ const make = Effect.gen(function* () {
           uploadedAttachmentId: pendingId,
         };
       } catch (cause) {
-        encoderError = cause;
+        throw !crashedBeforeStop && recording.crashed
+          ? recorderCrashed("while the recording was finishing")
+          : cause;
+      } finally {
+        await retireRecording(tab, recording);
       }
-      if (tab.recording === recording) tab.recording = null;
-      await stoppedNative;
-      await attempt.commands.drain();
-      fireRecordingCleanup(recording.encoder, recording.session);
-      if (!attempt.stopConfirmed && (tab.desktop || !tab.page.isClosed())) {
-        attempt.phase = "unknown";
-        throw new RecordingAttemptUnresolved();
-      }
-      recordingAttempts.clear(tabKey(tab.threadId, tab.tabId), attempt);
-      if (encoderError !== undefined) throw encoderError;
-      return artifact!;
     });
+
+  const stopRecordingEncoder = async (recording: Recording, screencastStopped: boolean) => {
+    const stopping = recording.encoder.evaluate(() =>
+      (globalThis as unknown as EncoderWindow).__t3Recorder.stop(),
+    );
+    if (screencastStopped) return stopping;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const result = await Promise.race([
+      stopping.catch((cause) => (!timedOut && recording.crashed ? Promise.reject(cause) : null)),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve(null);
+        }, RECORDING_DOWNLOAD_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    return result;
+  };
+
+  // Retire before cleanup so a late queued restart cannot revive this
+  // recording. Cleanup acknowledgements must not keep the capture lock.
+  const retireRecording = async (tab: ServerTab, recording: Recording) => {
+    tab.recording = null;
+    await settleScreencasts([
+      recording.session.detach().catch(Function.constVoid),
+      recording.encoder.close().catch(Function.constVoid),
+    ]);
+  };
 
   let pointerSequence = 0;
   const pointerFor =
     (tab: ServerTab): ServerBrowserPage.PointerReporter =>
     async ({ x, y }, phase) => {
       const encoder = tab.recording?.encoder;
-      const hasActiveViewer = [...tab.viewers].some((viewer) => !viewer.paused);
-
-      if (!hasActiveViewer && !encoder && !tab.desktop) return;
+      const hasViewer = hasActiveViewer(tab);
+      if (!hasViewer && !encoder && !tab.desktop) return;
+      // A desktop tab off screen still gets the cursor's position, but nobody sees it glide there.
+      const watched =
+        hasViewer || encoder || desktopChannel.isShown(tab) || desktopChannel.isRecording(tab);
       const show = (next: "move" | "click") => {
         const sequence = ++pointerSequence;
         for (const viewer of tab.viewers) {
@@ -3223,7 +2861,7 @@ const make = Effect.gen(function* () {
         }
         if (tab.desktop)
           runFork(
-            (tab.desktop.origin === "local" ? desktopChannel : placement!.channel).pointer(
+            desktopChannel.pointer(
               { threadId: tab.threadId, tabId: tab.tabId },
               { phase: next, x, y },
             ),
@@ -3234,17 +2872,20 @@ const make = Effect.gen(function* () {
               (globalThis as unknown as EncoderWindow).__t3Recorder?.cursor(px, py, click),
             [x, y, next === "click"] as const,
           )
-          .catch(constVoid);
+          .catch(Function.constVoid);
       };
       // A recording dispatches only once its cursor glide lands, so the video and the page agree.
       // The glide starts when the encoder page runs the call, so the wait starts after it has.
       // A closing or stalled encoder never answers, so that wait is capped at one glide.
       const glideMs = encoder ? ServerBrowserPage.RECORDING_CURSOR_GLIDE_MS : AGENT_CURSOR_MOVE_MS;
-      await Promise.race([show("move"), sleepUntil(Date.now() + glideMs)]);
-      await sleepUntil(Date.now() + glideMs);
+      const moved = show("move");
+      if (watched) {
+        await Promise.race([moved, sleepUntil(Date.now() + glideMs)]);
+        await sleepUntil(Date.now() + glideMs);
+      }
       if (phase !== "click") return;
       void show("click");
-      await sleepUntil(Date.now() + AGENT_CURSOR_CLICK_LEAD_MS);
+      if (watched) await sleepUntil(Date.now() + AGENT_CURSOR_CLICK_LEAD_MS);
     };
 
   const recordAction = <A>(tab: ServerTab, action: string, run: () => Promise<A>): Promise<A> => {
@@ -3290,7 +2931,7 @@ const make = Effect.gen(function* () {
       request.tabId === undefined
         ? latestThreadTab(request.threadId, request.agentSessionId)
         : await runPromise(
-            findTab(request.threadId, request.tabId).pipe(Effect.orElseSucceed(constVoid)),
+            findTab(request.threadId, request.tabId).pipe(Effect.orElseSucceed(Function.constVoid)),
           );
     if (!tab) {
       throw new ServerBrowserPage.ServerBrowserOperationError({
@@ -3321,41 +2962,15 @@ const make = Effect.gen(function* () {
   const runOperation = async (
     request: PreviewAutomationRequest,
     deadlineMs: number,
-    connectionId: string,
-    onStart: () => void,
-    targetAtReceipt: { readonly tab: ServerTab; readonly generation: number } | undefined,
-    onDispatch: (tab: ServerTab) => Promise<void>,
   ): Promise<unknown> => {
-    const assertCurrentRequest = () => {
-      assertBrowserActionDeadline(deadlineMs);
-      if (hostConnectionId !== connectionId)
-        throw new BrowserControlInterrupted({
-          message: "The preview connection changed before this action started.",
-        });
-      if (
-        targetAtReceipt &&
-        (tabs.get(tabKey(targetAtReceipt.tab.threadId, targetAtReceipt.tab.tabId)) !==
-          targetAtReceipt.tab ||
-          targetAtReceipt.tab.closing ||
-          targetAtReceipt.tab.control.generation !== targetAtReceipt.generation)
-      )
-        throw new BrowserControlInterrupted({
-          message: "The preview target or its control changed before this action started.",
-          reason: "interrupted",
-        });
-    };
-    assertCurrentRequest();
     const input = request.input;
     switch (request.operation) {
-      case "ping":
-        return {};
       case "status":
         return statusWithTitle(
           request.tabId === undefined
             ? latestThreadTab(request.threadId, request.agentSessionId)
             : tabs.get(tabKey(request.threadId, request.tabId)),
           request.agentSessionId,
-          { deadlineMs, onStart },
         );
       case "open": {
         if (!request.agentSessionId)
@@ -3407,16 +3022,7 @@ const make = Effect.gen(function* () {
           found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
             ? found
             : undefined;
-        assertCurrentRequest();
-        if (reuse && request.tabId !== undefined && !existing)
-          throw new BrowserControlInterrupted({
-            message: "The requested preview tab is closed.",
-            reason: "closed",
-          });
-        const navigationTimeout = Math.min(
-          Math.max(1, deadlineMs - Date.now()),
-          NAVIGATION_TIMEOUT_MS,
-        );
+        const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
         const tab =
@@ -3443,21 +3049,13 @@ const make = Effect.gen(function* () {
         return tab.control.agent(
           request.agentSessionId,
           async () => {
-            assertCurrentRequest();
-            if (tab.dialog)
-              // A new tab's first page may already be asking for sign-in; report it.
-              if (tab.dialog && (existing || tab.dialog.type !== "auth"))
-                throw new BrowserControlInterrupted({
-                  message:
-                    "A browser dialog is pending. Read preview_status and use preview_dialog first.",
-                  reason: "dialogPending",
-                });
-            if (tabs.get(tabKey(tab.threadId, tab.tabId)) !== tab || tab.closing)
+            // A new tab's first page may already be asking for sign-in; report it.
+            if (tab.dialog && (existing || tab.dialog.type !== "auth"))
               throw new BrowserControlInterrupted({
-                message: "This browser tab is closed or replaced.",
-                reason: "closed",
+                message:
+                  "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+                reason: "dialogPending",
               });
-            onStart();
             if (existing) {
               if (url) await navigate(tab, url, "load", navigationTimeout);
             } else {
@@ -3467,7 +3065,7 @@ const make = Effect.gen(function* () {
                   if (url && tab.dialog?.type !== "auth") {
                     await settleOnAuth(tab, () =>
                       tab.page.waitForLoadState("load", { timeout: navigationTimeout }),
-                    ).catch(constVoid);
+                    ).catch(Function.constVoid);
                   }
                   assertNavigationSucceeded(tab);
                 })
@@ -3482,7 +3080,6 @@ const make = Effect.gen(function* () {
                 });
             }
             const reveal = open.open ?? open.show;
-            let shown: Promise<void> | undefined;
             if (reveal !== false) {
               await runPromise(
                 manager.requestReveal({
@@ -3491,43 +3088,35 @@ const make = Effect.gen(function* () {
                   force: reveal === true,
                 }),
               );
-              // Only an explicit show is sure to reach a client; desktop tabs are visible without a viewer.
-              const remainingMs = Math.max(0, deadlineMs - Date.now());
-              if (reveal === true && tab.viewers.size === 0) {
+              if (reveal === true && !isVisible(tab, true)) {
+                const remainingMs = Math.max(0, deadlineMs - performance.now());
+                const { promise, resolve } = Promise.withResolvers<void>();
+                tab.onViewerActive = resolve;
+                const viewer = Effect.promise(() => promise);
                 if (tab.desktop === null) {
-                  shown = awaitViewer(tab, Math.min(REVEAL_VIEWER_WAIT_MS, remainingMs));
-                } else if (tab.desktop.origin === "local") {
-                  if (!desktopChannel.isShown(tab)) {
-                    shown = runPromise(
+                  await runPromise(
+                    Effect.timeoutOption(viewer, Math.min(REVEAL_VIEWER_WAIT_MS, remainingMs)),
+                  );
+                } else {
+                  await runPromise(
+                    Effect.raceFirst(
+                      viewer,
                       desktopChannel.awaitShown(
                         tab,
                         Math.min(REVEAL_DESKTOP_SHOWN_WAIT_MS, remainingMs),
                       ),
-                    ).then(constVoid);
-                  }
-                } else {
-                  shown = runPromise(
-                    placement!.channel.awaitAttached(
-                      tab,
-                      Math.min(REVEAL_DESKTOP_SHOWN_WAIT_MS, remainingMs),
                     ),
-                  ).then(constVoid);
+                  );
                 }
+                tab.onViewerActive = null;
               }
             }
-            await shown;
-            return statusWithTitle(tab, request.agentSessionId);
+            return statusWithTitle(tab, request.agentSessionId, reveal === true);
           },
           deadlineMs,
         );
       }
       case "recordingStop": {
-        const target =
-          request.tabId === undefined
-            ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId));
-        if (target) recordingAttempts.assertStop(tabKey(target.threadId, target.tabId), target);
-        if (target) assertCompanionCapability(target.desktop?.origin ?? null, "recording");
         if (
           !request.tabIdExplicit &&
           [...tabs.values()].filter(
@@ -3558,26 +3147,12 @@ const make = Effect.gen(function* () {
             message: "No recording is active for this thread.",
           });
         }
-        return tab.control.agent(
-          request.agentSessionId ?? "",
-          () => {
-            assertCurrentRequest();
-            onStart();
-            return stopRecording(tab);
-          },
-          deadlineMs,
-        );
+        // A stop cannot act twice (a retry finds no recording);
+        // dropping a late one would leave capture running.
+        return tab.control.agent(request.agentSessionId ?? "", () => stopRecording(tab));
       }
     }
     const tab = await requireTab(request);
-    assertCurrentRequest();
-    if (tabs.get(tabKey(tab.threadId, tab.tabId)) !== tab || tab.closing)
-      throw new BrowserControlInterrupted({
-        message: "This browser tab is closed or replaced.",
-        reason: "closed",
-      });
-    if (request.operation === "snapshot" || request.operation === "recordingStart")
-      assertRecordingCapture(tab);
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
       if (tab.control.agentId === null)
@@ -3590,7 +3165,6 @@ const make = Effect.gen(function* () {
           message: "A human controls this tab.",
           reason: "humanControl",
         });
-      onStart();
       await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
       dropTab(tab, false);
       return {};
@@ -3609,10 +3183,7 @@ const make = Effect.gen(function* () {
           reason: "dialogPending",
         });
       const { accept, promptText, authChallengeId } = response;
-      await resolveDialog(tab, { accept, promptText, authChallengeId }, () => {
-        assertCurrentRequest();
-        onStart();
-      });
+      await resolveDialog(tab, { accept, promptText, authChallengeId });
       return statusWithTitle(tab, request.agentSessionId);
     }
     const agentSessionId = request.agentSessionId!;
@@ -3624,21 +3195,12 @@ const make = Effect.gen(function* () {
             message: "A browser dialog is pending. Read preview_status.",
             reason: "dialogPending",
           });
-        assertCurrentRequest();
-        onStart();
-        return executeTabOperation(tab, request, () => onDispatch(tab), deadlineMs);
+        return executeTabOperation(tab, request, deadlineMs);
       });
     }
     return tab.control.agent(
       agentSessionId,
       async () => {
-        assertCurrentRequest();
-        if (tabs.get(tabKey(tab.threadId, tab.tabId)) !== tab || tab.closing)
-          throw new BrowserControlInterrupted({
-            message: "This browser tab is closed or replaced.",
-            reason: "closed",
-          });
-        onStart();
         if (tab.dialog)
           throw new BrowserControlInterrupted({
             message:
@@ -3649,7 +3211,7 @@ const make = Effect.gen(function* () {
         tab.agentOperating = !READ_OPERATIONS.has(request.operation);
         updateFileChooserInterception(tab);
         try {
-          return await executeTabOperation(tab, request, () => onDispatch(tab), deadlineMs);
+          return await executeTabOperation(tab, request, deadlineMs);
         } finally {
           tab.agentOperating = false;
           updateFileChooserInterception(tab);
@@ -3663,22 +3225,30 @@ const make = Effect.gen(function* () {
   const executeTabOperation = async (
     tab: ServerTab,
     request: PreviewAutomationRequest,
-    onDispatch: () => Promise<void>,
     deadlineMs: number,
   ) => {
-    const input = request.input;
+    // One deadline for the whole action. Time spent queued behind other work, or waiting for a page
+    // that wakes up, counts against it.
+    const timeoutMs = Math.max(1, Math.floor(deadlineMs - performance.now()));
+    const input: unknown = { ...(request.input as object), timeoutMs };
     switch (request.operation) {
       case "navigate": {
-        const navigateInput = input as PreviewAutomationNavigateInput;
+        const navigateInput = request.input as PreviewAutomationNavigateInput;
         await recordAction(tab, "navigate", () =>
           navigate(
             tab,
             resolveNavigationUrl(navigateInput),
             navigateInput.readiness ?? "load",
             navigateInput.timeoutMs ?? request.timeoutMs,
+            // When the request came in.
+            deadlineMs - request.timeoutMs,
           ),
         );
-        return statusWithTitle(tab, request.agentSessionId);
+        return statusWithTitle(
+          tab,
+          request.agentSessionId,
+          PreviewAutomationBroker.explicitReveal in navigateInput,
+        );
       }
       case "resize": {
         const setting = resolvePreviewViewport(input as PreviewAutomationResizeInput);
@@ -3698,7 +3268,7 @@ const make = Effect.gen(function* () {
         }
         const changed =
           tab.desktopResizeUndrawn || from?.width !== to?.width || from?.height !== to?.height;
-        const remainingMs = () => Math.max(0, deadlineMs - Date.now());
+        const remainingMs = () => Math.max(0, deadlineMs - performance.now());
         const within = <A>(promise: Promise<A>, ms: number) =>
           runPromise(
             Effect.promise(() => promise).pipe(
@@ -3717,7 +3287,7 @@ const make = Effect.gen(function* () {
             while (waiting && !tab.closing) {
               await tab.cdp.send("Page.captureScreenshot", DESKTOP_PAINT_CAPTURE);
             }
-          })().catch(constVoid);
+          })().catch(Function.constVoid);
           try {
             undrawn =
               (await within(
@@ -3764,7 +3334,6 @@ const make = Effect.gen(function* () {
           ...tab,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
-          deadlineMs,
         } as const;
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
@@ -3774,17 +3343,11 @@ const make = Effect.gen(function* () {
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
       }
-      case "click": {
-        // Time spent queued behind other work on this tab counts against the broker's deadline.
-        const clickInput = {
-          ...(input as PreviewAutomationClickInput),
-          timeoutMs: Math.max(1, Math.floor(deadlineMs - Date.now())),
-        };
+      case "click":
         await recordAction(tab, "click", () =>
-          ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab), onDispatch),
+          ServerBrowserPage.click(tab.page, input as PreviewAutomationClickInput, pointerFor(tab)),
         );
         return undefined;
-      }
       case "hover":
         return recordAction(tab, "hover", () =>
           ServerBrowserPage.hover(tab.page, input as PreviewAutomationHoverInput, pointerFor(tab)),
@@ -3801,181 +3364,40 @@ const make = Effect.gen(function* () {
         return recordAction(tab, "upload", () =>
           uploadFiles(tab, input as PreviewAutomationUploadInput),
         );
-      case "type": {
-        const typeInput = {
-          ...(input as PreviewAutomationTypeInput),
-          timeoutMs: Math.max(1, Math.floor(deadlineMs - Date.now())),
-        };
+      case "type":
         return recordAction(tab, "type", () =>
-          ServerBrowserPage.type(tab.page, typeInput, onDispatch),
+          ServerBrowserPage.type(tab.page, input as PreviewAutomationTypeInput),
         );
-      }
       case "press":
         return recordAction(tab, "press", () =>
-          ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput, onDispatch),
+          ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput, timeoutMs),
         );
       case "scroll":
         return recordAction(tab, "scroll", () =>
-          ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput, onDispatch),
+          ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput, timeoutMs),
         );
       case "evaluate":
         return ServerBrowserPage.evaluate(
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
-          Math.max(1, deadlineMs - Date.now()),
-          onDispatch,
+          timeoutMs,
         );
       case "waitFor":
         return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
       case "recordingStart": {
-        const recording = await startRecording(tab, deadlineMs);
+        const recording = await startRecording(tab);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };
       }
     }
   };
 
-  const receivedActions = new Map<string, Set<Promise<unknown>>>();
-  const controlledOperations = new Set(["click", "type", "press", "scroll", "evaluate"]);
-  const handleRequest = Effect.fn("handleRequest")((
-    connectionId: string,
-    request: PreviewAutomationRequest,
-  ) => {
-    const receivedTab =
-      request.operation === "ping" || request.operation === "status"
-        ? undefined
-        : request.operation === "open" &&
-            (request.input as PreviewAutomationOpenInput).reuseExistingTab === false
-          ? undefined
-          : request.tabId === undefined
-            ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId));
-    const targetAtReceipt =
-      receivedTab === undefined
-        ? undefined
-        : { tab: receivedTab, generation: receivedTab.control.generation };
-    let companionTarget =
-      receivedTab?.desktop && receivedTab.desktop.origin !== "local"
-        ? { tab: receivedTab, attachmentGeneration: receivedTab.desktop.attachmentGeneration }
-        : undefined;
-    let dispatched = false;
-    let companionFailureOutcome: "unknown" | "not_started" | undefined;
-    const currentAttachmentGeneration = async () => {
-      if (!companionTarget || !placement) return null;
-      const tab = companionTarget.tab;
-      if (tab.closing || tabs.get(tabKey(tab.threadId, tab.tabId)) !== tab) return null;
-      return (
-        (await runPromise(placement.channel.runtimeEvidence(tab)))?.attachmentGeneration ?? null
-      );
-    };
-    const outcomeFor = async (cause?: unknown, errorTag?: string) =>
-      companionOutcome(
-        companionTarget
-          ? {
-              controlled: controlledOperations.has(request.operation),
-              dispatched,
-              attachmentGeneration: companionTarget.attachmentGeneration,
-              currentAttachmentGeneration: await currentAttachmentGeneration(),
-            }
-          : undefined,
-        cause,
-        errorTag,
-      );
-    const onDispatch = async (tab: ServerTab) => {
-      if (!tab.desktop || tab.desktop.origin === "local") return;
-      companionTarget ??= { tab, attachmentGeneration: tab.desktop.attachmentGeneration };
-      const current = await currentAttachmentGeneration();
-      if (current === null || current !== companionTarget.attachmentGeneration) {
-        throw new CompanionHostUnavailable({ ...tab.desktop.origin, state: "offline" });
-      }
-      dispatched = true;
-    };
-    const budget = new BrowserRequestDeadline(request.timeoutMs);
-    const deadlineMs = budget.deadlineMs;
-    const key = `${connectionId}\u0000${request.threadId}\u0000${request.tabId ?? ""}`;
-    const predecessors =
-      request.operation === "snapshot" ? Array.from(receivedActions.get(key) ?? []) : [];
-    // Register at receive time, before asynchronous tab resolution can reorder actions.
-    const work = Promise.resolve()
-      .then(async () => {
-        if (request.operation === "snapshot") {
-          const target =
-            request.tabId === undefined
-              ? latestThreadTab(request.threadId, request.agentSessionId)
-              : tabs.get(tabKey(request.threadId, request.tabId));
-          if (target) assertRecordingCapture(target);
-        }
-        await Promise.allSettled(predecessors);
-        assertBrowserActionDeadline(deadlineMs);
-        return runOperation(
-          request,
-          deadlineMs,
-          connectionId,
-          budget.start,
-          targetAtReceipt,
-          onDispatch,
-        );
-      })
-      .then(async (result) => {
-        if ((await outcomeFor()) === "unknown")
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationExecutionError",
-            message: "The companion attachment changed before this action's result was confirmed.",
-          });
-        return result;
-      })
-      .catch(async (cause: unknown) => {
-        companionFailureOutcome = await outcomeFor(
-          cause,
-          ServerBrowserPage.toOperationError(cause).tag,
-        );
-        throw cause;
-      })
-      .finally(() => markUsed(request));
-    // Respond to preflight expiry while retaining the original work in the receive barrier.
-    const response = budget.response(work);
-    // The native producer starts before the forked Effect consumer. Observe rejection now,
-    // while leaving this same rejected Promise for the consumer to classify and report.
-    void response.catch(constVoid);
-    if (controlledOperations.has(request.operation)) {
-      const actions = receivedActions.get(key) ?? new Set<Promise<unknown>>();
-      actions.add(work);
-      receivedActions.set(key, actions);
-      const remove = () => {
-        actions.delete(work);
-        if (actions.size === 0) receivedActions.delete(key);
-      };
-      void work.then(remove, remove);
-    }
-    return Effect.tryPromise({
-      try: () => response,
-      catch: (cause) =>
-        isCompanionHostUnavailable(cause) || isCompanionOperationUnsupported(cause)
-          ? {
-              tag: "PreviewAutomationExecutionError" as const,
-              message: cause.message,
-              detail: undefined,
-              outcome: "not_started" as const,
-            }
-          : cause instanceof BrowserActionNotStarted
-            ? {
-                tag: "PreviewAutomationTimeoutError",
-                message: cause.message,
-                detail: undefined,
-                outcome: "not_started" as const,
-              }
-            : (() => {
-                const error = ServerBrowserPage.toOperationError(cause);
-                return {
-                  tag: error.tag,
-                  message: error.message,
-                  detail: error.detail,
-                  outcome:
-                    cause instanceof RecordingAttemptUnresolved ||
-                    cause instanceof RecordingCaptureRefused
-                      ? cause.outcome
-                      : companionFailureOutcome,
-                };
-              })(),
+  const handleRequest = (connectionId: string, request: PreviewAutomationRequest) =>
+    Effect.tryPromise({
+      try: () =>
+        runOperation(request, performance.now() + request.timeoutMs).finally(() =>
+          markUsed(request),
+        ),
+      catch: ServerBrowserPage.toOperationError,
     }).pipe(
       Effect.match({
         onSuccess: (result) => ({ ok: true as const, result }),
@@ -3984,7 +3406,6 @@ const make = Effect.gen(function* () {
           error: {
             _tag: error.tag,
             message: error.message,
-            ...(error.outcome === undefined ? {} : { outcome: error.outcome }),
             ...(error.detail === undefined ? {} : { detail: error.detail }),
           },
         }),
@@ -3999,33 +3420,25 @@ const make = Effect.gen(function* () {
       ),
       Effect.ignore,
     );
-  });
 
   const mirrorManagerEvent = (event: PreviewEvent) =>
     Effect.promise(async () => {
       if (event.type === "opened" && event.snapshot.runtime === "server") {
         const key = tabKey(event.snapshot.threadId, event.snapshot.tabId);
         if (event.snapshot.automationOwner === undefined || pendingTabs.has(key) || tabs.has(key))
-          await ensureTab(event.snapshot).catch(constVoid);
+          await ensureTab(event.snapshot).catch(Function.constVoid);
         return;
       }
       const key = tabKey(event.threadId, event.tabId);
       const tab = tabs.get(key);
+      if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
+      if (!tab) return;
       if (event.type === "closed") {
-        const pending = pendingTabs.get(key)?.promise;
-        if (!tab && pending) closedPendingTabs.add(key);
         closedSessions.add(key);
-        const admission = admissions.get(key);
-        if (admission) admission.closed = true;
-        // Pending creation owns release after it settles, including a late placement bind.
-        if (placement && !pending && !admission?.failed) await runPromise(placement.release(event));
-        if (!pending && admissions.get(key) === admission) admissions.delete(key);
-        if (tab) dropTab(tab, false);
+        dropTab(tab, false);
         closedSessions.delete(key);
         return;
       }
-      if (!tab) return;
-      // Any client or agent may change these; the page follows what was published.
       if (event.type === "resized") {
         const setting = event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT;
         // Desktop tabs record the setting at once, so status need not wait behind an agent action.
@@ -4052,7 +3465,9 @@ const make = Effect.gen(function* () {
 
   const releaseViewerInput = async (viewer: ViewerState, session: CDPSession) => {
     for (const { key, code } of viewer.pressedKeys.values()) {
-      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(constVoid);
+      await session
+        .send("Input.dispatchKeyEvent", { type: "keyUp", key, code })
+        .catch(Function.constVoid);
     }
     viewer.pressedKeys.clear();
     for (const [button, point] of viewer.pressedButtons) {
@@ -4064,7 +3479,7 @@ const make = Effect.gen(function* () {
           buttons: 0,
           clickCount: 1,
         })
-        .catch(constVoid);
+        .catch(Function.constVoid);
     }
     viewer.pressedButtons.clear();
     const press = viewer.selectPress;
@@ -4075,7 +3490,7 @@ const make = Effect.gen(function* () {
 
   const releaseSelectHandle = (viewer: ViewerState, session: CDPSession, objectId: string) => {
     if (objectId === viewer.selectPress || objectId === viewer.selectMenu?.objectId) return;
-    void session.send("Runtime.releaseObject", { objectId }).catch(constVoid);
+    void session.send("Runtime.releaseObject", { objectId }).catch(Function.constVoid);
   };
 
   const withdrawSelectMenu = (viewer: ViewerState) => {
@@ -4164,7 +3579,7 @@ const make = Effect.gen(function* () {
                 objectId: guarded,
                 functionDeclaration: "function () { this.stop(); }",
               })
-              .catch(constVoid);
+              .catch(Function.constVoid);
           }
         }
         if (button !== "none") {
@@ -4204,8 +3619,7 @@ const make = Effect.gen(function* () {
         }
         const command = editingCommand(key, modifiers);
         const copying =
-          (!tab.desktop || tab.desktop.origin !== "local") &&
-          (command?.commands[0] === "copy" || command?.commands[0] === "cut");
+          !tab.desktop && (command?.commands[0] === "copy" || command?.commands[0] === "cut");
 
         // Copy keys get disjoint millisecond windows so each frame's copy belongs to one key.
         if (copying)
@@ -4237,7 +3651,7 @@ const make = Effect.gen(function* () {
       }
       case "text":
         if (typeof message.text === "string" && message.text.length > 0) {
-          await session.send("Input.insertText", { text: cutText(message.text, 10_000) });
+          await session.send("Input.insertText", { text: graphemePrefix(message.text, 10_000) });
         }
         return;
       case "resize": {
@@ -4278,6 +3692,11 @@ const make = Effect.gen(function* () {
         }
         return;
       case "history":
+        if (
+          num(message.delta) < 0 &&
+          !canGoBack(await tab.cdp.send("Page.getNavigationHistory").catch(() => null))
+        )
+          return;
         tab.pendingInitialRequestUrl = null;
         await leaveBusyPage(tab, session);
         tab.control.trackUntilHandoff(
@@ -4324,7 +3743,7 @@ const make = Effect.gen(function* () {
             arguments: [{ value: message.index }],
             userGesture: true,
           })
-          .catch(constVoid);
+          .catch(Function.constVoid);
         releaseSelectHandle(viewer, session, offer.objectId);
         return;
       }
@@ -4358,9 +3777,9 @@ const make = Effect.gen(function* () {
         Effect.promise(() =>
           session
             .send("Page.stopScreencast")
-            .catch(constVoid)
+            .catch(Function.constVoid)
             .then(() => session.detach())
-            .catch(constVoid),
+            .catch(Function.constVoid),
         ),
     );
     const quality = Math.min(100, Math.max(1, Math.round(input.quality)));
@@ -4391,7 +3810,7 @@ const make = Effect.gen(function* () {
       screencastScale = scale;
       screencastParams = screencastParams.then(async () => {
         if (tab.capturing > 0 || streamPaused || viewerClosed) return;
-        await session.send("Page.stopScreencast").catch(constVoid);
+        await session.send("Page.stopScreencast").catch(Function.constVoid);
         if (tab.capturing > 0 || streamPaused || viewerClosed) return;
         await session
           .send("Page.startScreencast", {
@@ -4400,7 +3819,7 @@ const make = Effect.gen(function* () {
             maxWidth: Math.max(1, Math.round(maxWidth * screencastScale)),
             maxHeight: Math.max(1, Math.round(maxHeight * screencastScale)),
           })
-          .catch(constVoid);
+          .catch(Function.constVoid);
       });
       return screencastParams;
     };
@@ -4529,7 +3948,7 @@ const make = Effect.gen(function* () {
       },
       pause: () => {
         screencastParams = screencastParams.then(() =>
-          session.send("Page.stopScreencast").then(constVoid, constVoid),
+          session.send("Page.stopScreencast").then(Function.constVoid, Function.constVoid),
         );
         return screencastParams;
       },
@@ -4541,17 +3960,18 @@ const make = Effect.gen(function* () {
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         tab.viewers.add(viewer);
-        tab.viewerAttached?.resolve();
-        tab.viewerAttached = null;
+        syncPainting(tab);
+        if (!viewer.paused) tab.onViewerActive?.();
         reportLiveTabs();
       }),
       () =>
         Effect.promise(async () => {
+          tab.viewers.delete(viewer);
           await tab.control.disconnect(viewer.id, async () => {
             await releaseViewerInput(viewer, session);
             viewer.requestedSize = null;
           });
-          tab.viewers.delete(viewer);
+          syncPainting(tab);
           if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
           broadcastControl(tab);
           reportLiveTabs();
@@ -4573,7 +3993,7 @@ const make = Effect.gen(function* () {
       if (viewerClosed || streamPaused) {
         void session
           .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
-          .catch(constVoid);
+          .catch(Function.constVoid);
         return;
       }
       const hadInFlight = framesInFlight > 0;
@@ -4584,7 +4004,7 @@ const make = Effect.gen(function* () {
           framesInFlight -= 1;
           return session
             .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
-            .catch(constVoid);
+            .catch(Function.constVoid);
         }),
       );
       liveFrameGeneration += 1;
@@ -4615,7 +4035,7 @@ const make = Effect.gen(function* () {
       if (pushFrame(data, ack) === "dropped") mayHaveDropped = true;
       scheduleSettle();
     });
-    void broadcastViewport(tab).catch(constVoid);
+    void broadcastViewport(tab).catch(Function.constVoid);
     if (!streamPaused) {
       const generationBeforeStart = liveFrameGeneration;
       yield* Effect.promise(() => startScreencast(1));
@@ -4631,6 +4051,8 @@ const make = Effect.gen(function* () {
           if (viewerClosed || streamPaused === paused) return;
           streamPaused = paused;
           viewer.paused = paused;
+          syncPainting(tab);
+          if (!paused) tab.onViewerActive?.();
           streamGeneration += 1;
           const currentStreamGeneration = streamGeneration;
           if (paused) {
@@ -4648,7 +4070,7 @@ const make = Effect.gen(function* () {
               tab.control.controller === viewer.id
                 ? tab.control
                     .human(viewer.id, () => releaseViewerInput(viewer, session))
-                    .catch(constVoid)
+                    .catch(Function.constVoid)
                 : Promise.resolve();
             await Promise.all([stopping, releasing]);
             return;
@@ -4715,8 +4137,6 @@ const make = Effect.gen(function* () {
             } else if (
               message.type === "dialog" &&
               tab.control.controller === viewer.id &&
-              tabs.get(tabKey(tab.threadId, tab.tabId)) === tab &&
-              !tab.closing &&
               typeof message.accept === "boolean"
             ) {
               await resolveDialog(tab, {
@@ -4773,7 +4193,8 @@ const make = Effect.gen(function* () {
     } satisfies ServerBrowserViewer;
   });
 
-  // Buffer opens before exposing the service, even if the mirror fiber has not run yet.
+  // Subscribe before forking: a forked stream subscribes only once it runs, so a tab opened
+  // right after startup would publish its `opened` event to no one and never load.
   const managerEvents = yield* manager.subscribeEvents;
   yield* Stream.fromSubscription(managerEvents).pipe(
     Stream.runForEach(mirrorManagerEvent),
@@ -4787,9 +4208,8 @@ const make = Effect.gen(function* () {
       `This host blocks the sandbox T3's browser runs in, so browser tabs and HTML previews will not start. Run \`${setupCommand}\` once to allow it.`,
     );
   }
-  // The desktop took its page back (closed, swapped, crashed, or devtools opened).
-  // The session stays; the next viewer or agent reconnects when it re-attaches.
-  yield* Stream.merge(desktopChannel.detached, placement?.channel.detached ?? Stream.empty).pipe(
+
+  yield* desktopChannel.detached.pipe(
     Stream.runForEach((key) =>
       Effect.sync(() => {
         const tab = tabs.get(tabKey(key.threadId, key.tabId));
@@ -4800,15 +4220,7 @@ const make = Effect.gen(function* () {
   );
   // The desktop keeps the tabs an agent uses focused until its turn ends, not just per command.
   yield* Stream.fromSubscription(agentTurns).pipe(
-    Stream.runForEach((change) =>
-      Effect.all(
-        [
-          desktopChannel.turn(change.threadId, change.active),
-          placement?.channel.turn(change.threadId, change.active) ?? Effect.void,
-        ],
-        { discard: true },
-      ),
-    ),
+    Stream.runForEach((change) => desktopChannel.turn(change.threadId, change.active)),
     Effect.forkScoped,
   );
   // Reconnect returned pages immediately so all clients keep receiving URL and title changes.
@@ -4820,15 +4232,15 @@ const make = Effect.gen(function* () {
         const snapshot = sessions.find(
           (session) => session.tabId === key.tabId && session.runtime === "server",
         );
-        if (snapshot) yield* Effect.promise(() => ensureTab(snapshot).catch(constVoid));
+        if (snapshot) yield* Effect.promise(() => ensureTab(snapshot).catch(Function.constVoid));
       }).pipe(Effect.ignore),
     ),
     Effect.forkScoped,
   );
-  yield* Effect.sync(closeIdleAgentTabs).pipe(
-    Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)),
-    Effect.forkScoped,
-  );
+  yield* Effect.sync(() => {
+    closeIdleAgentTabs();
+    stopUnwatchedTabs();
+  }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   const hostSession = broker
     .connect(
@@ -4836,29 +4248,8 @@ const make = Effect.gen(function* () {
         clientId: SERVER_HOST_CLIENT_ID,
         environmentId,
         supportedOperations: [...PREVIEW_AUTOMATION_SERVER_OPERATIONS],
-        supportsPing: true,
-        supportsSnapshotBarrier: true,
       },
-      {
-        preferred: true,
-        resolveTabRetired: ({ threadId, tabId }) =>
-          manager
-            .list({ threadId: ThreadId.make(threadId) })
-            .pipe(
-              Effect.map(({ sessions }) => !sessions.some((session) => session.tabId === tabId)),
-            ),
-        resolveRuntimeEvidence: ({ threadId, tabId }) =>
-          Effect.suspend(() => {
-            if (tabId === undefined) return Effect.succeed(null);
-            const tab = tabs.get(tabKey(threadId, tabId));
-            return tab?.desktop && !tab.closing && tab.threadId === threadId
-              ? (tab.desktop.origin === "local"
-                  ? desktopChannel
-                  : placement!.channel
-                ).runtimeEvidence({ threadId, tabId })
-              : Effect.succeed(null);
-          }),
-      },
+      { preferred: true },
     )
     .pipe(
       Effect.flatMap((events) =>
@@ -4891,13 +4282,7 @@ const make = Effect.gen(function* () {
 
   const clearProfile = (profileId: string) =>
     Effect.tryPromise({
-      try: () => {
-        for (const tab of tabs.values()) {
-          if (!tab.closing && (tab.profileId ?? "default") === profileId)
-            assertCompanionCapability(tab.desktop?.origin ?? null, "clearProfile");
-        }
-        return contexts.clearProfile(profileId);
-      },
+      try: () => contexts.clearProfile(profileId),
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 

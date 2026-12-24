@@ -8,8 +8,8 @@ import {
   groupPersonalThreads,
   type PersonalWorkstreamsTransport,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { AtomRegistry } from "effect/reactivity";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 describe("personal mobile compatibility", () => {
   it("suppresses cached grouping and all writes after an old-server downgrade", async () => {

@@ -4,37 +4,37 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
   ScheduledTaskId,
   TurnItemId,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Queue tests inspect durable start intent without a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = SqlitePersistence.layerMemory;
 const testLayer = Layer.mergeAll(
   database,
@@ -924,6 +924,7 @@ it.effect("a validation failure still permits eligible work behind historical ho
   }).pipe(Effect.provide(testLayer)),
 );
 
+const selectedSendQuiescence = Quiescence.makeController();
 it.effect(
   "selected held send starts once across retries and preserves the remaining historical queue order",
   () =>
@@ -937,6 +938,8 @@ it.effect(
         commandId: CommandId.make("stop-later"),
         threadId: f.threadId,
       });
+      // JONES: the stopped run's end reaction settles before the selected send, as a user's would.
+      yield* selectedSendQuiescence.awaitIdle;
       const before = yield* f.projection();
       const selected = before.runs.find(
         (run) => run.userMessageId === MessageId.make("message:selected"),
@@ -975,5 +978,11 @@ it.effect(
         (yield* f.projection()).runs.find((run) => run.id === f.held.id)?.status,
         "starting",
       );
-    }).pipe(Effect.provide(testLayer)),
+    }).pipe(
+      Effect.provide(
+        testLayer.pipe(
+          Layer.provide(Layer.succeed(Quiescence.Quiescence, selectedSendQuiescence.tracker)),
+        ),
+      ),
+    ),
 );

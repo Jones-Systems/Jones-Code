@@ -9,14 +9,15 @@ import {
   CommandId,
   EventId,
   MessageId,
-  OrchestratorMcpEnvironmentTarget,
-  OrchestratorMcpFailure,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -24,14 +25,17 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Config from "../../config.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import * as Http from "../../mcp/McpHttpServer.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Legacy from "../../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -41,12 +45,12 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Remote from "../../peer/RemoteDelegation.ts";
-import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -193,19 +197,25 @@ const scenario = <E>(
         directory: cacheRoot,
         prefix: "jones-mcp-conversation-",
       });
-      const config = { ...baseConfig, stateDir: yield* fs.realPath(conversationState) };
+      const stateDir = yield* fs.realPath(conversationState);
+      // The environment ID is linked from a temporary file in stateDir, so it lives beside it.
+      const config = {
+        ...baseConfig,
+        stateDir,
+        environmentIdPath: path.join(stateDir, "environment-id"),
+      };
       const registry = Registry.layerFromAdapters([
         {
           instanceId,
           driver: ProviderDriverKind.make("codex"),
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
           openSession: () => Effect.die("Admission tests never open a provider process."),
         },
         {
           instanceId: f.provider.providerInstanceId,
           driver: f.provider.driver,
-          getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
           openSession: () => Effect.die("Status tests never open a provider process."),
         },
@@ -286,6 +296,7 @@ const scenario = <E>(
         }),
         Layer.mock(Launch.ThreadLaunchService)({
           checkWorktreeBase: () => Effect.void,
+          childWorktreeRepositories: () => Effect.undefined,
           prepareRun: () => Effect.void,
         }),
         Layer.mock(Git.GitVcsDriver)({}),
@@ -909,7 +920,7 @@ it.effect(
                       status: "running",
                       cwd: binding.path,
                       model: f.parent.thread.modelSelection.model,
-                      capabilities: CodexProviderCapabilitiesV2,
+                      capabilities: CodexProviderCapabilities,
                       createdAt: now,
                       updatedAt: now,
                       lastError: null,

@@ -1,9 +1,7 @@
-import {
-  ProviderInstanceId,
-  ProviderSetupError,
-  type OrchestrationV2ProviderCapabilities,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -45,7 +43,7 @@ export const ProviderAdapterRegistryV2Error = Schema.Union([
 ]);
 export type ProviderAdapterRegistryV2Error = typeof ProviderAdapterRegistryV2Error.Type;
 
-type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapterV2["Service"] & {
+type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapter["Service"] & {
   readonly credentialBinding?: ProviderAuthController["credentialBinding"];
 };
 
@@ -56,7 +54,7 @@ export interface ProviderAdapterRegistryV2Shape {
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
-      readonly driver: ProviderAdapter.ProviderAdapterV2["Service"]["driver"];
+      readonly driver: ProviderAdapter.ProviderAdapter["Service"]["driver"];
       readonly continuationKey: string;
       readonly enabled: boolean;
       readonly capabilities: OrchestrationV2ProviderCapabilities;
@@ -133,8 +131,8 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                       });
                   }
                   let admitted: Effect.Effect<
-                    ProviderAdapter.ProviderAdapterV2SessionRuntime,
-                    ProviderAdapter.ProviderAdapterV2Error | ProviderSetupError,
+                    ProviderAdapter.ProviderAdapterSessionRuntime,
+                    ProviderAdapter.ProviderAdapterError | ProviderSetupError,
                     Scope.Scope
                   > = adapter.openSession(input);
                   // Shared credential changes must interrupt a peer's startup too.
@@ -188,7 +186,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
 );
 
 function makeRegistry(
-  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>,
   continuationKeys?: Readonly<Record<string, string>>,
 ): ProviderAdapterRegistryV2Shape {
   const get = Effect.fn("ProviderAdapterRegistry.get")(function* (instanceId: ProviderInstanceId) {
@@ -225,7 +223,7 @@ function makeRegistry(
 }
 
 export function layerFromAdapters(
-  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>,
   options?: { readonly continuationKeys?: Readonly<Record<string, string>> },
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return Layer.succeed(
@@ -235,7 +233,7 @@ export function layerFromAdapters(
 }
 
 export function layerFromAdaptersEffect<R, E>(
-  adapters: Effect.Effect<ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>, E, R>,
+  adapters: Effect.Effect<ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>, E, R>,
 ): Layer.Layer<ProviderAdapterRegistryV2, E, Exclude<R, Scope.Scope>> {
   return Layer.effect(
     ProviderAdapterRegistryV2,
@@ -244,7 +242,7 @@ export function layerFromAdaptersEffect<R, E>(
 }
 
 export function layerSingle(
-  adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  adapter: ProviderAdapter.ProviderAdapter["Service"],
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return layerFromAdapters([adapter]);
 }

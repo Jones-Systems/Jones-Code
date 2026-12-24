@@ -1,4 +1,5 @@
-import type { ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -12,13 +13,13 @@ export interface OpenCodeCreationCapture {
 }
 
 export interface OpenCodeCreationHooks {
-  readonly reserveGeneration: Effect.Effect<string, ProviderAdapter.ProviderAdapterV2Error>;
+  readonly reserveGeneration: Effect.Effect<string, ProviderAdapter.ProviderAdapterError>;
   readonly authorize: (
     capture: OpenCodeCreationCapture,
   ) => Effect.Effect<void, OpenCodeRuntime.OpenCodeRuntimeError>;
   readonly abandonGeneration: (
     generation: string,
-  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
 }
 
 // Failed authorization proves no spawn was attempted; a spawn failure does not.
@@ -118,7 +119,7 @@ export const adoptSession = Effect.fn("OpenCodeCreationPolicy.adoptSession")(
     readonly parent: OpenCodeOwnedProcess | undefined;
     readonly providerInstanceId: ProviderInstanceId;
     readonly session: Pick<
-      ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+      ProviderAdapter.ProviderAdapterOpenSessionInput,
       "threadId" | "providerSessionId" | "runtimeLifecycle"
     >;
     readonly authority: OpenCodeQualifiedAuthority;

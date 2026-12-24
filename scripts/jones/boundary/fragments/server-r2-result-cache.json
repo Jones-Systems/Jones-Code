@@ -1,8 +1,16 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "server-r2-result-cache",
-  "jonesOwnedPaths": [".github/workflows/jones-nightly-oracle.yml"],
+  "jonesOwnedPaths": [
+    ".github/workflows/jones-nightly-oracle.yml",
+    "apps/server/src/jones/provider/claudeHistoryWorkerLaunch.ts"
+  ],
   "hookPaths": [],
   "tombstones": [],
-  "allowedImports": []
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/provider/claudeHistoryWorkerLaunch.ts"
+    }
+  ]
 }

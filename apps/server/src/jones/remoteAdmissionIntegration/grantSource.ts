@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import type { RemoteAdmissionAccessBinding } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Admission from "../remoteAdmission/RemoteAdmission.ts";

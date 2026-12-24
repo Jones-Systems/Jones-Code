@@ -1,11 +1,14 @@
 import { hiddenFromOutsideClients } from "../../../mcp/McpInvocationContext.ts";
-import { McpCapabilityUnavailableError, OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   UserResponseRequestInput,
   UserResponseRequestResult,
 } from "@t3tools/contracts/jones/userResponseRequest";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit, McpSchema } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import * as McpSchema from "effect/ai/McpSchema";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { McpInvocationContext } from "../../../mcp/McpInvocationContext.ts";
 import { UserResponseRequestMcpService } from "./UserResponseRequestMcpService.ts";

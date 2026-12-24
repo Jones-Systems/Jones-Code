@@ -1,9 +1,15 @@
-import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts";
-import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts/jones/dispatcher";
+import { INSTALL_STATUS_TOOL } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type {
+  LinkedSendReceiptInput,
+  LinkedSendReceiptResult,
+} from "@t3tools/contracts/jones/linkedSendReceipt";
 import {
-  type EnvironmentId,
-  type LinkedSendReceiptInput,
-  type LinkedSendReceiptResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
+} from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -14,9 +20,8 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
-  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -84,7 +89,12 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      options?: { readonly namedSettlementOnly: true; readonly expectedGeneration?: string },
+      options?: {
+        readonly namedSettlementOnly?: true;
+        readonly expectedGeneration?: string;
+        /** Upstream: the peer wakes the wait when its pending-question set no longer matches. */
+        readonly questionCursor?: string;
+      },
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -233,6 +243,9 @@ const make = Effect.gen(function* () {
         },
         true,
         generation,
+        undefined,
+        undefined,
+        options?.questionCursor,
       );
       remaining -= chunk;
       if (!result.timedOut || remaining <= 0) return result;

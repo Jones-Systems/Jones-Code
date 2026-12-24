@@ -1,88 +1,29 @@
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { UserInputAttachmentAnswerPayload } from "@t3tools/contracts/providerPolicy";
 import {
-  type OrchestrationV2TurnItem,
-  type UserInputAttachmentAnswerPayload,
-} from "@t3tools/contracts";
-import { composerContextProviderTextForDisplay } from "@t3tools/shared/composerContextReferences";
-import { mFallback, msg, type M } from "gt-i18n";
-
-export interface QuestionOptionLabelSource {
-  readonly label: string;
-  readonly value?: string | undefined;
-}
-
-export interface QuestionLabelSource {
-  readonly id: string;
-  readonly options?: ReadonlyArray<QuestionOptionLabelSource> | undefined;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
+  getQuestionAnswerText,
+  questionAnswerEntries,
+  type QuestionLabelSource,
+} from "@t3tools/shared/questionAnswers";
+import { mSource, msg, type M } from "gt-i18n";
 
 export function userInputRequestQuestions(item: OrchestrationV2TurnItem | undefined) {
   return item?.type === "user_input_request" ? item.questions : undefined;
 }
 
-/** A question, or its options as callers hand them over. */
-type AnswerOptionSource =
-  | ReadonlyArray<QuestionOptionLabelSource>
-  | { readonly options?: ReadonlyArray<QuestionOptionLabelSource> | undefined };
-
-// `in` leaves the optional-options object in both branches; the array test separates the two.
-const isOptionList = (
-  source: AnswerOptionSource,
-): source is ReadonlyArray<QuestionOptionLabelSource> => Array.isArray(source);
-
-function labelForOptionValue(
-  value: string,
-  source: AnswerOptionSource | undefined,
-): string | undefined {
-  if (!source) return undefined;
-  const options = isOptionList(source) ? source : source.options;
-  // Options with an explicit value were submitted as that value, not their label.
-  return options?.find((option) => option.value === value)?.label || undefined;
-}
-
-export function getQuestionAnswerText(value: unknown, question?: AnswerOptionSource): string {
-  // Answers holding context chips are stored in provider form.
-  if (typeof value === "string") {
-    return labelForOptionValue(value, question) ?? composerContextProviderTextForDisplay(value);
-  }
-  if (Array.isArray(value)) {
-    return value
-      .map((entry) => getQuestionAnswerText(entry, question))
-      .filter(Boolean)
-      .join(", ");
-  }
-  const nested = record(value);
-  return nested ? getQuestionAnswerText(nested.answers, question) : "";
+export function noneSelectedLabel(resolve: M = mSource) {
+  return resolve(msg("None selected"));
 }
 
 export function getQuestionAnswerHistory(
   answer: UserInputAttachmentAnswerPayload,
   questions: ReturnType<typeof userInputRequestQuestions>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
-  const ids = new Set([
-    ...Object.keys(answer.questionTextById ?? {}),
-    ...Object.keys(answer.answers),
-    ...Object.keys(answer.attachmentsByQuestionId),
-  ]);
-  const entries = Array.from(ids, (id) => {
-    const question = questions?.find((candidate) => candidate.id === id);
-    const value = answer.answers[id];
-    return {
-      id,
-      question: answer.questionTextById?.[id] || question?.question,
-      text:
-        question?.multiSelect && !question.required && Array.isArray(value) && value.length === 0
-          ? resolve(msg("None selected"))
-          : getQuestionAnswerText(value, question),
-      attachments: answer.attachmentsByQuestionId[id] ?? [],
-    };
-  });
+  const entries = questionAnswerEntries(answer, questions).map(({ noneSelected, ...entry }) => ({
+    ...entry,
+    text: noneSelected ? noneSelectedLabel(resolve) : entry.text,
+  }));
   const preview =
     entries
       .map((entry) => entry.text)

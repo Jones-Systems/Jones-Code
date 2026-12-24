@@ -142,6 +142,7 @@ describe("normal message delivery while a question is pending", () => {
         keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
         context: {},
         isSoftwareKeyboardOpen: false,
+        hasSoftwareKeyboard: false,
         isDraftThread: false,
         isRunning: true,
         sendShortcut: "enter",

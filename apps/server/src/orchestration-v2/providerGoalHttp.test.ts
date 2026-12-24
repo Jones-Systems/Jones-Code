@@ -16,24 +16,28 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import {
-  AuthSessionId,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
-  EnvironmentAuthenticatedAuth,
-  EnvironmentAuthenticatedPrincipal,
-  EnvironmentOrchestrationHttpApi,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import {
+  AuthSessionId,
   EnvironmentId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
-  type AuthEnvironmentScope,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentAuthenticatedAuth,
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentOrchestrationHttpApi,
+} from "@t3tools/contracts/environmentHttp";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { failEnvironmentAuthInvalid } from "../auth/http.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -108,7 +112,7 @@ function fixture(
           objective: "private objective",
         };
       }),
-  } as unknown as ProviderAdapterV2SessionRuntime;
+  } as unknown as ProviderAdapterSessionRuntime;
   const provider = Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
     get: () => Effect.succeedSome(runtime),
   });
@@ -124,7 +128,10 @@ function fixture(
         Layer.mock(ThreadManagement.ThreadManagementService)({}),
         Layer.mock(ProjectStore.ProjectStoreV2)({}),
         Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
-        Layer.mock(ApplicationEvents.OrchestrationEventStore)({}),
+        Layer.mock(ApplicationEvents.OrchestrationEventStore)({
+          eventLogId: "test",
+          holdsCursor: () => true,
+        }),
       ),
     ),
   );

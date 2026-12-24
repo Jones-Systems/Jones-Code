@@ -1,13 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationReadScope,
-  AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentAuthInvalidError,
   EnvironmentHttpApi,
-  type HostStatusSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Etag from "effect/http/Etag";

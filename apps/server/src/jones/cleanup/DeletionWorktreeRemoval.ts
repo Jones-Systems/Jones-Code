@@ -3,7 +3,7 @@ import * as RetirementGate from "../workspaceRetirement/RemovalGate.ts";
 import { RetirementError } from "../workspaceRetirement/Receipts.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import type { GitCommandError } from "@t3tools/contracts";
+import type { GitCommandError } from "@t3tools/contracts/git";
 
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";

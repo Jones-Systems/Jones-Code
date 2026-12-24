@@ -11,21 +11,22 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Failure from "@t3tools/provider-core/server/failure";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import {
   CommandId,
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
@@ -46,8 +47,8 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Projects from "../../project/ProjectService.ts";
@@ -112,16 +113,16 @@ it.live.each([
     let injectedFailure: Adapter.ProviderAdapterEventStreamError | undefined;
     const failures =
       yield* Queue.unbounded<
-        Queue.Queue<Adapter.ProviderAdapterV2Event, Adapter.ProviderAdapterEventStreamError>
+        Queue.Queue<Adapter.ProviderAdapterEvent, Adapter.ProviderAdapterEventStreamError>
       >();
     const unresponsiveFinished = yield* Deferred.make<void>();
     let starts = 0;
     const unused = () => Effect.die("Unexpected fake-provider operation");
-    const adapter = Adapter.ProviderAdapterV2.of({
+    const adapter = Adapter.ProviderAdapter.of({
       instanceId: selection.instanceId,
       driver,
       getCapabilities: Effect.fn("ActiveWorkspaceHandoff.getCapabilities")(() =>
-        Effect.succeed(ClaudeProviderCapabilitiesV2),
+        Effect.succeed(ClaudeProviderCapabilities),
       ),
       planSelectionTransition: Effect.fn("ActiveWorkspaceHandoff.planSelectionTransition")(() =>
         Effect.succeed({ type: "apply_on_next_turn" } as const),
@@ -131,7 +132,7 @@ it.live.each([
           Deferred.succeed(runtimeClosed, undefined).pipe(Effect.asVoid),
         );
         const events = yield* Queue.unbounded<
-          Adapter.ProviderAdapterV2Event,
+          Adapter.ProviderAdapterEvent,
           Adapter.ProviderAdapterEventStreamError
         >();
         yield* Queue.offer(failures, events);
@@ -155,7 +156,7 @@ it.live.each([
             ? Effect.succeed({ ...providerThread, runtimeIdentity: identity })
             : input.runtimeLifecycle.bind({ providerThread, ...identity });
         };
-        let active: Parameters<Adapter.ProviderAdapterV2SessionRuntime["startTurn"]>[0] | undefined;
+        let active: Parameters<Adapter.ProviderAdapterSessionRuntime["startTurn"]>[0] | undefined;
         const terminal = (turn: NonNullable<typeof active>, status: "completed" | "interrupted") =>
           Queue.offer(events, {
             type: "turn.terminal",
@@ -178,7 +179,7 @@ it.live.each([
             status: "ready",
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             model: selection.model,
-            capabilities: ClaudeProviderCapabilitiesV2,
+            capabilities: ClaudeProviderCapabilities,
             createdAt: now,
             updatedAt: now,
             lastError: null,
@@ -255,7 +256,7 @@ it.live.each([
           readThreadSnapshot: unused,
           rollbackThread: unused,
           forkThread: unused,
-        } satisfies Adapter.ProviderAdapterV2SessionRuntime;
+        } satisfies Adapter.ProviderAdapterSessionRuntime;
       }),
     });
     const fixtureConfig = Layer.effect(
@@ -665,6 +666,7 @@ it.live.each([
             },
           },
           handoffInput,
+          null,
         );
       if (scenario === "handoff after background work") {
         const command = CommandId.make(

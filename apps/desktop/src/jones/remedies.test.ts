@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -10,7 +10,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopStartupRecovery from "../app/DesktopStartupRecovery.ts";
 import * as DesktopState from "../app/DesktopState.ts";
-import { homeOwnedMessage } from "../backend/DesktopHomeOwner.ts";
+import { homeOwnedMessage, unknownHomeOwnerMessage } from "../backend/DesktopHomeOwner.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
@@ -61,12 +61,17 @@ describe("Jones startup recovery help", () => {
 
 describe("Jones home-owner remedies", () => {
   it("replace the upstream remedies for an unknown owner and a background service", () => {
+    const home = "/Users/me/.t3";
     const messages = [
-      homeOwnedMessage(Option.none()),
-      homeOwnedMessage(Option.some({ pid: 41, port: 3790, serviceManaged: true })),
+      homeOwnedMessage(Option.none(), home),
+      homeOwnedMessage(Option.some({ pid: 41, port: 3790, serviceManaged: true }), home),
       homeOwnedMessage(
         Option.some({ pid: 41, port: 3790, serviceManaged: true, serverVersion: "0.1.13" }),
+        home,
       ),
+      // A WSL primary whose distro home is unknown here.
+      unknownHomeOwnerMessage(null),
+      unknownHomeOwnerMessage("/home/me/.t3"),
     ];
     for (const message of messages) {
       for (const command of UPSTREAM_COMMANDS) assert.notInclude(message, command);
@@ -75,16 +80,26 @@ describe("Jones home-owner remedies", () => {
     }
     // A `t3code.service` unit may be a Jones host adopted under the legacy name: check first.
     assert.include(messages[0]!, "a Jones host adopted under the legacy name");
-    assert.include(messages[0]!, "First run `t3 jones host status --base-dir <T3 home>`");
+    assert.include(
+      messages[0]!,
+      'First run `t3 jones host status`, passing `--base-dir "/Users/me/.t3"`',
+    );
     assert.include(messages[0]!, "Stop and disable only a confirmed upstream unit");
     assert.include(messages[1]!, "PID 41, port 3790)");
+    assert.include(
+      messages[1]!,
+      '`t3 service uninstall --base-dir "/Users/me/.t3"` from the matching Jones CLI',
+    );
     assert.include(messages[2]!, "PID 41, port 3790, version 0.1.13)");
+    assert.include(messages[3]!, "First run `t3 jones host status --base-dir <T3 home>`");
+    assert.notInclude(messages[3]!, '--base-dir "');
+    assert.include(messages[4]!, '`--base-dir "/home/me/.t3"`');
   });
 
   it("leaves a foreground or SSH-started server to the upstream wording", () => {
     assert.isUndefined(homeOwnedRemedyMessage({ pid: 41, port: 3790 }));
     assert.include(
-      homeOwnedMessage(Option.some({ pid: 41, port: 3790 })),
+      homeOwnedMessage(Option.some({ pid: 41, port: 3790 }), "/Users/me/.t3"),
       "Another T3 Code server (for example `t3 serve`",
     );
   });

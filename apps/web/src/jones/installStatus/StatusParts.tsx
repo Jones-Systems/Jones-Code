@@ -1,5 +1,5 @@
 import { CheckIcon, CopyIcon, InfoIcon, ZapIcon } from "lucide-react";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useId, useRef, type ReactNode } from "react";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
@@ -74,9 +74,10 @@ export function AutoInstallBadge({ className }: { readonly className?: string })
 /** The standard copy icon button: a copy icon that turns into a check after copying. */
 function CopyIconButton({ label, value }: { readonly label: string; readonly value: string }) {
   const gt = useGT();
+  const messages = useMessages();
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
-    onError: (error) => showAnchoredCopyErrorToast(ref, error),
+    onError: (error) => showAnchoredCopyErrorToast(ref, error, messages),
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
   });
   return (
@@ -249,6 +250,7 @@ export function CopyStatusButton({
   readonly buildReport: () => string;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
     target: {
@@ -256,7 +258,7 @@ export function CopyStatusButton({
       unavailableMessage: gt`Clipboard is unavailable while copying install status.`,
       failureMessage: gt`Could not copy install status.`,
     },
-    onError: (error) => showAnchoredCopyErrorToast(ref, error),
+    onError: (error) => showAnchoredCopyErrorToast(ref, error, messages),
   });
   const label = isCopied ? gt`Copied` : gt`Copy status`;
   const button = (

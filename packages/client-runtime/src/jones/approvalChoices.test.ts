@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import { withApprovalChoices } from "./approvalChoices.ts";
 
 const question: OrchestrationV2UserInputQuestion = {

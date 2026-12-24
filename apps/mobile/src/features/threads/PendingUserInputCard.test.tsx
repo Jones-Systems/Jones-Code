@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { RegistryContext } from "@effect/atom-react";
@@ -122,6 +122,12 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
 vi.mock("../../state/entities", () => ({
   useLiveThreadLinkLabels: (markdown: string) => markdown,
 }));
+// The card reads only the home directory; the real module reaches Expo's native runtime.
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const noConfig = Atom.make(null);
+  return { serverEnvironment: { configValueAtom: () => noConfig } };
+});
 vi.mock("../../native/useOpenPullRequest", () => ({
   useOpenPullRequest: () => async (url: string) => {
     harness.openedUrls.push(url);

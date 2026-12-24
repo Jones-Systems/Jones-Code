@@ -7,17 +7,18 @@ import {
   CommandId,
   EventId,
   NodeId,
-  OrchestrationV2AppThreadJson,
-  OrchestrationV2DomainEventJson,
-  OrchestrationV2SubagentJson,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RawEventId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2AppThreadJson,
+  OrchestrationV2DomainEventJson,
+  OrchestrationV2SubagentJson,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -32,7 +33,7 @@ import * as Ingestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ThreadCommands from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import {
   captureDeletionGroupPhysical,
@@ -149,7 +150,7 @@ const setup = Effect.gen(function* () {
     status: "ready" as const,
     cwd: target.path,
     model: null,
-    capabilities: CodexProviderCapabilitiesV2,
+    capabilities: CodexProviderCapabilities,
     createdAt: DateTime.makeUnsafe(at),
     updatedAt: DateTime.makeUnsafe(at),
     lastError: null,

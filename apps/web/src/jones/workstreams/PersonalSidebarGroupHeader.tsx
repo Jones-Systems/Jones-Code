@@ -7,7 +7,7 @@ import { observeResize } from "../../lib/observeResize";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
 import { formatPersonalThreadCount, type PersonalThreadSummary } from "./personalPresentation";
-import type { PersonalStatusFilter } from "./personalStatusFilter";
+import type { PersonalRecentAction, PersonalStatusFilter } from "./personalStatusFilter";
 
 const nameIconClassName = "me-[0.4em] inline-block size-[1em] align-[-0.125em] [&>*]:size-full";
 const TITLE_DOUBLE_CLICK_MS = 500;
@@ -24,7 +24,7 @@ export const personalStatusFilterLabels: Record<ActivePersonalStatusFilter, stri
   pinned: "Pinned",
 };
 
-const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
+export const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
   working: "text-info-foreground",
   "hide-working": "text-info-foreground",
   input: "text-waiting",
@@ -81,9 +81,10 @@ export function PersonalSidebarGroupHeader({
   hasContextMenu,
   statusFilter = null,
   onStatusFilterChange,
+  recent,
   snoozeControl,
   newThreadControl,
-  forceFilterButtons = false,
+  filterButtonsElsewhere = false,
 }: {
   name: string;
   collapsed: boolean;
@@ -98,13 +99,15 @@ export function PersonalSidebarGroupHeader({
   hasContextMenu?: boolean;
   statusFilter?: PersonalStatusFilter | null;
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
+  recent?: PersonalRecentAction | undefined;
   snoozeControl?: ReactNode;
   newThreadControl?: ReactNode;
-  /** Shows the status pill whatever the sidebar's appearance says, for a Workstream shown outside it. */
-  forceFilterButtons?: boolean;
+  /** Keeps the one-row header whatever the appearance says, for a host that draws the status pill. */
+  filterButtonsElsewhere?: boolean;
 }) {
   const appearance = useSidebarAppearancePresentation();
-  const showFilterButtons = forceFilterButtons || appearance?.workstreamFilterButtons === "visible";
+  const showFilterButtons =
+    !filterButtonsElsewhere && appearance?.workstreamFilterButtons === "visible";
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
@@ -349,6 +352,7 @@ export function PersonalSidebarGroupHeader({
             summary={summary}
             statusFilter={statusFilter}
             {...(onStatusFilterChange ? { onStatusFilterChange } : {})}
+            recent={recent}
             onInteract={() => {
               cancelTitleToggle();
               undoTitleClickRef.current = null;

@@ -1,5 +1,8 @@
-import type { SuperwhisperArmStatus, SuperwhisperTarget } from "@t3tools/contracts";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SuperwhisperArmStatus,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
@@ -9,7 +12,8 @@ import {
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
 import { toastManager } from "../../components/ui/toast";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 export function composerTargetForSuperwhisper(target: SuperwhisperTarget): ComposerThreadTarget {

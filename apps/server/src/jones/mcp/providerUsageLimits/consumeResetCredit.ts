@@ -1,9 +1,9 @@
-import {
-  ProviderSetupError,
-  type ProviderConsumeResetCreditInput,
-  type ProviderConsumeResetCreditResult,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type {
+  ProviderConsumeResetCreditInput,
+  ProviderConsumeResetCreditResult,
+  ServerProviderUsageLimits,
+} from "@t3tools/contracts/providerUsageLimits";
 import * as Effect from "effect/Effect";
 
 import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";

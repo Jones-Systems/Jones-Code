@@ -1,9 +1,7 @@
-import {
-  ProviderDriverKind,
-  type ThreadId,
-  type ProviderRuntimeBinding,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -26,9 +24,9 @@ const guards = new WeakMap<
     readonly resources: Authority.NativeCreationResources;
     readonly threadId: ThreadId;
     readonly effectId: string;
-    readonly commandId: import("@t3tools/contracts").CommandId;
-    readonly runId: import("@t3tools/contracts").RunId;
-    readonly providerInstanceId: import("@t3tools/contracts").ProviderInstanceId;
+    readonly commandId: import("@t3tools/contracts/baseSchemas").CommandId;
+    readonly runId: import("@t3tools/contracts/baseSchemas").RunId;
+    readonly providerInstanceId: import("@t3tools/contracts/providerInstance").ProviderInstanceId;
     binding?: ProviderRuntimeBinding;
     acknowledgement?: NativeCreationWholeOperationEvidence;
     retired: boolean;
@@ -41,7 +39,7 @@ export const assertNativeProviderStartOperation = Effect.fn("NativeProvider.asse
   function* (
     guard: NativeProviderExecutionGuard,
     threadId: ThreadId,
-    runId: import("@t3tools/contracts").RunId,
+    runId: import("@t3tools/contracts/baseSchemas").RunId,
   ) {
     const state = guards.get(guard);
     if (
@@ -116,9 +114,9 @@ export const acknowledgeNativeProviderGuard = Effect.fn("acknowledgeNativeProvid
     guard: NativeProviderExecutionGuard | undefined,
     input: {
       readonly threadId: ThreadId;
-      readonly runId: import("@t3tools/contracts").RunId;
-      readonly providerInstanceId: import("@t3tools/contracts").ProviderInstanceId;
-      readonly attemptId: import("@t3tools/contracts").RunAttemptId;
+      readonly runId: import("@t3tools/contracts/baseSchemas").RunId;
+      readonly providerInstanceId: import("@t3tools/contracts/providerInstance").ProviderInstanceId;
+      readonly attemptId: import("@t3tools/contracts/baseSchemas").RunAttemptId;
       readonly providerThread: OrchestrationV2ProviderThread;
       readonly runtimeGeneration: string;
     },
@@ -172,9 +170,9 @@ export const issueNativeProviderGuard = Effect.fn("issueNativeProviderGuard")(fu
   readonly resources: Authority.NativeCreationResources;
   readonly threadId: ThreadId;
   readonly effectId: string;
-  readonly commandId: import("@t3tools/contracts").CommandId;
-  readonly runId: import("@t3tools/contracts").RunId;
-  readonly providerInstanceId: import("@t3tools/contracts").ProviderInstanceId;
+  readonly commandId: import("@t3tools/contracts/baseSchemas").CommandId;
+  readonly runId: import("@t3tools/contracts/baseSchemas").RunId;
+  readonly providerInstanceId: import("@t3tools/contracts/providerInstance").ProviderInstanceId;
 }) {
   const reference = Authority.getNativeCreationExecutionReference(input.context);
   if (

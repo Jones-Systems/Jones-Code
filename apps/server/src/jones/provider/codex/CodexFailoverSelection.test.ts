@@ -1,4 +1,4 @@
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -48,6 +48,23 @@ describe("Codex failover proposals", () => {
       select([candidate("codex_B"), candidate("codex_C"), candidate("codex_C")], visited),
     ).toEqual([{ ...selection, instanceId: "codex_C" }]);
     expect([...visited]).toEqual(["codex_B"]);
+  });
+
+  it("excludes verified aliases of the source and visited accounts and proposes each digest once", () => {
+    const accounts = [
+      candidate("codex_A", { accountDigest: "a" }),
+      candidate("codex_A2", { accountDigest: "a" }),
+      candidate("codex_B", { accountDigest: "b", enabled: false }),
+      candidate("codex_B2", { accountDigest: "b" }),
+      candidate("codex_C", { accountDigest: "c" }),
+      candidate("codex_C2", { accountDigest: "c" }),
+      candidate("codex_D"),
+    ];
+    expect(
+      select(accounts.toReversed(), new Set([ProviderInstanceId.make("codex_B")])).map(
+        (row) => row.instanceId,
+      ),
+    ).toEqual(["codex_C", "codex_D"]);
   });
 
   it("requires current server and project enablement plus a compatible native home", () => {

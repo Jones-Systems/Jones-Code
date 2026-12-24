@@ -12,6 +12,7 @@ import {
   editPersonalWorkstream,
   mergePersonalWorkstreams,
   newPersonalWorkstream,
+  withoutPersonalWorkstreamDescription,
 } from "./workstreamsPersonal.ts";
 
 const decodeUnknownWorkstream = Schema.decodeUnknownSync(PersonalWorkstream);
@@ -307,5 +308,33 @@ describe("automatic assignment snapshot field", () => {
     const decoded = previous({ ...base, autoAssignments });
     expect(decoded.assignments).toEqual(base.assignments);
     expect(decoded).not.toHaveProperty("autoAssignments");
+  });
+});
+
+it("converges a description clear across a newer legacy definition and a stale value", () => {
+  const described = editPersonalWorkstream(
+    original,
+    { description: "  Queue routing  " },
+    later,
+    "new",
+  );
+  const cleared = editPersonalWorkstream(described, { description: "" }, later, "new");
+  const legacy = editPersonalWorkstream(
+    withoutPersonalWorkstreamDescription(cleared),
+    { name: "Renamed" },
+    later,
+    "legacy",
+  );
+  expect(described.description).toBe("Queue routing");
+  expect(canonicalPersonalWorkstream(cleared)).not.toBe(
+    canonicalPersonalWorkstream(withoutPersonalWorkstreamDescription(cleared)),
+  );
+  expect(mergePersonalWorkstreams([legacy, described, cleared])).toEqual({
+    ...legacy,
+    description: null,
+  });
+  expect(mergePersonalWorkstreams([cleared, legacy, described])).toEqual({
+    ...legacy,
+    description: null,
   });
 });

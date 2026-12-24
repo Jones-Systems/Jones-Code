@@ -4,9 +4,9 @@ import {
   LinkedRequestProject,
   LinkedRequestProjectIcon,
   LinkedRequestThread,
-  OrchestrationV2DelegatedFrom,
   type RemoteAdmissionRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { resolveMachineIdentity } from "../remoteAgentLineage/model";

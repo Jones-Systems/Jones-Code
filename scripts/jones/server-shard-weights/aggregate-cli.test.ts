@@ -20,6 +20,7 @@ const SHA = "c".repeat(40);
 const RUNTIME = { mode: "runtime", sourceRunId: "500", digest: "d".repeat(64) } as const;
 
 interface CaptureOptions {
+  oracleEvent?: "schedule" | "workflow_dispatch";
   shardCount?: number;
   attempt?: number;
   weightsInput?: WeightsInput;
@@ -35,8 +36,10 @@ function capture(shardIndex: number, options: CaptureOptions = {}): string {
     checkoutSha: SHA,
     githubSha: SHA,
     repository: "Jones-Systems/Jones-Code",
-    workflowRef: "Jones-Systems/Jones-Code/.github/workflows/ci.yml@refs/heads/main",
-    event: "push",
+    workflowRef: options.oracleEvent
+      ? "Jones-Systems/Jones-Code/.github/workflows/jones-nightly-oracle.yml@refs/heads/main"
+      : "Jones-Systems/Jones-Code/.github/workflows/ci.yml@refs/heads/main",
+    event: options.oracleEvent ?? "push",
     ref: "refs/heads/main",
     runId: "600",
     runAttempt: attempt,
@@ -107,6 +110,36 @@ function inputs(overrides: Partial<AggregateInputs> = {}): AggregateInputs {
 }
 
 describe("decideAggregate", () => {
+  it.each(["schedule", "workflow_dispatch"] as const)(
+    "publishes %s oracle weights only for eight complete serial captures",
+    (oracleEvent) => {
+      const captures = shards([...ALL, 7, 8], { shardCount: 8, oracleEvent });
+      const measure = () => decideAggregate(inputs({ shardCount: 8, captures }));
+      const result = measure();
+      expect(result.status).toBe("published");
+      if (result.status !== "published") throw new Error(result.reason);
+      expect(parseWeightsEnvelope(result.text).source).toMatchObject({
+        event: oracleEvent,
+        workflowRef:
+          "Jones-Systems/Jones-Code/.github/workflows/jones-nightly-oracle.yml@refs/heads/main",
+        shardCount: 8,
+        fileCount: 8,
+        weightsInput: { mode: "checked-in" },
+      });
+      const last = captures.get(8)!;
+      captures.delete(8);
+      expect(measure()).toMatchObject({
+        status: "rejected",
+        reason: expect.stringContaining("missing-shard"),
+      });
+      captures.set(8, last.replace('"fileParallelism":false', '"fileParallelism":true'));
+      expect(measure()).toMatchObject({
+        status: "rejected",
+        reason: expect.stringContaining("parallel-execution"),
+      });
+    },
+  );
+
   it.each(["failure", "cancelled", "skipped", ""])(
     "treats server tests that ended %j as no measurement",
     (testResult) => {

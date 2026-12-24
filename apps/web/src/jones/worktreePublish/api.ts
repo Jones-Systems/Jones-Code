@@ -8,7 +8,7 @@ import {
   updateWorktreePublishPolicy,
 } from "@t3tools/client-runtime/jones/worktreePublish";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   WorktreePublishOwnerDecideInput,
   WorktreePublishOwnerDecideResult,
@@ -21,7 +21,8 @@ import type {
 } from "@t3tools/contracts/jones/worktreePublish";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, type HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 

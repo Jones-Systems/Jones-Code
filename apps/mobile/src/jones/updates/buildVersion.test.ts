@@ -1,4 +1,5 @@
-import { EnvironmentId, ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";

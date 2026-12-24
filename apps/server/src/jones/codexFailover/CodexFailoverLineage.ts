@@ -1,10 +1,9 @@
+import type { ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
-  type ProviderThreadId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 
@@ -21,7 +20,7 @@ const nativeProvider = (provider: Provider | undefined): provider is Provider =>
   provider.nativeThreadRef.strength === "strong" &&
   !!provider.nativeThreadRef.nativeId?.trim();
 
-// CodexAdapterV2 records all three links; lineage alone also describes app-owned tasks.
+// CodexAdapter records all three links; lineage alone also describes app-owned tasks.
 const owns = (
   parent: OwnershipRecords,
   provider: Provider | undefined,

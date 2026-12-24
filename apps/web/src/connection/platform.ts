@@ -1,5 +1,6 @@
 import { planCreation } from "../jones/pendingSends/planCreation";
 import { clearMonitorEnvironment } from "../jones/threadMonitor/store";
+import { getMessages, msg } from "gt-react";
 import {
   ClientCapabilities,
   PlatformConnectionSource,
@@ -25,15 +26,15 @@ import { bootstrapRemoteBearerSession } from "@t3tools/client-runtime/authorizat
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { clearIssueCommentDraftsEnvironment } from "@t3tools/client-runtime/state/issues";
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthStandardClientScopes,
   type DesktopBridge,
   type DesktopEnvironmentBootstrap,
   type DesktopSshEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
-  type EnvironmentId,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -43,9 +44,10 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { APP_VERSION } from "../branding";
+import { getClientLabs, getClientTelemetryTier } from "../cloud/publicConfig";
 import { refreshDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import {
@@ -65,8 +67,8 @@ import {
 import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
-import { m } from "../i18n/messages";
-import { msg } from "gt-react";
+import { translatableDetail } from "@t3tools/client-runtime/errors";
+import { isSshHostSetupRequired } from "../jones/sshHostSetup/setupRequired";
 // Jones: slow-request warnings observe every environment RPC.
 import { layerSlowRpcRequestObserver } from "../jones/hostStatus/rpcRequestObserver";
 
@@ -211,9 +213,17 @@ function sshPreparationError(cause: unknown) {
       detail: message,
     });
   }
+  // Jones: a host that needs setup stays blocked until someone changes it;
+  // retrying it as transient only repeats the same answer.
+  if (isSshHostSetupRequired(message)) {
+    return new ConnectionBlockedError({
+      reason: "configuration",
+      ...translatableDetail(msg`Could not prepare the SSH environment: ${{ message }}`),
+    });
+  }
   return new ConnectionTransientError({
     reason: "remote-unavailable",
-    detail: m(msg`Could not prepare the SSH environment: ${{ message }}`),
+    ...translatableDetail(msg`Could not prepare the SSH environment: ${{ message }}`),
   });
 }
 
@@ -306,6 +316,7 @@ const authenticateDesktopSshEnvironment = Effect.fn(
   bootstrap: DesktopSshEnvironmentBootstrap,
   expectedEnvironmentId: EnvironmentId | undefined,
 ) {
+  const m = yield* Effect.promise(() => getMessages());
   const pairingToken = bootstrap.pairingToken;
   if (pairingToken === null) {
     return yield* new ConnectionBlockedError({
@@ -364,6 +375,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
       readonly bearerToken?: string;
     },
   ) {
+    const m = yield* Effect.promise(() => getMessages());
     const bearerToken = input.bearerToken;
     if (bearerToken !== undefined) {
       const bootstrap = yield* Effect.tryPromise({
@@ -409,6 +421,11 @@ const ANALYTICS_DEVICE_ID_KEY = "t3code:analytics-device-id";
 
 // Lives as long as this browser profile's site data. Storage can be blocked, which only drops the id.
 const analyticsDevice = {
+  enabled: () => {
+    const tier = getClientTelemetryTier();
+    return tier !== null && tier !== "off";
+  },
+  labs: getClientLabs,
   id: Effect.sync(
     Option.liftThrowable(() => {
       const existing = window.localStorage.getItem(ANALYTICS_DEVICE_ID_KEY);
@@ -430,6 +447,7 @@ const layerCapabilities = Layer.effectContext(
         Option.fromNullishOr(appAtomRegistry.get(managedRelaySessionAtom)),
       ),
       clerkToken: Effect.gen(function* () {
+        const m = yield* Effect.promise(() => getMessages());
         const session = appAtomRegistry.get(managedRelaySessionAtom);
         if (session === null) {
           return yield* new ConnectionBlockedError({
@@ -465,7 +483,7 @@ const layerCapabilities = Layer.effectContext(
         catch: (cause) =>
           new ConnectionTransientError({
             reason: "remote-unavailable",
-            detail: m(
+            ...translatableDetail(
               msg`Could not load the desktop primary credential: ${{ cause: String(cause) }}`,
             ),
           }),
@@ -474,6 +492,7 @@ const layerCapabilities = Layer.effectContext(
     const ssh = ClientCapabilities.SshEnvironmentGateway.of({
       provision: Effect.fn("web.connectionPlatform.ssh.provision")(
         function* (target, expectedEnvironmentId) {
+          const m = yield* Effect.promise(() => getMessages());
           const bridge = window.desktopBridge;
           if (bridge === undefined) {
             return yield* new ConnectionBlockedError({
@@ -485,6 +504,7 @@ const layerCapabilities = Layer.effectContext(
         },
       ),
       prepare: Effect.fn("web.connectionPlatform.ssh.prepare")(function* (input) {
+        const m = yield* Effect.promise(() => getMessages());
         const bridge = window.desktopBridge;
         if (bridge === undefined) {
           return yield* new ConnectionBlockedError({
@@ -495,6 +515,7 @@ const layerCapabilities = Layer.effectContext(
         return yield* prepareDesktopSshEnvironment(bridge, input);
       }),
       disconnect: Effect.fn("web.connectionPlatform.ssh.disconnect")(function* (target) {
+        const m = yield* Effect.promise(() => getMessages());
         const bridge = window.desktopBridge;
         if (bridge === undefined) {
           return;
@@ -544,6 +565,7 @@ const loadPrimaryConnectionRegistration = Effect.fn(
 const loadSecondaryConnectionRegistration = Effect.fn(
   "web.connectionPlatform.loadSecondaryConnectionRegistration",
 )(function* (entry: DesktopEnvironmentBootstrap) {
+  const m = yield* Effect.promise(() => getMessages());
   if (
     entry.httpBaseUrl === null ||
     entry.wsBaseUrl === null ||

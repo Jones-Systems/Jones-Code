@@ -2,21 +2,20 @@ import * as Digest from "effect/crypto/Digest";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  CodexSettings,
   CommandId,
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   hasUnknownRuntimeBinding,
   ProviderRuntimeBindingError,
-  type ProviderAdapterV2SessionRuntime,
+  type ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as CodexClient from "effect-codex-app-server/client";
@@ -25,6 +24,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -38,11 +38,12 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../../config.ts";
-import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
@@ -51,7 +52,7 @@ import * as EventStore from "../../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { buildCodexInitializeParams } from "../../../provider/CodexProvider.ts";
 import { withRuntimeUseClaim } from "../../cleanup/RuntimeUseClaim.ts";
@@ -64,141 +65,141 @@ import {
 } from "../../workspaceLifecycle/ActiveEffectClaim.ts";
 import { makeCodexProducerRetirement } from "./CodexRetirement.ts";
 import { CODEX_STARTUP_BUDGET_MS, makeCodexStartup } from "./CodexStartup.ts";
+import { sampleUsageFor } from "./CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 const database = Sqlite.layerMemory;
 const testLayer = EffectOutbox.layer.pipe(Layer.provideMerge(database));
 
-it.effect(
-  "the default daemon recovers three ordinary slots before a silent producer physically exits",
-  () =>
-    Effect.gen(function* () {
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const startup = makeCodexStartup();
-      const scope = yield* Scope.make();
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-      const producer = { generation: "silent-startup-producer", scope };
-      const healthyScope = yield* Scope.make();
-      yield* Effect.addFinalizer(() => Scope.close(healthyScope, Exit.void));
-      const healthyProducer = { generation: "independent-healthy-producer", scope: healthyScope };
-      const lifecyclePermit = yield* Semaphore.make(1);
-      const entered = yield* Queue.unbounded<string>();
-      const sent = yield* Deferred.make<void>();
-      const response = yield* Deferred.make<string>();
-      const observed = yield* Deferred.make<void>();
-      const physicalExit = yield* Deferred.make<void>();
-      const healthyFinished = yield* Deferred.make<void>();
-      let dispatches = 0;
-      let healthyDispatches = 0;
-      let bindings = 0;
-      let closes = 0;
-      const settlements = new Map<string, number>();
-      const retirement = yield* makeCodexProducerRetirement(
-        Effect.sync(() => closes++).pipe(Effect.andThen(Scope.close(scope, Exit.void))),
-      );
-      retirement.captureProcessExit(Deferred.await(physicalExit));
-      yield* retirement.observeProcessExit;
-      yield* Effect.addFinalizer(() =>
-        Deferred.succeed(physicalExit, undefined).pipe(Effect.asVoid),
-      );
-      const effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2> = Array.from(
-        { length: 4 },
-        (_, index) => ({
-          id: `effect:startup:${index}`,
-          commandId: CommandId.make(`command:startup:${index}`),
-          threadId: ThreadId.make(`thread:startup:${index}`),
-          request: { type: "provider-turn.start", runId: RunId.make(`run:startup:${index}`) },
-        }),
-      );
-      const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
-        execute: (effect) =>
-          Effect.gen(function* () {
-            yield* Queue.offer(entered, effect.id);
-            if (effect.id === effects[3]!.id) {
-              yield* startup
-                .run(
-                  "ensure",
-                  startup.withinPermit(
-                    startup.observe(
-                      healthyProducer,
-                      Effect.sync(() => ++healthyDispatches),
-                    ),
-                  ),
-                )
-                .pipe(Effect.orDie);
-              yield* Deferred.succeed(healthyFinished, undefined);
-              return;
-            }
-            const result = yield* startup
+it.effect("three turn workers recover before a silent producer physically exits", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const startup = makeCodexStartup();
+    const scope = yield* Scope.make();
+    yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+    const producer = { generation: "silent-startup-producer", scope };
+    const healthyScope = yield* Scope.make();
+    yield* Effect.addFinalizer(() => Scope.close(healthyScope, Exit.void));
+    const healthyProducer = { generation: "independent-healthy-producer", scope: healthyScope };
+    const lifecyclePermit = yield* Semaphore.make(1);
+    const entered = yield* Queue.unbounded<string>();
+    const sent = yield* Deferred.make<void>();
+    const response = yield* Deferred.make<string>();
+    const observed = yield* Deferred.make<void>();
+    const physicalExit = yield* Deferred.make<void>();
+    const healthyFinished = yield* Deferred.make<void>();
+    let dispatches = 0;
+    let healthyDispatches = 0;
+    let bindings = 0;
+    let closes = 0;
+    const settlements = new Map<string, number>();
+    const retirement = yield* makeCodexProducerRetirement(
+      Effect.sync(() => closes++).pipe(Effect.andThen(Scope.close(scope, Exit.void))),
+    );
+    retirement.captureProcessExit(Deferred.await(physicalExit));
+    yield* retirement.observeProcessExit;
+    yield* Effect.addFinalizer(() => Deferred.succeed(physicalExit, undefined).pipe(Effect.asVoid));
+    const effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2> = Array.from(
+      { length: 4 },
+      (_, index) => ({
+        id: `effect:startup:${index}`,
+        commandId: CommandId.make(`command:startup:${index}`),
+        threadId: ThreadId.make(`thread:startup:${index}`),
+        request: { type: "provider-turn.start", runId: RunId.make(`run:startup:${index}`) },
+      }),
+    );
+    const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+      execute: (effect) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(entered, effect.id);
+          if (effect.id === effects[3]!.id) {
+            yield* startup
               .run(
                 "ensure",
-                lifecyclePermit.withPermits(1)(
-                  startup.withinPermit(
-                    startup
-                      .observe(
-                        producer,
-                        Effect.sync(() => dispatches++).pipe(
-                          Effect.andThen(Deferred.succeed(sent, undefined)),
-                          Effect.andThen(Deferred.await(response)),
-                          Effect.tap(() => Deferred.succeed(observed, undefined)),
-                        ),
-                      )
-                      .pipe(Effect.tap(() => Effect.sync(() => bindings++))),
+                startup.withinPermit(
+                  startup.observe(
+                    healthyProducer,
+                    Effect.sync(() => ++healthyDispatches),
                   ),
                 ),
               )
-              .pipe(Effect.result);
-            assert.equal(result._tag, "Failure");
-            // A handled provider load failure settles its run and returns to the
-            // worker; the real start service's terminal handling is tested separately.
-            settlements.set(effect.id, (settlements.get(effect.id) ?? 0) + 1);
-          }),
-      });
-      yield* outbox.enqueue(effects);
-      const daemon = yield* EffectWorker.runDaemon.pipe(
-        Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))),
-        Effect.forkScoped,
-      );
-      const occupied = yield* Effect.forEach([0, 1, 2], () => Queue.take(entered));
-      assert.sameMembers(
-        occupied,
-        effects.slice(0, 3).map((effect) => effect.id),
-      );
-      yield* Deferred.await(sent);
-      yield* TestClock.adjust(0);
-      assert.equal(dispatches, 1, "two claimed starts wait for the same lifecycle permit");
-      assert.isFalse(yield* Deferred.isDone(healthyFinished));
-      assert.equal(Option.getOrThrow(yield* outbox.get(effects[3]!.id)).attemptCount, 0);
+              .pipe(Effect.orDie);
+            yield* Deferred.succeed(healthyFinished, undefined);
+            return;
+          }
+          const result = yield* startup
+            .run(
+              "ensure",
+              lifecyclePermit.withPermits(1)(
+                startup.withinPermit(
+                  startup
+                    .observe(
+                      producer,
+                      Effect.sync(() => dispatches++).pipe(
+                        Effect.andThen(Deferred.succeed(sent, undefined)),
+                        Effect.andThen(Deferred.await(response)),
+                        Effect.tap(() => Deferred.succeed(observed, undefined)),
+                      ),
+                    )
+                    .pipe(Effect.tap(() => Effect.sync(() => bindings++))),
+                ),
+              ),
+            )
+            .pipe(Effect.result);
+          assert.equal(result._tag, "Failure");
+          // A handled provider load failure settles its run and returns to the
+          // worker; the real start service's terminal handling is tested separately.
+          settlements.set(effect.id, (settlements.get(effect.id) ?? 0) + 1);
+        }),
+    });
+    yield* outbox.enqueue(effects);
+    // Jones: upstream lanes give starts a 20-worker turns lane that frees a slot after 10 s.
+    // Three turn workers with a slot wait past the budget keep the startup budget as what
+    // recovers them, as the default single pool's three ordinary slots did.
+    const daemon = yield* EffectWorker.runDaemonWithOptions({
+      lanes: { turns: { concurrency: 3, slotWait: Duration.minutes(5) } },
+    }).pipe(Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))), Effect.forkScoped);
+    const occupied = yield* Effect.forEach([0, 1, 2], () => Queue.take(entered));
+    assert.sameMembers(
+      occupied,
+      effects.slice(0, 3).map((effect) => effect.id),
+    );
+    yield* Deferred.await(sent);
+    yield* TestClock.adjust(0);
+    assert.equal(dispatches, 1, "two claimed starts wait for the same lifecycle permit");
+    assert.isFalse(yield* Deferred.isDone(healthyFinished));
+    assert.equal(Option.getOrThrow(yield* outbox.get(effects[3]!.id)).attemptCount, 0);
 
-      yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
-      yield* Deferred.await(healthyFinished);
-      yield* outbox.awaitCompletion(effects.map((effect) => effect.id));
-      assert.isFalse(yield* Deferred.isDone(physicalExit));
-      assert.equal(closes, 0, "elapsed time cannot close a shared producer");
-      assert.isTrue(startup.isUncertain(producer));
-      assert.isFalse(startup.isUncertain(healthyProducer));
-      assert.equal(dispatches, 1);
-      assert.equal(healthyDispatches, 1);
-      for (const effect of effects) {
-        const row = Option.getOrThrow(yield* outbox.get(effect.id));
-        assert.equal(row.status, "succeeded");
-        assert.equal(row.attemptCount, 1);
-        assert.isNull(row.leaseOwner);
-        if (effect.id !== effects[3]!.id) assert.equal(settlements.get(effect.id), 1);
-      }
+    yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
+    yield* Deferred.await(healthyFinished);
+    yield* outbox.awaitCompletion(effects.map((effect) => effect.id));
+    assert.isFalse(yield* Deferred.isDone(physicalExit));
+    assert.equal(closes, 0, "elapsed time cannot close a shared producer");
+    assert.isTrue(startup.isUncertain(producer));
+    assert.isFalse(startup.isUncertain(healthyProducer));
+    assert.equal(dispatches, 1);
+    assert.equal(healthyDispatches, 1);
+    for (const effect of effects) {
+      const row = Option.getOrThrow(yield* outbox.get(effect.id));
+      assert.equal(row.status, "succeeded");
+      assert.equal(row.attemptCount, 1);
+      assert.isNull(row.leaseOwner);
+      if (effect.id !== effects[3]!.id) assert.equal(settlements.get(effect.id), 1);
+    }
 
-      yield* Deferred.succeed(response, "late-unbound-thread");
-      yield* Deferred.await(observed);
-      assert.equal(bindings, 0);
-      assert.equal(dispatches, 1);
-      assert.isTrue(startup.isUncertain(producer));
-      const closing = yield* retirement.close.pipe(Effect.forkChild);
-      yield* TestClock.adjust(0);
-      assert.isUndefined(closing.pollUnsafe(), "completed scope finalizers are not physical exit");
-      yield* Deferred.succeed(physicalExit, undefined);
-      yield* Fiber.join(closing);
-      assert.equal(closes, 1);
-      yield* Fiber.interrupt(daemon);
-    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    yield* Deferred.succeed(response, "late-unbound-thread");
+    yield* Deferred.await(observed);
+    assert.equal(bindings, 0);
+    assert.equal(dispatches, 1);
+    assert.isTrue(startup.isUncertain(producer));
+    const closing = yield* retirement.close.pipe(Effect.forkChild);
+    yield* TestClock.adjust(0);
+    assert.isUndefined(closing.pollUnsafe(), "completed scope finalizers are not physical exit");
+    yield* Deferred.succeed(physicalExit, undefined);
+    yield* Fiber.join(closing);
+    assert.equal(closes, 1);
+    yield* Fiber.interrupt(daemon);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
 function replayInitialize(home: string): Array<Replay.CodexAppServerReplayEntry> {
@@ -493,6 +494,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
       const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
         Effect.gen(function* () {
           const allocator = yield* IdAllocator.IdAllocatorV2;
+          const sampleUsage = yield* sampleUsageFor(config);
           return yield* Effect.forEach(
             [
               {
@@ -535,7 +537,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
                           ),
                       })),
                     ),
-                } satisfies Codex.CodexAppServerClientFactoryShape,
+                } satisfies CodexAdapterSupport.CodexAppServerClientFactoryShape,
               },
               {
                 instanceId: healthyInstance,
@@ -546,7 +548,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
               },
             ],
             ({ instanceId, clientFactory }) =>
-              Codex.makeCodexAdapterV2({
+              Codex.makeCodexAdapter({
                 digest,
                 instanceId,
                 clientFactory,
@@ -555,11 +557,14 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
                 fileSystem: fs,
                 idAllocator: allocator,
                 serverConfig: config,
+                sampleUsage,
               }),
           );
         }),
       ).pipe(
         Layer.provide(IdAllocator.layer),
+        // The adapter reads remembered MCP tool approvals from settings.
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ControlAdmission.layer),
         Layer.provide(NodeServices.layer),
         Layer.provide(NodeCrypto.layer),
@@ -618,7 +623,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
           const original = (yield* orchestrator.getThreadProjection(threadId)).thread;
           const admissionChanged = (cause: unknown) =>
             new ProviderRuntimeBindingError({
-              driver: Codex.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               detail: "Synthetic startup admission changed.",
               cause,
             });
@@ -726,6 +731,10 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
         const attempt = admitted.attempts[0]!;
         assert.equal(run.status, "starting");
         assert.equal(run.activeAttemptId, attempt.id);
+        const refusesNewConversations = sessions.refusesNewConversations!(
+          session.providerSessionId,
+        );
+        assert.isFalse(yield* refusesNewConversations, "a start still in progress is not unknown");
         const admittedEffects = yield* outbox.listByCommandId(command.commandId);
         const starts = admittedEffects.filter(
           (effect) => effect.request.type === "provider-turn.start",
@@ -771,6 +780,11 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
         assert.equal(released.status, "succeeded");
         assert.equal(released.attemptCount, 1);
         assert.isNull(released.leaseOwner);
+        assert.equal(
+          yield* refusesNewConversations,
+          !explicitRejection,
+          "only an unconfirmed start closes the shared process to other new conversations",
+        );
         const failed = yield* orchestrator.getThreadProjection(failedThreadId);
         assert.equal(failed.runs[0]?.id, run.id);
         assert.equal(failed.runs[0]?.status, "failed");
@@ -1084,7 +1098,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           admission = yield* ControlAdmission.ControlAdmission;
           const allocator = yield* IdAllocator.IdAllocatorV2;
           const settings = yield* decodeCodexSettingsEffect({ homePath: home });
-          const adapter = yield* Codex.makeCodexAdapterV2({
+          const adapter = yield* Codex.makeCodexAdapter({
             instanceId,
             settings,
             environment: { CODEX_HOME: home },
@@ -1092,6 +1106,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
             fileSystem: fs,
             idAllocator: allocator,
             serverConfig: config,
+            sampleUsage: yield* sampleUsageFor(config),
             clientFactory: {
               open: (input) =>
                 factory.open(input).pipe(
@@ -1119,9 +1134,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
                         "CodexStartupTest.pauseCompletedPublication",
                       )(function* (
                         value: Parameters<
-                          NonNullable<
-                            ProviderAdapterV2SessionRuntime["reconcileBindingPublication"]
-                          >
+                          NonNullable<ProviderAdapterSessionRuntime["reconcileBindingPublication"]>
                         >[0],
                       ) {
                         const completed = yield* runtime.reconcileBindingPublication!(value);
@@ -1140,6 +1153,8 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           ];
         }),
       ).pipe(
+        // The adapter reads remembered MCP tool approvals from settings.
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(IdAllocator.layer),
         Layer.provide(ControlAdmission.layer),
         Layer.provide(NodeServices.layer),
@@ -1240,7 +1255,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           const claimed = Option.getOrThrow(
             yield* outbox.claimNext({
               workerId: "publication-cancelled-worker",
-              excludeTitleGeneration: true,
+              lane: "turns",
             }),
           );
           assert.equal(claimed.request.type, "provider-turn.start");

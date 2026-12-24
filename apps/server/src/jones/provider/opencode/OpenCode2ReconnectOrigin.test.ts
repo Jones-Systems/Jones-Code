@@ -6,23 +6,24 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   MessageId,
   NodeId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type ProviderReplayEntry,
-  ChatAttachmentId,
-  ChatFileAttachment,
   CheckpointId,
   EnvironmentId,
   ProviderTurnId,
-  type OrchestrationV2ProviderFailure,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  ProviderReplayEntry,
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -41,12 +42,12 @@ import {
   OPENCODE2_HTTP_PROTOCOL,
   openCode2ReplayAdapter,
   replayServer,
-} from "../../../orchestration-v2/Adapters/OpenCode2AdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/OpenCode2Adapter.testkit.ts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   makeProviderReplayGate,
@@ -121,6 +122,12 @@ const sessionInfo = {
   location: { directory: WORK },
 };
 
+const automationRules = ["create", "update", "pause", "resume", "delete"].map((name) => ({
+  action: `automation_${name}`,
+  resource: "*",
+  effect: "deny",
+}));
+
 // A turn starts, the event stream ends, and the reconnect backfills the turn's end from history.
 const entries: ReadonlyArray<ProviderReplayEntry> = [
   out("event.subscribe"),
@@ -132,9 +139,15 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
   replyData("permission.list", []),
   out("session.form.list", { sessionID: SESSION }),
   replyData("session.form.list", []),
+  out("session.active"),
+  replyData("session.active", {}),
   out("session.update", {
     sessionID: SESSION,
-    permissions: [...sessionInfo.permissions, { action: "t3u-*", resource: "*", effect: "deny" }],
+    permissions: [
+      ...sessionInfo.permissions,
+      { action: "t3u-*", resource: "*", effect: "deny" },
+      ...automationRules,
+    ],
   }),
   reply("session.update", null),
   out("session.instructions.entry.put", { sessionID: SESSION, key: "t3-code", value: "<any>" }),
@@ -184,6 +197,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
     // A replacement lends a distinct connection on reconnect, as a restarted server does.
     const lending = OpenCode2Server.OpenCode2Server.of({
       forget: server.forget,
+      isRunning: server.isRunning,
       closeIdle: Effect.void,
       connections: server.connections,
       withConnection: (use, hooks, kind) =>
@@ -264,7 +278,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
 
     // Group queued events by the producer that captured them, in emission order.
     const producers: Array<object> = [];
-    const byProducer = new Map<object, Array<ProviderAdapter.ProviderAdapterV2Event>>();
+    const byProducer = new Map<object, Array<ProviderAdapter.ProviderAdapterEvent>>();
     for (const event of collected) {
       const token = ProviderEventOrigin.readProviderEventOrigin(event)?.producer.token;
       assert.isDefined(token);
@@ -275,7 +289,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
       byProducer.get(token!)!.push(event);
     }
     assert.lengthOf(producers, 2, "the reconnect starts a second producer");
-    const deliverable = (batch: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+    const deliverable = (batch: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
       Effect.forEach(batch, (event) =>
         ProviderEventOrigin.revalidateProviderEventOrigin(event, runtime).pipe(
           Effect.exit,
@@ -321,7 +335,7 @@ describe("OpenCode 2 event origin across an event stream reconnect", () => {
   );
 });
 
-// Jones coverage from the Jones version of orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts. Upstream moved that
+// Jones coverage from the Jones version of orchestration-v2/Adapters/OpenCode2Adapter.test.ts. Upstream moved that
 // suite to AdapterHarness in 597f909ce78f; the cases here assert Jones behavior on the legacy
 // session-runtime harness.
 describe("OpenCode2 adapter legacy session runtime", () => {
@@ -383,11 +397,13 @@ describe("OpenCode2 adapter legacy session runtime", () => {
   });
   const durable = { durable: { aggregateID: SESSION, seq: 1, version: 1 } };
 
-  const mcpRules = [
+  const externalMcpRules = [
     { action: "t3-code-*", resource: "*", effect: "deny" },
     { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
     { action: "t3u-*", resource: "*", effect: "deny" },
   ];
+  const mcpRules = [...externalMcpRules, ...automationRules];
+  const externalT3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...externalMcpRules];
   const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
   const TITLE = "Prime check";
   const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
@@ -671,6 +687,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           out("session.get", { sessionID: SESSION }),
           replyData("session.get", sessionInfo()),
           ...noOpenRequests,
+          ...(options?.external ? [] : [out("session.active"), replyData("session.active", {})]),
           ...(options?.version === "2.2.5" || options?.version === "2.2.6"
             ? [out("rpc.call", "<any>"), reply("rpc.call", { output: null })]
             : []),
@@ -732,13 +749,13 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       return { runtime, thread };
     });
 
-  const _requestOf = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
+  const _requestOf = (runtime: ProviderAdapter.ProviderAdapterSessionRuntime) =>
     runtime.events.pipe(
       Stream.filter(
         (
           event,
         ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
+          ProviderAdapter.ProviderAdapterEvent,
           { type: "runtime_request.updated" }
         > => event.type === "runtime_request.updated",
       ),
@@ -747,12 +764,12 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       Effect.map(Option.getOrUndefined),
     );
 
-  const terminalOf = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
+  const terminalOf = (runtime: ProviderAdapter.ProviderAdapterSessionRuntime) =>
     runtime.events.pipe(
       Stream.filter(
         (
           event,
-        ): event is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }> =>
+        ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }> =>
           event.type === "turn.terminal",
       ),
       Stream.runHead,
@@ -1052,7 +1069,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       },
     });
     const CHILD = "ses_f1485c529ffea4URrYruwEg0Ja";
-    const _watchBackgroundTurn = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
+    const _watchBackgroundTurn = (runtime: ProviderAdapter.ProviderAdapterSessionRuntime) =>
       Effect.gen(function* () {
         const attached = yield* Deferred.make<void>();
         const terminal = yield* runtime.events.pipe(
@@ -1064,10 +1081,8 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           Stream.filter(
             (
               event,
-            ): event is Extract<
-              ProviderAdapter.ProviderAdapterV2Event,
-              { type: "turn.terminal" }
-            > => event.type === "turn.terminal",
+            ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }> =>
+              event.type === "turn.terminal",
           ),
           Stream.runHead,
           Effect.map(Option.getOrUndefined),
@@ -1138,7 +1153,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
         },
       });
     const _watchCalls = (
-      runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
       thread: OrchestrationV2ProviderThread,
     ) =>
       Effect.gen(function* () {
@@ -1275,7 +1290,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       }),
       event("session.execution.succeeded", { sessionID: SESSION }),
     ];
-    const _watchNested = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
+    const _watchNested = (runtime: ProviderAdapter.ProviderAdapterSessionRuntime) =>
       Effect.gen(function* () {
         const deep: Array<string> = [];
         const middleTurns = new Map<string, string>();
@@ -1351,7 +1366,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       attemptId: RunAttemptId.make("attempt:opencode2-adapter:2"),
     });
     const _stopFirstTurn = (
-      runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
       thread: OrchestrationV2ProviderThread,
     ) =>
       Effect.gen(function* () {
@@ -1362,12 +1377,12 @@ describe("OpenCode2 adapter legacy session runtime", () => {
         yield* TestClock.adjust("11 seconds");
         yield* Fiber.join(interrupt).pipe(Effect.flip);
       });
-    const _terminals = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime, count: number) =>
+    const _terminals = (runtime: ProviderAdapter.ProviderAdapterSessionRuntime, count: number) =>
       runtime.events.pipe(
         Stream.filter(
           (
             event,
-          ): event is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }> =>
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }> =>
             event.type === "turn.terminal",
         ),
         Stream.take(count),
@@ -1441,7 +1456,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       replyData("session.form.list", forms),
     ];
 
-    const _turnItems = (collected: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+    const _turnItems = (collected: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
       collected.flatMap((event) =>
         event.type === "turn_item.updated"
           ? [`${event.turnItem.type}:${event.turnItem.status}`]
@@ -1482,7 +1497,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       out("session.update", {
         sessionID: SESSION,
         permissions: [
-          ...t3Rules,
+          ...externalT3Rules,
           ...[
             ...servers.map((name) => ({
               action: `${userMcpName(name)}_*`,
@@ -1574,7 +1589,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       retryable: true,
     } satisfies OrchestrationV2ProviderFailure;
     const _firstRetry = { attempt: 1, maxAttempts: null, retryDelayMs: 2_000 };
-    const _errorRows = (collected: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+    const _errorRows = (collected: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
       collected.flatMap((event) =>
         event.type === "turn_item.updated" && event.turnItem.type === "error"
           ? [event.turnItem]
@@ -1923,6 +1938,8 @@ describe("OpenCode2 adapter legacy session runtime", () => {
             out("session.get", { sessionID: SESSION }),
             replyData("session.get", sessionInfo()),
             ...noOpenRequests,
+            out("session.active"),
+            replyData("session.active", {}),
             out("session.fork", { sessionID: SESSION }),
             replyData("session.fork", sessionInfo({ id: FORK })),
             out("session.update", {
@@ -1932,6 +1949,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
                 { action: "t3-code-*", resource: "*", effect: "deny" },
                 { action: "t3-code-7c81f4ba96860743_*", resource: "*", effect: "allow" },
                 { action: "t3u-*", resource: "*", effect: "deny" },
+                ...automationRules,
               ],
             }),
             reply("session.update", null),

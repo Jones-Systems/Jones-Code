@@ -1,4 +1,7 @@
-import type { PhysicalProcessObservation, ProviderRuntimeBinding } from "@t3tools/contracts";
+import type {
+  PhysicalProcessObservation,
+  ProviderRuntimeBinding,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type * as Effect from "effect/Effect";
 
 export type CurrentThreadRuntimeAttachment =

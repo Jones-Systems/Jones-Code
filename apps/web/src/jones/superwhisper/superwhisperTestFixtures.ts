@@ -1,13 +1,12 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type DesktopSuperwhisperBridge,
-  type SuperwhisperArmStatus,
-  type SuperwhisperDeliveryPayload,
-  type SuperwhisperEvent,
-  type SuperwhisperTarget,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DesktopSuperwhisperBridge,
+  SuperwhisperArmStatus,
+  SuperwhisperDeliveryPayload,
+  SuperwhisperEvent,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { vi } from "vite-plus/test";
 
@@ -64,7 +63,7 @@ export function deliveryFixture(
   };
 }
 
-export function bridgeFixture() {
+export function bridgeFixture({ questionTargets }: { questionTargets?: boolean } = {}) {
   const root = {
     status: "ready" as const,
     recordingsDir: "/synthetic/recordings",
@@ -78,6 +77,7 @@ export function bridgeFixture() {
       supported: true,
       root,
       activeArms: [],
+      ...(questionTargets === undefined ? {} : { questionTargets }),
     })),
     arm: vi.fn<DesktopSuperwhisperBridge["arm"]>(async ({ target }) => armFixture(target)),
     cancel: vi.fn<DesktopSuperwhisperBridge["cancel"]>(async () => ({

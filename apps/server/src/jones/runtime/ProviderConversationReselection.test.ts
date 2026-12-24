@@ -11,17 +11,18 @@ import {
   RunAttemptId,
   RuntimeRequestId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type EnvironmentAuthenticatedPrincipal,
-  type ReselectProviderConversationInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type { ReselectProviderConversationInput } from "@t3tools/contracts/jones/providerConversationReselection";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

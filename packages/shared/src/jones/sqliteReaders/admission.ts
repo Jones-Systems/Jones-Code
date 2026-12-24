@@ -12,8 +12,8 @@ import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import type { Connection } from "effect/sql/SqlConnection";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import type * as SqlConnection from "effect/sql/SqlConnection";
+import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
 import type { SqliteReadPriority } from "../sqliteReadPriority.ts";
@@ -21,8 +21,8 @@ import type { SqliteReaderObservation, SqliteReaderPoolOptions } from "../sqlite
 import { SqliteReaderAdmissionError } from "./admissionFailure.ts";
 
 const admissionError = (reason: SqliteReaderAdmissionError["reason"]) =>
-  new SqlError({
-    reason: classifySqliteError(new SqliteReaderAdmissionError({ reason }), {
+  new SqlError.SqlError({
+    reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason }), {
       message: "SQLite reader admission failed",
       operation: "acquire",
     }),
@@ -30,19 +30,23 @@ const admissionError = (reason: SqliteReaderAdmissionError["reason"]) =>
 
 export interface ReaderSlot {
   /** Only an already-ready, non-retiring generation; cold startup stays scoped below. */
-  readonly readyConnection?: () => Connection | undefined;
-  readonly acquire: Effect.Effect<Connection | undefined>;
+  readonly readyConnection?: () => SqlConnection.Connection | undefined;
+  readonly acquire: Effect.Effect<SqlConnection.Connection | undefined>;
   readonly generation: () => number;
   readonly available?: () => boolean;
   readonly retire: (reason: string) => Effect.Effect<void>;
   /** False keeps the slot quarantined: a failed termination is not an exit. */
   readonly settled: Effect.Effect<boolean>;
+  /** Late termination proof for a quarantined slot; returns an unsubscribe. */
+  readonly onRecovered?: (listener: () => void) => () => void;
+  /** Synchronous proof probe: closes the gap between `settled` and quarantine publication. */
+  readonly isRetirementProved?: () => boolean;
 }
 
 export interface ReaderLease {
   readonly slotId: number;
   readonly generation: number;
-  readonly connection: Connection;
+  readonly connection: SqlConnection.Connection;
 }
 
 type CheckpointState = {
@@ -146,7 +150,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     readonly deadline: number;
     checkpointStart: number | undefined;
     checkpointMs: number;
-    readonly resume: (slot: number | SqlError) => void;
+    readonly resume: (slot: number | SqlError.SqlError) => void;
     timer: ReturnType<typeof NodeTimers.setTimeout> | undefined;
     done: boolean;
     viaPressureLane: boolean;
@@ -163,6 +167,12 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   let checkpointSince = now();
   let closed = false;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+  /** Diagnostics and notifications outside a fiber must never change admission. */
+  const runSafely = (effect: Effect.Effect<void>) => {
+    try {
+      runSync(effect);
+    } catch {}
+  };
   // One record per closed-gate episode: the history that shows how often and how long reads wait.
   type GateEpisode = {
     readonly start: number;
@@ -200,6 +210,10 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   const heldByCheckpoint = (priority: SqliteReadPriority) =>
     !checkpoint.isOpen() && !(priority === "interactive" && pressureLane());
   const depth = () => queues.interactive.length + queues.background.length;
+  // A quarantined slot keeps its occupancy, so it is never elected; it cannot serve until proof.
+  const slotUnavailable = (slot: ReaderSlot, slotId: number) =>
+    lifecycle[slotId]!.phase === "quarantined" ||
+    (!occupied[slotId] && slot.available?.() === false);
   const notePeak = () => {
     if (episode === undefined) return;
     for (const priority of ["interactive", "background"] as const) {
@@ -403,17 +417,43 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     for (const priority of ["interactive", "background"] as const) {
       const eligible = priority === "interactive" ? slots : slots.slice(1);
       const offset = priority === "interactive" ? 0 : 1;
-      if (
-        !eligible.every((slot, index) => !occupied[index + offset] && slot.available?.() === false)
-      )
-        continue;
+      if (!eligible.every((slot, index) => slotUnavailable(slot, index + offset))) continue;
       for (const waiter of queues[priority].splice(0)) {
         waiter.done = true;
         NodeTimers.clearTimeout(waiter.timer);
+        observe({
+          phase: "queue",
+          priority,
+          slotId: -1,
+          generation: 0,
+          durationMs: now() - waiter.start,
+          outcome: "unavailable",
+          queueDepth: depth(),
+        });
         waiter.resume(admissionError("reader-unavailable"));
       }
     }
   };
+  // Late termination proof returns a quarantined slot to service exactly once.
+  const recoverSlot = (slotId: number) => {
+    if (closed || lifecycle[slotId]!.phase !== "quarantined") return;
+    const quarantinedMs = Math.round(now() - lifecycle[slotId]!.since);
+    occupied[slotId] = false;
+    mark(slotId, "idle");
+    runSafely(
+      Effect.logInfo("SQLite reader slot recovered after late retirement proof", {
+        slotId,
+        generation: slots[slotId]!.generation(),
+        quarantinedMs,
+      }),
+    );
+    // A checkpoint notification failure must not strand recovered capacity.
+    runSafely(checkpoint.readerReleased());
+    dispatch();
+  };
+  const unsubscribeRecovery = slots.map(
+    (slot, slotId) => slot.onRecovered?.(() => recoverSlot(slotId)) ?? (() => {}),
+  );
   const unsubscribe = checkpoint.subscribe(() => {
     const time = now();
     if (checkpointState !== checkpoint.state()) {
@@ -441,6 +481,11 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     Effect.sync(() => {
       closed = true;
       unsubscribe();
+      for (const unsubscribeSlot of unsubscribeRecovery) {
+        try {
+          unsubscribeSlot();
+        } catch {}
+      }
       for (const queue of Object.values(queues)) {
         for (const waiter of queue.splice(0)) {
           waiter.done = true;
@@ -474,7 +519,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           });
           waiting.resume(admissionError("generation-retired"));
         };
-        const wait = Effect.callback<number, SqlError>((resume) => {
+        const wait = Effect.callback<number, SqlError.SqlError>((resume) => {
           if (closed || !active) {
             resume(Effect.fail(admissionError("reader-unavailable")));
             return;
@@ -522,7 +567,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
         let watchdog: ReturnType<typeof NodeTimers.setTimeout> | undefined;
         let timedOut = false;
         const retired = yield* Deferred.make<void>();
-        let starting: Fiber.Fiber<Connection | undefined> | undefined;
+        let starting: Fiber.Fiber<SqlConnection.Connection | undefined> | undefined;
         const released = yield* Deferred.make<void>();
         let releasing = false;
         const runFork = Effect.runForkWith(yield* Effect.context<never>());
@@ -564,6 +609,23 @@ export const makeReaderPool = Effect.fnUntraced(function* (
                   });
                   if (safe) occupied[slotId] = false;
                   mark(slotId, safe ? "idle" : "quarantined");
+                  if (!safe) {
+                    runSafely(
+                      Effect.logWarning(
+                        "SQLite reader slot quarantined after unproved retirement",
+                        {
+                          slotId,
+                          generation: slots[slotId]!.generation(),
+                          timedOut,
+                        },
+                      ),
+                    );
+                    // Proof may have landed between `settled` and the quarantine above.
+                    if (slots[slotId]!.isRetirementProved?.() === true) {
+                      recoverSlot(slotId);
+                      return;
+                    }
+                  }
                   // A lane read started at the final frame; the checkpoint's own retry cadence
                   // covers it, so its release must not force an extra checkpoint attempt.
                   if (!viaPressureLane) yield* checkpoint.readerReleased();
@@ -615,13 +677,13 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           const generation = slot.generation();
           const guard = <A, E>(
             execute: () => Effect.Effect<A, E>,
-          ): Effect.Effect<A, E | SqlError> =>
-            Effect.suspend((): Effect.Effect<A, E | SqlError> =>
+          ): Effect.Effect<A, E | SqlError.SqlError> =>
+            Effect.suspend((): Effect.Effect<A, E | SqlError.SqlError> =>
               active && slot.generation() === generation
                 ? execute()
                 : Effect.fail(admissionError("generation-retired")),
             ).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true));
-          const scopedConnection: Connection = {
+          const scopedConnection: SqlConnection.Connection = {
             execute: (...args) => guard(() => connection.execute(...args)),
             executeRaw: (...args) => guard(() => connection.executeRaw(...args)),
             executeValues: (...args) => guard(() => connection.executeValues(...args)),

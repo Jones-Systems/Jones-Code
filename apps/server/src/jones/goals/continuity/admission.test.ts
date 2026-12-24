@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import type { ContinuityOwner } from "@t3tools/contracts";
+import type { ContinuityOwner } from "@t3tools/contracts/jones/goalContinuity";
 import type { ContinuityRequirement } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
 import { continuityAdmissionRefusal, continuityRecoveryCapability } from "./admission.ts";
 

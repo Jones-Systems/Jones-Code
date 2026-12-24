@@ -109,15 +109,11 @@
       "to": "apps/server/src/jones/orchestration/ControlAdmission.ts"
     },
     {
-      "from": "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
-      "to": "apps/server/src/jones/testing/UnusedCorePorts.testkit.ts"
-    },
-    {
       "from": "apps/server/src/serverRuntimeStartup.test.ts",
       "to": "apps/server/src/jones/testing/UnusedCorePorts.testkit.ts"
     },
     {
-      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "from": "apps/server/benchmarks/wireTransferBenchmark.integration.test.ts",
       "to": "apps/server/src/jones/orchestration/shellMaterialization.ts"
     },
     {

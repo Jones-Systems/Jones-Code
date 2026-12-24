@@ -1,11 +1,10 @@
 import * as Setup from "../../project/ProjectSetupScriptRunner.ts";
+import { CommandId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { VcsCreateWorktreeResult } from "@t3tools/contracts/git";
 import {
-  CommandId,
   type OrchestrationV2ServerCommand,
-  RunId,
-  ThreadId,
-  VcsCreateWorktreeResult,
-} from "@t3tools/contracts";
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,7 +12,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
-import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts";
 import * as Git from "../../git/GitWorkflowService.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Shared from "../cleanup/sharedAdmission/Protocol.ts";

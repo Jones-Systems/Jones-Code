@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { useEnvironments } from "../../state/environments";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 
@@ -28,7 +28,8 @@ const actions = {
   resolveOperation: "resolve the Workstream conflict",
 };
 export function personalFailureMessage(failure: PersonalWorkstreamsFailure, environment: string) {
-  const action = actions[failure.action];
+  const action =
+    failure.action === "description" ? m(msg("change the description")) : actions[failure.action];
   switch (failure.reason) {
     case "offline":
       return `Couldn't ${action}. ${environment} is offline.`;

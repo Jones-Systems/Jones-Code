@@ -48,7 +48,6 @@ import {
   SettlementRestoreInspectResult,
 } from "./settlementRestore.ts";
 import { makeFleetUpdatesHttpGroup } from "./fleetUpdates/http.ts";
-import { makePreviewCompanionHttpGroup } from "./previewCompanionHttp.ts";
 import { JonesSourceRelation, JonesSourceRelationQuery } from "./jonesSourceRelation.ts";
 import {
   VoiceReviewRecentList,
@@ -79,6 +78,7 @@ import * as Schema from "effect/Schema";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import { HostStatusSnapshot } from "../hostStatus.ts";
+import type * as EnvironmentConnect from "../environmentConnectHttp.ts";
 import type * as Environment from "../environmentHttp.ts";
 
 export const makeJonesHttpGroups = ({
@@ -94,10 +94,10 @@ export const makeJonesHttpGroups = ({
     dpop: Schema.optionalKey<Schema.String>;
   }>;
   readonly EnvironmentAuthenticatedAuth: typeof Environment.EnvironmentAuthenticatedAuth;
-  readonly EnvironmentScopeRequiredError: typeof Environment.EnvironmentScopeRequiredError;
+  readonly EnvironmentScopeRequiredError: typeof EnvironmentConnect.EnvironmentScopeRequiredError;
   readonly EnvironmentInternalError: typeof Environment.EnvironmentInternalError;
-  readonly EnvironmentHttpConflictError: typeof Environment.EnvironmentHttpConflictError;
-  readonly EnvironmentHttpBadRequestError: typeof Environment.EnvironmentHttpBadRequestError;
+  readonly EnvironmentHttpConflictError: typeof EnvironmentConnect.EnvironmentHttpConflictError;
+  readonly EnvironmentHttpBadRequestError: typeof EnvironmentConnect.EnvironmentHttpBadRequestError;
 }) => {
   const VoiceReviewParams = Schema.Struct({
     id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
@@ -619,14 +619,6 @@ export const makeJonesHttpGroups = ({
       EnvironmentHttpConflictError,
     }),
     EnvironmentFleetUpdatesHttpApi: makeFleetUpdatesHttpGroup({
-      OptionalBearerHeaders,
-      EnvironmentAuthenticatedAuth,
-      EnvironmentScopeRequiredError,
-      EnvironmentInternalError,
-      EnvironmentHttpBadRequestError,
-      EnvironmentHttpConflictError,
-    }),
-    EnvironmentPreviewCompanionHttpApi: makePreviewCompanionHttpGroup({
       OptionalBearerHeaders,
       EnvironmentAuthenticatedAuth,
       EnvironmentScopeRequiredError,

@@ -1,13 +1,13 @@
 import * as Layer from "effect/Layer";
 import * as StartRefusalProbe from "../../startRefusal/Probe.ts";
-import { RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { OrchestrationEffectRequestV2 } from "../../../orchestration-v2/EffectOutboxEnqueue.ts";
 import { silenceBudgetAvailable, silenceEffect } from "./policy.ts";
 import * as Effect from "effect/Effect";
-import type { ProviderEventBuilder } from "../../../orchestration-v2/story/ProviderEvents.ts";
+import type { ProviderEventBuilder } from "../../../../testkit/story/ProviderEvents.ts";
 import { assert, it } from "@effect/vitest";
-import { Provider, Story, Thread } from "../../../orchestration-v2/story/Story.ts";
+import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 
 const decodeRequest = Schema.decodeUnknownSync(OrchestrationEffectRequestV2);
 const story = Story.make({ name: "silence-continuation", continueThreadsAfterServerUpdate: false });

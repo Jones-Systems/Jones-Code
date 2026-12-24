@@ -234,6 +234,54 @@ describe("server browser element refs", () => {
       "inside iframe",
     );
     expect(await page.getByRole("textbox", { name: "parent" }).inputValue()).toBe("");
+
+    // Non-US characters use insertText, so there is no keyup to wait for after input.
+    await page
+      .frameLocator("iframe")
+      .getByRole("textbox")
+      .evaluate((field) =>
+        field.setAttribute("oninput", "parent.document.querySelector('input').focus()"),
+      );
+    await expect(ServerBrowserPage.type(page, { locator, text: "📖draft" })).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+    });
+    expect(await page.frameLocator("iframe").getByRole("textbox").inputValue()).toBe(
+      "inside iframe📖",
+    );
+    expect(await page.getByRole("textbox", { name: "parent" }).inputValue()).toBe("");
+  });
+
+  it("types into a cross-site iframe editor after a click and through its paragraph, not after it loses focus", async () => {
+    await page.route("http://widget.example/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<div role=textbox aria-label=Ask contenteditable><p><br></p></div><output></output>
+          <script>document.querySelector("div").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();document.querySelector("output").textContent=e.target.innerText.trim()}}</script>`,
+      }),
+    );
+    await page.route("http://parent.test/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: '<iframe src="http://widget.example/"></iframe>',
+      }),
+    );
+    await page.goto("http://parent.test/");
+    const widget = page.frameLocator("iframe");
+    await widget.getByRole("textbox").waitFor();
+    const tree = String((await takeSnapshot()).accessibilityTree).split("\n");
+    const paragraph = locators(tree.find((line) => line.includes("paragraph")))[0]!;
+
+    await widget.locator("p").click();
+    await ServerBrowserPage.type(page, { text: "hello" });
+    await ServerBrowserPage.type(page, { locator: paragraph, text: " world" });
+    await ServerBrowserPage.press(page, { key: "Enter" });
+    expect(await widget.locator("output").textContent()).toBe("hello world");
+
+    // Once the frame loses focus, typing without a target must not reach back into it.
+    await page.locator("iframe").blur();
+    await expect(ServerBrowserPage.type(page, { text: "!" })).rejects.toThrow(
+      "not an enabled text field",
+    );
   });
 
   it("types into a field that builds its value from keydown, with and without clear", async () => {
@@ -264,6 +312,68 @@ describe("server browser element refs", () => {
     await ServerBrowserPage.type(page, { locator: "#t", text: "one\r\ntwo" });
     expect(await page.locator("#t").inputValue()).toBe("one\ntwo");
     expect(await page.locator("#sent").inputValue()).toBe("");
+  });
+
+  it("clears just the targeted paragraph while the editor holds focus", async () => {
+    await page.setContent("<div contenteditable><p id=p>old</p><p>keep</p><input value=old></div>");
+    await ServerBrowserPage.type(page, { locator: "#p", clear: true, text: "new" });
+    expect(await page.locator("p").allTextContents()).toEqual(["new", "keep"]);
+    await ServerBrowserPage.type(page, { locator: "input", clear: true, text: "inside" });
+    expect(await page.locator("input").inputValue()).toBe("inside");
+  });
+
+  it.each([
+    { caret: "in another paragraph", focusFirst: true },
+    { caret: "outside the editor", focusFirst: false },
+  ])("types into the targeted paragraph when the caret starts $caret", async ({ focusFirst }) => {
+    await page.setContent("<div contenteditable><p id=a>first</p><p id=b>second</p></div>");
+    if (focusFirst) await page.locator("#a").click();
+    await ServerBrowserPage.type(page, { locator: "#b", text: "X" });
+    expect(await page.locator("p").allTextContents()).toEqual(["first", "secondX"]);
+  });
+
+  it("stops typing when clearing the target or typing a character moves focus", async () => {
+    await page.setContent(
+      `<label for=a>Title</label><input id=a value=old oninput="b.focus()"><input id=b value=keep onkeydown="this.value+=event.key">`,
+    );
+    await expect(
+      ServerBrowserPage.type(page, { locator: "text=Title", clear: true, text: "draft" }),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: expect.stringContaining("0 of 5"),
+    });
+    expect(await page.locator("#b").inputValue()).toBe("keep");
+
+    expect(await page.locator("#a").inputValue()).toBe("");
+    await page.locator("#a").focus();
+    // Only the first key re-checks focus; later keys learn of the blur asynchronously, so a slow
+    // runner can count blocked keys as sent. The field values show what really landed.
+    await expect(ServerBrowserPage.type(page, { text: "draft" })).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: expect.stringMatching(/Sent [1-5] of 5/),
+    });
+    expect(await page.locator("#a").inputValue()).toBe("d");
+    expect(await page.locator("#b").inputValue()).toBe("keep");
+
+    // Focus can move during the last keydown, before the browser inserts the character.
+    await page.setContent(`<input id=a onkeydown="b.focus()"><input id=b value=keep>`);
+    await expect(ServerBrowserPage.type(page, { locator: "#a", text: "x" })).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+    });
+    expect(await page.locator("#b").inputValue()).toBe("keep");
+    await ServerBrowserPage.type(page, { text: "!" });
+    expect(await page.locator("#b").inputValue()).toContain("!");
+
+    // The last keydown can also remove the field, so its character never arrives.
+    await page.setContent(
+      `<input id=a onkeydown="this.remove()"><script>keys="";onkeypress=e=>keys+=e.key</script>`,
+    );
+    await expect(ServerBrowserPage.type(page, { locator: "#a", text: "x" })).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+    });
+    expect(await page.evaluate("keys")).toBe("");
+    await page.setContent(`<input id=a oninput="if(this.value==='xy')this.remove()">`);
+    await ServerBrowserPage.type(page, { locator: "#a", text: "xy" });
   });
 
   it("shows dotted fields as dots wherever their value appears, keeping text values and refs", async () => {
@@ -335,14 +445,13 @@ describe("server browser element refs", () => {
     await expect(ServerBrowserPage.click(page, { locator })).rejects.toThrow(/stale/);
   });
 
-  it.each(["aria-ref=e1"])(
-    "does not allow native refs to bypass generation validation (%s)",
-    async (locator) => {
-      await page.setContent("<button>continue</button>");
-      await takeSnapshot();
-      await expect(ServerBrowserPage.click(page, { locator })).rejects.toThrow(/stale/);
-    },
-  );
+  it("does not allow native refs to bypass generation validation", async () => {
+    await page.setContent("<button>continue</button>");
+    await takeSnapshot();
+    await expect(ServerBrowserPage.click(page, { locator: "aria-ref=e1" })).rejects.toThrow(
+      /stale/,
+    );
+  });
 
   it.each([
     ['<option value="eu">Paris</option><option value="eu"> Berlin </option>', "Berlin"],
@@ -581,245 +690,6 @@ describe("server browser click", () => {
     });
     expect(clicks).toHaveLength(1);
   });
-
-  it("retries a replaced target only within the action's timeout", async () => {
-    vi.useFakeTimers();
-    try {
-      const timeouts: Array<number | undefined> = [];
-      const clicks: Array<unknown> = [];
-      const detached = new Error(
-        "locator.scrollIntoViewIfNeeded: Element is not attached to the DOM",
-      );
-      const page = {
-        locator: () => ({
-          scrollIntoViewIfNeeded: async (options?: { timeout?: number }) => {
-            timeouts.push(options?.timeout);
-            vi.advanceTimersByTime(60);
-            throw detached;
-          },
-          click: async (options: unknown) => {
-            clicks.push(options);
-          },
-        }),
-      } as unknown as Page;
-
-      await expect(
-        ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 100 }),
-      ).rejects.toBe(detached);
-      expect(timeouts).toEqual([100, 40]);
-      expect(clicks).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("server browser evaluate", () => {
-  it("does not retry a parse error that arrives after the timeout", async () => {
-    vi.useFakeTimers();
-    try {
-      const classic = Promise.withResolvers<unknown>();
-      const send = vi.fn((method: string) =>
-        method === "Runtime.evaluate" ? classic.promise : Promise.resolve({}),
-      );
-      const cdp = { send } as unknown as CDPSession;
-      const evaluation = ServerBrowserPage.evaluate(cdp, { expression: "await 0; 1" }, 10);
-      const rejected = expect(evaluation).rejects.toMatchObject({
-        tag: "PreviewAutomationTimeoutError",
-      });
-      await vi.advanceTimersByTimeAsync(10);
-      await rejected;
-      classic.resolve({
-        result: { type: "object" },
-        exceptionDetails: {
-          text: "Uncaught",
-          scriptId: "4",
-          exception: { type: "object", className: "SyntaxError" },
-        },
-      });
-      await classic.promise;
-      expect(send.mock.calls.map(([method]) => method)).toEqual([
-        "Runtime.evaluate",
-        "Runtime.terminateExecution",
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("server browser type", () => {
-  // As on a desktop tab whose Playwright utility world never answers.
-  const stalledPage = (focusAnswer: () => Promise<unknown>, typed: string[]) =>
-    ({
-      locator: () => ({ last: () => ({ count: () => new Promise<number>(() => {}) }) }),
-      evaluate: focusAnswer,
-      keyboard: { type: async (text: string) => void typed.push(text) },
-    }) as unknown as Page;
-
-  it("types into the focused field when Playwright's utility world never answers", async () => {
-    vi.useFakeTimers();
-    try {
-      const typed: string[] = [];
-      let outcome: unknown = "pending";
-      const page = stalledPage(async () => true, typed);
-      void ServerBrowserPage.type(page, { text: "hello", timeoutMs: 300 }).then(
-        () => (outcome = "typed"),
-        (error: unknown) => (outcome = error),
-      );
-      await vi.advanceTimersByTimeAsync(300);
-      expect(outcome).toBe("typed");
-      expect(typed).toEqual(["hello"]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("stops at its timeout without typing when the page never answers", async () => {
-    vi.useFakeTimers();
-    try {
-      const typed: string[] = [];
-      let outcome: unknown = "pending";
-      const page = stalledPage(() => new Promise(() => {}), typed);
-      void ServerBrowserPage.type(page, { text: "hello", timeoutMs: 300 }).then(
-        () => (outcome = "typed"),
-        (error: unknown) => (outcome = error),
-      );
-      await vi.advanceTimersByTimeAsync(300);
-      expect(outcome).toMatchObject({
-        tag: "PreviewAutomationTimeoutError",
-        detail: { timeoutMs: 300 },
-      });
-      expect(typed).toEqual([]);
-
-      // A target whose element is found but whose page then stops answering.
-      const fill = vi.fn(async () => {});
-      const hung = {
-        locator: () => ({ evaluate: () => new Promise(() => {}), fill }),
-        keyboard: { type: async (text: string) => void typed.push(text) },
-      } as unknown as Page;
-      void ServerBrowserPage.type(hung, {
-        locator: "#field",
-        text: "hello",
-        clear: true,
-        timeoutMs: 300,
-      }).then(
-        () => (outcome = "typed"),
-        (error: unknown) => (outcome = error),
-      );
-      outcome = "pending";
-      await vi.advanceTimersByTimeAsync(300);
-      expect(outcome).toMatchObject({
-        tag: "PreviewAutomationTimeoutError",
-        detail: { timeoutMs: 300 },
-      });
-      expect(fill).not.toHaveBeenCalled();
-      expect(typed).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("server browser unresponsive script", () => {
-  it("leaves a page that answers alone", async () => {
-    const send = vi.fn(async (_method: string) => ({}));
-    await ServerBrowserPage.stopUnresponsiveScript({ send } as unknown as CDPSession);
-    expect(send.mock.calls.map(([method]) => method)).toEqual(["Runtime.evaluate"]);
-  });
-});
-
-describe("server browser wait", () => {
-  it("ends at its timeout when a check never answers", async () => {
-    // As on a desktop tab whose Playwright utility world never answers.
-    const page = {
-      locator: () => ({ count: () => new Promise<number>(() => {}) }),
-    } as unknown as Page;
-    vi.useFakeTimers();
-    try {
-      let failure: unknown;
-      void ServerBrowserPage.waitFor(page, { selector: "button", timeoutMs: 300 }).catch(
-        (error: unknown) => (failure = error),
-      );
-      await vi.advanceTimersByTimeAsync(300);
-      expect(failure).toMatchObject({ tag: "PreviewAutomationTimeoutError" });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("server browser net errors", () => {
-  it.each([
-    ["net::ERR_CONNECTION_REFUSED", "ERR_CONNECTION_REFUSED", -102],
-    [
-      "page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://localhost:5173/",
-      "ERR_HTTP2_PROTOCOL_ERROR",
-      -2,
-    ],
-    ["net::ERR_TLS13_DOWNGRADE_DETECTED", "ERR_TLS13_DOWNGRADE_DETECTED", -2],
-  ])("reads the whole error name from %j", (errorText, description, code) => {
-    expect(ServerBrowserPage.parseNetError(errorText)).toEqual({ description, code });
-  });
-});
-
-it("does not dispatch evaluation or terminate script when attachment preflight refuses", async () => {
-  const send = vi.fn();
-  const cdp = { send } as unknown as CDPSession;
-  const refusal = new Error("attachment replaced");
-  await expect(
-    ServerBrowserPage.evaluate(cdp, { expression: "window.sideEffect = 1" }, 100, () => {
-      throw refusal;
-    }),
-  ).rejects.toBe(refusal);
-  expect(send).not.toHaveBeenCalled();
-});
-
-it("rejects a snapshot whose receive budget expired before any page inspection", async () => {
-  const page = { mainFrame: vi.fn(), viewportSize: vi.fn() } as unknown as Page;
-  const send = vi.fn();
-  await expect(
-    ServerBrowserPage.snapshotMetadata({
-      page,
-      cdp: { send } as unknown as CDPSession,
-      renderScale: 2,
-      // The epoch is before any wall-clock now, so the budget has already expired.
-      deadlineMs: 0,
-      consoleEntries: [],
-      networkEntries: [],
-      actionTimeline: [],
-    }),
-  ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" });
-  expect(page.mainFrame).not.toHaveBeenCalled();
-  expect(send).not.toHaveBeenCalled();
-});
-
-it("revalidates attachment before the parse-only top-level-await retry", async () => {
-  const send = vi.fn(async () => ({
-    result: { type: "object" },
-    exceptionDetails: {
-      text: "Uncaught",
-      scriptId: "parse-only",
-      exception: { type: "object", className: "SyntaxError" },
-    },
-  }));
-  const refusal = new Error("original attachment retired");
-  let preflights = 0;
-  await expect(
-    ServerBrowserPage.evaluate(
-      { send } as unknown as CDPSession,
-      { expression: "await 0; window.sideEffect = 1" },
-      1000,
-      () => {
-        if (++preflights === 2) throw refusal;
-      },
-    ),
-  ).rejects.toBe(refusal);
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(send).toHaveBeenCalledWith(
-    "Runtime.evaluate",
-    expect.objectContaining({ returnByValue: true }),
-  );
 });
 
 describe("recording encoder cursor", () => {

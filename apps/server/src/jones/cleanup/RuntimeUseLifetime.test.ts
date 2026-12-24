@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProviderRuntimeBinding } from "@t3tools/contracts";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import { AgentScope, AgentScopeStopError } from "@t3tools/shared/AgentScope";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -13,7 +13,8 @@ import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { captureCodexProducerLifetime } from "../provider/codex/CodexCapturedLifetime.ts";
 import { verifyCodexProcessExit } from "../orchestration/LateSteer.ts";
 import {

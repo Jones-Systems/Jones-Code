@@ -1,5 +1,5 @@
-import type { ProviderTurnId } from "@t3tools/contracts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderTurnId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -15,7 +15,7 @@ export const settleRunOfIdleTurn = Effect.fn("IdleTurnSettlement.settleRunOfIdle
   R,
 >(input: {
   readonly session: Effect.Effect<
-    Option.Option<Pick<ProviderAdapterV2SessionRuntime, "isTurnActive">>,
+    Option.Option<Pick<ProviderAdapterSessionRuntime, "isTurnActive">>,
     E1
   >;
   readonly providerTurnId: ProviderTurnId;

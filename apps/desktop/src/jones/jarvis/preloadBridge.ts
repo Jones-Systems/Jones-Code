@@ -1,4 +1,7 @@
-import type { DesktopJarvisStatusBridge, JarvisStatusSnapshot } from "@t3tools/contracts";
+import type {
+  DesktopJarvisStatusBridge,
+  JarvisStatusSnapshot,
+} from "@t3tools/contracts/jones/jarvisStatus";
 
 // Keep preload runtime free of `effect` and `@t3tools/contracts` value imports so
 // Electron's sandboxed preload bundle stays lightweight and passes verify-preload-bundle.

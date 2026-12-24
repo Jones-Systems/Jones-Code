@@ -1,6 +1,6 @@
 import type { EnvironmentRpcRequestObservation } from "@t3tools/client-runtime/rpc";
-import { WS_METHODS } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 

@@ -1,4 +1,7 @@
-import { PhysicalProcessObservation, ProviderRuntimeBinding } from "@t3tools/contracts";
+import {
+  PhysicalProcessObservation,
+  ProviderRuntimeBinding,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

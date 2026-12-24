@@ -7,11 +7,14 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { NonSortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
-import { resolveSidebarRowLayout } from "../../components/sidebar/sidebarRowLayout";
+import {
+  resolveSidebarRowLayout,
+  setSidebarRowTokenForm,
+} from "../../components/sidebar/sidebarRowLayout";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { useClientSettings } from "../../hooks/useSettings";
 import { deriveProviderEntriesByEnvironment } from "../../providerInstances";
@@ -87,10 +90,12 @@ export function useWorkstreamGutterRows(input: {
       });
     }),
   );
-  const rowLayout =
-    Object.keys(storedRowLayout).length === 0
-      ? undefined
-      : resolveSidebarRowLayout(storedRowLayout);
+  // A gutter is narrow, so its titles wrap onto a second line whatever the sidebar's own layout
+  // says. No line is held open, so a title that fits keeps its card at one line.
+  const rowLayout = {
+    ...setSidebarRowTokenForm(resolveSidebarRowLayout(storedRowLayout), "title", "wrap"),
+    keepLines: [],
+  };
 
   return (thread: EnvironmentThreadShell) => {
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -110,7 +115,7 @@ export function useWorkstreamGutterRows(input: {
         dropVerb={null}
         dragOverPinned={false}
         sweepAction={null}
-        snoozeWakeLabelText={null}
+        snoozedUntil={null}
         wokeAt={null}
         isActive={activeKey === threadKey}
         isRoutedUnseen={isPersonalThreadRoutedUnseen(workstreamState, thread)}

@@ -1,4 +1,4 @@
-// Jones coverage from the Jones version of orchestration-v2/Adapters/AcpAdapterV2.test.ts. Upstream moved that
+// Jones coverage from the Jones version of orchestration-v2/Adapters/AcpAdapter.test.ts. Upstream moved that
 // suite to AdapterHarness in 597f909ce78f; the cases here assert Jones behavior on the legacy
 // session-runtime harness.
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases ported from a legacy suite upstream
@@ -7,7 +7,7 @@
 import {
   makeCopilotSubagentRouting,
   normalizeDevinSessionUpdate,
-  makeAcpRegistryAdapterV2,
+  makeAcpRegistryAdapter,
   ACP_REGISTRY_PROVIDER,
 } from "@t3tools/provider-acp-registry/testing";
 import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
@@ -16,7 +16,7 @@ import {
   makeTurnInput,
   decodeAcpReplayTranscript,
   makeAcpReplayRuntime,
-} from "../../orchestration-v2/Adapters/AcpAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/AcpAdapter.testkit.ts";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -26,18 +26,19 @@ import {
   CheckpointId,
   EnvironmentId,
   MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2UserInputQuestion,
-  type ProviderUserInputAnswers,
   NodeId,
   ProjectId,
   RunAttemptId,
   RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
@@ -69,10 +70,10 @@ import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRunti
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
-  AcpProviderCapabilitiesV2,
-  makeAcpAdapterV2,
-  type AcpAdapterV2Flavor,
-  type AcpAdapterV2RuntimeInput,
+  AcpProviderCapabilities,
+  makeAcpAdapter,
+  type AcpAdapterFlavor,
+  type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 import * as NodeFS from "node:fs";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -85,7 +86,7 @@ import {
 import { type ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
-import { AcpRegistryDriver } from "@t3tools/provider-acp-registry/server";
+import { AcpRegistryDriver } from "@t3tools/provider-acp-registry/server/driver";
 const _DROID_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({ agentId: "factory-droid" });
 const CLAUDE_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({ agentId: "claude-acp" });
 const _DEVIN_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({ agentId: "devin" });
@@ -285,16 +286,16 @@ function makeMockRuntime(input: {
     cancel: AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"];
   readonly wrapTermination?: (
-    onTermination: AcpAdapterV2RuntimeInput["onTermination"],
-  ) => AcpAdapterV2RuntimeInput["onTermination"];
+    onTermination: AcpAdapterRuntimeInput["onTermination"],
+  ) => AcpAdapterRuntimeInput["onTermination"];
   readonly wrapOutgoingResponse?: (
-    onOutgoingResponse: NonNullable<AcpAdapterV2RuntimeInput["onOutgoingResponse"]>,
-  ) => NonNullable<AcpAdapterV2RuntimeInput["onOutgoingResponse"]>;
+    onOutgoingResponse: NonNullable<AcpAdapterRuntimeInput["onOutgoingResponse"]>,
+  ) => NonNullable<AcpAdapterRuntimeInput["onOutgoingResponse"]>;
   readonly wrapRuntime?: (
     runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
     runtimeOrdinal: number,
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"];
-}): AcpAdapterV2Flavor["makeRuntime"] {
+}): AcpAdapterFlavor["makeRuntime"] {
   let runtimeOrdinal = 0;
   return (runtimeInput) =>
     Effect.gen(function* () {
@@ -391,8 +392,8 @@ const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapter
 const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly environment: (runtimeOrdinal: number) => Readonly<Record<string, string>>;
   readonly runtimeMode?: "full-access" | "approval-required";
-  readonly watchPromptOutcome?: AcpAdapterV2Flavor["watchPromptOutcome"];
-  readonly readPromptBackgroundActivity?: AcpAdapterV2Flavor["readPromptBackgroundActivity"];
+  readonly watchPromptOutcome?: AcpAdapterFlavor["watchPromptOutcome"];
+  readonly readPromptBackgroundActivity?: AcpAdapterFlavor["readPromptBackgroundActivity"];
   /** Ends replies with `usage_update` and verifies a silent prompt this long after one. */
   readonly unsettledReplyVerifyGrace?: Duration.Input;
   readonly wrapPrompt?: (
@@ -411,11 +412,11 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   const natives: Array<AcpSessionRuntime.AcpSessionRuntime["Service"]> = [];
   const inactivityChecks = yield* Queue.unbounded<"done" | "rearm" | "retired">();
   const instanceId = ProviderInstanceId.make("acp-prompt-inactivity");
-  const adapter = yield* makeAcpAdapterV2({
+  const adapter = yield* makeAcpAdapter({
     instanceId,
     flavor: {
       driver: ACP_TEST_DRIVER,
-      capabilities: AcpProviderCapabilitiesV2,
+      capabilities: AcpProviderCapabilities,
       ...(input.promptInactivityTimeout === null
         ? {}
         : { promptInactivityTimeout: input.promptInactivityTimeout ?? "15 minutes" }),
@@ -460,7 +461,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     },
   });
   const threadId = ThreadId.make("thread-acp-prompt-inactivity");
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: input.runtimeMode ?? "full-access",
     interactionMode: "default",
     cwd: process.cwd(),
@@ -629,11 +630,11 @@ const _makeInstructionCompactionHarness = Effect.fnUntraced(function* (
     duringNextPreparation = Effect.void;
     return during.pipe(Effect.orDie);
   });
-  const adapter = yield* makeAcpAdapterV2({
+  const adapter = yield* makeAcpAdapter({
     instanceId,
     flavor: {
       driver: ACP_TEST_DRIVER,
-      capabilities: AcpProviderCapabilitiesV2,
+      capabilities: AcpProviderCapabilities,
       supportsCompaction: true,
       rewriteUserText: (text) =>
         prepareAttachments ? Effect.succeed(text) : prepare.pipe(Effect.as(text)),
@@ -693,7 +694,7 @@ const _makeInstructionCompactionHarness = Effect.fnUntraced(function* (
       },
     },
   });
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: process.cwd(),
@@ -787,7 +788,7 @@ function _assertReinjectedInstructions(
 ) {
   const text = blocks[0]?.text ?? "";
   assert.include(text, "Jones Code interaction mode: Default");
-  assert.include(text, "## Jones Code collaborative browser");
+  assert.include(text, "## T3 Code browser");
   assert.include(text, "Jones Code orchestration");
   assert.include(text, `<user_request>\n${request}\n</user_request>`);
   assert.include(blocks[1]?.text ?? "", "<runtime_info>");
@@ -807,11 +808,11 @@ const _makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
   const commandsPublished = yield* Deferred.make<void>();
   const instanceId = ProviderInstanceId.make("acp-test-advertised-compaction");
   const threadId = ThreadId.make("thread-acp-advertised-compaction");
-  const adapter = yield* makeAcpAdapterV2({
+  const adapter = yield* makeAcpAdapter({
     instanceId,
     flavor: {
       driver: ACP_TEST_DRIVER,
-      capabilities: AcpProviderCapabilitiesV2,
+      capabilities: AcpProviderCapabilities,
       compactViaAdvertisedCommand: true,
       onAvailableCommandsUpdate: () => Deferred.succeed(commandsPublished, undefined),
       makeRuntime: makeMockRuntime({
@@ -823,7 +824,7 @@ const _makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
     },
     selfInvocation,
   });
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: process.cwd(),
@@ -898,11 +899,11 @@ const _runFormElicitation = (input: {
     });
     const responseLog = path.join(directory, "responses.jsonl");
     const instanceId = ProviderInstanceId.make(`acp-test-form-${input.name}`);
-    const adapter = yield* makeAcpAdapterV2({
+    const adapter = yield* makeAcpAdapter({
       instanceId,
       flavor: {
         driver: ACP_TEST_DRIVER,
-        capabilities: AcpProviderCapabilitiesV2,
+        capabilities: AcpProviderCapabilities,
         makeRuntime: makeMockRuntime({
           childProcessSpawner,
           mockAgentPath,
@@ -916,7 +917,7 @@ const _runFormElicitation = (input: {
       selfInvocation: yield* resolveSelfInvocation(),
     });
     const threadId = ThreadId.make(`thread-acp-form-${input.name}`);
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
       runtimeMode: "approval-required",
       interactionMode: "default",
       cwd: process.cwd(),
@@ -973,7 +974,7 @@ const _runFormElicitation = (input: {
 const _optionValues = (question: OrchestrationV2UserInputQuestion | undefined) =>
   question?.options.map((option) => option.value ?? option.label);
 
-describe("AcpAdapterV2", () => {
+describe("AcpAdapter", () => {
   beforeAll(() => bundleAgents);
 
   it.live("keeps an ACP wake unconfirmed after its injection deadline", () =>
@@ -984,12 +985,12 @@ describe("AcpAdapterV2", () => {
       let notify: Parameters<
         AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]
       >[0];
-      const adapter = yield* makeAcpAdapterV2({
+      const adapter = yield* makeAcpAdapter({
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         flavor: {
           driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
+          capabilities: AcpProviderCapabilities,
           steering: {
             send: () => Effect.succeed("steer-1"),
             injectedSteerId: ({ update }) =>
@@ -1012,7 +1013,7 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
@@ -1175,12 +1176,12 @@ describe("AcpAdapterV2", () => {
     type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
     let handler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
     const instanceId = ProviderInstanceId.make("acp-named-text-resume");
-    const adapter = yield* makeAcpAdapterV2({
+    const adapter = yield* makeAcpAdapter({
       instanceId,
       selfInvocation: yield* resolveSelfInvocation(),
       flavor: {
         driver: ACP_TEST_DRIVER,
-        capabilities: AcpProviderCapabilitiesV2,
+        capabilities: AcpProviderCapabilities,
         makeRuntime: makeMockRuntime({
           childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
           mockAgentPath: yield* bundledMockAgentPath,
@@ -1205,7 +1206,7 @@ describe("AcpAdapterV2", () => {
     });
     const threadId = ThreadId.make("thread-acp-named-text-resume");
     const modelSelection = { instanceId, model: "default" };
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
       runtimeMode: "full-access",
       interactionMode: "default",
       cwd: process.cwd(),
@@ -1241,18 +1242,18 @@ describe("AcpAdapterV2", () => {
         const providerSessionId = ProviderSessionId.make("acp-binding-session");
         const instanceId = ProviderInstanceId.make("acp-binding");
         const modelSelection = { instanceId, model: "default" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: process.cwd(),
         });
         const calls: string[] = [];
         const abandoned = yield* Deferred.make<string>();
-        const adapter = yield* makeAcpAdapterV2({
+        const adapter = yield* makeAcpAdapter({
           instanceId,
           flavor: {
             driver: ACP_TEST_DRIVER,
-            capabilities: AcpProviderCapabilitiesV2,
+            capabilities: AcpProviderCapabilities,
             makeRuntime: makeMockRuntime({
               childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
               mockAgentPath: yield* bundledMockAgentPath,
@@ -1633,7 +1634,14 @@ describe("AcpAdapterV2", () => {
         );
         yield* Deferred.succeed(broken, undefined);
         if (side === "writer") yield* harness.natives[0]!.notify("_test/write", {});
-        assert.equal((yield* Deferred.await(terminated))._tag, "AcpTransportError");
+        // Jones: upstream's mock agent now exits when its stdin closes, so a failed writer may
+        // be classified by the process exit that preferProcessExit waits for.
+        assert.include(
+          side === "writer"
+            ? ["AcpTransportError", "AcpProcessExitedError"]
+            : ["AcpTransportError"],
+          (yield* Deferred.await(terminated))._tag,
+        );
         const [failed] = yield* harness.terminals(1);
         assert.equal(failed?.status, "failed");
         yield* harness.startTurn(2);
@@ -1878,7 +1886,7 @@ describe("AcpAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("acp-claude-termination");
       const threadId = ThreadId.make("thread-claude-termination");
       const natives: Runtime[] = [];
-      const adapter = yield* makeAcpRegistryAdapterV2({
+      const adapter = yield* makeAcpRegistryAdapter({
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         settings: CLAUDE_SETTINGS,
@@ -1907,7 +1915,7 @@ describe("AcpAdapterV2", () => {
         ),
       );
       const modelSelection = { instanceId, model: "default" } as const;
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
@@ -2085,7 +2093,7 @@ describe("AcpAdapterV2", () => {
     type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
     let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
     let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
-    let runtimeInput: AcpAdapterV2RuntimeInput | undefined;
+    let runtimeInput: AcpAdapterRuntimeInput | undefined;
     const makeRuntime = makeMockRuntime({
       childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
       mockAgentPath: yield* bundledMockAgentPath,
@@ -2106,11 +2114,11 @@ describe("AcpAdapterV2", () => {
       }),
     });
     const instanceId = ProviderInstanceId.make(`acp-test-${name}`);
-    const adapter = yield* makeAcpAdapterV2({
+    const adapter = yield* makeAcpAdapter({
       instanceId,
       flavor: {
         driver: ACP_TEST_DRIVER,
-        capabilities: AcpProviderCapabilitiesV2,
+        capabilities: AcpProviderCapabilities,
         interruptPromptOnCancel: true,
         makeRuntime: (input) =>
           Effect.sync(() => {
@@ -2121,7 +2129,7 @@ describe("AcpAdapterV2", () => {
       clientTerminals: {},
     });
     const threadId = ThreadId.make(`thread-acp-${name}`);
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
       runtimeMode: "auto-accept-edits",
       interactionMode: "default",
       cwd: workspace,
@@ -2268,7 +2276,7 @@ describe("AcpAdapterV2", () => {
       const replacementPromptText = yield* Deferred.make<string>();
       let prompts = 0;
       const instanceId = ProviderInstanceId.make("acp-test-late-prompt-rollback");
-      const adapter = yield* makeAcpAdapterV2({
+      const adapter = yield* makeAcpAdapter({
         instanceId,
         testHooks: {
           afterPromptCallback: () =>
@@ -2276,7 +2284,7 @@ describe("AcpAdapterV2", () => {
         },
         flavor: {
           driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
+          capabilities: AcpProviderCapabilities,
           followAgentWorkState: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
@@ -2305,7 +2313,7 @@ describe("AcpAdapterV2", () => {
         continuationRequests: { offer: () => Effect.void },
       });
       const threadId = ThreadId.make("thread-acp-late-prompt-rollback");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
@@ -2317,7 +2325,7 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
       yield* runtime.events.pipe(
         Stream.runForEach((event) => Queue.offer(events, event)),
         Effect.forkScoped,
@@ -2443,11 +2451,11 @@ describe("AcpAdapterV2", () => {
         Effect.sync(() => cleanupPublishedDetachedFixture(commandPidPath)),
       );
       const instanceId = ProviderInstanceId.make("acp-test-provider-exit");
-      const adapter = yield* makeAcpAdapterV2({
+      const adapter = yield* makeAcpAdapter({
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
+          capabilities: AcpProviderCapabilities,
           terminateRuntimeProcessGroupOnInterrupt: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: observedSpawner,
@@ -2472,7 +2480,7 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-provider-exit-running-command");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
@@ -2539,11 +2547,11 @@ describe("AcpAdapterV2", () => {
         | AcpSessionRuntime.AcpSessionRuntime["Service"]["processContainment"]
         | undefined;
       const instanceId = ProviderInstanceId.make("acp-test-cgroup-unavailable");
-      const adapter = yield* makeAcpAdapterV2({
+      const adapter = yield* makeAcpAdapter({
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
+          capabilities: AcpProviderCapabilities,
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             linuxCgroupController: null,
@@ -2559,7 +2567,7 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-cgroup-unavailable");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
@@ -2594,11 +2602,11 @@ describe("AcpAdapterV2", () => {
           | AcpSessionRuntime.AcpSessionRuntime["Service"]["processContainment"]
           | undefined;
         const instanceId = ProviderInstanceId.make("acp-test-cgroup-unavailable");
-        const adapter = yield* makeAcpAdapterV2({
+        const adapter = yield* makeAcpAdapter({
           instanceId,
           flavor: {
             driver: ACP_TEST_DRIVER,
-            capabilities: AcpProviderCapabilitiesV2,
+            capabilities: AcpProviderCapabilities,
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
@@ -2614,7 +2622,7 @@ describe("AcpAdapterV2", () => {
           selfInvocation,
         });
         const threadId = ThreadId.make("thread-acp-cgroup-unavailable");
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: process.cwd(),
@@ -2688,11 +2696,11 @@ describe("AcpAdapterV2", () => {
         },
       };
       const instanceId = ProviderInstanceId.make("acp-test-cgroup-join-failure");
-      const adapter = yield* makeAcpAdapterV2({
+      const adapter = yield* makeAcpAdapter({
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
+          capabilities: AcpProviderCapabilities,
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             linuxCgroupController: cgroupController,
@@ -2704,7 +2712,7 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-cgroup-join-failure");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
@@ -2764,7 +2772,7 @@ it.live("retires the captured ACP scope on root exit even while the protocol pip
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
-// Jones coverage from the Jones version of orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts. Upstream moved that
+// Jones coverage from the Jones version of orchestration-v2/Adapters/AcpRegistryAdapter.test.ts. Upstream moved that
 // suite to AdapterHarness in 597f909ce78f; the cases here assert Jones behavior on the legacy
 // session-runtime harness.
 const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(AcpRegistryDriver.configSchema);
@@ -2997,12 +3005,12 @@ const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(function* (
       );
     },
   };
-  const adapter = yield* makeAcpRegistryAdapterV2(adapterOptions).pipe(
+  const adapter = yield* makeAcpRegistryAdapter(adapterOptions).pipe(
     Effect.provide(layerInjectedRuntimeCatalog),
   );
   const threadId = ThreadId.make("thread-claude-lifecycle");
   const modelSelection = { instanceId, model: "default" } as const;
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode,
     interactionMode: "default",
     cwd: replayDir,
@@ -3020,7 +3028,7 @@ const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(function* (
       "Claude ACP v2 must report background work after foreground idle",
     );
   }
-  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
   yield* runtime.events.pipe(
     Stream.runForEach((event) => Queue.offer(events, event)),
     Effect.forkScoped,
@@ -3030,7 +3038,7 @@ const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(function* (
   const turnInput = (
     ordinal: number,
     options: { readonly continuation?: boolean } = {},
-  ): ProviderAdapter.ProviderAdapterV2TurnInput => ({
+  ): ProviderAdapter.ProviderAdapterTurnInput => ({
     appThread: {
       createdBy: "user",
       creationSource: "web",
@@ -3072,9 +3080,9 @@ const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(function* (
     modelSelection,
     runtimePolicy,
   });
-  const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+  const until = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
     Effect.gen(function* () {
-      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const seen: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       while (true) {
         const event = yield* Queue.take(events);
         seen.push(event);
@@ -3161,7 +3169,7 @@ const _claudeUnrelatedChildren = [
   }),
 ];
 
-describe("AcpRegistryAdapterV2", () => {
+describe("AcpRegistryAdapter", () => {
   // regression: #21618 Claude Agent needs ACP v2 for native background lifecycle
 
   // regression: #26695 cancelling a Copilot prompt kills its background agents

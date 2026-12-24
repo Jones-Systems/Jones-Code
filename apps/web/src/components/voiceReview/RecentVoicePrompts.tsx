@@ -2,8 +2,8 @@ import type {
   ThreadRegistryAssociation,
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
-  VoiceReviewRecentEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadRegistry";
+import type { VoiceReviewRecentEntry } from "@t3tools/contracts/voiceReview";
 import { useState, useSyncExternalStore } from "react";
 import { ChevronsUpDownIcon, XIcon } from "lucide-react";
 import { randomUUID } from "../../lib/utils";

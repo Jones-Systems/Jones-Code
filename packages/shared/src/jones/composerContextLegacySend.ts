@@ -1,4 +1,7 @@
-import type { ComposerContextRecord, ElementContextDetails } from "@t3tools/contracts";
+import type {
+  ComposerContextRecord,
+  ElementContextDetails,
+} from "@t3tools/contracts/composerContext";
 
 import { collectComposerContextReferences } from "../composerContextReferences.ts";
 

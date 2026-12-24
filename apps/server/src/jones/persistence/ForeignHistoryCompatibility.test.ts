@@ -4,7 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { readerPoolOptions } from "../serverParallelism/persistenceOptions.ts";
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -27,6 +27,8 @@ const foreignUpstream = 56;
 const latestJones = jonesMigrationEntries.at(-1)!;
 const maintenanceLayer = ProjectionMaintenance.layer.pipe(
   Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+  // The event store records its run when it is built, so its tables must exist first.
+  Layer.provide(Layer.effectDiscard(runMigrations({ toMigrationInclusive: foreignUpstream }))),
 );
 
 // Released Jones 1-6 as those databases hold them. 002 then added this column;

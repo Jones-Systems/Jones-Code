@@ -62,6 +62,11 @@ const RESTRICTED_IMPORT_PATHS = [
       "Import from an explicit @t3tools/client-runtime/* subpath. The package has no root export.",
   },
   {
+    name: "@t3tools/contracts",
+    message:
+      "Import from an explicit @t3tools/contracts/* subpath. The package has no root export: a barrel loads every schema.",
+  },
+  {
     name: "@pierre/diffs/react",
     importNames: ["CodeView"],
     message: "Use StyledDiffCodeView so web diff surfaces share styling and virtualized geometry.",
@@ -225,7 +230,7 @@ const EFFECT_RULES = {
   "effecttsgo/prefer-effect-number": "off",
   "effecttsgo/prefer-effect-record": "off",
   "effecttsgo/prefer-effect-string": "off",
-  "effecttsgo/prefer-namespace-import": "off",
+  "effecttsgo/prefer-namespace-import": "error",
   "effecttsgo/prefer-schema-over-json": "off",
   "effecttsgo/prefer-schema-tagged-error": "error",
   "effecttsgo/prefer-schema-type-property": "error",
@@ -278,11 +283,56 @@ const EFFECT_RULES = {
   "effecttsgo/yield-in-call-argument": "off",
 } as const;
 
+export const lintIgnorePatterns = [
+  ".repos",
+  ".repos/**",
+  "infra/task-cache/vendor/**",
+  "dist",
+  "dist-electron",
+  "node_modules",
+  "pnpm-lock.yaml",
+  "*.tsbuildinfo",
+  "**/routeTree.gen.ts",
+  "**/*.graphql.ts",
+  "packages/source-control-github/schema/**",
+  "apps/server/schema/**",
+  "apps/mobile/android/**",
+  "apps/mobile/ios/**",
+  "apps/mobile/uniwind-types.d.ts",
+  // These re-export nitrogen output, which exists only after a native prepare.
+  "apps/mobile-nitro/Modules/**/*.nitro.ts",
+];
+
+// Registered always so a disable comment for intentional English counts as used.
+// `vp run i18n:untranslated` runs it alone through vite.i18n-audit.config.ts.
+export const untranslatedCopy = {
+  files: [
+    "apps/web/src/**",
+    "apps/mobile/src/**",
+    "apps/mobile-nitro/src/**",
+    "packages/client-runtime/src/**",
+  ],
+  excludeFiles: [
+    "**/*.{test,spec,story,bench,testkit,test-support}.{ts,tsx}",
+    "**/{test,testkit,testing,fixtures}/**",
+    "**/*TestHarness.{ts,tsx}",
+    "**/*.test-fixtures.ts",
+    "**/{test-fixtures,testFixtures,*TestFixtures}.ts",
+    // These modules supply synthetic copy to tests only.
+    "packages/client-runtime/src/jones/shellPublication/shellPublicationHarness.ts",
+    "packages/client-runtime/src/voiceReview/fixtures.ts",
+    "apps/mobile/src/features/development/**",
+    "packages/client-runtime/src/rpc/**",
+  ],
+  rules: { "t3code/no-untranslated-copy": "error" as const },
+};
+
 export default defineConfig({
   run: {
     cache: taskCacheConfig,
     tasks: {
-      ...cachedTestTasks(process.env.T3_CACHED_TESTS),
+      // Jones: Jones CI's server result cache still passes T3_CACHED_TESTS inline.
+      ...cachedTestTasks(process.env.T3_CACHED_TESTS_FILE ?? process.env.T3_CACHED_TESTS),
       "tsrs:admit": {
         command: "node scripts/jones/tsrs/typecheck.ts --admit",
         cache: false,
@@ -339,6 +389,7 @@ export default defineConfig({
         new URL("./packages/shared/src/testing/providerEnv.ts", import.meta.url),
       ),
       NodeURL.fileURLToPath(new URL("./packages/shared/src/testing/gitEnv.ts", import.meta.url)),
+      NodeURL.fileURLToPath(new URL("./packages/shared/src/testing/i18n.ts", import.meta.url)),
     ],
     ...(isRepoRootTestRun
       ? {
@@ -405,28 +456,18 @@ export default defineConfig({
           trailingComma: "none",
         },
       },
+      {
+        // Short messages on one line. Collapsing also undoes the indentation `gt generate` writes.
+        files: ["apps/*/src/i18n/translations/*.json"],
+        options: {
+          printWidth: 320,
+          objectWrap: "collapse",
+        },
+      },
     ],
   },
   lint: {
-    ignorePatterns: [
-      ".repos",
-      ".repos/**",
-      "infra/task-cache/vendor/**",
-      "dist",
-      "dist-electron",
-      "node_modules",
-      "pnpm-lock.yaml",
-      "*.tsbuildinfo",
-      "**/routeTree.gen.ts",
-      "**/*.graphql.ts",
-      "packages/source-control-github/schema/**",
-      "apps/server/schema/**",
-      "apps/mobile/android/**",
-      "apps/mobile/ios/**",
-      "apps/mobile/uniwind-types.d.ts",
-      // These re-export nitrogen output, which exists only after a native prepare.
-      "apps/mobile-nitro/Modules/**/*.nitro.ts",
-    ],
+    ignorePatterns: lintIgnorePatterns,
     plugins: [
       "eslint",
       "oxc",
@@ -549,7 +590,7 @@ export default defineConfig({
       {
         files: [
           "**/*.{test,spec,story,testkit}.{ts,tsx}",
-          "**/{test,tests,testkit,testing,fixtures,integration}/**",
+          "**/{test,tests,testkit,testing,fixtures}/**",
           "packages/provider-testing/**",
         ],
         rules: { "t3code/prefer-effect-fn": "off" },
@@ -557,7 +598,7 @@ export default defineConfig({
       {
         files: [
           "**/*.{test,spec,testkit}.{ts,tsx}",
-          "**/{test,tests,testkit,testing,fixtures,integration}/**",
+          "**/{test,tests,testkit,testing,fixtures}/**",
           "packages/provider-testing/**",
         ],
         rules: { "effecttsgo/effect-fn-opportunity": "off" },
@@ -573,7 +614,12 @@ export default defineConfig({
       },
       {
         // The clients have no Effect platform layer to supply these.
-        files: ["apps/web/**", "apps/mobile/**", "apps/mobile-nitro/**"],
+        files: [
+          "apps/web/**",
+          "apps/mobile/**",
+          "apps/mobile-nitro/**",
+          "packages/terminal-ghostty/**",
+        ],
         rules: {
           "effecttsgo/global-console": "off",
           "effecttsgo/global-date": "off",
@@ -592,10 +638,10 @@ export default defineConfig({
         rules: { "effecttsgo/node-builtin-import": "off" },
       },
       {
-        // Ban vi.mock / vi.doMock / Layer.mock in all new tests and story helpers; ratchet down the legacy allowlist as suites migrate to Story / scenarios.
+        // Ban vi.mock / vi.doMock / Layer.mock / Proxy doubles / hand-rolled stub bags in tests and testkits; ratchet down the legacy allowlist as suites migrate to Story / scenarios.
         files: [
-          "**/*.{test,spec,story}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
-          "apps/server/src/orchestration-v2/story/**/*.{ts,tsx}",
+          "**/*.{test,spec,story,testkit}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+          "**/testkit/**/*.{ts,tsx}",
         ],
         excludeFiles: legacyMockSoupAllowlist,
         rules: { "t3code/no-mock-soup-in-tests": "error" },
@@ -753,6 +799,11 @@ export default defineConfig({
                   message:
                     "A forge's client entry is UI-only; the server reads its `shared/definition`.",
                 },
+                {
+                  group: ["@t3tools/shared/*Copy"],
+                  message:
+                    "The server stays English without gt-i18n; import the non-Copy sibling from @t3tools/shared.",
+                },
               ],
             },
           ],
@@ -863,29 +914,7 @@ export default defineConfig({
           ],
         },
       },
-      // Registered always so a disable comment for intentional English counts as used.
-      // `vp run i18n:untranslated` counts what it flags.
-      {
-        files: [
-          "apps/web/src/**",
-          "apps/mobile/src/**",
-          "apps/mobile-nitro/src/**",
-          "packages/client-runtime/src/**",
-        ],
-        excludeFiles: [
-          "**/*.{test,spec,story,bench,testkit,test-support}.{ts,tsx}",
-          "**/{test,testkit,testing,fixtures}/**",
-          "**/*TestHarness.{ts,tsx}",
-          "**/*.test-fixtures.ts",
-          "**/{test-fixtures,testFixtures,*TestFixtures}.ts",
-          // These modules supply synthetic copy to tests only.
-          "packages/client-runtime/src/jones/shellPublication/shellPublicationHarness.ts",
-          "packages/client-runtime/src/voiceReview/fixtures.ts",
-          "apps/mobile/src/features/development/**",
-          "packages/client-runtime/src/rpc/**",
-        ],
-        rules: { "t3code/no-untranslated-copy": "error" },
-      },
+      untranslatedCopy,
       {
         // React Compiler owns memoization; upstream rules do not ban redundant useMemo/useCallback.
         files: ["apps/web/src/**/*.{ts,tsx}"],
@@ -954,7 +983,7 @@ export default defineConfig({
           "apps/mobile/src/features/threads/ThreadFeed.tsx",
           "apps/mobile/src/features/threads/ThreadQueueControl.tsx",
           "apps/mobile/src/features/review/ReviewCommentCard.tsx",
-          "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+          "apps/mobile/src/features/threads/thread-list-items.tsx",
           "apps/mobile/src/components/ui/SecretTextInput.android.tsx",
           "apps/mobile/src/lib/useMobileNavigationTheme.ts",
           "apps/mobile/src/native/T3ComposerEditor.ios.tsx",

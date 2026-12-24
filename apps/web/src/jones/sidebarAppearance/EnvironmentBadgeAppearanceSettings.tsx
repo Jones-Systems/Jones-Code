@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { useState } from "react";
 import { T, useGT } from "gt-react";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
@@ -38,7 +38,11 @@ function BadgeControl<Value extends string>({
     <div className="min-w-0 space-y-1">
       <span className="block text-xs text-muted-foreground">{label}</span>
       <Select items={options} value={value} onValueChange={(next) => next && onChange(next)}>
-        <SelectTrigger size="sm" aria-label={gt`${{ label }} for ${{ name }}`}>
+        <SelectTrigger
+          size="sm"
+          className="w-full min-w-0"
+          aria-label={gt`${{ label }} for ${{ name }}`}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectPopup>
@@ -78,37 +82,39 @@ function EnvironmentBadgeSettingsRow({
   ] as const;
 
   return (
-    <div className="space-y-2 px-3 py-2.5 sm:px-4">
-      <div className="flex min-w-0 items-center gap-2">
-        <EnvironmentMachineIcon
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground"
-          kind={kind}
-          label={environment.label}
-          override={environment.serverConfig?.settings.environmentIcon != null}
-          symbolFill={appearance?.symbolFill}
-        />
-        <span className="min-w-0 wrap-anywhere text-sm font-medium">{name}</span>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <BadgeControl
-          label={gt`Badge display`}
-          name={name}
-          options={displayOptions}
-          value={appearance?.display ?? "default"}
-          onChange={(value) =>
-            setSaveFailed(!update("display", value === "default" ? undefined : value))
-          }
-        />
-        <BadgeControl
-          label={gt`Icon style`}
-          name={name}
-          options={fillOptions}
-          value={appearance?.symbolFill ?? "default"}
-          onChange={(value) =>
-            setSaveFailed(!update("symbolFill", value === "default" ? undefined : value))
-          }
-        />
+    <div className="@container/badges px-3 py-3 sm:px-4">
+      <div className="grid items-center gap-3 @min-[34rem]/badges:grid-cols-[minmax(0,1fr)_21rem]">
+        <div className="flex min-w-0 items-center gap-2">
+          <EnvironmentMachineIcon
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground"
+            kind={kind}
+            label={environment.label}
+            override={environment.serverConfig?.settings.environmentIcon != null}
+            symbolFill={appearance?.symbolFill}
+          />
+          <span className="min-w-0 wrap-anywhere text-sm font-medium">{name}</span>
+        </div>
+        <div className="grid gap-3 @min-[20rem]/badges:grid-cols-2">
+          <BadgeControl
+            label={gt`Badge display`}
+            name={name}
+            options={displayOptions}
+            value={appearance?.display ?? "default"}
+            onChange={(value) =>
+              setSaveFailed(!update("display", value === "default" ? undefined : value))
+            }
+          />
+          <BadgeControl
+            label={gt`Icon style`}
+            name={name}
+            options={fillOptions}
+            value={appearance?.symbolFill ?? "default"}
+            onChange={(value) =>
+              setSaveFailed(!update("symbolFill", value === "default" ? undefined : value))
+            }
+          />
+        </div>
       </div>
       {saveFailed ? (
         <p role="status" className="text-xs text-muted-foreground">

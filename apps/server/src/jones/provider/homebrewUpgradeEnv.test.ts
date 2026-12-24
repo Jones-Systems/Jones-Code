@@ -1,7 +1,9 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
   HOMEBREW_UPDATE_LOCK_KEY,
@@ -68,6 +70,8 @@ it.effect.each([
       rebuildMissingAndRefresh: unused(),
       applySecretAndRefresh: unused,
       prepareUpdate: () => Effect.void,
+      preloadAdapter: unused,
+      rescanWorkspace: unused,
       refreshAfterUpdate: () => Effect.succeed([{ ...codex, version: "0.177.4" }]),
       refreshWorkspaceSnapshot: unused,
       runtimeModeLimits: unused,

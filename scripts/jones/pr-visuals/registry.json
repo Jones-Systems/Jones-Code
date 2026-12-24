@@ -62,6 +62,32 @@
         "apps/web/src/commandPaletteBus.ts",
         "apps/web/src/shortcuts/commandPaletteCommands.ts"
       ]
+    },
+    {
+      "id": "settingsAppearance",
+      "title": "Environment permissions and appearance",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
+        "apps/web/src/components/settings/ConnectionsSettings.tsx",
+        "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx",
+        "apps/web/src/components/settings/SettingsSidebarNav.tsx",
+        "apps/web/src/jones/navigation/JonesSidebarUtilityMenu.tsx",
+        "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.tsx",
+        "apps/web/src/jones/sidebarAppearance/StatusPillAppearanceControls.tsx",
+        "apps/web/src/jones/uiVariations/**",
+        "apps/web/src/jones/workspaceInspection/ProjectExclusions.tsx",
+        "apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx"
+      ]
+    },
+    {
+      "id": "settingsStorage",
+      "title": "Old database copies in Maintenance settings",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/settings/StorageSettings.tsx",
+        "apps/web/src/jones/settings/OldDatabaseCopies.tsx"
+      ]
     }
   ]
 }

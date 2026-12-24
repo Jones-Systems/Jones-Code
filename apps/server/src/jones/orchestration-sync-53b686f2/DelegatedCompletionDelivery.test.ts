@@ -16,12 +16,8 @@ import {
   CommandId,
   EventId,
   MessageId,
-  type ModelSelection,
   NodeId,
-  type OrchestrationV2Run,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
@@ -30,11 +26,14 @@ import {
   TurnItemId,
   ProviderTurnId,
   RunAttemptId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -53,14 +52,14 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { continueRestartedRun } from "../../orchestration-v2/RestartContinuation.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { limitRecoveryCommand } from "../../orchestration-v2/UsageLimitRecoveryWorker.ts";
-import * as ProviderTurnStartServiceTestkit from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import * as ProviderTurnStartServiceTestkit from "../orchestration/ProviderTurnStart.testkit.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -96,10 +95,10 @@ const driver = ProviderDriverKind.make("codex");
 const orchestrationAdapter = {
   instanceId: modelSelection.instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("sessions are not used by delegated completion tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 const providerInstance = {
   instanceId: modelSelection.instanceId,
   driverKind: driver,
@@ -691,8 +690,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
           child: Effect.Success<ReturnType<typeof delegateChild>>,
         ) {
           yield* complete(child.run);
-          let wake = yield* requests.take;
-          while (wake.threadId !== threadId) wake = yield* requests.take;
+          let wake = (yield* requests.take).request;
+          while (wake.threadId !== threadId) wake = (yield* requests.take).request;
           const delivery = wake.delegatedCompletion!;
           assert.equal((yield* orchestrator.getThreadShell(threadId))?.status, "completed");
           const held = yield* roster;
@@ -841,7 +840,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
         );
         assert.isNotEmpty(messageReads);
         assert.isTrue(messageReads.every((query) => query.includes("message_id IN")));
-        const wake = yield* requests.take;
+        const wake = (yield* requests.take).request;
         assert.equal(wake.delegatedCompletion?.parentRunId, runId);
       }),
     );
@@ -960,7 +959,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
         assert.deepEqual(completed.completedAt, now);
         assert.equal(completed.checkpointId, checkpointId);
         assert.deepEqual(completed.delegatedCompletion?.delivery?.taskIds, [child.taskId]);
-        const wake = yield* requests.take;
+        const wake = (yield* requests.take).request;
         assert.equal(wake.delegatedCompletion?.parentRunId, runId);
         const delivery = completed.delegatedCompletion!.delivery!;
         yield* orchestrator.dispatch({
@@ -1151,8 +1150,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
             ?.delivery?.taskIds,
           [siblingId],
         );
-        let wake = yield* requests.take;
-        while (wake.threadId !== threadId) wake = yield* requests.take;
+        let wake = (yield* requests.take).request;
+        while (wake.threadId !== threadId) wake = (yield* requests.take).request;
         assert.equal(wake.delegatedCompletion?.generation, delivery.generation + 1);
       }),
     );
@@ -1190,8 +1189,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
             now,
           });
           yield* orchestrator.recoverDelegatedTasks;
-          let firstWake = yield* requests.take;
-          while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+          let firstWake = (yield* requests.take).request;
+          while (firstWake.threadId !== parentThreadId) firstWake = (yield* requests.take).request;
           yield* orchestrator.dispatch({
             type: "delegated_task.completion-delivery.acknowledge",
             commandId: CommandId.make(`command:background-wake-ack-${delivery}`),
@@ -1363,12 +1362,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
           assert.equal(followup.status, "completed");
           assert.equal(followup.result, "The background command finished cleanly.");
           assert.equal(followup.completionDelivery?.state, "claimed");
-          let wake = yield* requests.take;
+          let wake = (yield* requests.take).request;
           while (
             wake.threadId !== parentThreadId ||
             wake.delegatedCompletion?.messageId === firstWake.delegatedCompletion?.messageId
           ) {
-            wake = yield* requests.take;
+            wake = (yield* requests.take).request;
           }
           assert.equal(wake.delegatedCompletion?.parentRunId, parentRunId);
         }),
@@ -1406,8 +1405,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
           now,
         });
         yield* orchestrator.recoverDelegatedTasks;
-        let firstWake = yield* requests.take;
-        while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+        let firstWake = (yield* requests.take).request;
+        while (firstWake.threadId !== parentThreadId) firstWake = (yield* requests.take).request;
         yield* orchestrator.dispatch({
           type: "delegated_task.completion-delivery.acknowledge",
           commandId: CommandId.make(`command:${name}-ack`),
@@ -2060,12 +2059,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
         assert.equal(finished.status, "completed");
         assert.equal(finished.result, "FINAL-D");
         assert.equal(finished.completionDelivery?.state, "claimed");
-        let wake = yield* requests.take;
+        let wake = (yield* requests.take).request;
         while (
           wake.threadId !== followup.parentThreadId ||
           wake.delegatedCompletion?.messageId === followup.firstWake.delegatedCompletion?.messageId
         ) {
-          wake = yield* requests.take;
+          wake = (yield* requests.take).request;
         }
         assert.equal(wake.delegatedCompletion?.parentRunId, followup.parentRunId);
       }),
@@ -2114,8 +2113,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
             now,
           });
           yield* orchestrator.recoverDelegatedTasks;
-          let firstWake = yield* requests.take;
-          while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+          let firstWake = (yield* requests.take).request;
+          while (firstWake.threadId !== parentThreadId) firstWake = (yield* requests.take).request;
           assert.equal(firstWake.delegatedCompletion?.parentRunId, parentRunId);
           yield* orchestrator.dispatch({
             type: "delegated_task.completion-delivery.acknowledge",
@@ -2362,12 +2361,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
           );
           assert.equal(followup.cancelledRunId, outcome === "cancelled" ? run.id : undefined);
           if (outcome !== "stopped" && outcome !== "cancelled") {
-            let wake = yield* requests.take;
+            let wake = (yield* requests.take).request;
             while (
               wake.threadId !== parentThreadId ||
               wake.delegatedCompletion?.messageId === firstWake.delegatedCompletion?.messageId
             ) {
-              wake = yield* requests.take;
+              wake = (yield* requests.take).request;
             }
             assert.equal(wake.delegatedCompletion?.parentRunId, parentRunId);
             assert.notEqual(
@@ -2633,7 +2632,7 @@ it.effect.each([false, true])(
         const claim = Option.getOrThrow(
           yield* outbox.claimNext({
             workerId: "before-process-loss",
-            excludeTitleGeneration: true,
+            lane: "turns",
           }),
         );
         assert.equal(claim.commandId, commandId);
@@ -2834,9 +2833,9 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
                 cwd: "/repo",
                 model: modelSelection.model,
                 capabilities: {
-                  ...CodexProviderCapabilitiesV2,
+                  ...CodexProviderCapabilities,
                   sessions: {
-                    ...CodexProviderCapabilitiesV2.sessions,
+                    ...CodexProviderCapabilities.sessions,
                     supportsMultipleProviderThreadsPerSession: false,
                   },
                 },

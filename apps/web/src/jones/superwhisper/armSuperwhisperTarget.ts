@@ -3,12 +3,13 @@ import {
   getSuperwhisperTargetKey,
   type SuperwhisperArmStatus,
   type SuperwhisperTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
+import { discardUnboundQuestionMarks } from "./questionMarks";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import {
   getDesktopSuperwhisperBridge,
@@ -31,7 +32,7 @@ export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = fa
   }
 }
 
-export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: AnyRouter) {
+export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
   const key = resolveSuperwhisperTargetKey(target);
   const store = useSuperwhisperStore.getState();
   const pending = store.pendingByTarget[key];
@@ -71,6 +72,7 @@ export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?:
     );
   } finally {
     store.clearPending(targetKey, id);
+    discardUnboundQuestionMarks(targetKey);
   }
 }
 

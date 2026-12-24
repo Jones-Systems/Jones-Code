@@ -1,5 +1,5 @@
 import { StoredConnectionCompatibilityHint } from "@t3tools/client-runtime/platform";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DesktopConnectionCompatibilityHintStore from "../../app/DesktopConnectionCompatibilityHintStore.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronSafeStorage from "../../electron/ElectronSafeStorage.ts";

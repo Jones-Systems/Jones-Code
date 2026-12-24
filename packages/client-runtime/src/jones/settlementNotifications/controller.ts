@@ -1,8 +1,5 @@
-import {
-  EnvironmentId,
-  type OrchestrationV2ShellSnapshot,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 

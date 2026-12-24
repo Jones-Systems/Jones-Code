@@ -14,12 +14,12 @@ import {
   RunId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  OrchestratorMcpFailure,
-  type ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -32,7 +32,8 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestrationMcp from "../../../mcp/OrchestratorMcpService.ts";
 import { launchThread } from "../../../mcp/toolkits/project/handlers.ts";
-import { clientLaunchIds } from "./ClientLaunchIdentity.ts";
+import { clientLaunchDigest, clientLaunchIds } from "./ClientLaunchIdentity.ts";
+import { readClaim } from "./ClientLaunchKeys.ts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
@@ -49,10 +50,12 @@ import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
+import { claudeLaunchFixture } from "../../accountRouting/claudeLaunch.testkit.ts";
 import * as Selector from "../../accountRouting/selectAutoAccount.ts";
 import {
   AccountLaunchIntent,
+  withAccountLaunchBinding,
   type AccountLaunchAdmission,
 } from "../../accountRouting/accountBinding.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
@@ -104,6 +107,256 @@ const caller = Effect.gen(function* () {
     limits: modes,
   } satisfies Caller;
 });
+
+it.effect("routes legacy Claude effort through both launch handlers and delegated children", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-claude-auto-" });
+    const config = yield* ProviderReplayHarness.makeReplayServerConfig("claude-auto").pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        makeTempDirectory: () => Effect.succeed(cwd),
+      }),
+    );
+    const model = "claude-opus";
+    const fixture = claudeLaunchFixture(cwd, model);
+    const adapters = [
+      { ...clientLaunchTestAdapter, instanceId: fixture.instanceId, driver: fixture.driver },
+    ];
+    const serverConfigLayer = Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd });
+    const project = {
+      ...autoProject(cwd),
+      defaultModelSelection: { instanceId: fixture.instanceId, model },
+    };
+    const h = makeHarness({
+      adapters,
+      providers: [fixture.provider],
+      projectRecord: project,
+      serverConfigLayer,
+    });
+    const dependencies = Layer.mergeAll(
+      h.layer,
+      fixture.layer,
+      ProviderAdapterRegistry.layerFromAdapters(adapters),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      serverConfigLayer,
+      DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+    );
+    yield* Effect.gen(function* () {
+      const context = yield* caller;
+      yield* createAutoProject(project);
+      const options = [{ id: "effort", value: "ultracode" }];
+      const expected = [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: true },
+      ];
+      const request = {
+        projectId,
+        title: "Claude Auto",
+        message: "Synthetic",
+        workspaceStrategy: { type: "root" as const },
+        modelSelection: { family: "claudeAgent" as const, model, options },
+      };
+      const launch = (input: Parameters<typeof launchThread>[0]) =>
+        launchThread(input, gate).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, context.scope),
+        );
+      const parent = yield* launch(request);
+      assert.deepEqual(parent.modelSelection?.options, expected);
+      const keyed = yield* launch({ ...request, clientRequestId: "legacy" });
+      assert.deepEqual(keyed.modelSelection?.options, expected);
+      const service = yield* OrchestrationMcp.OrchestratorMcpService;
+      const scope = {
+        ...context.scope,
+        client: undefined,
+        thread: {
+          threadId: parent.threadId,
+          providerInstanceId: fixture.instanceId,
+          providerSessionId: "test",
+        },
+      };
+      const target = {
+        driverKind: fixture.driver,
+        model,
+        options: [...options, { id: "ultracode", value: "false" }],
+      };
+      const child = yield* service.delegateTask(scope, {
+        task: "Synthetic",
+        target,
+        clientRequestId: "child",
+      });
+      assert.deepEqual(child.options, [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: false },
+      ]);
+      const fast = [{ id: "fastMode", value: true }];
+      const concrete = yield* launch({
+        ...request,
+        modelSelection: { instanceId: fixture.instanceId, model, options: fast },
+      });
+      assert.deepEqual(concrete.modelSelection?.options, fast);
+      const denied = yield* service
+        .delegateTask(
+          { ...scope, thread: { ...scope.thread, threadId: concrete.threadId } },
+          { task: "No inherited credits", target: { driverKind: fixture.driver, model } },
+        )
+        .pipe(Effect.flip);
+      assert.equal(denied.details?.accountRouting?.code, "fast_mode_disallowed");
+    }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const autoProject = (cwd: string) => ({
+  id: projectId,
+  title: "Auto",
+  workspaceRoot: cwd,
+  repositoryIdentity: null,
+  faviconPath: null,
+  defaultModelSelection: modelSelection,
+  defaultThreadEnvMode: null,
+  scripts: [],
+  createdAt: "2026-06-20T00:00:00.000Z",
+  updatedAt: "2026-06-20T00:00:00.000Z",
+  deletedAt: null,
+});
+const createAutoProject = (project: Project) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projectCommand = (operation: string) => {
+      const commandId = CommandId.make(`command:test:auto-project-${operation}`);
+      return {
+        eventId: EventId.make(`${commandId}:event`),
+        aggregateKind: "project" as const,
+        aggregateId: projectId,
+        occurredAt: project.updatedAt,
+        commandId,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+      };
+    };
+    const createdProject = projectCommand("create");
+    yield* sink.commitProjectCommand({
+      commandId: createdProject.commandId,
+      projectId,
+      commandType: "project.create",
+      acceptedAt: yield* DateTime.now,
+      event: {
+        ...createdProject,
+        type: "project.created",
+        payload: {
+          projectId,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+          defaultModelSelection: project.defaultModelSelection,
+          scripts: project.scripts,
+          createdAt: project.createdAt,
+          updatedAt: project.updatedAt,
+        },
+      },
+    });
+    return projectCommand;
+  });
+
+it.effect.each([true, "true"] as const)(
+  "an upgraded server refuses unfinished Claude Auto Fast Mode (%j) but reads completed launches",
+  (value) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-claude-resume-" });
+      const project = autoProject(cwd);
+      const model = "claude-opus";
+      const fixture = claudeLaunchFixture(cwd, model);
+      const h = makeHarness({
+        projectRecord: project,
+        adapters: [
+          { ...clientLaunchTestAdapter, instanceId: fixture.instanceId, driver: fixture.driver },
+        ],
+        providers: [fixture.provider],
+      });
+      const workspace = {
+        projectRoot: cwd,
+        physicalRoot: yield* fs.realPath(cwd),
+        worktreePath: null,
+      };
+      yield* Effect.gen(function* () {
+        yield* createAutoProject(project);
+        const context = yield* caller;
+        const sql = yield* SqlClient.SqlClient;
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const launch = vi.fn(launches.launch);
+        using select = vi.spyOn(Selector, "selectAutoAccount");
+        const selection = {
+          instanceId: fixture.instanceId,
+          model,
+          options: [{ id: "fastMode", value }],
+        };
+        const binding = { instanceId: fixture.instanceId, digest: "original-account" };
+        // Seed the bytes an older server admitted, without using today's selection policy.
+        for (const step of ["complete", "claim", "thread"] as const) {
+          const request = {
+            ...input,
+            clientRequestId: step,
+            message: step === "complete" ? undefined : input.message,
+            accountRouting: { mode: "auto" as const },
+            modelSelection: selection,
+          };
+          const { commandId, threadId } = clientLaunchIds(namespace, step);
+          const stored = JSON.stringify({
+            ...workspace,
+            ...modes,
+            modelSelection: selection,
+            accountDigest: binding.digest,
+          });
+          yield* sql`INSERT INTO jones_mcp_client_launch_requests
+            (command_id, thread_id, request_digest, request_version, message_requested, recorded_at, auto_admission)
+            VALUES (${commandId}, ${threadId}, ${clientLaunchDigest(request, projectId)}, 1,
+              ${request.message === undefined ? 0 : 1}, ${project.createdAt}, ${stored})`;
+          if (step !== "claim") {
+            yield* withAccountLaunchBinding(
+              context.threads.dispatch({
+                type: "thread.create",
+                commandId,
+                threadId,
+                projectId,
+                title: request.title,
+                modelSelection: selection,
+                runtimeMode: modes.runtimeMode,
+                interactionMode: modes.interactionMode,
+                branch: null,
+                worktreePath: null,
+                createdBy: "agent",
+                creationSource: "mcp",
+              }),
+              commandId,
+              binding,
+              workspace,
+            );
+          }
+          const retry = ClientLaunch.launch(request, context, modes, gate).pipe(
+            Effect.provideService(ThreadLaunch.ThreadLaunchService, { ...launches, launch }),
+          );
+          if (step === "complete") {
+            const replay = yield* retry;
+            assert.isTrue(replay.replayed);
+            assert.deepEqual(replay.modelSelection, selection);
+            assert.equal((yield* ClientLaunch.lookupForCaller(context, step)).threadId, threadId);
+          } else {
+            const denied = yield* retry.pipe(Effect.flip);
+            assert.equal(denied.details?.accountRouting?.code, "fast_mode_disallowed");
+            const lookup = yield* ClientLaunch.lookupForCaller(context, step);
+            assert.equal(lookup.threadId, step === "claim" ? null : threadId);
+            assert.equal(lookup.initialMessage, "pending");
+          }
+          assert.equal((yield* readClaim(commandId))?.auto_admission, stored);
+          assert.lengthOf(launch.mock.calls, 0);
+          assert.lengthOf(select.mock.calls, 0);
+        }
+      }).pipe(Effect.provide(Layer.merge(h.layer, fixture.layer)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("Auto launches and local delegation bind a concrete account before replay", () =>
   Effect.gen(function* () {
@@ -167,19 +420,7 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
       clientLaunchTestAdapter,
       { ...clientLaunchTestAdapter, instanceId: winnerId },
     ];
-    const project = {
-      id: projectId,
-      title: "Auto",
-      workspaceRoot: cwd,
-      repositoryIdentity: null,
-      faviconPath: null,
-      defaultModelSelection: modelSelection,
-      defaultThreadEnvMode: null,
-      scripts: [],
-      createdAt: "2026-06-20T00:00:00.000Z",
-      updatedAt: "2026-06-20T00:00:00.000Z",
-      deletedAt: null,
-    };
+    const project = autoProject(cwd);
     const h = makeHarness({
       adapters,
       providers: [representative, firstWinner],
@@ -205,39 +446,7 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
     yield* Effect.gen(function* () {
       const context = yield* caller;
       const sink = yield* EventSink.EventSinkV2;
-      const projectCommand = (operation: string) => {
-        const commandId = CommandId.make(`command:test:auto-project-${operation}`);
-        return {
-          eventId: EventId.make(`${commandId}:event`),
-          aggregateKind: "project" as const,
-          aggregateId: projectId,
-          occurredAt: project.updatedAt,
-          commandId,
-          causationEventId: null,
-          correlationId: null,
-          metadata: {},
-        };
-      };
-      const createdProject = projectCommand("create");
-      yield* sink.commitProjectCommand({
-        commandId: createdProject.commandId,
-        projectId,
-        commandType: "project.create",
-        acceptedAt: yield* DateTime.now,
-        event: {
-          ...createdProject,
-          type: "project.created",
-          payload: {
-            projectId,
-            title: project.title,
-            workspaceRoot: project.workspaceRoot,
-            defaultModelSelection: project.defaultModelSelection,
-            scripts: project.scripts,
-            createdAt: project.createdAt,
-            updatedAt: project.updatedAt,
-          },
-        },
-      });
+      const projectCommand = yield* createAutoProject(project);
       const auto = {
         projectId,
         title: "Auto",
@@ -642,6 +851,27 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
       assert.isDefined(aliasLaunch?.threadId);
       assert.isTrue(Exit.isFailure(retargetedRoot));
       assert.isNull(yield* context.threads.getThreadShell(aliasLaunch!.threadId!));
+
+      const parentRun = (yield* context.threads.getThreadRecords(unkeyed.threadId, ["runs"]))
+        .runs[0]!;
+      yield* context.threads.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("command:test:stop-auto-parent"),
+        threadId: unkeyed.threadId,
+        runId: parentRun.id,
+        holdQueue: true,
+      });
+      const selections = select.mock.calls.length;
+      const checkouts = h.createWorktree.mock.calls.length;
+      const afterStop = yield* mcp.delegateTask(scope, {
+        ...task,
+        mode: "wait",
+        clientRequestId: "family-auto-worktree",
+      });
+      assert.equal(afterStop.taskId, freshCheckout.taskId);
+      assert.equal(afterStop.childThreadId, freshCheckout.childThreadId);
+      assert.lengthOf(select.mock.calls, selections);
+      assert.lengthOf(h.createWorktree.mock.calls, checkouts);
     }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

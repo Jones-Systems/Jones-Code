@@ -1,10 +1,11 @@
-import type { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
-import type * as P from "@t3tools/contracts/jones/workstreamsPersonal";
-import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   canonicalPersonalWorkstream,
   WorkstreamsPersonalError,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
+import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -190,7 +191,16 @@ export const make = Effect.gen(function* () {
       yield* workstreams.recordDelivery(leg, "blocked", reason);
       return { kind: "blocked" } as const;
     }
-    const { workstream, lastRequestId, lastOrdinal } = response.success;
+    const { workstream, lastRequestId, lastOrdinal, supportsDescriptions } = response.success;
+    // Older peers drop additive fields before their CAS and receipt write.
+    // Wait for an upgrade before claiming delivery of a description or clear.
+    if (
+      !supportsDescriptions &&
+      (operation.candidate.description !== undefined || operation.base?.description !== undefined)
+    ) {
+      yield* workstreams.recordDelivery(leg, "blocked", "peer_update_required");
+      return { kind: "blocked" } as const;
+    }
     if (operation.kind === "recovery") {
       const partialClose =
         workstream !== null &&

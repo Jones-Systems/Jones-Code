@@ -13,24 +13,19 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthAccessReadScope,
-  AuthOrchestrationReadScope,
-  type EnvironmentId,
-  type PeerLinkSummary,
-  type ProjectId,
-} from "@t3tools/contracts";
+import { AuthAccessReadScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   HistoryMirrorGrant,
   HistoryMirrorRoute,
   HistoryMirrorSubscription,
 } from "@t3tools/contracts/jones/historyMirror";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import { useGT, useMessages } from "gt-react";
 import { useId, useRef, useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -44,7 +39,11 @@ import { useEnvironment } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatExpiresInLabel, formatRelativeTimeLabel } from "~/timestampFormat";
+import {
+  formatExpiresInLabel,
+  formatRelativeTimeLabel,
+} from "@t3tools/client-runtime/relative-time";
+import { ProjectExclusions, type ExclusionProject } from "../workspaceInspection/ProjectExclusions";
 
 const historyMirror = createHistoryMirrorAtoms(connectionAtomRuntime);
 
@@ -118,7 +117,9 @@ function SectionHeading({
   return (
     <div>
       <h3 className="text-sm font-medium">{title}</h3>
-      <p className="text-xs text-muted-foreground">{description}</p>
+      <p className="mt-1 max-w-prose text-xs leading-relaxed text-muted-foreground">
+        {description}
+      </p>
     </div>
   );
 }
@@ -164,7 +165,7 @@ function InboundHistoryMirrorAccess({ environmentId }: { readonly environmentId:
   if (!hasReadScope) return null;
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
+    <section className="space-y-3 wrap-anywhere border-t border-border px-3 py-4 sm:px-4">
       <SectionHeading
         title={gt`Inbound history mirror access`}
         description={gt`Let a paired machine keep a read-only copy of this environment's thread history, or read that copy from a mirror while this environment is offline. Both are off until you allow them. Revoking access, or unlinking the machine, deletes its copy.`}
@@ -201,7 +202,7 @@ function InboundGrantRow({
   readonly environmentId: EnvironmentId;
   readonly grant: HistoryMirrorGrant;
   readonly canWrite: boolean;
-  readonly projects: readonly { readonly id: ProjectId; readonly title: string }[];
+  readonly projects: readonly ExclusionProject[];
   readonly refresh: () => void;
 }) {
   const gt = useGT();
@@ -238,7 +239,7 @@ function InboundGrantRow({
     <div
       role="group"
       aria-labelledby={labelId}
-      className="space-y-2 rounded-md border border-border px-3 py-2"
+      className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-3"
     >
       <p id={labelId} className="text-sm font-medium">
         {grant.label}
@@ -251,7 +252,6 @@ function InboundGrantRow({
           </p>
         </div>
         <Switch
-          size="sm"
           aria-label={gt`${{ setting: syncLabel }} for ${{ label: grant.label }}`}
           aria-describedby={labelId}
           checked={grant.allowMirrorSync}
@@ -267,7 +267,6 @@ function InboundGrantRow({
           </p>
         </div>
         <Switch
-          size="sm"
           aria-label={gt`${{ setting: readLabel }} for ${{ label: grant.label }}`}
           aria-describedby={labelId}
           checked={grant.allowOfflineMirrorRead}
@@ -286,41 +285,13 @@ function InboundGrantRow({
           onCommit={(offlineRetentionDays) => void save({ offlineRetentionDays })}
         />
       </div>
-      {projects.length > 0 ? (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-muted-foreground">
-            {grant.excludedProjectIds.length === 0
-              ? gt`Excluded projects`
-              : gt`Excluded projects (${{ count: grant.excludedProjectIds.length }})`}
-          </summary>
-          <ul className="mt-2 space-y-2">
-            {projects.map((project) => {
-              const excluded = grant.excludedProjectIds.includes(project.id);
-              return (
-                <li key={project.id}>
-                  <label className="flex items-center gap-2">
-                    <Checkbox
-                      checked={excluded}
-                      disabled={
-                        disabled ||
-                        (!excluded && grant.excludedProjectIds.length >= MAX_EXCLUDED_PROJECTS)
-                      }
-                      onCheckedChange={(checked) =>
-                        void save({
-                          excludedProjectIds: checked
-                            ? [...grant.excludedProjectIds, project.id]
-                            : grant.excludedProjectIds.filter((id) => id !== project.id),
-                        })
-                      }
-                    />
-                    <span>{project.title}</span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        </details>
-      ) : null}
+      <ProjectExclusions
+        projects={projects}
+        excludedProjectIds={grant.excludedProjectIds}
+        disabled={disabled}
+        limit={MAX_EXCLUDED_PROJECTS}
+        onChange={(excludedProjectIds) => void save({ excludedProjectIds })}
+      />
       <ErrorText message={error} />
     </div>
   );
@@ -469,7 +440,7 @@ function HistoryMirrorSubscriptions({
   );
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
+    <section className="space-y-3 wrap-anywhere border-t border-border px-3 py-4 sm:px-4">
       <SectionHeading
         title={gt`History mirrors on this server`}
         description={gt`Keep a read-only copy of a linked environment's thread history here, so its threads stay readable while it is offline. The environment must allow it under its own inbound history mirror access. Turning a mirror off deletes the copy.`}
@@ -574,7 +545,7 @@ function HistoryMirrorSubscriptionRow({
     <div
       role="group"
       aria-label={link.label}
-      className="space-y-2 rounded-md border border-border px-3 py-2.5"
+      className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-3"
     >
       <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -582,7 +553,6 @@ function HistoryMirrorSubscriptionRow({
           <Badge variant={STATE_BADGE_VARIANTS[state]}>{stateLabel(state, gt)}</Badge>
         </div>
         <Switch
-          size="sm"
           aria-label={gt`Mirror ${{ label: link.label }}`}
           checked={enabled}
           disabled={disabled}
@@ -595,7 +565,7 @@ function HistoryMirrorSubscriptionRow({
           <li>
             {subscription.lastSyncedAt === null
               ? gt`Not synced yet`
-              : gt`Last synced ${{ elapsed: formatRelativeTimeLabel(subscription.lastSyncedAt, nowMs, m) }}`}
+              : gt`Last synced ${{ elapsed: formatRelativeTimeLabel(subscription.lastSyncedAt, m, nowMs) }}`}
           </li>
           {lease !== null && lease.kind !== "none" ? (
             <li>{gt`Offline lease: ${{ expiry: formatExpiresInLabel(lease.expiresAt, nowMs, m) }}`}</li>
@@ -673,7 +643,7 @@ function OfflineMirrorRoutes({
   const labelOf = (id: EnvironmentId) => labels.get(id) ?? id;
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
+    <section className="space-y-3 wrap-anywhere border-t border-border px-3 py-4 sm:px-4">
       <SectionHeading
         title={gt`Offline mirror routes`}
         description={gt`When a linked environment is offline, read its thread history from the mirror you choose here. The environment must allow this machine to read mirrors offline, and the mirror must hold a copy.`}
@@ -744,13 +714,12 @@ function MirrorRouteRow({
     <div
       role="group"
       aria-label={title}
-      className="space-y-1 rounded-md border border-border px-3 py-2.5"
+      className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-3"
     >
       <div className="flex items-center justify-between gap-4">
         <span className="text-sm font-medium">{title}</span>
         <div className="flex items-center gap-3">
           <Switch
-            size="sm"
             aria-label={gt`Use ${{ mirror: mirrorLabel }} when ${{ source: sourceLabel }} is offline`}
             checked={route.enabled}
             disabled={disabled}
@@ -832,7 +801,7 @@ function AddMirrorRoute({
       <div className="flex flex-wrap items-center gap-2">
         <select
           aria-label={sourceLabel}
-          className="rounded-md border border-input bg-background px-2 py-1 text-xs"
+          className="min-h-8 min-w-0 max-w-full rounded-md border border-input bg-background px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-ring"
           value={source?.environmentId ?? ""}
           disabled={disabled}
           onChange={(event) => setSourceId(event.target.value)}
@@ -849,7 +818,7 @@ function AddMirrorRoute({
         </span>
         <select
           aria-label={mirrorLabel}
-          className="rounded-md border border-input bg-background px-2 py-1 text-xs"
+          className="min-h-8 min-w-0 max-w-full rounded-md border border-input bg-background px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-ring"
           value={mirror?.environmentId ?? ""}
           disabled={disabled}
           onChange={(event) => setMirrorId(event.target.value)}

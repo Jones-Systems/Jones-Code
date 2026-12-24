@@ -1,4 +1,4 @@
-import { ProviderSessionId } from "@t3tools/contracts";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

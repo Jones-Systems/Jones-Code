@@ -9,10 +9,13 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -282,6 +285,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     },
     { name: "body stalls on a host that ignores Range", first: "body stalls", honorsRange: false },
     { name: "response headers stall", first: "headers stall", honorsRange: true },
+    { name: "host cannot be reached", first: "transport fails", honorsRange: true },
     {
       name: "whole body arrives and then stalls",
       first: "body stalls",
@@ -365,6 +369,17 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
           }
           Deferred.doneUnsafe(archiveRequested, Effect.void);
           if (first === "headers stall") return Effect.never;
+          if (first === "transport fails") {
+            return Effect.sleep("1 second").pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new HttpClientError.HttpClientError({
+                    reason: new HttpClientError.TransportError({ request }),
+                  }),
+                ),
+              ),
+            );
+          }
           const response = HttpClientResponse.fromWeb(
             request,
             new Response(archiveBytes, { headers: { "content-length": `${total}` } }),
@@ -394,7 +409,9 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       yield* TestClock.adjust(Duration.seconds(3));
       yield* Deferred.await(archiveRequested);
       // The one-minute stall bound, then the first two-second retry backoff.
-      yield* TestClock.adjust(Duration.seconds(first === "body fails" ? 3 : 63));
+      yield* TestClock.adjust(
+        Duration.seconds(first === "body fails" || first === "transport fails" ? 3 : 63),
+      );
       if (shortResume) {
         yield* Deferred.await(shortResumeRequested);
         // Its one-second delay, then the second, four-second backoff.
@@ -404,7 +421,9 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       assert.deepEqual(checksumRanges, [undefined, undefined]);
       assert.deepEqual(ranges, [
         undefined,
-        first === "headers stall" ? undefined : `bytes=${heldBytes.length}-`,
+        first === "headers stall" || first === "transport fails"
+          ? undefined
+          : `bytes=${heldBytes.length}-`,
         ...(shortResume ? [`bytes=${total - 1}-`] : []),
       ]);
       assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
@@ -419,13 +438,14 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
-  it.effect("fails at once when the release host cannot be reached", () =>
+  it.effect("fails after the bounded retries when the release host stays unreachable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-offline-" });
       let requests = 0;
-      const error = yield* ensurePinnedRuntimeInstalled({
+      const requested = yield* Queue.unbounded<void>();
+      const installing = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version,
         fs,
@@ -435,17 +455,26 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         releaseBaseUrl: "https://releases.example/download",
         httpClient: HttpClient.make((request) => {
           requests += 1;
-          return Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({ request }),
-            }),
+          return Queue.offer(requested, undefined).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({ request }),
+                }),
+              ),
+            ),
           );
         }),
         runner: extractingRunner(fs, path),
         validate: () => Effect.die("must not validate without a download"),
-      }).pipe(Effect.flip);
+      }).pipe(Effect.flip, Effect.forkChild);
+      for (const seconds of [2, 4, 8]) {
+        yield* Queue.take(requested);
+        yield* TestClock.adjust(Duration.seconds(seconds));
+      }
+      const error = yield* Fiber.join(installing);
       assert.instanceOf(error, PinnedRuntimeInstallError);
-      assert.equal(requests, 1);
+      assert.equal(requests, 4);
     }),
   );
 
@@ -721,6 +750,33 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     for (const version of versions) yield* install(version);
     return { baseDir, versionsDir, install };
   });
+
+  it.effect("keeps a reused runtime between preflight and launcher handoff", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* setup([version]);
+      // Jones: a runtime is reused only with provenance for its exact entry bytes.
+      yield* writeProvenance(fs, path, pinnedRuntimePaths(path, baseDir, version, "linux"), "");
+      const paths = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        runner: extractingRunner(fs, path),
+        httpClient: releaseHttpClient(""),
+        validate: () => Effect.void,
+      });
+      yield* prunePinnedRuntimes({ baseDir, keep: ["1.2.4"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p42\nftxt\nn/bin/sh\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.isTrue(yield* fs.exists(paths.entryPath));
+    }),
+  );
 
   it.effect("removes only completed runtimes nothing references", () =>
     Effect.gen(function* () {

@@ -1,11 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderRuntimeBinding, ProviderThreadId } from "@t3tools/contracts";
+import { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   codexProducerOwnershipIsExclusive,

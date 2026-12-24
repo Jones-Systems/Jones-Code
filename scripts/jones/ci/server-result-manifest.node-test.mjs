@@ -616,7 +616,7 @@ NodeTest.test(
     });
     NodeAssert.equal(
       github.requests[0].url,
-      `/repos/${canonicalRepository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20`,
+      `/repos/${canonicalRepository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=30`,
     );
     NodeAssert.deepEqual(jobRequests(github), [attemptJobs(3), attemptJobs(2)]);
   },
@@ -676,20 +676,20 @@ NodeTest.test(
 NodeTest.test(
   "the default candidate budget allows early failures and bounds artifact lookups",
   async (t) => {
-    const earlyFailures = Array.from({ length: 10 }, (_, i) =>
-      mainRun({ id: 510 - i, head_sha: baseCommit, conclusion: "failure" }),
+    const earlyFailures = Array.from({ length: 20 }, (_, i) =>
+      mainRun({ id: 520 - i, head_sha: baseCommit, conclusion: "failure" }),
     );
-    for (const count of [5, 10]) {
+    for (const count of [5, 10, 19, 20]) {
       const github = await githubStub(t, {
         runs: [...earlyFailures.slice(0, count), mainRun()],
         artifacts: { 500: [marker(commit)] },
       });
-      if (count === 5) NodeAssert.equal((await resolveStubProducer(github)).run, "500");
+      if (count < 20) NodeAssert.equal((await resolveStubProducer(github)).run, "500");
       else
         await NodeAssert.rejects(resolveStubProducer(github), { reason: "no-canonical-producer" });
       NodeAssert.equal(
         github.requests.filter(({ url }) => url.includes("/artifacts?")).length,
-        Math.min(count + 1, 10),
+        Math.min(count + 1, 20),
       );
       NodeAssert.deepEqual(jobRequests(github), []);
     }
@@ -884,13 +884,13 @@ NodeTest.test(
     );
     const fresh = await planning(t, {
       manifestFiles: {
-        "integration/transferBudgetV2.integration.test.ts": fileEntry({
-          inputDigest: digestOf("integration/transferBudgetV2.integration.test.ts"),
+        "benchmarks/transferBudgetV2.integration.test.ts": fileEntry({
+          inputDigest: digestOf("benchmarks/transferBudgetV2.integration.test.ts"),
         }),
       },
     });
     const forced = await planShard({
-      files: ["integration/transferBudgetV2.integration.test.ts"],
+      files: ["benchmarks/transferBudgetV2.integration.test.ts"],
       shard: "1/8",
       env: prEnvironment(fresh.directory, fresh.urls),
       inputs: stubInputs(),
@@ -898,7 +898,7 @@ NodeTest.test(
       allowLoopbackHttp: true,
     });
     NodeAssert.deepEqual(forced.cachedFiles, []);
-    NodeAssert.deepEqual(forced.freshFiles, ["integration/transferBudgetV2.integration.test.ts"]);
+    NodeAssert.deepEqual(forced.freshFiles, ["benchmarks/transferBudgetV2.integration.test.ts"]);
     NodeAssert.equal(forced.audit, null);
   },
 );
@@ -1040,7 +1040,7 @@ NodeTest.test("untrusted or unconfigured runs never contact the cache", async (t
   NodeAssert.equal(setup.github.requests.length, 0);
 });
 
-NodeTest.test("the audit file rotates deterministically with run, attempt and shard", () => {
+NodeTest.test("the audit rotates with run and shard but stays fixed across attempts", () => {
   const hits = planned.slice().reverse();
   const identity = { commit: "f".repeat(40), run: "900", attempt: "1", shard: "3/8" };
   NodeAssert.equal(chooseAudit([], identity), null);
@@ -1055,8 +1055,23 @@ NodeTest.test("the audit file rotates deterministically with run, attempt and sh
       chooseAudit(hits, { ...identity, attempt: String(attempt) }),
     ),
   );
-  NodeAssert.ok(attempts.size > 1);
+  NodeAssert.equal(attempts.size, 1);
+  const runs = new Set([1, 2, 3, 4, 5, 6].map((run) => chooseAudit(hits, { ...identity, run })));
+  NodeAssert.ok(runs.size > 1);
   for (const file of chosen) NodeAssert.ok(hits.includes(file));
+});
+
+NodeTest.test("a rerun ignores even a valid manifest prepared on the first attempt", async (t) => {
+  const setup = await planning(t, { manifestFiles: everyFile() });
+  const env = prEnvironment(setup.directory, setup.urls);
+  const prepared = await prepareManifest({ env, runtime, allowLoopbackHttp: true });
+  const options = { files: planned, shard: "1/8", inputs: stubInputs(), runtime, prepared };
+  NodeAssert.ok(planPreparedShard({ ...options, env }).cachedFiles.length > 0);
+  const plan = planPreparedShard({ ...options, env: { ...env, GITHUB_RUN_ATTEMPT: "2" } });
+  NodeAssert.equal(plan.reason, "rerun");
+  NodeAssert.deepEqual(plan.freshFiles, planned);
+  NodeAssert.deepEqual(plan.cachedFiles, []);
+  NodeAssert.equal(plan.audit, null);
 });
 
 const outcome = { cases: 4, caseDigest: "2".repeat(64), passed: 3, skipped: 1, failed: 0 };
@@ -1370,7 +1385,7 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
     [...built.excluded],
     [
       ["src/dynamic.test.ts", "dynamic-import"],
-      ["integration/transferBudgetV2.integration.test.ts", "always-fresh"],
+      ["benchmarks/transferBudgetV2.integration.test.ts", "always-fresh"],
     ],
   );
 

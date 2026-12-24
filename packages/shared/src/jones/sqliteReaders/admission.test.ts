@@ -6,7 +6,7 @@ import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
-import type { Connection } from "effect/sql/SqlConnection";
+import type * as SqlConnection from "effect/sql/SqlConnection";
 import * as Statement from "effect/sql/Statement";
 import { makeCheckpointReaderAdmission, makeReaderPool, type ReaderSlot } from "./admission.ts";
 import type { SqliteReaderPoolOptions } from "../sqliteReaderContracts.ts";
@@ -22,7 +22,7 @@ const options = (size: 2 | 3): SqliteReaderPoolOptions => ({
 });
 // Admission tests use deliberate lifecycle callbacks; connection integration lives in nodeSqliteClient.test.ts.
 const slot = (): ReaderSlot => ({
-  acquire: Effect.succeed({} as Connection),
+  acquire: Effect.succeed({} as SqlConnection.Connection),
   generation: () => 1,
   retire: () => Effect.void,
   settled: Effect.succeed(true),
@@ -125,12 +125,10 @@ it.effect("quarantines an unproved retirement without consuming the reserved rea
       bridge,
     );
     yield* Effect.scoped(acquire(pool, "background"));
-    const waiting = yield* Effect.forkChild(Effect.scoped(acquire(pool, "background")), {
-      startImmediately: true,
-    });
-    assert.isUndefined(waiting.pollUnsafe());
+    // A quarantined shared slot cannot serve: background reads fail now instead of queueing.
+    const waiting = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(waiting)?.reason, "reader-unavailable");
     assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
-    yield* Fiber.interrupt(waiting);
   }).pipe(Effect.scoped),
 );
 
@@ -367,7 +365,7 @@ it.effect("quarantines a watchdog retirement without termination proof", () =>
     const reservation = yield* Scope.make();
     yield* Effect.addFinalizer(() => Scope.close(reservation, Exit.void));
     const pool = yield* makeReaderPool(
-      { ...options(2), leaseWatchdogMs: 1, backgroundQueueTimeoutMs: 1 },
+      { ...options(2), leaseWatchdogMs: 1 },
       [
         slot(),
         {
@@ -382,8 +380,9 @@ it.effect("quarantines a watchdog retirement without termination proof", () =>
       yield* Effect.forkChild(Scope.provide(acquire(pool, "background"), reservation)),
     );
     yield* Deferred.await(retired);
+    // Waiting out the queue deadline would only delay the same answer.
     const error = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
-    assert.equal(findSqliteReaderAdmissionFailure(error)?.reason, "queue-timeout");
+    assert.equal(findSqliteReaderAdmissionFailure(error)?.reason, "reader-unavailable");
     assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
   }).pipe(Effect.scoped),
 );
@@ -484,7 +483,7 @@ it.effect.each(["checkpoint", "slot"] as const)(
         ...slot(),
         acquire: Effect.sync(() => {
           starts++;
-          return {} as Connection;
+          return {} as SqlConnection.Connection;
         }),
       };
       const pool = yield* makeReaderPool(
@@ -532,7 +531,7 @@ it.effect("caller scope closure at election cannot orphan capacity or start its 
       ...slot(),
       acquire: Effect.sync(() => {
         starts++;
-        return {} as Connection;
+        return {} as SqlConnection.Connection;
       }),
     };
     const pool = yield* makeReaderPool(
@@ -580,7 +579,7 @@ it.effect.each([true, false])(
           if (++starts !== 1) return slot().acquire;
           const startup = Deferred.succeed(started, undefined).pipe(
             Effect.andThen(Deferred.await(startupDone)),
-            Effect.as({} as Connection),
+            Effect.as({} as SqlConnection.Connection),
           );
           return (masked ? Effect.uninterruptible(startup) : startup).pipe(
             Effect.ensuring(
@@ -673,7 +672,7 @@ it.effect("a failed acquisition's stale finalizer cannot release a newer lease",
     let drains = 0;
     const shared: ReaderSlot = {
       ...slot(),
-      acquire: Effect.sync(() => (++starts === 1 ? undefined : ({} as Connection))),
+      acquire: Effect.sync(() => (++starts === 1 ? undefined : ({} as SqlConnection.Connection))),
       settled: Effect.sync(() => {
         drains++;
         return true;
@@ -716,13 +715,10 @@ it.effect("retains an unsuccessful acquisition's slot when native retirement is 
       makeCheckpointReaderAdmission(),
     );
     yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
-    const next = yield* Effect.forkChild(Effect.scoped(acquire(pool, "background")), {
-      startImmediately: true,
-    });
-    assert.isUndefined(next.pollUnsafe());
+    const next = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(next)?.reason, "reader-unavailable");
     assert.equal(starts, 1);
     assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
-    yield* Fiber.interrupt(next);
   }).pipe(Effect.scoped),
 );
 
@@ -793,13 +789,10 @@ it.effect("a ready connection cannot bypass unproved retirement or take reserved
       makeCheckpointReaderAdmission(),
     );
     yield* Effect.scoped(acquire(pool, "background"));
-    const queued = yield* Effect.forkChild(Effect.scoped(acquire(pool, "background")), {
-      startImmediately: true,
-    });
-    assert.isUndefined(queued.pollUnsafe());
+    const queued = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(queued)?.reason, "reader-unavailable");
     assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
     assert.equal(starts, 0);
-    yield* Fiber.interrupt(queued);
   }).pipe(Effect.scoped),
 );
 
@@ -943,5 +936,159 @@ it.effect("closes the pressure lane for the episode once copying stops progressi
     assert.isUndefined(next.pollUnsafe(), "a stalled copy must close the lane");
     yield* bridge.update({ generation: 3, state: "open" });
     assert.equal((yield* Fiber.join(next)).slotId, 0);
+  }).pipe(Effect.scoped),
+);
+
+/** A slot whose retirement stays unproved until the test proves it, like a late worker exit. */
+const lateProof = () => {
+  let proved = false;
+  const listeners = new Set<() => void>();
+  const reader: ReaderSlot = {
+    ...slot(),
+    settled: Effect.sync(() => proved),
+    onRecovered: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    isRetirementProved: () => proved,
+  };
+  return {
+    reader,
+    listeners,
+    prove: () => {
+      proved = true;
+      for (const listener of listeners) listener();
+    },
+  };
+};
+
+it.effect("keeps checkpoint-held precedence while admission is closed, then fails fast", () =>
+  Effect.gen(function* () {
+    const bridge = makeCheckpointReaderAdmission();
+    const pool = yield* makeReaderPool(
+      options(2),
+      [slot(), { ...slot(), settled: Effect.succeed(false) }],
+      bridge,
+    );
+    yield* Effect.scoped(acquire(pool, "background"));
+    yield* bridge.update({ generation: 1, state: "pressure" });
+    // While the checkpoint holds admission, a waiter queues as before; it is not failed for the slot.
+    const held = yield* Effect.forkChild(
+      Effect.scoped(acquire(pool, "background")).pipe(Effect.flip),
+      {
+        startImmediately: true,
+      },
+    );
+    assert.isUndefined(held.pollUnsafe());
+    yield* bridge.update({ generation: 1, state: "open" });
+    assert.equal(
+      findSqliteReaderAdmissionFailure(yield* Fiber.join(held))?.reason,
+      "reader-unavailable",
+    );
+
+    const timed = makeCheckpointReaderAdmission();
+    const short = yield* makeReaderPool(
+      { ...options(2), backgroundQueueTimeoutMs: 1 },
+      [slot(), { ...slot(), settled: Effect.succeed(false) }],
+      timed,
+    );
+    yield* Effect.scoped(acquire(short, "background"));
+    yield* timed.update({ generation: 1, state: "pressure" });
+    const expired = yield* Effect.scoped(acquire(short, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(expired)?.reason, "checkpoint-held");
+    yield* timed.update({ generation: 1, state: "open" });
+    const reopened = yield* Effect.scoped(acquire(short, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(reopened)?.reason, "reader-unavailable");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("returns a quarantined slot to service once late termination proof arrives", () =>
+  Effect.gen(function* () {
+    const records: Array<string> = [];
+    const logger = Logger.make(({ message }) => {
+      records.push(JSON.stringify(message));
+    });
+    const events: Array<{ phase: string; outcome: string }> = [];
+    const late = lateProof();
+    yield* Effect.gen(function* () {
+      const poolScope = yield* Scope.make();
+      const bridge = makeCheckpointReaderAdmission();
+      let releases = 0;
+      bridge.onReaderReleased(() => {
+        releases++;
+      });
+      const pool = yield* Scope.provide(
+        makeReaderPool(
+          {
+            ...options(2),
+            observe: (event) => events.push({ phase: event.phase, outcome: event.outcome }),
+          },
+          [slot(), late.reader],
+          bridge,
+        ),
+        poolScope,
+      );
+      assert.equal(late.listeners.size, 1);
+      yield* Effect.scoped(acquire(pool, "background"));
+      assert.equal(releases, 1);
+      assert.isTrue(records.some((text) => text.includes("quarantined after unproved retirement")));
+      const failed = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
+      assert.equal(findSqliteReaderAdmissionFailure(failed)?.reason, "reader-unavailable");
+      assert.isTrue(
+        events.some((event) => event.phase === "queue" && event.outcome === "unavailable"),
+      );
+      late.prove();
+      assert.equal(releases, 2);
+      assert.isTrue(records.some((text) => text.includes("recovered after late retirement proof")));
+      assert.equal((yield* Effect.scoped(acquire(pool, "background"))).slotId, 1);
+      // A repeated notification after recovery changes nothing.
+      const before = releases;
+      late.prove();
+      assert.equal(releases, before);
+      yield* Scope.close(poolScope, Exit.void);
+      assert.equal(late.listeners.size, 0);
+    }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("recovers at once when proof lands between settlement and quarantine", () =>
+  Effect.gen(function* () {
+    const bridge = makeCheckpointReaderAdmission();
+    let releases = 0;
+    bridge.onReaderReleased(() => {
+      releases++;
+    });
+    // `settled` saw no proof, but the exit was proved before the pool published quarantine.
+    const pool = yield* makeReaderPool(
+      options(2),
+      [slot(), { ...slot(), settled: Effect.succeed(false), isRetirementProved: () => true }],
+      bridge,
+    );
+    yield* Effect.scoped(acquire(pool, "background"));
+    assert.equal(releases, 1);
+    assert.equal((yield* Effect.scoped(acquire(pool, "background"))).slotId, 1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("serves background reads on any healthy shared slot and fails fast when none is", () =>
+  Effect.gen(function* () {
+    const pool = yield* makeReaderPool(
+      options(3),
+      [
+        slot(),
+        { ...slot(), settled: Effect.succeed(false) },
+        { ...slot(), settled: Effect.succeed(false) },
+      ],
+      makeCheckpointReaderAdmission(),
+    );
+    assert.equal((yield* Effect.scoped(acquire(pool, "background"))).slotId, 1);
+    // Slot 1 is quarantined; slot 2 still serves.
+    assert.equal((yield* Effect.scoped(acquire(pool, "background"))).slotId, 2);
+    const failed = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(failed)?.reason, "reader-unavailable");
+    assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
+    assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
   }).pipe(Effect.scoped),
 );

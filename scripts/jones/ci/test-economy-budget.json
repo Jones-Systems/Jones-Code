@@ -10,43 +10,43 @@
     "ratchet": "Initial ceilings are the baseline plus transition headroom (headroom below) so in-flight pull requests do not fail falsely. When consolidation lowers a metric below its baseline, --report prints the lower ceiling: lower the budget, record the new baseline in the same pull request, and keep or shrink the headroom. Raising a ceiling past baseline + headroom is rejected; it requires a new baseline and an explicit justification in the pull request. A tiny-file exception needs a reason."
   },
   "baseline": {
-    "commit": "fd329dfd371d9e15b8a9325ea3a2b18bdcdfff13",
-    "date": "2026-12-14T16:18:09+01:00",
+    "commit": "902228f69b3bdd0749ecee092133ce1da93a8ddc",
+    "date": "2026-12-23T20:40:36-05:00",
     "suites": {
       "apps/server": {
-        "jonesTestFiles": 974,
-        "jonesTinyTestFiles": 78,
-        "jonesTestLoc": 628493,
-        "jonesProdLoc": 222395,
-        "jonesTestToProdLocRatio": 2.826
+        "jonesTestFiles": 987,
+        "jonesTinyTestFiles": 72,
+        "jonesTestLoc": 666432,
+        "jonesProdLoc": 233901,
+        "jonesTestToProdLocRatio": 2.849
       },
       "apps/web": {
-        "jonesTestFiles": 409,
+        "jonesTestFiles": 411,
         "jonesTinyTestFiles": 50,
-        "jonesTestLoc": 144195,
-        "jonesProdLoc": 90746,
-        "jonesTestToProdLocRatio": 1.589
+        "jonesTestLoc": 156077,
+        "jonesProdLoc": 95752,
+        "jonesTestToProdLocRatio": 1.63
       },
       "apps/desktop": {
-        "jonesTestFiles": 113,
-        "jonesTinyTestFiles": 11,
-        "jonesTestLoc": 53016,
-        "jonesProdLoc": 35772,
-        "jonesTestToProdLocRatio": 1.482
+        "jonesTestFiles": 101,
+        "jonesTinyTestFiles": 10,
+        "jonesTestLoc": 49680,
+        "jonesProdLoc": 36103,
+        "jonesTestToProdLocRatio": 1.376
       },
       "apps/mobile": {
         "jonesTestFiles": 104,
-        "jonesTinyTestFiles": 24,
-        "jonesTestLoc": 28661,
-        "jonesProdLoc": 15906,
-        "jonesTestToProdLocRatio": 1.802
+        "jonesTinyTestFiles": 23,
+        "jonesTestLoc": 29423,
+        "jonesProdLoc": 16647,
+        "jonesTestToProdLocRatio": 1.767
       },
       "packages/client-runtime": {
-        "jonesTestFiles": 136,
+        "jonesTestFiles": 127,
         "jonesTinyTestFiles": 14,
-        "jonesTestLoc": 65570,
-        "jonesProdLoc": 20945,
-        "jonesTestToProdLocRatio": 3.131
+        "jonesTestLoc": 52359,
+        "jonesProdLoc": 22279,
+        "jonesTestToProdLocRatio": 2.35
       }
     }
   },
@@ -79,21 +79,21 @@
   },
   "budgets": {
     "apps/server": {
-      "maxJonesTestFiles": 978,
-      "maxJonesTinyTestFiles": 80,
+      "maxJonesTestFiles": 990,
+      "maxJonesTinyTestFiles": 74,
       "maxJonesTestToProdLocRatio": 2.87,
       "maxRuntimeSeconds": 1080
     },
     "apps/web": {
-      "maxJonesTestFiles": 411,
+      "maxJonesTestFiles": 413,
       "maxJonesTinyTestFiles": 50,
-      "maxJonesTestToProdLocRatio": 1.62,
+      "maxJonesTestToProdLocRatio": 1.64,
       "maxRuntimeSeconds": 600
     },
     "apps/desktop": {
-      "maxJonesTestFiles": 115,
-      "maxJonesTinyTestFiles": 12,
-      "maxJonesTestToProdLocRatio": 1.52,
+      "maxJonesTestFiles": 103,
+      "maxJonesTinyTestFiles": 11,
+      "maxJonesTestToProdLocRatio": 1.41,
       "maxRuntimeSeconds": 300
     },
     "apps/mobile": {
@@ -103,11 +103,16 @@
       "maxRuntimeSeconds": 420
     },
     "packages/client-runtime": {
-      "maxJonesTestFiles": 138,
+      "maxJonesTestFiles": 128,
       "maxJonesTinyTestFiles": 15,
-      "maxJonesTestToProdLocRatio": 3.17,
+      "maxJonesTestToProdLocRatio": 2.39,
       "maxRuntimeSeconds": 180
     }
   },
-  "tinyFileExceptions": []
+  "tinyFileExceptions": [
+    {
+      "path": "apps/web/src/components/chat/MarkdownCodeBlock.browser.test.tsx",
+      "reason": "Upstream T3 Code owns this suite (#55558 added its streaming case); Jones only adapts the code-block props it renders. Merging upstream's cases into a Jones file would fork the upstream test layout that each sync replays."
+    }
+  ]
 }

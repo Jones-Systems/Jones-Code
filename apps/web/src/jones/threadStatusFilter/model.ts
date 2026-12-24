@@ -13,7 +13,7 @@ import {
 } from "../../components/Sidebar.logic";
 
 type ThreadStatus = "working" | "input" | "done";
-export type ThreadStatusFilter = "all" | ThreadStatus | "hide-working" | "pinned";
+export type ThreadStatusFilter = "all" | ThreadStatus | "hide-working" | "pinned" | "recent";
 export type ThreadStatusCounts = Record<ThreadStatus, number>;
 export type StatusThread = Parameters<typeof resolveThreadStatusPill>[0]["thread"] & {
   latestUserMessageAt?: string | null | undefined;
@@ -68,6 +68,7 @@ export function nextThreadStatusFilter(filter: ThreadStatusFilter): ThreadStatus
     case "done":
     case "hide-working":
     case "pinned":
+    case "recent":
       return "all";
   }
 }
@@ -165,7 +166,7 @@ export function selectThreadStatus<T>(
       selected.push(thread);
     }
   }
-  return { counts, threads: filter === "all" ? scopedThreads : selected };
+  return { counts, threads: filter === "all" || filter === "recent" ? scopedThreads : selected };
 }
 
 export function nextThreadStatusWakeAt(

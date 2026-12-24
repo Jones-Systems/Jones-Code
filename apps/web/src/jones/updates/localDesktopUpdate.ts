@@ -9,7 +9,7 @@ import type {
   DesktopBridge,
   DesktopUpdateActionResult,
   DesktopUpdateState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 
 export function desktopUpdateVersionLabel(state: DesktopUpdateState, version: string): string {
   const jones = state.jones;

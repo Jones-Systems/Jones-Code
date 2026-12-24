@@ -6,9 +6,10 @@ import { ClaimAbsence } from "./ClaimReconciliation.ts";
 import type { JournalEntry, RetirementReceipt } from "./Receipts.ts";
 import { makeRootsWritable } from "./ReadOnlyRemoval.ts";
 import { forgetWorktreeOutputs } from "./OutputFinalization.ts";
-import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { DutyIdentityJson, NativeDutyOwnerJson, RetirementReceiptJson } from "./DurableCodecs.ts";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
@@ -17,6 +18,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { fixture, command } from "./Conformance.testkit.ts";
+import { recreate } from "../workspaceRecreation/Native.ts";
 import { Receipts, layer, RetirementError, RetirementReservationOwner } from "./Receipts.ts";
 import {
   REMOVAL_TIMEOUT_MS,
@@ -38,7 +40,6 @@ import { dutyIdentity, terminalWorkspace, revalidateTerminalWorkspace } from "./
 import { captureNativeOwner, observeNativeOwner, type NativeOwnerIO } from "./NativeDutyOwner.ts";
 import { nativePid } from "./Reservation.ts";
 import { events } from "./EventIntegration.ts";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { finalCheckpointSettled, settlementAdmission } from "./SettlementAdmission.ts";
 import { qualify, type QualificationInput } from "./Qualification.ts";
@@ -70,7 +71,7 @@ export async function fixtureSql(
           await after?.(query, values);
           return rows;
         },
-        catch: (cause) => new SqlError({ reason: new UnknownError({ cause }) }),
+        catch: (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
       }),
     {
       withTransaction: <A, E, R>(body: Effect.Effect<A, E, R>) =>
@@ -931,8 +932,38 @@ export const retirementCases: Record<string, () => Promise<void>> = {
             f.db.prepare("SELECT receipt_json FROM jones_workspace_retirement_receipts").get()!
               .receipt_json,
           );
-          await command(repo, ["worktree", "add", worktree, "task"]);
+          const retired = compiledMain3acaCodec14(old);
+          const oldIncarnationId = retired.incarnation;
+          await NodeAssert.rejects(
+            run(
+              Effect.gen(function* () {
+                const store = yield* Receipts;
+                yield* store.begin({ ...retired, id: "reuse", journal: "reuse", state: "intent" });
+              }),
+            ),
+            { reason: "retired_incarnation_reused", target: worktree },
+          );
+
+          // The filesystem can reuse both directory inodes. Native recreation records a fresh breadcrumb.
+          NodeAssert.ok(retired.qualification.head);
+          const recreated = await recreate({
+            cwd: repo,
+            owner: "new-owner",
+            alternatePath: NodePath.join(base, "alternate"),
+            source: {
+              id: retired.id,
+              incarnation: oldIncarnationId,
+              binding: retired.binding,
+              head: retired.qualification.head,
+              branch: retired.qualification.branch ?? null,
+            },
+          });
+          NodeAssert.equal(recreated.path, worktree);
+          NodeAssert.equal(recreated.branch, "refs/heads/task");
           input.expected = await binding(worktree);
+          NodeAssert.ok(input.expected.breadcrumb_id);
+          const newIncarnationId = incarnation(input.expected);
+          NodeAssert.notEqual(newIncarnationId, oldIncarnationId);
           await run(
             Effect.gen(function* () {
               const store = yield* Receipts;

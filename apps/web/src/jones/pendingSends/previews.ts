@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import type { EnvironmentId, OrchestrationV2ThreadProjection, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { selectMessageImageResources } from "../../session-logic";
 import { usePendingSends } from "./hooks";

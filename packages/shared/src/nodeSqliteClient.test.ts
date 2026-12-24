@@ -62,11 +62,21 @@ const checkpointDiagnostic = vi.hoisted(() => ({
 }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const checkpointWorkerOverrides = vi.hoisted(() => ({
+  frames: undefined as number | undefined,
+  maxAgeMs: undefined as number | undefined,
+}));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   class RecordedWorker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      // Worker timers run outside the test clock. Shorten the interval and await worker replies.
+      const data = args[1]?.workerData;
+      if (data?.frames !== undefined) {
+        data.frames = checkpointWorkerOverrides.frames ?? data.frames;
+        data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
+      }
       if (checkpointDiagnostic.port) {
         const [source, options] = args;
         // Observe the real first prepare on a separate port: parentPort messages acknowledge checks.
@@ -219,7 +229,7 @@ __sqlite.close = function () {
       });
       startedWorkers.push(this);
       workerExits.set(this, new Promise((resolve) => this.once("exit", () => resolve())));
-      if (args[1]?.workerData?.frames !== undefined) checkpointWorkers.push(this);
+      if (data?.frames !== undefined) checkpointWorkers.push(this);
     }
     override terminate() {
       const terminal = workerTerminals.get(this)!;
@@ -515,15 +525,16 @@ it.effect("reuses a worker query after an iterator constraint failure", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+// Start before the writer opens so its startup reply shares the fake clock. Workers keep real timers.
+const fakeCheckpointNotifications = Effect.acquireRelease(
+  Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout"] })),
+  () => Effect.sync(() => vi.useRealTimers()),
+);
+
 it.effect("notifies the checkpoint worker once per 50 ms window, including the trailing one", () =>
   Effect.gen(function* () {
     const { filename } = yield* makeTempDatabase;
-    // Faked before the writer opens, so its startup notification waits on the same clock.
-    // Only the notifier's timer is faked; the writer and worker run on real I/O.
-    yield* Effect.acquireRelease(
-      Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout"] })),
-      () => Effect.sync(() => vi.useRealTimers()),
-    );
+    yield* fakeCheckpointNotifications;
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       using notifications = vi.spyOn(checkpointWorkers.at(-1)!, "postMessage");
@@ -2106,6 +2117,99 @@ it.effect("serves a warm reserved reader while a shared slot waits for cold star
   ),
 );
 
+it.effect("drains a small WAL after a reader releases frame zero without another write", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE); BEGIN; SELECT * FROM counters");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = checkpointWorkers.at(-1)!;
+      const pinned = yield* Queue.unbounded<number>();
+      const drained = yield* Queue.unbounded<number>();
+      const onMessage = (message: { type: string; log: number; checkpointed: number }) => {
+        if (message.type !== "checked" || message.log <= 0) return;
+        Queue.offerUnsafe(message.checkpointed === 0 ? pinned : drained, message.checkpointed);
+      };
+      worker.on("message", onMessage);
+      try {
+        yield* sql`UPDATE counters SET value = 1`;
+        // Release one writer notification. Only the worker's timer can produce the next reply.
+        vi.advanceTimersByTime(50);
+        yield* Queue.take(pinned);
+        yield* Queue.take(pinned);
+        other.exec("COMMIT");
+        assert.equal(yield* Queue.take(drained), 1);
+      } finally {
+        worker.off("message", onMessage);
+      }
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("checkpoints at the frame threshold without spinning after a pinned attempt", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        checkpointWorkerOverrides.frames = 4;
+        checkpointWorkerOverrides.maxAgeMs = 60_000;
+      }),
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const worker = checkpointWorkers.at(-1)!;
+          const checked = yield* Queue.unbounded<{
+            readonly log: number;
+            readonly checkpointed: number;
+          }>();
+          const onMessage = (message: { type: string; log: number; checkpointed: number }) => {
+            if (message.type !== "checked") return;
+            Queue.offerUnsafe(checked, { log: message.log, checkpointed: message.checkpointed });
+          };
+          worker.on("message", onMessage);
+          try {
+            for (const value of [1, 2, 3]) {
+              yield* sql`UPDATE counters SET value = ${value}`;
+              vi.advanceTimersByTime(50);
+              assert.deepEqual(yield* Queue.take(checked), { log: value, checkpointed: 0 });
+            }
+            yield* sql`UPDATE counters SET value = 4`;
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 4, checkpointed: 4 });
+
+            other.exec("BEGIN; SELECT * FROM counters");
+            for (const value of [5, 6, 7, 8]) {
+              yield* sql`UPDATE counters SET value = ${value}`;
+            }
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 4, checkpointed: 0 });
+
+            other.exec("COMMIT");
+            for (const value of [9, 10, 11]) {
+              yield* sql`UPDATE counters SET value = ${value}`;
+            }
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 7, checkpointed: 0 });
+
+            yield* sql`UPDATE counters SET value = 12`;
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 8, checkpointed: 8 });
+          } finally {
+            worker.off("message", onMessage);
+          }
+        }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true }))),
+      () =>
+        Effect.sync(() => {
+          checkpointWorkerOverrides.frames = undefined;
+          checkpointWorkerOverrides.maxAgeMs = undefined;
+        }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps writes moving while an outside reader pins the WAL, then trims the WAL", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -2387,4 +2491,127 @@ it.effect("worker loss fails the whole writer transaction and never recreates it
       }),
     { writerWorker: true },
   ),
+);
+
+it.effect.each([false, true])(
+  "quarantines a pooled slot on unproved retirement, isolates slot 0, and recovers on late exit (rejectTermination=%s)",
+  (rejectTermination) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-reader-quarantine-" });
+      const scope = yield* Scope.make();
+      const prepare = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "prepare");
+      let database: NodeSqlite.DatabaseSync | undefined;
+      let retired: NodeWorkerThreads.Worker | undefined;
+      let releaseTermination = () => {};
+      yield* Effect.gen(function* () {
+        const context = yield* Layer.build(
+          SqliteClient.layer({
+            filename: path.join(directory, "state.sqlite"),
+            readerPool: readerPoolOptions(2),
+            readerFailureMode: "fail",
+            readerStartupTimeout: "100 millis",
+            // Real time: long enough for slot 0 to start while slot 1 is still retiring.
+            readerRetirementTimeout: "3 seconds",
+          }),
+        ).pipe(Effect.provideService(Scope.Scope, scope));
+        const sql = Context.get(context, SqlClient.SqlClient);
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+        yield* sql`INSERT INTO entries VALUES ('first')`;
+        const writerContext = prepare.mock.contexts.at(-1);
+        if (writerContext instanceof NodeSqlite.DatabaseSync) database = writerContext;
+        prepare.mockRestore();
+        const background = countEntries(sql).pipe(
+          SqliteClient.readOnly,
+          withReadPriority("background"),
+        );
+        const before = startedWorkers.length;
+        silentWorkers.on = true;
+        silentWorkers.rejectTermination = rejectTermination;
+        silentWorkers.terminationGate = new Promise<void>((resolve) => {
+          releaseTermination = resolve;
+        });
+        // Slot 1 starts a worker that never opens; its startup times out and termination hangs.
+        const stuck = yield* Effect.forkChild(background.pipe(Effect.flip), {
+          startImmediately: true,
+        });
+        for (let turn = 0; turn < 100 && startedWorkers.length === before; turn++)
+          yield* eventLoopTurn;
+        retired = startedWorkers.at(-1)!;
+        assert.equal(startedWorkers.length, before + 1);
+        silentWorkers.on = false;
+        yield* TestClock.adjust("100 millis");
+        assert.equal(workerTerminals.get(retired)!.terminationRequests, 1);
+        // Slot 0 cold-starts on its own management lane while slot 1 is still retiring.
+        assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 1);
+        assert.isUndefined(stuck.pollUnsafe(), "slot 0 must not wait for slot 1's retirement");
+        assert.equal(startedWorkers.length, before + 2);
+        assert.include(String((yield* Fiber.join(stuck)).reason.cause), "reader-unavailable");
+        // Quarantined: background reads fail at once and start nothing.
+        const quarantined = yield* background.pipe(Effect.flip);
+        assert.include(String(quarantined.reason.cause), "reader-unavailable");
+        assert.equal(startedWorkers.length, before + 2);
+        assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 1);
+
+        releaseTermination();
+        yield* Effect.promise(() => workerExits.get(retired!)!);
+        yield* eventLoopTurn;
+        if (rejectTermination) {
+          // An exit after rejected termination is not proof: the slot stays quarantined.
+          yield* TestClock.adjust("1 minute");
+          const still = yield* background.pipe(Effect.flip);
+          assert.include(String(still.reason.cause), "reader-unavailable");
+          assert.equal(startedWorkers.length, before + 2);
+          const closed = yield* Effect.exit(Scope.close(scope, Exit.void));
+          assert.isTrue(Exit.isFailure(closed));
+          if (Exit.isFailure(closed))
+            assert.include(
+              Cause.pretty(closed.cause),
+              "SQLite writer retained because reader termination is unproved",
+            );
+          return;
+        }
+        // Late proof returns the slot after its cooldown.
+        const cooling = yield* background.pipe(Effect.flip);
+        assert.include(String(cooling.reason.cause), "reader-unavailable");
+        yield* TestClock.adjust("2 seconds");
+        assert.equal(yield* background, 1);
+        assert.equal(startedWorkers.length, before + 3);
+        assert.isTrue(Exit.isSuccess(yield* Effect.exit(Scope.close(scope, Exit.void))));
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            silentWorkers.on = false;
+            silentWorkers.rejectTermination = false;
+            silentWorkers.terminationGate = undefined;
+            releaseTermination();
+            yield* Effect.exit(Scope.close(scope, Exit.void));
+            // Test-owned recovery only: release the writer a rejected termination retained.
+            if (database?.isOpen) database.close();
+            prepare.mockRestore();
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("fails with the statement error when SQLite already rolled the transaction back", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE blobs(value BLOB)`;
+    yield* sql`PRAGMA max_page_count = 20`;
+    // SQLITE_FULL makes SQLite end the transaction itself, so the cleanup ROLLBACK finds none.
+    const exit = yield* sql
+      .withTransaction(
+        Effect.forEach(
+          Array.from({ length: 100 }),
+          () => sql`INSERT INTO blobs VALUES (randomblob(4000))`,
+        ),
+      )
+      .pipe(Effect.exit);
+    assert.isTrue(Exit.hasFails(exit), String(exit));
+    assert.isFalse(Exit.hasDies(exit), String(exit));
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
 );

@@ -1,0 +1,92 @@
+import * as Schema from "effect/Schema";
+import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId } from "../baseSchemas.ts";
+import {
+  getSuperwhisperTargetKey,
+  SuperwhisperDeliveryPayloadSchema,
+  SuperwhisperStatusSchema,
+  SuperwhisperTargetSchema,
+  type SuperwhisperQuestionTarget,
+} from "./superwhisper.ts";
+
+const question = (overrides: Partial<SuperwhisperQuestionTarget> = {}) => ({
+  kind: "question" as const,
+  environmentId: EnvironmentId.make("env"),
+  threadId: "thread",
+  requestId: "request",
+  questionId: "first",
+  ...overrides,
+});
+
+const olderDelivery = {
+  armId: "arm-1",
+  deliveryId: "delivery-1",
+  target: { kind: "thread", environmentId: "env", threadId: "thread" },
+  folderId: "folder-1",
+  text: "Hello.",
+  rawText: "hello",
+  usedLlmResult: true,
+  modeName: null,
+  languageModelName: null,
+  durationMs: 250,
+};
+const decodeTarget = Schema.decodeUnknownSync(SuperwhisperTargetSchema);
+const decodeStatus = Schema.decodeUnknownSync(SuperwhisperStatusSchema);
+const decodeDelivery = Schema.decodeUnknownSync(SuperwhisperDeliveryPayloadSchema);
+const encodeDelivery = Schema.encodeSync(SuperwhisperDeliveryPayloadSchema);
+const {
+  timeline: _timeline,
+  recordingEndedAtMs: _recordingEndedAtMs,
+  ...olderDeliveryFields
+} = SuperwhisperDeliveryPayloadSchema.fields;
+const decodeDeliveryAsOlderClient = Schema.decodeUnknownSync(Schema.Struct(olderDeliveryFields));
+
+const olderStatus = {
+  supported: true,
+  root: { status: "ready", recordingsDir: "/r", overrideDir: null, candidates: [], message: null },
+  activeArms: [],
+};
+
+describe("Superwhisper targets", () => {
+  it("keys one capture per request, apart from the thread's own composer", () => {
+    const key = getSuperwhisperTargetKey(question());
+    expect(getSuperwhisperTargetKey(question({ questionId: "second" }))).toBe(key);
+    expect(getSuperwhisperTargetKey(question({ requestId: "other" }))).not.toBe(key);
+    expect(getSuperwhisperTargetKey({ ...question(), kind: "thread" })).toBe("thread:env:thread");
+    // Ids that contain the separator stay distinct.
+    expect(getSuperwhisperTargetKey(question({ threadId: "a:b", requestId: "c" }))).not.toBe(
+      getSuperwhisperTargetKey(question({ threadId: "a", requestId: "b:c" })),
+    );
+  });
+
+  it("keeps a question id that is a whole question, spacing included", () => {
+    const decoded = decodeTarget(question({ questionId: " Which one?\n" }));
+    expect(decoded).toMatchObject({ questionId: " Which one?\n" });
+  });
+});
+
+describe("Superwhisper compatibility", () => {
+  it("decodes an older desktop's status and delivery", () => {
+    expect(decodeStatus(olderStatus).questionTargets).toBeUndefined();
+    expect(decodeDelivery(olderDelivery).timeline).toBeUndefined();
+  });
+
+  it("keeps a newer desktop's payloads readable by a client that ignores the new fields", () => {
+    const newer = encodeDelivery({
+      ...decodeDelivery(olderDelivery),
+      timeline: { recordingStartedAtMs: 1, segments: [{ text: "hello", startMs: 0, endMs: 200 }] },
+      recordingEndedAtMs: 251,
+    });
+    expect(decodeDeliveryAsOlderClient(newer)).toEqual(olderDelivery);
+  });
+
+  it("accepts a null timeline and rejects one with impossible times", () => {
+    expect(decodeDelivery({ ...olderDelivery, timeline: null }).timeline).toBeNull();
+    expect(() =>
+      decodeDelivery({
+        ...olderDelivery,
+        timeline: { recordingStartedAtMs: 1, segments: [{ text: "a", startMs: -1, endMs: 2 }] },
+      }),
+    ).toThrow();
+  });
+});

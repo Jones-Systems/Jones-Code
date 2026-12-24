@@ -1,7 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { CommandId, ThreadId, OrchestrationV2DomainEventJson } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2DomainEventJson } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -193,6 +194,36 @@ it.effect("binding chain rejects forks and late failures roll back all certifica
       0,
     );
   }).pipe(Effect.provide(database)),
+);
+
+it.effect(
+  "checkout command identity includes private preparation guards only on worker commands",
+  () =>
+    Effect.gen(function* () {
+      const command = {
+        type: "prepared-run.release",
+        commandId: "release",
+        threadId: "thread",
+        runId: "run",
+      };
+      const preparedCheckout = { worktreePath: "/work", branch: "work" };
+      const guarded = { ...command, preparedCheckout, retryStartedAt: 1 };
+      const { digest } = yield* decodedCommand(guarded);
+      assert.notEqual(digest, (yield* decodedCommand({ ...guarded, retryStartedAt: 2 })).digest);
+      assert.notEqual(
+        digest,
+        (yield* decodedCommand({
+          ...guarded,
+          preparedCheckout: { ...preparedCheckout, branch: "changed" },
+        })).digest,
+      );
+      for (const invalid of [
+        { ...guarded, type: "prepared-run.retry" },
+        { ...guarded, preparedCheckout: { ...preparedCheckout, unexpected: true } },
+        { ...guarded, unexpected: true },
+      ])
+        assert.isTrue(Exit.isFailure(yield* decodedCommand(invalid).pipe(Effect.exit)));
+    }),
 );
 
 it.effect(

@@ -1,4 +1,4 @@
-import type { CommandId, ThreadId } from "@t3tools/contracts";
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";

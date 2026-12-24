@@ -1,4 +1,4 @@
-import { AuthTerminalOperateScope } from "@t3tools/contracts";
+import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import type { ShellDestinationFence } from "@t3tools/contracts/jones/shellDestinationFence";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";

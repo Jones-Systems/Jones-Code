@@ -1,5 +1,13 @@
 /* eslint-disable shadcn/no-unknown-classes -- This isolated native peer uses the dedicated monitor.css stylesheet instead of Tailwind utilities. */
 import { randomUUID } from "../../lib/utils";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import {
+  THREAD_MONITOR_LIMITS,
+  type ThreadMonitorAction,
+  type ThreadMonitorRef,
+  type ThreadMonitorRow,
+  type ThreadMonitorStatus,
+} from "@t3tools/contracts/jones/desktopThreadMonitor";
 import { formatUserResponseChoiceWithNote } from "@t3tools/contracts/jones/userResponseRequest";
 import { monitorInputChoice, monitorInputDraft } from "./answers";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -13,19 +21,11 @@ import {
   type ReactNode,
   type ReactElement,
 } from "react";
-import { CommandId, MessageId } from "@t3tools/contracts";
 import {
   isRecentMonitorCompletion,
   monitorDraftKey,
   monitorThreadKey,
 } from "@t3tools/client-runtime/jones/thread-monitor";
-import {
-  THREAD_MONITOR_LIMITS,
-  type ThreadMonitorAction,
-  type ThreadMonitorRef,
-  type ThreadMonitorRow,
-  type ThreadMonitorStatus,
-} from "@t3tools/contracts/jones/desktopThreadMonitor";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "~/components/ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
 import { MonitorPeerStore } from "./peerStore";

@@ -1,4 +1,5 @@
-import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useSyncExternalStore } from "react";
 import {
   collectProviderUpdateCandidates,
@@ -14,6 +15,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import {
   buildLocalEnvironmentUpdateGroups,
   environmentGroupsWithUpdates,
+  type ProviderUpdateRun,
 } from "~/components/ProviderUpdateLaunchNotification.logic";
 import {
   createProviderUpdateController,
@@ -111,20 +113,37 @@ export function useJonesProviderUpdates() {
         ]
       : [];
   });
-  const updateAll = async ({ availableOnly = false }: { readonly availableOnly?: boolean } = {}) =>
+  const updateAll = async ({
+    availableOnly = false,
+    onMachineFinished,
+  }: {
+    readonly availableOnly?: boolean;
+    /** Accepted for upstream callers; Jones notices report background provider installs. */
+    readonly quiet?: boolean;
+    readonly onMachineFinished?: (
+      environmentId: EnvironmentId,
+      runs: ReadonlyArray<ProviderUpdateRun>,
+    ) => void;
+  } = {}) =>
     (
       await Promise.all(
-        machines.map((machine) => {
-          if (!availableOnly) return controller.start(machine, updateProvider);
-          const available = noticeGroups.find(
-            (group) => group.environmentId === machine.environmentId,
-          )?.availableCandidates;
-          const candidates = machine.candidates.filter((candidate) =>
-            available?.includes(candidate),
-          );
-          return candidates.length > 0
-            ? controller.start({ ...machine, candidates }, updateProvider)
-            : [];
+        machines.map(async (machine) => {
+          const candidates = availableOnly
+            ? machine.candidates.filter((candidate) =>
+                noticeGroups
+                  .find((group) => group.environmentId === machine.environmentId)
+                  ?.availableCandidates.includes(candidate),
+              )
+            : machine.candidates;
+          const runs =
+            candidates.length === 0
+              ? []
+              : await controller.start(
+                  availableOnly ? { ...machine, candidates } : machine,
+                  updateProvider,
+                );
+          onMachineFinished?.(machine.environmentId, runs);
+          return runs;
         }),
       )
     ).flat();

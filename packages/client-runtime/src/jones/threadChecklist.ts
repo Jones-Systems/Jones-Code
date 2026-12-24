@@ -1,14 +1,19 @@
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
-  THREAD_CHECKLIST_RPC_METHODS,
   ThreadChecklistError,
-  type ExecutionEnvironmentDescriptor,
+  threadChecklistsFromSnapshot,
   type ThreadChecklist,
   type ThreadChecklistItem,
   type ThreadChecklistItemStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import {
+  applyThreadChecklistItemChange,
+  settleThreadChecklistOrder,
+} from "@t3tools/contracts/jones/threadChecklistOrdering";
+import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { requestGuarded } from "../rpc/client.ts";
@@ -19,6 +24,13 @@ import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "./liveSubscripti
 export const supportsThreadChecklists = (
   environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | null | undefined,
 ): boolean => environment?.capabilities?.supportsThreadChecklists === true;
+
+/** Several named checklists per thread, `threadChecklist.create` and chat checklist cards. */
+export const supportsMultipleThreadChecklists = (
+  environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | null | undefined,
+): boolean =>
+  supportsThreadChecklists(environment) &&
+  environment?.capabilities?.supportsMultipleThreadChecklists === true;
 
 const unavailable = () => new ThreadChecklistError({ code: "storage_unavailable" });
 
@@ -100,6 +112,115 @@ export function distinctChecklistSections(
   return sections;
 }
 
+/** Items in on-screen order: sections in first-seen order, each section's items in stored order. */
+function threadChecklistVisualOrder<T extends ThreadChecklistItem>(
+  items: ReadonlyArray<T>,
+): Array<T> {
+  return groupThreadChecklistItems(items).flatMap((group) => group.items as ReadonlyArray<T>);
+}
+
+const isDone = (item: ThreadChecklistItem) => item.status === "done";
+
+/**
+ * One keyboard step for an item. Unfinished items move among the unfinished items of their
+ * section and done items among the done items, so a step never lands a done item above work
+ * still to do. Past the edge of its section an item crosses into the neighbouring section.
+ * Returns null when the item cannot move that way.
+ */
+export function moveThreadChecklistItem<T extends ThreadChecklistItem>(
+  items: ReadonlyArray<T>,
+  itemId: string,
+  direction: -1 | 1,
+): Array<T> | null {
+  const groups = groupThreadChecklistItems(items).map((group) => ({
+    section: group.section,
+    items: [...(group.items as ReadonlyArray<T>)],
+  }));
+  const groupIndex = groups.findIndex((group) => group.items.some((item) => item.id === itemId));
+  if (groupIndex === -1) return null;
+  const group = groups[groupIndex]!;
+  const item = group.items.find((entry) => entry.id === itemId)!;
+  const lane = group.items.filter((entry) => isDone(entry) === isDone(item));
+  const laneTarget = lane.findIndex((entry) => entry.id === itemId) + direction;
+
+  if (laneTarget >= 0 && laneTarget < lane.length) {
+    const from = group.items.indexOf(item);
+    const to = group.items.indexOf(lane[laneTarget]!);
+    group.items[from] = group.items[to]!;
+    group.items[to] = item;
+    return groups.flatMap((entry) => entry.items);
+  }
+
+  const neighbour = groups[groupIndex + direction];
+  if (neighbour === undefined) return null;
+  group.items = group.items.filter((entry) => entry.id !== itemId);
+  const moved = { ...item, section: neighbour.section };
+  const unfinished = neighbour.items.filter((entry) => !isDone(entry));
+  const done = neighbour.items.filter(isDone);
+  const targetLane = isDone(item) ? done : unfinished;
+  if (direction === 1) targetLane.unshift(moved);
+  else targetLane.push(moved);
+  neighbour.items = [...unfinished, ...done];
+  return groups.flatMap((entry) => entry.items);
+}
+
+/**
+ * The order a drag produces when `activeId` is dropped on `overId`: it joins the target's
+ * section, and done items stay below unfinished ones. Null when nothing would change.
+ */
+export function planThreadChecklistDrop<T extends ThreadChecklistItem>(
+  items: ReadonlyArray<T>,
+  activeId: string,
+  overId: string,
+): Array<T> | null {
+  if (activeId === overId) return null;
+  const visual = threadChecklistVisualOrder(items);
+  const from = visual.findIndex((entry) => entry.id === activeId);
+  const to = visual.findIndex((entry) => entry.id === overId);
+  if (from === -1 || to === -1) return null;
+  const moved = [...visual];
+  const [active] = moved.splice(from, 1);
+  moved.splice(to, 0, { ...active!, section: visual[to]!.section });
+  const settled = settleThreadChecklistOrder(moved);
+  const unchanged =
+    settled.length === visual.length &&
+    settled.every(
+      (entry, index) => entry.id === visual[index]!.id && entry.section === visual[index]!.section,
+    );
+  return unchanged ? null : settled;
+}
+
+/**
+ * Applies pending check/uncheck choices on top of the last synced items with the server's
+ * ordering rules, so a checked item drops to the bottom of its section right away.
+ */
+export function applyOptimisticThreadChecklistStatuses<T extends ThreadChecklistItem>(
+  items: ReadonlyArray<T>,
+  statuses: ReadonlyMap<string, ThreadChecklistItemStatus>,
+): ReadonlyArray<T> {
+  let working: ReadonlyArray<T> = items;
+  for (const [itemId, status] of statuses) {
+    const item = working.find((entry) => entry.id === itemId);
+    if (item === undefined || item.status === status) continue;
+    working = applyThreadChecklistItemChange(working, { ...item, status });
+  }
+  return working;
+}
+
+/** Picks the selected checklist, falling back to the primary (first) one. */
+export function selectThreadChecklist(
+  checklists: ReadonlyArray<ThreadChecklist>,
+  checklistId: string | null | undefined,
+): ThreadChecklist | null {
+  return (
+    (checklistId == null
+      ? undefined
+      : checklists.find((checklist) => checklist.checklistId === checklistId)) ??
+    checklists[0] ??
+    null
+  );
+}
+
 export function createThreadChecklistAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
@@ -109,7 +230,17 @@ export function createThreadChecklistAtoms<R, E>(
       tag: THREAD_CHECKLIST_RPC_METHODS.subscribe,
       idleTtlMs: 30_000,
       transform: (events) =>
-        events.pipe(Stream.map((event): ThreadChecklist | null => event.checklist)),
+        events.pipe(
+          Stream.map((event): ReadonlyArray<ThreadChecklist> =>
+            threadChecklistsFromSnapshot(event),
+          ),
+        ),
+    }),
+    create: createEnvironmentRpcCommand(runtime, {
+      label: "jones:thread-checklist:create",
+      tag: THREAD_CHECKLIST_RPC_METHODS.create,
+      execute: (input) =>
+        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.create, input, { validateSession }),
     }),
     addItem: createEnvironmentRpcCommand(runtime, {
       label: "jones:thread-checklist:add-item",

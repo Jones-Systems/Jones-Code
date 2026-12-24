@@ -164,7 +164,6 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
     const sources = [
       ...entries.filter((entry) => entry !== "src/main.ts"),
       "src/app/DesktopUserDataOverride.ts",
-      "src/jones/previewCompanion/CompanionProduct.ts",
       "src/jones/updates/jonesNativeStartup.ts",
       "src/jones/updates/jonesNativeHelperSource.ts",
       "src/jones/updates/jonesSigningSource.ts",
@@ -172,10 +171,11 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       "src/jones/updates/jonesColdDarwinLayout.ts",
     ];
     await NodeFSP.mkdir(NodePath.join(directory, "scripts/lib"), { recursive: true });
-    await NodeFSP.copyFile(
-      new URL("../../../scripts/lib/server-compile-cache.ts", import.meta.url),
-      NodePath.join(directory, "scripts/lib/server-compile-cache.ts"),
-    );
+    for (const helper of ["server-compile-cache.ts", "compile-cache.ts"])
+      await NodeFSP.copyFile(
+        new URL(`../../../scripts/lib/${helper}`, import.meta.url),
+        NodePath.join(directory, "scripts/lib", helper),
+      );
     const sharedPackageDirectory = NodePath.join(directory, "node_modules/@t3tools/shared");
     const electronPackageDirectory = NodePath.join(directory, "node_modules/electron");
     await Promise.all([
@@ -186,10 +186,6 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       NodeFSP.mkdir(electronPackageDirectory, { recursive: true }),
     ]);
     await Promise.all([
-      NodeFSP.copyFile(
-        new URL("../../../packages/shared/src/jones/previewCompanionProduct.ts", import.meta.url),
-        NodePath.join(sharedPackageDirectory, "previewCompanionProduct.ts"),
-      ),
       NodeFSP.copyFile(
         new URL("../../../packages/shared/src/jones/nativeWriterFence.ts", import.meta.url),
         NodePath.join(sharedPackageDirectory, "nativeWriterFence.ts"),
@@ -204,7 +200,6 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
           name: "@t3tools/shared",
           type: "module",
           exports: {
-            "./jones/previewCompanionProduct": "./previewCompanionProduct.ts",
             "./jones/nativeWriterFence": "./nativeWriterFence.ts",
             "./jones/desktopNativeOwner": "./desktopNativeOwner.ts",
           },
@@ -264,8 +259,9 @@ export const startBackend = startJonesColdBackend;
           {
             name: "owned-server-cache-fixture-layout",
             resolveId(id) {
-              if (id === "../../../scripts/lib/server-compile-cache.ts")
-                return NodePath.join(directory, "scripts/lib/server-compile-cache.ts");
+              const helper =
+                /^\.\.\/\.\.\/\.\.\/scripts\/lib\/((?:server-)?compile-cache\.ts)$/.exec(id);
+              if (helper) return NodePath.join(directory, "scripts/lib", helper[1]);
             },
           },
         ],
@@ -512,29 +508,6 @@ export const startBackend = startJonesColdBackend;
     const invalid = runBoot("relative/profile");
     assert.throws(invalid.load, /must be an absolute path/);
     assert.deepEqual(invalid.operations, []);
-    const companion = runBoot("/ordinary/profile", {
-      name: "jones-preview-companion",
-      jonesDesktopProduct: "preview-companion",
-    });
-    companion.load();
-    assert.deepEqual(companion.operations, [
-      "mkdir:/fixture/appData/Jones Preview Companion",
-      "mkdir:/fixture/appData/Jones Preview Companion/Session",
-      "mkdir:/fixture/home/.jones-preview-companion",
-      "userData:/fixture/appData/Jones Preview Companion",
-      "sessionData:/fixture/appData/Jones Preview Companion/Session",
-      "cache",
-      "startup",
-    ]);
-    assert.equal(companion.env.T3CODE_HOME, "/fixture/home/.jones-preview-companion");
-    assert.equal(companion.env.JONES_PREVIEW_COMPANION_PRODUCT, "true");
-    assert.equal(
-      companion.env.T3CODE_DESKTOP_USER_DATA_DIR,
-      "/fixture/appData/Jones Preview Companion",
-    );
-    const missingMarker = runBoot(undefined, { name: "jones-preview-companion" });
-    assert.throws(missingMarker.load, /Invalid preview companion product marker/);
-    assert.deepEqual(missingMarker.operations, []);
     const fixture = `console.log(require('node:module').getCompileCacheDir() ? 'cached' : 'uncached');`;
     await NodeFSP.writeFile(NodePath.join(outputDirectory, "main.cjs"), fixture);
     await NodeFSP.writeFile(

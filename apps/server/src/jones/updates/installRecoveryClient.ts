@@ -1,24 +1,23 @@
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  EnvironmentHttpApi,
-  JonesInstallDiagnosticsReport,
-  projectInstallDiagnostics,
-  type InstallDiagnosticsInput,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   JONES_RECOVER_CLEANUP_TIMEOUT_MS,
   type JonesOperationId,
   type JonesOperationReceipt,
 } from "@t3tools/contracts/jones/jonesOperations";
+import {
+  JonesInstallDiagnosticsReport,
+  projectInstallDiagnostics,
+  type InstallDiagnosticsInput,
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { GlobalFlag } from "effect/cli";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 

@@ -3,7 +3,7 @@ import type {
   ContinuityOwner,
   ContinuityRecoveryCapability,
   ContinuitySnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import { codexContinuityContext } from "./codexTransport.ts";
 import { buildRecoveryCapsule } from "./capsule.ts";
 import { continuityDigest, CONTINUITY_LIMITS, utf8Bytes } from "./model.ts";

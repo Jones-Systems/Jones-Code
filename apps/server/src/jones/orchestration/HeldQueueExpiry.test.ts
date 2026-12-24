@@ -4,29 +4,32 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2Run,
   NodeId,
   RunAttemptId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   DEFAULT_HELD_QUEUE_EXPIRY_HOURS,
@@ -69,10 +72,10 @@ const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Queue tests inspect durable start intent without a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = SqlitePersistence.layerMemory;
 const testLayer = Layer.mergeAll(
   database,
@@ -277,6 +280,115 @@ describe("held queue expiry", () => {
           [(yield* f.run("peer-young")).id, (yield* f.run("peer-late-hold")).id],
         );
         assert.equal(status((yield* f.projection()).runs, "human-old"), "queued");
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "keeps the owner's held answers past the expiry, marked or recorded before markers",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const active = yield* f.run("active");
+        const rewrite = (message: OrchestrationV2ConversationMessage) =>
+          f.store.apply({
+            id: EventId.make(`rewrite:${message.id}`),
+            type: "message.updated",
+            threadId: f.threadId,
+            occurredAt: message.updatedAt,
+            payload: message,
+          });
+        /** Answers a deferred question as the owner, then holds the run that delivers the answer. */
+        const holdAnswer = (key: string) =>
+          Effect.gen(function* () {
+            const requestId = RuntimeRequestId.make(`user-response-${key}`);
+            yield* f.orchestrator.dispatch({
+              type: "user_input_request.record",
+              commandId: CommandId.make(`record:${key}`),
+              threadId: f.threadId,
+              runId: active.id,
+              rootNodeId: active.rootNodeId!,
+              providerInstanceId: instanceId,
+              requestId,
+              requestNodeId: NodeId.make(`node:${key}`),
+              turnItemId: TurnItemId.make(`item:${key}`),
+              question: {
+                id: "response",
+                header: "Release",
+                question: "Approve the release?",
+                options: [],
+                required: true,
+                allowCustomAnswer: true,
+              },
+            });
+            yield* f.orchestrator.dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(`respond:${key}`),
+              threadId: f.threadId,
+              requestId,
+              answers: { response: ["Only after the backup finishes"] },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const { messages, runs } = yield* f.projection();
+            const message = messages.find(({ id }) => id === `async-answer:${requestId}`)!;
+            const run = runs.find(({ userMessageId }) => userMessageId === message.id)!;
+            assert.equal(message.creationSource, "web");
+            assert.deepEqual(message.context?.ownerAnswer, { requestId });
+            yield* f.putRestartHold(run);
+            return { message, run };
+          });
+        const marked = yield* holdAnswer("marked");
+        const unmarked = yield* holdAnswer("unmarked");
+        // Before markers, the server also saved the owner's answer under its own name.
+        const { context: _marker, ...answer } = unmarked.message;
+        const beforeMarkers = { ...answer, creationSource: "server" as const };
+        yield* rewrite(beforeMarkers);
+        assert.isUndefined(
+          (yield* f.projection()).messages.find(({ id }) => id === beforeMarkers.id)?.context,
+        );
+        // Choosing how to recover a missing checkout delivers the typed message again as the server.
+        yield* f.holdNew("recovered", "user");
+        yield* rewrite({
+          ...(yield* f.message("recovered")),
+          creationSource: "server",
+          context: {
+            version: 1,
+            records: [],
+            checkoutRecovery: {
+              requestId: RuntimeRequestId.make("checkout-recovery:run"),
+              choice: "conversation",
+            },
+          },
+        });
+        yield* f.holdNew("server-old", "server");
+        yield* TestClock.adjust("25 hours");
+
+        const result = yield* sweepHeldQueue({ expiryMs });
+        assert.deepEqual(
+          result.cancelled.map((entry) => entry.runId),
+          [(yield* f.run("server-old")).id],
+        );
+        const kept = [marked.run, unmarked.run, yield* f.run("recovered")];
+        for (const { id } of kept) {
+          // The check at commit protects the answer even when a sweep names its exact expired hold.
+          const commandId = heldQueueExpiryCommandId(id);
+          const stale = yield* f.orchestrator
+            .dispatch({ type: "queued-run.cancel", commandId, threadId: f.threadId, runId: id })
+            .pipe(
+              Effect.provideService(HeldQueueExpiryCancel, {
+                commandId,
+                threadId: f.threadId,
+                runId: id,
+                hold: (yield* f.holds.get([id])).get(id),
+                expiryMs,
+              }),
+              Effect.flip,
+            );
+          assert.instanceOf(staleHeldQueueExpiry(stale), HeldQueueExpiryStale);
+          const run = (yield* f.projection()).runs.find((candidate) => candidate.id === id);
+          assert.equal(run?.status, "queued");
+          assert.isTrue(run?.queueHeld);
+        }
       }).pipe(Effect.provide(testLayer)),
   );
 
@@ -540,14 +652,22 @@ describe("held message classification", () => {
     has_sender_thread: 0,
     has_scheduled_task: 0,
     has_idle_compaction: 0,
+    has_checkout_recovery: 0,
     ...overrides,
   });
 
-  it("treats only client-typed user messages, or unknown messages, as human", () => {
+  it("treats only a person's own words, or unknown messages, as human", () => {
+    const answer = { message_id: "async-answer:request", creation_source: "server" };
     assert.isTrue(isHumanTypedHeldMessage(row()));
     assert.isTrue(isHumanTypedHeldMessage(row({ creation_source: "mobile" })));
     assert.isTrue(isHumanTypedHeldMessage(row({ message_id: null })));
+    assert.isTrue(isHumanTypedHeldMessage(row(answer)));
+    assert.isTrue(
+      isHumanTypedHeldMessage(row({ creation_source: "server", has_checkout_recovery: 1 })),
+    );
     for (const automatic of [
+      row({ ...answer, created_by: "agent" }),
+      row({ ...answer, has_sender_thread: 1 }),
       row({ message_id: "message:restart-continuation:run" }),
       row({ has_notification: 1 }),
       row({ has_delegated_completion: 1 }),
@@ -585,10 +705,10 @@ describe("queue hold reasons", () => {
   const adapter = {
     instanceId,
     driver: ProviderDriverKind.make("codex"),
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("Queue tests inspect durable start intent without a provider"),
-  } as ProviderAdapterV2Shape;
+  } as ProviderAdapterShape;
   const database = SqlitePersistence.layerMemory;
   const testLayer = Layer.mergeAll(
     database,
@@ -861,6 +981,7 @@ describe("queue hold reasons", () => {
           Layer.mergeAll(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getRecoveryThreadIds: () => Effect.succeed([threadId]),
+              endDeletedThreadProviderWork: Effect.void,
               getRuntimeRecoveryProjection: () => Effect.succeed(projection),
               getThreadRecords: () => Effect.succeed(projection),
               // Upstream recovery reads queued messages by ID; the fixture has none.

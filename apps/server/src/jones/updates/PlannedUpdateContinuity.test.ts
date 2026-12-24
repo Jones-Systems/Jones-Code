@@ -1,12 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { makeTaskStopStore, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  MessageId,
-  RunId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { WORK_MODE_INTERVAL_MS } from "@t3tools/shared/jones/workMode";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,7 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadCommands from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
@@ -57,7 +53,7 @@ function harness(initial = workModeFixture(), options: { enabled?: boolean; live
   let projection = initial;
   let live = options.live ?? true;
   const session = initial.providerSessions[0]!;
-  const runtime: ProviderAdapterV2SessionRuntime = {
+  const runtime: ProviderAdapterSessionRuntime = {
     instanceId: session.providerInstanceId,
     driver: session.driver,
     providerSessionId: session.id,

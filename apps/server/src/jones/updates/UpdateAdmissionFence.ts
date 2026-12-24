@@ -1,4 +1,4 @@
-import { ServerSelfUpdateError } from "@t3tools/contracts";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

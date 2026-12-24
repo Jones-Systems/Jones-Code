@@ -10,10 +10,9 @@ import { it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
-  EnvironmentId,
   type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesInstallPlan,
   JonesInstallPlanCliRequest,
@@ -28,7 +27,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import * as TestConsole from "effect/testing/TestConsole";
 import { expect, vi } from "vite-plus/test";
 

@@ -2,18 +2,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/shared/jones/pinOrder";
-import {
-  EnvironmentId,
-  EventId,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2ThreadShell,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+import { EnvironmentId, EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -28,7 +24,7 @@ import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorProjectionError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread } from "../../../../testkit/PullRequestFixtures.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -118,6 +114,10 @@ const makeEnvironment = (
       ...current,
       pinnedAt: pinned ? current.pinnedAt : DateTime.makeUnsafe("2026-10-16T12:00:00Z"),
       ...(pinned || command.orderKey === undefined ? {} : { pinOrderKey: command.orderKey }),
+      // A pin wakes a snoozed thread and unsettles a settled one, pinned or not.
+      snoozedUntil: null,
+      snoozedAt: null,
+      settledOverride: current.settledOverride === "settled" ? "active" : current.settledOverride,
     });
   };
   const dependencies = Layer.mergeAll(
@@ -580,5 +580,46 @@ describe("t3_thread_organize placement", () => {
       expect(env.keyOf("target")).toBeNull();
       expect(env.pinnedOrder()).toEqual(["anchor", "target"]);
     }),
+  );
+
+  it.effect(
+    "placing an already pinned snoozed or settled target wakes it as a plain pin does",
+    () =>
+      Effect.gen(function* () {
+        const parked = (id: string, pinOrderKey: string, settled: boolean) => ({
+          ...shell(id, { pinOrderKey }),
+          ...(settled
+            ? {
+                settledOverride: "settled" as const,
+                settledAt: DateTime.makeUnsafe("2026-10-16T11:00:00Z"),
+              }
+            : {
+                snoozedUntil: DateTime.makeUnsafe("2026-10-17T10:00:00Z"),
+                snoozedAt: DateTime.makeUnsafe("2026-10-16T11:00:00Z"),
+              }),
+        });
+        const env = makeEnvironment([
+          shell("anchor", { pinOrderKey: "m" }),
+          parked("snoozed", "c", false),
+          parked("settled", "d", true),
+        ]);
+        const placements = [
+          ["snoozed", below("anchor")],
+          ["settled", { position: "exact", orderKey: "w" }],
+        ] as const;
+        for (const [id, placement] of placements) {
+          const result = yield* env.invoke({ action: "pin", threadId: id, placement });
+          expect(result.isFailure, id).toBe(false);
+          expect(result.result, id).toMatchObject({ sequence: env.commands.length });
+          expect(env.commands.slice(-2), id).toEqual([
+            expect.objectContaining({ type: "thread.pin.reorder", threadId: id }),
+            expect.objectContaining({ type: "thread.pin", threadId: id }),
+          ]);
+          const after = env.shells.get(ThreadId.make(id))!;
+          expect(after.snoozedUntil ?? null, id).toBeNull();
+          expect(after.settledOverride, id).not.toBe("settled");
+        }
+        expect(env.pinnedOrder()).toEqual(["anchor", "snoozed", "settled"]);
+      }),
   );
 });

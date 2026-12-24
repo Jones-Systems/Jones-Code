@@ -181,7 +181,17 @@ owned backend, snapshot the database, and trial-start before committing.
 - Use one recovery snapshot of the database, WAL/SHM, and required settings.
   Release the task's snapshot after commit or durably recorded rollback;
   do not copy browser caches or retain a second failed database indefinitely.
-  Existing historical backups are outside routine update cleanup.
+  Install retention keeps only the database copy that undoes the running
+  version, for automatic updates and manual installs alike. It proposes older
+  copies and removes them only while **Install retention** is set to Retire. A
+  copy with a missing, damaged or unresolved record stays. A record that names
+  a vanished install stops blocking only once it is finished and older than the
+  running install. Cleanup runs in the background about a minute after the app
+  starts; **Settings → Maintenance** shows what the last check found. A cleanup that
+  was cut short finishes at the next start, under the same setting. The failed
+  version's database that a rolled-back update sets aside may go after a later
+  install. Backup folders that no install record names, and databases set aside
+  before rollbacks recorded them, are outside this cleanup.
 - Restart recovery must not guess. Restore the snapshot over live state only
   when the launcher recorded that the trial child was the last writer. When
   another writer, such as the desktop app, changed that state, hold with an
@@ -572,6 +582,10 @@ protection or ruleset enforces it today; this contract does.
 Every other check is advisory:
 
 - [Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml);
+- [Jones SquashFS canary](../../.github/workflows/jones-squashfs-canary.yml) (path-filtered
+  same-repository PR canary that builds and mounts the SquashFS `node_modules` image in runner
+  temp space without saving caches, runs `Qualification.test.ts` on OverlayFS, and verifies clean
+  teardown);
 - `Jones update qualification`;
 - `Server parallel qualification` (serial Linux/macOS source, bundle, Electron Node
   and installed SEA measurements; failed or unknown evidence is not qualification);
@@ -622,7 +636,8 @@ producer's report digest. Each shard with hits reruns one fresh as an audit.
 The transfer-budget and service-control tests always run fresh. Shards using
 the cache path do not contribute timings.
 
-Main pushes always run the full fresh command and never download test results.
+Main pushes run the full fresh command and never download test results, unless
+[main tree replay](#replaying-a-qualified-tree-on-main) selects those suites out.
 Canonical main runs the existing eight shards through the hosted parallel lanes
 pull requests use (four pure, three isolated and two stateful workers), so it no
 longer supplies serial shard weights: Server Timings records parallel evidence
@@ -676,8 +691,8 @@ failing main.
 A trusted same-repository pull request shard (not a fork or Dependabot, with
 `T3_TASK_CACHE_READ_TOKEN` present) uses the first parent of the checked-out
 PR merge commit as its base when the second parent matches the event's PR head.
-Otherwise it uses the event's base SHA. It checks up to ten completed canonical
-main `ci.yml` pushes with a conclusion of `success` or `failure` for an unexpired
+Otherwise it uses the event's base SHA. On the first attempt it requests 30 completed
+main `ci.yml` pushes and checks up to 20 canonical successes or failures for an unexpired
 immutable marker and chooses the closest related commit. For a failed workflow,
 it uses the newest marker attempt on which `Test Server 1` through `Test Server 8` and
 `Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
@@ -699,12 +714,15 @@ The shard's `server-result-cache.json` records each file as fresh or cached with
 its producer, and the Vitest JSON stays fresh evidence only. These shards do
 not contribute timings; only the serial shard or nightly oracle produces weights.
 
-To disable Phase 2 R2 reuse and publication, set `JONES_SERVER_R2_CACHE` to
-`off` under **Settings → Secrets and variables → Actions → Variables**. If
-`JONES_SERVER_RESULT_CACHE` is `on`, shards may still restore legacy GitHub
-Actions archives. For a fully fresh run, set both switches to `off` and choose
-**Re-run all jobs**. Each shard reads the switches again on each attempt.
-Reruns that predate the rollout retain their original workflow definition.
+**Break glass after a server cache escape**
+
+1. Open the failed shard's `server-cache-escape-a<attempt>-s<shard>-of-<count>` artifact (30 days).
+   Compare the cached producer and fresh result for the named file. A cache miss alone is harmless.
+2. For a verified escape, **bump `JONES_SERVER_R2_CACHE_EPOCH` to a new value** under
+   **Settings → Secrets and variables → Actions → Variables** to invalidate prior results.
+3. Choose **Re-run failed jobs**. Rerun shards execute every file fresh. Investigate the disagreement
+   even if the rerun passes. To suspend reuse and publication, set `JONES_SERVER_R2_CACHE` and
+   `JONES_SERVER_RESULT_CACHE` to `off`. Older runs retain their original workflow definition.
 
 Apple Silicon jobs install dependencies from the lockfile on every run.
 They do not restore or save the pnpm package-store archive. In recent CI runs,
@@ -762,7 +780,13 @@ without an image does, mounts the new image to prove it works on that
 kernel, saves it, and keeps the newest two on `main`. Pull requests read `main`'s
 entries through ordinary cache scoping and never save one, so a pull request that
 changes the lockfile or a manifest misses and installs the original way until
-its change lands.
+its change lands. Same-repository pull requests that touch the SquashFS helper,
+its tests, `jones-setup-vp`, the image publisher or the canary workflow itself
+also trigger [`jones-squashfs-canary.yml`](../../.github/workflows/jones-squashfs-canary.yml),
+which builds the image in runner temp space without publishing or saving any
+cache, mounts it through `squashfs-node-modules.mjs mount`, verifies live
+OverlayFS state, runs `apps/server/src/jones/workspaceRetirement/Qualification.test.ts`,
+and verifies clean unmount/teardown.
 
 The key in [`squashfs-node-modules.mjs`](../../scripts/jones/ci/squashfs-node-modules.mjs)
 names the runner OS, architecture and image, Node.js, pnpm and Electron download
@@ -781,6 +805,14 @@ their own installs. The image holds no Electron binary; `ensure:electron` writes
 into the overlay. Jobs register no post step, because the hosted VM is discarded.
 Each image is about 1.3 GiB. They live in `main`'s scope, outside the PR cache
 capacity cleanup.
+
+A pnpm store takes about 2 GB of the repository's 10 GB cache, so only runs on
+`main` save one. Pull requests and manual branch runs restore `main`'s store
+read-only. Set up a new Linux job through `jones-setup-vp`, which follows this
+rule; pass `image: "false"` to install without the image, or `install-args` for
+a filtered install.
+[`pnpm-store-writers.node-test.mjs`](../../scripts/jones/ci/pnpm-store-writers.node-test.mjs)
+fails when any other run can save a store.
 
 ### Standing delivery and merge contract
 

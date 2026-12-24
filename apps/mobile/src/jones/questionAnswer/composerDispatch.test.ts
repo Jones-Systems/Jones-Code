@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderSessionId } from "@t3tools/contracts";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { resolveComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 
 import { approvalRedirectTarget, resolveQuestionAwareDispatchMode } from "./composerDispatch";

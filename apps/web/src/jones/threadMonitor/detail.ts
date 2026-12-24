@@ -1,11 +1,11 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
-import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   DESKTOP_THREAD_MONITOR_PROTOCOL,
   THREAD_MONITOR_LIMITS,
   decodeThreadMonitorFrame,
   type ThreadMonitorDetail,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { findLatestProposedPlan, hasActionableProposedPlan } from "../../session-logic";
 import type { MonitorSelection } from "./store";
 

@@ -1,0 +1,71 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "sidebar-profiles",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/sidebarProfiles/",
+    "apps/web/src/jones/sidebarProfiles/",
+    "apps/web/src/jones/workstreams/writerIdentity.ts",
+    "packages/client-runtime/src/jones/sidebarProfiles/",
+    "docs/user/sidebar-profiles.md"
+  ],
+  "hookPaths": ["apps/web/src/components/HistorySwipeNavigation.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/sidebarProfiles/service.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/sidebarProfiles/ws.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/sidebarProfilesRpc.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/NewThreadProfilePicker.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/draftProfile.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/newThreadProfile.ts"
+    },
+    {
+      "from": "apps/web/src/components/HistorySwipeNavigation.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/swipe.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/SidebarProfileBar.tsx"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/state.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/threadProfileMenu.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/useSidebarProfileFilter.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/SidebarProfileBar.tsx"
+    },
+    {
+      "from": "apps/web/src/components/threadActionMenu.logic.ts",
+      "to": "apps/web/src/jones/sidebarProfiles/threadProfileMenu.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useHandleNewThread.ts",
+      "to": "apps/web/src/jones/sidebarProfiles/draftProfile.ts"
+    }
+  ]
+}

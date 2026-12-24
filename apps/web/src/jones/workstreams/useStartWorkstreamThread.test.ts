@@ -4,7 +4,8 @@ import type {
   PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import type { Project } from "../../types";
@@ -22,7 +23,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("gt-react", async (importOriginal) => {
   const gt = await importOriginal<typeof import("gt-react")>();
-  return { ...gt, useMessages: () => gt.mFallback };
+  return { ...gt, useMessages: () => gt.mSource };
 });
 vi.mock("../../state/environments", () => ({
   usePrimaryEnvironmentId: () => fixtures.primaryId,

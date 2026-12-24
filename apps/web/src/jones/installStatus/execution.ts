@@ -1,6 +1,7 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import {
   executeJonesAction,
   type JonesExecutionResult,
@@ -12,7 +13,6 @@ import {
   JonesOperationNotSentError,
   resolveJonesExactSourceAction,
 } from "@t3tools/client-runtime/jones/updates";
-import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import {
   isProvisionalUnsupportedReceipt,
   validateOperationEvidence,

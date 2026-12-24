@@ -365,7 +365,7 @@ export const twoShards = (directory) => [
   [
     [NodePath.join(server(directory), "src/b.test.ts"), [["four", "passed"]]],
     [
-      NodePath.join(server(directory), "integration/transferBudgetV2.integration.test.ts"),
+      NodePath.join(server(directory), "benchmarks/transferBudgetV2.integration.test.ts"),
       [["five", "passed"]],
     ],
   ],
@@ -375,7 +375,7 @@ export const publisherInputs = {
   inspect: (file) =>
     file === "src/dynamic.test.ts"
       ? { eligible: false, reason: "dynamic-import:src/dynamic.test.ts" }
-      : file.startsWith("integration/")
+      : file.startsWith("benchmarks/")
         ? { eligible: false, reason: "always-fresh" }
         : { eligible: true, inputDigest: digestOf(file), inputs: 2 },
 };

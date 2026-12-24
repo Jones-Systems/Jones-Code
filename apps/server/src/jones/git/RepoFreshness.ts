@@ -1,13 +1,13 @@
-import type {
-  ProjectId,
-  ProjectSettingsOverrides,
-  ServerSettings,
-  ServerSettingsError,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
   LocalDefaultHealth,
   RepoFreshnessProjectHealth,
 } from "@t3tools/contracts/jones/repoFreshness";
+import type {
+  ProjectSettingsOverrides,
+  ServerSettings,
+  ServerSettingsError,
+} from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";

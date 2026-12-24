@@ -1,15 +1,13 @@
+import type { CommandId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  CommandId,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2StoredEvent,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   latestExecutedRun,
   latestRootProviderFailureItem,
+  usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -252,6 +250,29 @@ export function makeUsageLimitRecoveryTransaction(
     });
   });
 
+  // The server's retry time when `runId` is a continuation refused without a later reset,
+  // within the bounded backoff; null otherwise.
+  const refusedContinuationRetry = Effect.fn("UsageLimitRecovery.refusedContinuationRetry")(
+    function* (threadId: ThreadId, runId: RunId) {
+      const run = yield* projections.getRun(threadId, runId);
+      if (run == null || run.usageLimitContinuationOfRunId === undefined) return null;
+      const runs: Array<OrchestrationV2Run> = [run];
+      for (let current = run; runs.length <= 3;) {
+        const sourceRunId = current.usageLimitContinuationOfRunId;
+        if (sourceRunId === undefined) break;
+        const source = yield* projections.getRun(threadId, sourceRunId);
+        if (source == null) break;
+        runs.push(source);
+        current = source;
+      }
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["error"],
+        turnItemRunIds: runs.map((candidate) => candidate.id),
+      });
+      return usageLimitRecoveryResetAt(run, runs, turnItems);
+    },
+  );
+
   const applyChoice = Effect.fn("UsageLimitRecovery.applyChoice")(function* (
     input: RecoveryCommand,
   ) {
@@ -283,6 +304,16 @@ export function makeUsageLimitRecoveryTransaction(
     const explicit = !input.commandId.startsWith("limit-arm:");
     if (recovery?.autoResume && Date.parse(recovery.resetAt) === Date.parse(row.resetAt ?? ""))
       yield* store.arm({ ...basis, nextEligibleAt: recovery.resetAt, explicit });
+    else if (
+      recovery?.autoResume &&
+      (yield* refusedContinuationRetry(input.threadId, row.runId)) === recovery.resetAt
+    )
+      yield* store.arm({
+        ...basis,
+        nextEligibleAt: recovery.resetAt,
+        explicit,
+        refusedRetry: true,
+      });
     else
       yield* store.hold({
         ...basis,

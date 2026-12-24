@@ -12,6 +12,11 @@ export const CheckoutRecoveryAnswer = Schema.Struct({
   requestId: RuntimeRequestId,
   choice: CheckoutRecoveryChoice,
 });
+/**
+ * Marks the message that carries the owner's own answer to a deferred question. Only the server
+ * sets it, so that answer may be asked how to recover a missing checkout like a typed message.
+ */
+export const OwnerQuestionAnswer = Schema.Struct({ requestId: RuntimeRequestId });
 export const CheckoutRecoveryOffer = Schema.Struct({
   worktreePath: Schema.NonEmptyString,
   branch: Schema.NullOr(Schema.NonEmptyString),

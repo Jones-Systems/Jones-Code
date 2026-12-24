@@ -2,12 +2,9 @@ import {
   deriveDispatcherFailureRecovery,
   dispatcherSlotFailure,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import {
-  EnvironmentId,
-  ThreadId,
-  type DispatcherSlotState,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useGT } from "gt-react";

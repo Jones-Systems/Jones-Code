@@ -1,5 +1,5 @@
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import type { PlanId, ThreadId } from "@t3tools/contracts";
+import type { PlanId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export function planFollowUpSource(
   interactionMode: "default" | "plan",

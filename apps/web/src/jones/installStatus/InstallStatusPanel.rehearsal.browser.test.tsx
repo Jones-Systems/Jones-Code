@@ -2,7 +2,7 @@ import "./testing/reactOwnerStacks";
 import "../../index.css";
 import { describe, expect, it } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlanResult,
   JonesInstallPlanState,

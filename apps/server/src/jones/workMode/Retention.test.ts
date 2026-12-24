@@ -1,11 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  MessageId,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import { workModeFixture } from "./Fixtures.testkit.ts";

@@ -7,21 +7,22 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import { GitCommandError, type GitCommandFailureReason } from "@t3tools/contracts/git";
 import {
-  GitCommandError,
   SourceControlProviderError,
   SourceControlRepositoryError,
-  type GitCommandFailureReason,
+  SourceControlProviderKind,
   type SourceControlCloneRepositoryInput,
   type SourceControlCloneRepositoryResult,
   type SourceControlCloneProtocol,
-  SourceControlProviderKind,
+  type SourceControlPublishHostInput,
+  type SourceControlPublishHostResult,
   type SourceControlPublishRepositoryInput,
   type SourceControlPublishRepositoryResult,
   type SourceControlRepositoryCloneUrls,
   type SourceControlRepositoryInfo,
   type SourceControlRepositoryLookupInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
 
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -62,6 +63,9 @@ export class SourceControlRepositoryService extends Context.Service<
     readonly publishRepository: (
       input: SourceControlPublishRepositoryInput,
     ) => Effect.Effect<SourceControlPublishRepositoryResult, SourceControlRepositoryError>;
+    readonly publishHost: (
+      input: SourceControlPublishHostInput,
+    ) => Effect.Effect<SourceControlPublishHostResult, SourceControlRepositoryError>;
   }
 >()("t3/sourceControl/SourceControlRepositoryService") {}
 
@@ -615,6 +619,7 @@ export const make = Effect.gen(function* () {
         cwd: input.cwd,
         repository: input.repository.trim(),
         visibility: input.visibility,
+        ...(input.expectedHost ? { expectedHost: input.expectedHost } : {}),
       });
       const remoteUrl = selectRemoteUrl(urls, input.protocol);
       const remoteName = yield* git.ensureRemote({
@@ -694,6 +699,13 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const publishHost = Effect.fn("SourceControlRepositoryService.publishHost")(function* (
+    input: SourceControlPublishHostInput,
+  ) {
+    const provider = yield* providers.get(input.provider);
+    return { host: provider.publishHost ? yield* provider.publishHost({ cwd: input.cwd }) : null };
+  });
+
   // Forwarders retain the underlying operation spans.
   return SourceControlRepositoryService.of({
     lookupRepository: Effect.fnUntraced(function* (input) {
@@ -726,6 +738,9 @@ export const make = Effect.gen(function* () {
       return yield* publishRepository(input).pipe(
         mapRepositoryError("publishRepository", input.provider),
       );
+    }),
+    publishHost: Effect.fnUntraced(function* (input) {
+      return yield* publishHost(input).pipe(mapRepositoryError("publishHost", input.provider));
     }),
   });
 });

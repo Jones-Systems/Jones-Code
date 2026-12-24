@@ -2,17 +2,20 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { useSyncExternalStore } from "react";
-import { EnvironmentId, type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
-import type {
-  JonesUpdateBuildList,
-  JonesUpdateProvenance,
-} from "@t3tools/contracts/jones/jonesUpdates";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlanRequest,
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesUpdateBuildList,
+  JonesUpdateProvenance,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
 import { act, render, stubGlobal } from "../../../test/render";
+import { SidebarProvider } from "../../components/ui/sidebar";
+import { JonesSidebarUtilityMenu } from "../navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdatePill } from "../../components/sidebar/SidebarUpdatePill";
 import { setUpdateEverythingRun } from "../../components/sidebar/updateEverythingRun";
 import { ToastProvider } from "../../components/ui/toast";
@@ -47,6 +50,11 @@ vi.mock("../../state/desktopUpdate", async (original) => ({
 vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
   useEnvironments: () => ({ environments: [] }),
+  usePullRequestsSupported: () => true,
+}));
+vi.mock("../remoteAdmission/useAdmission", async (original) => ({
+  ...(await original<typeof import("../remoteAdmission/useAdmission")>()),
+  useAdmissionOverview: () => ({ held: 123, capped: true, unknown: 1 }),
 }));
 vi.mock("../../components/ProviderUpdatesAction", async (original) => ({
   ...(await original<typeof import("../../components/ProviderUpdatesAction")>()),
@@ -216,6 +224,67 @@ const openReview = async () => {
 };
 
 describe("bottom-right qualified build review through the real bulk handoff", () => {
+  it("keeps variations, the requests count, account and update actions separate at sidebar widths", async () => {
+    using f = fixture();
+    using _bridge = stubGlobal("desktopBridge", {
+      ...f.bridge,
+      uiVariations: {
+        list: async () => ({
+          variationsDir: "/fixtures",
+          activeVariationId: null,
+          activeCustomFrontend: "/fixtures/custom",
+          variations: [],
+        }),
+        onChange: () => () => {},
+      },
+    });
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <div data-testid="footer" style={{ width: 222 }}>
+            <JonesSidebarUtilityMenu
+              account={
+                <button type="button" className="size-9" aria-label="Account">
+                  A
+                </button>
+              }
+            />
+          </div>
+        </SidebarProvider>
+      </ToastProvider>,
+    );
+    const variations = screen.getByRole("button", { name: "UI Variations" });
+    await expect.element(variations).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /^Review Jones Code/ })).toBeVisible();
+    const footer = screen.getByTestId("footer").element() as HTMLElement;
+    for (const width of [222, 192, 340]) {
+      footer.style.width = `${width}px`;
+      const badge = screen.getByText("123+?").element();
+      expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth);
+      const buttons = Array.from(footer.querySelectorAll("button"), (button) =>
+        button.getBoundingClientRect(),
+      );
+      expect(buttons.length).toBeGreaterThanOrEqual(8);
+      const bounds = footer.getBoundingClientRect();
+      for (const [index, rect] of buttons.entries()) {
+        expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+        expect(rect.right).toBeLessThanOrEqual(bounds.right);
+        for (const other of buttons.slice(index + 1)) {
+          expect(
+            rect.right <= other.left ||
+              other.right <= rect.left ||
+              rect.bottom <= other.top ||
+              other.bottom <= rect.top,
+          ).toBe(true);
+        }
+      }
+    }
+    await variations.click();
+    await expect
+      .element(page.getByRole("button", { name: "Manage UI variations in Settings" }))
+      .toBeVisible();
+  });
+
   it("reviews first, retains the alternate identity, and latches repeated combined/providers clicks", async () => {
     using f = fixture();
     let finish!: (accepted: boolean) => void;

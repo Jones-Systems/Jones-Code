@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, MessageId, OrchestrationV2ProviderSession } from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ProviderSession } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -12,7 +13,7 @@ import { CodexFailoverError } from "../jones/codexFailover/CodexFailover.ts";
 import * as Titles from "../jones/threadTitle/store.ts";
 import { withRuntimeUseAttachmentPublication } from "../jones/cleanup/RuntimeUseAttachment.ts";
 import { RuntimeUseError } from "../jones/cleanup/RuntimeUseProtocol.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as Admission from "../jones/updates/UpdateAdmissionFence.ts";
 
 // Reuse the synthetic core persistence harness. These cases never start a provider or worker.
@@ -242,7 +243,7 @@ it.effect(
         status: "ready",
         cwd: "/synthetic-core",
         model: "test",
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: Fixture.time,
         updatedAt: Fixture.time,
         lastError: null,

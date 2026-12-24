@@ -1,4 +1,4 @@
-import type { OrchestrationV2RunStatus } from "@t3tools/contracts";
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
 import type { DispatcherRecovery } from "./dispatcherFailure";
@@ -9,10 +9,15 @@ const Dismissal = Schema.Struct({
   threadId: Schema.NonEmptyString,
   requestId: Schema.NonEmptyString,
   kind: Schema.Literals(["sent", "failure", "answer"]),
+  messageId: Schema.optionalKey(Schema.NonEmptyString),
+  issue: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export type DispatcherNoticeDismissal = typeof Dismissal.Type;
-export type DispatcherNoticeRequest = Omit<DispatcherNoticeDismissal, "kind">;
+export type DispatcherNoticeRequest = Pick<
+  DispatcherNoticeDismissal,
+  "environmentId" | "threadId" | "requestId"
+>;
 
 const isDismissal = Schema.is(Dismissal);
 
@@ -43,8 +48,15 @@ export function latestDispatcherRecoveries(records: readonly DispatcherRecovery[
   return [...latest.values()];
 }
 
-function dismissalKey(notice: DispatcherNoticeDismissal) {
-  return JSON.stringify([notice.environmentId, notice.threadId, notice.requestId, notice.kind]);
+export function dismissalKey(notice: DispatcherNoticeDismissal) {
+  return JSON.stringify([
+    notice.environmentId,
+    notice.threadId,
+    notice.requestId,
+    notice.kind,
+    notice.messageId,
+    notice.issue,
+  ]);
 }
 
 export function readDispatcherNoticeDismissals(value: unknown) {
@@ -58,8 +70,16 @@ export function isDispatcherNoticeDismissed(
   dismissals: readonly DispatcherNoticeDismissal[],
   notice: DispatcherNoticeDismissal,
 ) {
-  const key = dismissalKey(notice);
-  return dismissals.some((entry) => dismissalKey(entry) === key);
+  // Older dismissals identify only the request. New ones leave retries and changed issues visible.
+  return dismissals.some(
+    (entry) =>
+      entry.environmentId === notice.environmentId &&
+      entry.threadId === notice.threadId &&
+      entry.requestId === notice.requestId &&
+      entry.kind === notice.kind &&
+      (entry.messageId === undefined || entry.messageId === notice.messageId) &&
+      (entry.issue === undefined || entry.issue === notice.issue),
+  );
 }
 
 export function dismissDispatcherNotice(
@@ -72,9 +92,9 @@ export function dismissDispatcherNotice(
 export type DispatcherIssue = "failed" | "stopped" | NonNullable<DispatcherRecovery["attention"]>;
 
 type DispatcherPresentation =
-  | { readonly tile: "working"; readonly notification: null }
-  | { readonly tile: "clear"; readonly notification: null }
-  | { readonly tile: "issue"; readonly issue: DispatcherIssue; readonly notification: "failure" };
+  | { readonly tile: "working" }
+  | { readonly tile: "clear" }
+  | { readonly tile: "issue"; readonly issue: DispatcherIssue };
 
 export function dispatcherNoticePresentation(input: {
   readonly status: OrchestrationV2RunStatus | null;
@@ -87,7 +107,6 @@ export function dispatcherNoticePresentation(input: {
   const issue = (reason: DispatcherIssue): DispatcherPresentation => ({
     tile: "issue",
     issue: reason,
-    notification: "failure",
   });
 
   if (input.failed || input.status === "failed") return issue("failed");
@@ -102,7 +121,7 @@ export function dispatcherNoticePresentation(input: {
   if (input.retryUnconfirmed) return issue("unconfirmed");
   const unresolved = input.routing.find((evidence) => evidence && evidence.kind !== "routed");
   if (unresolved && unresolved.kind !== "routed") return issue(unresolved.kind);
-  if (input.status !== "completed") return { tile: "working", notification: null };
+  if (input.status !== "completed") return { tile: "working" };
   if (input.routingUnconfirmed) return issue("unconfirmed");
-  return { tile: "clear", notification: null };
+  return { tile: "clear" };
 }

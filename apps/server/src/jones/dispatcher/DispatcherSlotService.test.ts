@@ -1,22 +1,21 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
+import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
 import {
   CommandId,
   EnvironmentId,
-  type DispatcherDegradation,
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-  type ApplicationProjectEvent,
-  type ModelSelection,
-  type OrchestrationV2Run,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { DispatcherDegradation } from "@t3tools/contracts/jones/dispatcher";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
@@ -34,8 +33,8 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ServerConfig from "../../config.ts";
 import { EventSinkStreamError, EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { LiveStreamBufferError } from "../../orchestration-v2/LiveStreamBudget.ts";
@@ -43,15 +42,17 @@ import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
 import * as Dispatcher from "./DispatcherSlotService.ts";
-import { dispatcherDigest, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
+import { dispatcherDigest, RotationCommit, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
 import { dispatcherRpcHandlers } from "./ws.ts";
+import { rotationIsDue } from "./rotationPolicy.ts";
+import { subagentBlocksRotation } from "./rotationSafety.ts";
 
 const projectId = ProjectId.make("dispatcher-fixture-project");
 const threadId = ThreadId.make("original-dispatcher");
@@ -70,10 +71,10 @@ const config = ServerConfig.layerTest(process.cwd(), { prefix: "jones-dispatcher
   Layer.provide(NodeServices.layer),
   Layer.orDie,
 );
-const adapter: ProviderAdapterV2Shape = {
+const adapter: ProviderAdapterShape = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("Dispatcher slot changes must not start a provider session"),
 };
@@ -94,7 +95,13 @@ const dependencies = Layer.mergeAll(
     ensureScratchProject: Effect.succeed({ projectId }),
   }),
   Providers.layer([
-    { instanceId, enabled: true, installed: true, models: [] } as unknown as ServerProvider,
+    {
+      instanceId,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      models: [],
+    } as unknown as ServerProvider,
   ]),
   runtime,
   NodeServices.layer,
@@ -658,3 +665,178 @@ it.effect("pushes checkout loss and restoration, and the bound project's deletio
     });
   }).pipe(Effect.provide(layer)),
 );
+
+it.effect("rotates an old Dispatcher only after completion and queued work clears", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* Dispatcher.DispatcherSlotService;
+    const orchestrator = yield* OrchestratorV2;
+    const sink = yield* EventSinkV2;
+    const projections = yield* ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedProject;
+    const create = {
+      type: "thread.create",
+      commandId: CommandId.make("auto-rotation-original"),
+      threadId,
+      projectId,
+      title: "Original Dispatcher",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "mobile",
+    } as const;
+    yield* orchestrator.dispatch(create);
+    const original = yield* dispatcher.bind({ clientRequestId: "auto-rotation-bind", threadId });
+    yield* TestClock.adjust("24 hours");
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, original.revision);
+    const now = yield* DateTime.now;
+    const run: OrchestrationV2Run = {
+      id: RunId.make("auto-rotation-completed"),
+      threadId,
+      ordinal: 1,
+      providerInstanceId: instanceId,
+      modelSelection: selection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("auto-rotation-owner-message"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    const queued: OrchestrationV2Run = {
+      ...run,
+      id: RunId.make("auto-rotation-queued"),
+      userMessageId: MessageId.make("auto-rotation-queued-message"),
+      ordinal: 2,
+      status: "queued",
+      startedAt: null,
+      completedAt: null,
+    };
+    const record = (type: "run.created" | "run.updated", payload: OrchestrationV2Run) =>
+      ({
+        type,
+        id: EventId.make(`${type}:${payload.id}`),
+        threadId,
+        runId: payload.id,
+        occurredAt: now,
+        payload,
+      }) as const;
+    yield* sink.write({ events: [record("run.created", run), record("run.created", queued)] });
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, original.revision);
+
+    yield* sink.write({
+      events: [record("run.updated", { ...queued, status: "cancelled", completedAt: now })],
+    });
+    // Disabled and unbound schedules may still owe completion to this Dispatcher.
+    yield* sql`
+      INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json, project_id,
+        workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode, created_by,
+        creation_source, created_at, updated_at, last_run_status, run_count, pending_outcome_thread_id)
+      VALUES ('fixture-schedule', 'Fixture', 'Fixture', 0, '{}', ${projectId}, '{}', '{}',
+        'approval-required', 'default', 'user', 'server', ${DateTime.formatIso(now)},
+        ${DateTime.formatIso(now)}, 'completed', 1, ${threadId})
+    `;
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, original.revision);
+    yield* sql`UPDATE scheduled_tasks SET pending_outcome_thread_id = NULL WHERE task_id = 'fixture-schedule'`;
+
+    yield* Effect.all([dispatcher.autoRotateIfDue, dispatcher.autoRotateIfDue], {
+      concurrency: "unbounded",
+    });
+    const rotated = yield* dispatcher.get;
+    assert.equal(rotated.revision, original.revision + 1);
+    assert.equal(rotated.previousThreadId, threadId);
+    assert.equal(rotated.binding?.projectId, projectId);
+    assert.deepEqual(
+      (yield* projections.getThread(rotated.binding!.threadId)).modelSelection,
+      selection,
+    );
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, rotated.revision);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("aborts thread creation and slot acceptance when the writer precondition fails", () =>
+  Effect.gen(function* () {
+    yield* seedProject;
+    const orchestrator = yield* OrchestratorV2;
+    const dispatcher = yield* Dispatcher.DispatcherSlotService;
+    const projections = yield* ProjectionStoreV2;
+    const commandId = CommandId.make("rotation-writer-rejected");
+    const before = yield* dispatcher.get;
+    const create = {
+      type: "thread.create",
+      commandId,
+      threadId,
+      projectId,
+      title: "Retried replacement",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "server",
+    } as const;
+    const policy = {
+      commandId,
+      expectedRevision: before.revision,
+      request: { clientRequestId: "retried-writer-rotation", digest: "fixture" },
+    };
+    const result = yield* orchestrator.dispatch(create).pipe(
+      Effect.provideService(RotationCommit, {
+        ...policy,
+        automaticPrecondition: () => Effect.succeed(false),
+      }),
+      Effect.result,
+    );
+    assert.equal(result._tag, "Failure");
+    assert.isNull(yield* projections.getThreadShell(threadId));
+    assert.deepEqual(yield* dispatcher.get, before);
+
+    yield* orchestrator.dispatch(create).pipe(
+      Effect.provideService(RotationCommit, {
+        ...policy,
+        automaticPrecondition: () => Effect.succeed(true),
+      }),
+    );
+    assert.equal((yield* dispatcher.get).binding?.threadId, threadId);
+  }).pipe(Effect.provide(layer)),
+);
+
+describe("Dispatcher rotation eligibility", () => {
+  const age = 86_400_000;
+  const evidence = { now: age, threadCreatedAt: 0, completedRun: true, usedTokens: null };
+
+  it("requires a completed run even when both thresholds are met", () => {
+    expect(rotationIsDue({ ...evidence, completedRun: false, usedTokens: 150_000 })).toBe(false);
+  });
+
+  it("compares both thresholds inclusively and permits age without token evidence", () => {
+    expect(rotationIsDue(evidence)).toBe(true);
+    expect(rotationIsDue({ ...evidence, now: age - 1, usedTokens: 99_999 })).toBe(false);
+    expect(rotationIsDue({ ...evidence, now: age - 1, usedTokens: 100_000 })).toBe(true);
+  });
+});
+
+describe("Dispatcher child completion guards", () => {
+  it("requires both terminal execution and finished completion delivery", () => {
+    expect(subagentBlocksRotation({ status: "completed" })).toBe(false);
+    expect(subagentBlocksRotation({ status: "running" })).toBe(true);
+    expect(
+      subagentBlocksRotation({
+        status: "completed",
+        completionDelivery: { state: "pending", observedByRunId: null },
+      }),
+    ).toBe(true);
+  });
+});

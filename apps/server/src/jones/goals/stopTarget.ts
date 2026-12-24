@@ -1,4 +1,7 @@
-import type { OrchestrationV2ProviderThread, OrchestrationV2Run } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 
 /** A native goal can stay active after its last turn settles. Stop must reach that retained owner. */
 export const hasRetainedGoalStopTarget = (

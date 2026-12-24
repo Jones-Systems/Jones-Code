@@ -1,10 +1,11 @@
 import { unusedAuthorization } from "../connection/unusedAuthorization.ts";
-import type {
-  JonesUpdateProvenance,
-  JonesUpdateState,
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  type JonesUpdateProvenance,
+  type JonesUpdateState,
+  JonesUpdateState as JonesUpdateStateSchema,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
 import { normalizeDpopHtu } from "@t3tools/shared/dpopCommon";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -16,8 +17,9 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { JonesUpdateState as JonesUpdateStateSchema } from "@t3tools/contracts/jones/jonesUpdates";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   compareJonesSource,
   createJonesUpdateAtoms,

@@ -3,8 +3,9 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
 import * as PersonalWorkstreams from "./service.ts";
 
@@ -32,6 +33,9 @@ export interface ExpectingResult {
 }
 // One write plus one retry, per the race rule of the bearer assign contract.
 const EXPECTING_WRITE_ATTEMPTS = 2;
+const isDescription = Schema.is(Schema.NullOr(P.PersonalWorkstreamDescription));
+const invalidDescription = (value: string | null | undefined) =>
+  value !== undefined && !isDescription(P.normalizePersonalWorkstreamDescription(value));
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const byOrder = (a: P.PersonalWorkstream, b: P.PersonalWorkstream) =>
   compareText(a.orderKey, b.orderKey) || compareText(a.id, b.id);
@@ -42,6 +46,7 @@ export class AgentWorkstreams extends Context.Service<
     readonly create: (input: {
       id: string;
       name: string;
+      description?: string | null;
       lifecycle?: P.PersonalWorkstreamLifecycle;
       color?: string | null;
     }) => Effect.Effect<P.PutResult, P.WorkstreamsPersonalError>;
@@ -196,6 +201,8 @@ const make = Effect.gen(function* () {
     }),
     setExpecting,
     create: Effect.fn("AgentWorkstreams.create")(function* (input) {
+      if (invalidDescription(input.description))
+        return yield* new P.WorkstreamsPersonalError({ code: "invalid_request" });
       const snapshot = yield* service.snapshot();
       if (!snapshot.fleet) return yield* service.create(input);
       if (snapshot.fleet.role !== "authority")
@@ -205,7 +212,13 @@ const make = Effect.gen(function* () {
         if (old.deletedAt !== null)
           return yield* new P.WorkstreamsPersonalError({ code: "workstream_deleted" });
         return {
-          outcome: old.name === input.name.trim() ? "already_satisfied" : "superseded",
+          outcome:
+            old.name === input.name.trim() &&
+            (input.description === undefined ||
+              P.normalizePersonalWorkstreamDescription(input.description) ===
+                (old.description ?? null))
+              ? "already_satisfied"
+              : "superseded",
           workstream: old,
           sequence: snapshot.sequence,
         } satisfies P.PutResult;
@@ -226,6 +239,7 @@ const make = Effect.gen(function* () {
         action: {
           kind: "create",
           name: input.name.trim(),
+          ...(input.description === undefined ? {} : { description: input.description }),
           orderKey,
           ...(input.lifecycle === undefined ? {} : { lifecycle: input.lifecycle }),
           ...(input.color === undefined ? {} : { color: input.color }),
@@ -238,6 +252,8 @@ const make = Effect.gen(function* () {
       } satisfies P.PutResult;
     }),
     update: Effect.fn("AgentWorkstreams.update")(function* (input) {
+      if (invalidDescription(input.description))
+        return yield* new P.WorkstreamsPersonalError({ code: "invalid_request" });
       const s = yield* service.snapshot();
       if (s.fleet?.role === "follower")
         return yield* new P.WorkstreamsPersonalError({ code: "authority_required" });

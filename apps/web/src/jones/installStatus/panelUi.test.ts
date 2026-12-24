@@ -1,8 +1,8 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import * as fleet from "../fleetUpdates/runtime";
 import { jonesUpdates } from "../updates/jonesUpdates";

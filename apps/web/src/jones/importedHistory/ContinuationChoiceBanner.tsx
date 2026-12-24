@@ -1,11 +1,7 @@
 import { HistoryIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import {
-  CommandId,
-  type EnvironmentId,
-  type ThreadId,
-  type ImportedHistoryDelivery,
-} from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ImportedHistoryDelivery } from "@t3tools/contracts/jones/importedHistory";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   createImportedHistoryChoiceController,

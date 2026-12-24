@@ -2,8 +2,16 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
-  EnvironmentId,
+  findInstallPlanResultPlan,
+  JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES,
+  JonesInstallPlanCliResponse,
+  type JonesInstallPlan,
+  type JonesInstallPlanCliRequest,
+} from "@t3tools/contracts/jones/installPlan";
+import {
   INSTALL_STATUS_TOOL,
   JonesDiagnosticFleet,
   JonesDiagnosticOperation,
@@ -13,17 +21,9 @@ import {
   projectInstallDiagnostics,
   safeInstallDiagnosticText,
   type InstallDiagnosticsInput,
-  type PeerLinkName,
-} from "@t3tools/contracts";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
-import {
-  findInstallPlanResultPlan,
-  JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES,
-  JonesInstallPlanCliResponse,
-  type JonesInstallPlan,
-  type JonesInstallPlanCliRequest,
-} from "@t3tools/contracts/jones/installPlan";
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
 import { JonesUpdateProgress, type JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { PeerLinkName } from "@t3tools/contracts/peerLink";
 import { resolveDesktopAppControlAddress } from "@t3tools/shared/desktopAppControl";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { closedPlans, readInstallPlanDocument } from "@t3tools/shared/jones/installPlanStore";

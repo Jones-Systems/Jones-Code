@@ -172,7 +172,8 @@ export const controlMigrationTrial = Effect.fn("MigrationTrial.control")(functio
       run === undefined
         ? null
         : {
-            predictedMs: run.predictedMs,
+            // Null: at least one step has no comparable measurement, so the time is unknown.
+            predictedMs: Timing.forecastMs(run.steps),
             actualMs: run.actualMs,
             outcome: run.outcome,
             steps: run.steps.length,

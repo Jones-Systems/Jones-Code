@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { VoiceReviewDraft } from "@t3tools/contracts";
+import type { VoiceReviewDraft } from "@t3tools/contracts/voiceReview";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import type { PromptItem, WorkQueueItem } from "./promptItems";
 import { promptAttention } from "./promptAttention";

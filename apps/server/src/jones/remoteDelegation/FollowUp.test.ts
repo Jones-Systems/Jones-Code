@@ -5,14 +5,16 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendReceiptLookupInput,
-  ProviderDriverKind,
   RunId,
   ThreadId,
-  type OrchestrationV2Subagent,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendReceiptLookupInput,
   type OrchestratorMcpThreadSendResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -24,7 +26,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerWorkspace } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -185,7 +187,12 @@ const fixture = Effect.gen(function* () {
           } else if (command.type === "delegated_task.remote.bind") {
             tasks = tasks.map((task) => {
               if (task.id !== command.taskId) return task;
-              if (task.result === null) return { ...task, remoteChild: command.remoteChild };
+              if (task.result === null)
+                return {
+                  ...task,
+                  remoteChild: command.remoteChild,
+                  status: command.queued === true ? "pending" : "running",
+                };
               stopDebt = true;
               return { ...task, remoteChild: { ...command.remoteChild, stoppedThere: false } };
             });
@@ -967,28 +974,32 @@ it.effect("timeout or lost ACK survives restart as unknown and never redispatche
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("accepted binding write failure recovers the original exact receipt without SEND", () =>
-  Effect.gen(function* () {
-    const f = yield* fixture;
-    const intent = (yield* f.service.prepare(f.input))!;
-    yield* f.sql`CREATE TRIGGER injected_accept_failure BEFORE UPDATE OF launched_json ON jones_remote_delegation_intents
+it.effect.each([
+  { there: "starting", here: "running" },
+  { there: "queued", here: "pending" },
+] as const)(
+  "a lost acknowledgement recovers a run $there there as $here without SEND",
+  ({ there, here }) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      yield* f.sql`CREATE TRIGGER injected_accept_failure BEFORE UPDATE OF launched_json ON jones_remote_delegation_intents
       BEGIN SELECT RAISE(FAIL, 'injected accepted-response failure'); END`;
-    assert.equal(
-      (yield* f.service.send(intent, () => f.network()).pipe(Effect.result))._tag,
-      "Failure",
-    );
-    yield* f.sql`DROP TRIGGER injected_accept_failure`;
-    assert.isNull((yield* f.store.get(intent.commandId))?.launched);
-    f.receipt(intent, "accepted");
-    const restarted = yield* f.make();
-    yield* restarted.start;
-    assert.equal((yield* f.store.get(intent.commandId))?.launched?.messageId, f.sent.messageId);
-    assert.equal(
-      f.tasks().find((task) => task.id === intent.taskId)?.remoteChild?.runId,
-      f.sent.runId,
-    );
-    assert.equal(f.counts().sends, 1);
-  }).pipe(Effect.provide(layer)),
+      assert.equal(
+        (yield* f.service.send(intent, () => f.network()).pipe(Effect.result))._tag,
+        "Failure",
+      );
+      yield* f.sql`DROP TRIGGER injected_accept_failure`;
+      assert.isNull((yield* f.store.get(intent.commandId))?.launched);
+      f.receipt(intent, "accepted", { ...f.sent, status: there });
+      const restarted = yield* f.make();
+      yield* restarted.start;
+      assert.equal((yield* f.store.get(intent.commandId))?.launched?.messageId, f.sent.messageId);
+      const task = f.tasks().find((candidate) => candidate.id === intent.taskId);
+      assert.equal(task?.remoteChild?.runId, f.sent.runId);
+      assert.equal(task?.status, here);
+      assert.equal(f.counts().sends, 1);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect.each([false, true])(

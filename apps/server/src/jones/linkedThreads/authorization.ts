@@ -1,5 +1,6 @@
-import { EnvironmentId, ThreadId, type OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { LinkedThreadsError, type ThreadEndpointRef } from "@t3tools/contracts/jones/linkedThreads";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import type { Caller } from "../../mcp/threadAccess.ts";
 import { assertSameLink } from "../../mcp/linkOrigin.ts";

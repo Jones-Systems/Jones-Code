@@ -3,7 +3,8 @@
 import * as NodeFS from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Queue from "effect/Queue";
@@ -11,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Statement from "effect/sql/Statement";
 import { ServerActivation } from "../../serverActivation.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
@@ -75,6 +77,7 @@ const ports = (
     restartContinuationPending: () => Effect.succeed(false),
     awaitRestartContinuation: () => Effect.void,
     delegatedTaskResultPending: () => Effect.succeed(false),
+    recoveredQuestionPending: () => Effect.succeed(false),
     finalizeDelegatedTask: () => Effect.void,
     dispatch: (command) =>
       Effect.gen(function* () {
@@ -680,6 +683,83 @@ it.effect("a follower that fails unexpectedly retries instead of waiting for ano
       ),
     );
   }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect.each(["startup", "change"] as const)(
+  "an answered request wakes its waiter once after failed %s reads and no later event",
+  (trigger) =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      // Answered without a published change, so only the reactor's own retry can find it.
+      const answer = (request: Effect.Success<ReturnType<typeof f.send>>) =>
+        f.sql.withTransaction(
+          f.store.answer(
+            f.receiver.id,
+            request.requestId,
+            "fulfilled",
+            "Approved",
+            f.receiverRun.id,
+          ),
+        );
+      const messages = f.projection
+        .getThreadRecords(f.waiter.id, ["messages"])
+        .pipe(Effect.map((records) => records.messages));
+      let failing = true;
+      let failedReads = 0;
+      const failDependencyReads: Statement.Transformer = (statement, make) =>
+        Effect.sync(() => {
+          const read = "SELECT d.* FROM jones_thread_result_dependencies d ";
+          if (!failing || !statement.compile()[0].startsWith(read)) return statement;
+          failedReads++;
+          return make`SELECT * FROM unavailable_dependencies`;
+        });
+      yield* Effect.gen(function* () {
+        const reactor = yield* Reactor.DependencyReactor;
+        if (trigger === "startup") yield* answer(yield* f.send("saved"));
+        else failing = false;
+        yield* reactor
+          .start()
+          .pipe(Effect.provideService(Statement.CurrentTransformer, failDependencyReads));
+        yield* settle;
+        if (trigger === "change") {
+          failing = true;
+          yield* answer(yield* f.send("saved"));
+          yield* settle;
+        }
+        assert.equal(failedReads, 1);
+        yield* TestClock.adjust(1_000);
+        yield* settle;
+        assert.equal(failedReads, 2);
+        failing = false;
+        yield* TestClock.adjust(1_999);
+        yield* settle;
+        assert.isEmpty(yield* messages);
+        yield* TestClock.adjust(1);
+        yield* settle;
+        const dependency = yield* f.store.get("dependency:saved");
+        assert.equal(dependency?.state, "delivered");
+        assert.deepEqual(
+          (yield* messages).map((message) => message.id),
+          [dependency?.wakeMessageId],
+        );
+        yield* TestClock.adjust("10 minutes");
+        yield* settle;
+        assert.lengthOf(yield* messages, 1);
+      }).pipe(
+        Effect.provide(
+          Reactor.layer.pipe(
+            Layer.provide(Watch.layer),
+            Layer.provide(ports(f)),
+            Layer.provide(NodeCrypto.layer),
+            Layer.provide(
+              Layer.mock(Forwarding.PeerForwarding)({
+                call: () => Effect.die("A local request must not call a peer"),
+              }),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(Fixture.layer)),
 );
 
 it.effect("a domain-event subscriber that stops is reacquired after a delay", () =>

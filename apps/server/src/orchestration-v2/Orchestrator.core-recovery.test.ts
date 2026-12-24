@@ -7,19 +7,20 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RunAttemptId,
   ProviderThreadId,
   ProviderTurnId,
   ProviderSessionId,
-  OrchestrationV2ProviderThread,
   RuntimeRequestId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { RemoteTaskObservation } from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
+  OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
-  type RemoteTaskObservation,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -32,8 +33,8 @@ import * as Planned from "../jones/updates/PlannedUpdateContinuityService.ts";
 import * as RemoteReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Registry from "./ProviderAdapterRegistry.ts";
-import * as Replay from "./testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as Replay from "../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as Sessions from "./ProviderSessionManager.ts";
 
@@ -42,10 +43,10 @@ const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Core recovery tests never execute a provider"),
-} as Adapter.ProviderAdapterV2["Service"];
+} as Adapter.ProviderAdapter["Service"];
 const runtime = Replay.layerWithRegistry(
   { name: "core-command-recovery" },
   Registry.layerFromAdapters([adapter]),

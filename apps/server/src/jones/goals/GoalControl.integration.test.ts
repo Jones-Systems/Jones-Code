@@ -8,19 +8,18 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
   RunId,
-  type OrchestrationV2ProviderGoal,
-  type ThreadGoalInput,
   NodeId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadGoalInput } from "@t3tools/contracts/jones/threadGoal";
+import type { OrchestrationV2ProviderGoal } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
-  ProviderAdapterV2Shape,
-  ProviderAdapterV2SessionRuntime,
+  ProviderAdapterShape,
+  ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import { useReplayWorkspaceCopies } from "../orchestration/replayWorkspace.testkit.ts";
@@ -42,8 +41,8 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as GoalStart from "./GoalStartDispatch.ts";
 import * as GoalControl from "./GoalControl.ts";
@@ -68,10 +67,10 @@ const modelSelection = { instanceId, model: "test" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("This fixture records starts without launching a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = copyReplayDatabase(Sqlite.layerMemory, Sqlite.layerFromPath);
 const ResumeSubscription = Context.Reference<boolean>("test/ResumeSubscription", {
   defaultValue: () => false,
@@ -231,7 +230,7 @@ function fixtureLayer(status: "paused" | "blocked" = "paused") {
           reason: "native-read",
         };
       }),
-  } as ProviderAdapterV2SessionRuntime;
+  } as ProviderAdapterSessionRuntime;
   const sessions = Layer.mock(Sessions.ProviderSessionManagerV2)({
     get: () => Effect.sync(() => (stopped ? Option.none() : Option.some(runtime))),
     isMcpCallerAttached: (input) =>
@@ -987,7 +986,7 @@ it.effect(
         providerInstanceId: instanceId,
         cwd: process.cwd(),
         model: "test",
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: f.now,
         updatedAt: f.now,
         lastError: null,
@@ -1420,7 +1419,7 @@ describe("goal notification steering", () => {
                 }),
               );
             }),
-        } as unknown as ProviderAdapterV2SessionRuntime;
+        } as unknown as ProviderAdapterSessionRuntime;
         const projections = Layer.mock(Projections.ProjectionStoreV2)({
           getProviderControlContext: () =>
             Effect.succeed({
@@ -1500,10 +1499,10 @@ describe("goal start dispatch", () => {
   const adapter = {
     instanceId,
     driver: ProviderDriverKind.make("codex"),
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("The durable-dispatch fixture never starts a provider"),
-  } as ProviderAdapterV2Shape;
+  } as ProviderAdapterShape;
   const database = Sqlite.layerMemory;
   const runtime = Replay.layerWithRegistry(
     { name: "goal-start-dispatch" },

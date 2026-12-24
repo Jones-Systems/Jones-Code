@@ -4,8 +4,10 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -359,6 +361,12 @@ export class ReactorRegistry extends Context.Service<
     ) => Effect.Effect<void, ReactorRegistrationError, Scope.Scope | R>;
     /** Records a sign of life and adds `progress` processed items. Never touches storage. */
     readonly beat: (id: ReactorId, progress?: number) => Effect.Effect<BeatOutcome>;
+    /**
+     * Abandons the running loop of a supervised reactor and starts it again at once, for one that
+     * hangs instead of ending. The old run is interrupted but not awaited, so a run that will not
+     * stop cannot block its replacement. False when no run was there to replace.
+     */
+    readonly restart: (id: ReactorId, reason: string) => Effect.Effect<boolean>;
     /** Checks the requirements now and keeps them for every later sweep. */
     readonly assertBooted: (
       required: ReadonlyArray<ReactorRequirement>,
@@ -380,6 +388,9 @@ export const make = Effect.fn("ReactorRegistry.make")(function* (
   const records = yield* Ref.make<Records>(new Map());
   const required = yield* Ref.make<ReadonlyArray<ReactorRequirement> | null>(null);
 
+  /** How to ask each running loop's supervisor to replace it. */
+  const replacements = new Map<ReactorId, Deferred.Deferred<string>>();
+
   const update = (id: ReactorId, f: (record: ReactorRecord) => ReactorRecord) =>
     Ref.update(records, (current) => {
       const record = current.get(id);
@@ -395,10 +406,46 @@ export const make = Effect.fn("ReactorRegistry.make")(function* (
     for (;;) {
       const startedAt = yield* Clock.currentTimeMillis;
       yield* update(spec.id, (record) => ({ ...record, state: "running", lastLifeAt: startedAt }));
-      // Closing the scope interrupts this fiber, and nothing below runs for that.
-      const exit = yield* Effect.exit(loop);
+      // The loop has a fiber of its own, so an interrupt it inherits from work it shares with other
+      // fibers ends only that run. Closing the scope interrupts this fiber, and nothing below runs
+      // for that.
+      const replace = Deferred.makeUnsafe<string>();
+      replacements.set(spec.id, replace);
+      const outcome = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.flatMap(Effect.forkDetach(loop, { startImmediately: true }), (run) =>
+          restore(
+            Effect.raceFirst(
+              Fiber.await(run).pipe(Effect.map((exit) => ({ exit }))),
+              Deferred.await(replace).pipe(Effect.map((reason) => ({ reason, run }))),
+            ),
+          ).pipe(Effect.onInterrupt(() => Fiber.interrupt(run))),
+        ),
+      );
+      replacements.delete(spec.id);
       const endedAt = yield* Clock.currentTimeMillis;
-      const lastError = describeTermination(exit);
+      const lifeAt = (yield* Ref.get(records)).get(spec.id)?.lastLifeAt ?? startedAt;
+      if ("reason" in outcome) {
+        // Left behind, so a run that will not stop holds up neither its replacement nor shutdown.
+        outcome.run.interruptUnsafe();
+        yield* Effect.logWarning("reactor loop replaced", {
+          reactorId: spec.id,
+          reason: outcome.reason,
+          sinceLastSignOfLifeMs: endedAt - lifeAt,
+        });
+        yield* update(spec.id, (record) => ({
+          ...record,
+          restartCount: saturatingAdd(record.restartCount, 1),
+          lastError: outcome.reason,
+        }));
+        continue;
+      }
+      const lastError = describeTermination(outcome.exit);
+      yield* Effect.logWarning("reactor loop ended", {
+        reactorId: spec.id,
+        reason: lastError,
+        sinceLastSignOfLifeMs: endedAt - lifeAt,
+        restarts: spec.restart === "supervised",
+      });
       if (spec.restart === "process") {
         yield* update(spec.id, (record) => ({ ...record, state: "failed", lastError }));
         return;
@@ -474,6 +521,14 @@ export const make = Effect.fn("ReactorRegistry.make")(function* (
     });
   });
 
+  const restart = Effect.fn("ReactorRegistry.restart")(function* (id: ReactorId, reason: string) {
+    const replace = replacements.get(id);
+    if (replace === undefined) return false;
+    const record = (yield* Ref.get(records)).get(id);
+    if (record?.spec.restart !== "supervised") return false;
+    return yield* Deferred.succeed(replace, reason);
+  });
+
   const sweep = Effect.fn("ReactorRegistry.sweep")(function* (now?: number) {
     const at = now ?? (yield* Clock.currentTimeMillis);
     return evaluateSweep(yield* Ref.get(records), yield* Ref.get(required), at);
@@ -490,7 +545,7 @@ export const make = Effect.fn("ReactorRegistry.make")(function* (
     return (yield* sweep(now)).reactors;
   });
 
-  return ReactorRegistry.of({ fork, beat, assertBooted, health, sweep });
+  return ReactorRegistry.of({ fork, beat, restart, assertBooted, health, sweep });
 });
 
 export const layer = Layer.effect(ReactorRegistry, make());

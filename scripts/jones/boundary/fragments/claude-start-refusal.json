@@ -15,11 +15,11 @@
       "to": "packages/provider-core/src/server/jones/startRefusal.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "packages/provider-core/src/server/jones/startRefusal.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "packages/provider-core/src/server/jones/startRefusal.ts"
     },
     {

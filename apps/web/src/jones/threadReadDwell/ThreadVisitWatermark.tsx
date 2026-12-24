@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef } from "react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createRoutedArrivalDwell } from "@t3tools/client-runtime/jones/routed-arrival-dwell";
@@ -9,7 +9,7 @@ import {
   createThreadReadDwell,
   type ThreadVisitOutcome,
 } from "@t3tools/client-runtime/jones/thread-read-dwell";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
 import { environmentCatalog } from "../../connection/catalog";
 import { useUiStateStore } from "../../uiStateStore";

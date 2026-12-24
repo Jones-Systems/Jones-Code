@@ -12,8 +12,8 @@
     "packages/client-runtime/src/jones/routedArrivalDwell.ts"
   ],
   "hookPaths": [
-    "apps/mobile/src/features/threads/thread-list-v2-row-appearance.android.ts",
-    "apps/mobile/src/features/threads/thread-list-v2-row-appearance.ts"
+    "apps/mobile/src/features/threads/thread-list-row-appearance.android.ts",
+    "apps/mobile/src/features/threads/thread-list-row-appearance.ts"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -22,15 +22,15 @@
       "to": "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.ts"
     },
     {
-      "from": "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+      "from": "apps/mobile/src/features/threads/thread-list-items.tsx",
       "to": "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.tsx"
     },
     {
-      "from": "apps/mobile/src/features/threads/thread-list-v2-row-appearance.android.ts",
+      "from": "apps/mobile/src/features/threads/thread-list-row-appearance.android.ts",
       "to": "apps/mobile/src/jones/threadVisits/routedThreadRowSurface.ts"
     },
     {
-      "from": "apps/mobile/src/features/threads/thread-list-v2-row-appearance.ts",
+      "from": "apps/mobile/src/features/threads/thread-list-row-appearance.ts",
       "to": "apps/mobile/src/jones/threadVisits/routedThreadRowSurface.ts"
     }
   ]

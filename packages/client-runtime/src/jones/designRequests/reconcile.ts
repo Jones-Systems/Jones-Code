@@ -1,5 +1,5 @@
-import type { OrchestrationCommandObservation } from "@t3tools/contracts";
 import type { DesignRequestReceiptStatus } from "@t3tools/contracts/jones/designRequests";
+import type { OrchestrationCommandObservation } from "@t3tools/contracts/legacyOrchestrationCompatibility";
 
 /** Authoritative readback of one command on its thread (`GET .../commands/:commandId`). */
 export type DesignRequestObserve = (input: {

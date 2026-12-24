@@ -5,12 +5,9 @@ import { createRef, useRef, useState, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ProviderOptionDescriptor,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
@@ -484,8 +481,8 @@ const familyModels = [
     capabilities: { optionDescriptors: [familyEffort, fast] },
   },
   {
-    slug: "gpt-6.2-astra",
-    name: "GPT-6.2 Astra",
+    slug: "gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
     isCustom: false,
     capabilities: { optionDescriptors: [familyEffort, fast] },
   },
@@ -516,24 +513,24 @@ it("selects a model and effort together on the current account, retaining same-m
     "Extra High",
   ]);
   expect(familyButton("GPT-6.2 Sol, High reasoning").getAttribute("aria-pressed")).toBe("true");
-  expect(familyButton("GPT-6.2 Astra, High reasoning").getAttribute("aria-pressed")).toBe("false");
+  expect(familyButton("GPT-6.3 Astra, High reasoning").getAttribute("aria-pressed")).toBe("false");
   await act(() => familyButton("GPT-6.2 Sol, Medium reasoning").click());
   expect(currentOptions()).toEqual([
     { id: "reasoningEffort", value: "medium" },
     { id: "fastMode", value: true },
   ]);
   expect(onProviderModelSelect).not.toHaveBeenCalled();
-  await act(() => familyButton("GPT-6.2 Astra, Extra High reasoning").click());
-  expect(onProviderModelSelect).toHaveBeenCalledExactlyOnceWith(instanceId, "gpt-6.2-astra", {
+  await act(() => familyButton("GPT-6.3 Astra, Extra High reasoning").click());
+  expect(onProviderModelSelect).toHaveBeenCalledExactlyOnceWith(instanceId, "gpt-6.3-astra", {
     effort: { id: "reasoningEffort", value: "xhigh" },
   });
   expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "medium" });
   await render({
     ...props,
-    model: "gpt-6.2-astra",
+    model: "gpt-6.3-astra",
     modelOptions: [{ id: "reasoningEffort", value: "xhigh" }],
   });
-  expect(familyButton("GPT-6.2 Astra, Extra High reasoning").getAttribute("aria-pressed")).toBe(
+  expect(familyButton("GPT-6.3 Astra, Extra High reasoning").getAttribute("aria-pressed")).toBe(
     "true",
   );
   expect(familyButton("GPT-6.2 Sol, Extra High reasoning").getAttribute("aria-pressed")).toBe(
@@ -551,8 +548,8 @@ it("keeps missing families and unsupported efforts disabled, and enforces model 
     onProviderModelSelect,
   };
   await render(props);
-  expect(familyButton("GPT-6.2 Astra, Medium reasoning").disabled).toBe(true);
-  expect(familyButton("GPT-6.2 Astra, Medium reasoning").title).toContain("isn't available");
+  expect(familyButton("GPT-6.3 Astra, Medium reasoning").disabled).toBe(true);
+  expect(familyButton("GPT-6.3 Astra, Medium reasoning").title).toContain("isn't available");
   expect(familyButton("GPT-6.2 Sol, Medium reasoning").disabled).toBe(false);
   await render({ ...props, getModelDisabledReason: () => "Session model is locked" });
   expect(buttons().every((button) => button.disabled)).toBe(true);
@@ -977,7 +974,7 @@ it.each(composerLayoutCases)(
         codex ? "gpt-6.2-sol" : "test-model",
       );
       if (codex) {
-        expect(onProviderModelSelect).toHaveBeenLastCalledWith(instanceId, "gpt-6.2-astra", {
+        expect(onProviderModelSelect).toHaveBeenLastCalledWith(instanceId, "gpt-6.3-astra", {
           effort: { id: "reasoningEffort", value: "xhigh" },
         });
       } else {

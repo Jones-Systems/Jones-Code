@@ -1,10 +1,9 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type LINKED_SEND_RECEIPT_VERSION,
   OrchestratorMcpFailure,
-  PeerLinkError,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -115,6 +114,7 @@ const Initialization = Schema.Struct({
 const Failure = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
   message: Schema.String,
+  details: OrchestratorMcpFailure.fields.details,
   remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
   deliveryDisposition: OrchestratorMcpFailure.fields.deliveryDisposition,
 });
@@ -566,6 +566,9 @@ export const make = Effect.gen(function* () {
                   .map((part) => encodeURIComponent(part.toWellFormed()))
                   .join("/"),
               }),
+          ...(input.questionCursor === undefined
+            ? {}
+            : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
           ...(input.origin === undefined
             ? {}
             : { [LINKED_MESSAGE_ORIGIN_HEADER]: encodeLinkedMessageOrigin(input.origin) }),

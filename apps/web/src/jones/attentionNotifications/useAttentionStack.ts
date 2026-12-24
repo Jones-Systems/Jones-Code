@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   applyGuardHoldOverlay,
   dismissedNotificationKey,
@@ -10,7 +11,8 @@ import { resolveBackgroundThreadRequest } from "../../components/backgroundThrea
 import { isSnoozedForNotification } from "../../components/ThreadNotificationCoordinator.logic";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
-import { useThreadShells } from "../../state/entities";
+// Upstream retired `useThreadShells` (c731ea3235); attention still reads every shell, hidden ones too.
+import { environmentThreadShells } from "../../state/threads";
 import { startAnswerDraftBridge } from "./answerDraftBridge";
 import { useAttentionInboxes } from "./attentionInbox";
 import {
@@ -47,7 +49,7 @@ const NO_TOMBSTONES: ReadonlyArray<never> = [];
  */
 function useAttentionEntries(): {
   readonly entries: ReadonlyArray<AttentionEntry>;
-  /** Environments that have reported threads, so a missing request there means it resolved. */
+  /** Environments that have reported everything, so a missing request there means it resolved. */
   readonly loadedEnvironmentIds: ReadonlySet<string>;
   /** Threads that exist, as `environment:thread`. */
   readonly threadKeys: ReadonlySet<string>;
@@ -58,7 +60,7 @@ function useAttentionEntries(): {
 } {
   const gt = useGT();
   const m = useMessages();
-  const shells = useThreadShells();
+  const shells = useAtomValue(environmentThreadShells.threadShellsAtom);
   const nowMinute = useNowMinute();
   const inboxes = useAttentionInboxes();
   const overlay = useGuardHoldOverlayState();
@@ -83,7 +85,8 @@ function useAttentionEntries(): {
     }
   }
   for (const shell of shells) {
-    loadedEnvironmentIds.add(shell.environmentId);
+    if (!inboxes.awaitedEnvironments.has(shell.environmentId))
+      loadedEnvironmentIds.add(shell.environmentId);
     const key = `${shell.environmentId}:${shell.id}`;
     threadKeys.add(key);
     if (threads.has(key)) {

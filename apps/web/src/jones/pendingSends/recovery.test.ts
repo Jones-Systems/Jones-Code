@@ -1,18 +1,15 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
-  ProviderInstanceId,
-  ThreadId,
   OrchestrationV2DispatchCommandError,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { clearSubmittedComposer } from "../../components/chat/composerSendRecovery";
 import { createPendingComposerRecovery } from "./composerRecovery";

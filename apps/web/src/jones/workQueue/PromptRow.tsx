@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, LinkIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";

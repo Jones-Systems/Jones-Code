@@ -1,5 +1,5 @@
 import { msg } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FleetHostStatus, FleetPlanDirective } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
@@ -13,7 +13,7 @@ import {
   sameDirectiveBinding,
   validateReceipt,
 } from "@t3tools/client-runtime/jones/install-plan";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import {
   authorizedUpdateStatus,
   currentAuthorizedUpdateStatus,

@@ -1,9 +1,8 @@
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import { runtimeModeRank } from "../../../mcp/delegatedTaskModes.ts";
 

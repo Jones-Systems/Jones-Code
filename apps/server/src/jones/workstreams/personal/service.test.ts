@@ -5,13 +5,14 @@ import * as Access from "../../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { WorkstreamToolkit, assignmentResult } from "../../mcp/workstreams/tools.ts";
 import { handlers } from "../../mcp/workstreams/handlers.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type * as Profile from "@t3tools/contracts/jones/sidebarProfiles";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
@@ -30,6 +31,8 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Config from "../../../config.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import { runMigrations as runUpstreamMigrations } from "../../../persistence/Migrations.ts";
+import { runMigrations as runJonesMigrations } from "../../persistence/JonesMigrations.ts";
 import peerLinksMigration from "../../persistence/Migrations/119_JonesPeerEnvironmentLinks.ts";
 import migration from "../../persistence/Migrations/153_JonesPersonalWorkstreams.ts";
 import lifecycleMigration from "../../persistence/Migrations/159_JonesWorkstreamLifecycleRevision.ts";
@@ -37,7 +40,10 @@ import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSno
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
+import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
+import { sidebarProfilesRpcHandlers } from "../../sidebarProfiles/ws.ts";
 import * as Personal from "./service.ts";
 import * as FleetWorker from "./fleetWorker.ts";
 import * as FleetProtocol from "./fleetProtocol.ts";
@@ -70,6 +76,7 @@ const database = Layer.effectDiscard(
     yield* nameIconMigration;
     yield* fleetMigration;
     yield* routedUnseenMigration;
+    yield* descriptionsMigration;
     yield* alwaysShowMigration;
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
@@ -1150,6 +1157,7 @@ it.effect(
         yield* nameIconMigration;
         yield* fleetMigration;
         yield* routedUnseenMigration;
+        yield* descriptionsMigration;
         yield* stage();
         const s = yield* fresh;
         yield* s.assign({ threadId, workstream: null, expectedRevision: 1 });
@@ -1385,4 +1393,262 @@ it.effect("a carried tombstone rejected by assign cannot clear any existing assi
     );
     assert.deepEqual(yield* s.snapshot(), before);
   }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("preserves descriptions and explicit clears through legacy writes and reloads", () =>
+  Effect.gen(function* () {
+    const service = yield* Personal.PersonalWorkstreams;
+    const sql = yield* SqlClient.SqlClient;
+    const { workstream: named } = yield* service.create({
+      id: "described",
+      name: "Description",
+      description: "  Operations and routing  ",
+    });
+    assert.equal(named.description, "Operations and routing");
+    const legacy = P.withoutPersonalWorkstreamDescription(named);
+    const edited = P.editPersonalWorkstream(
+      legacy,
+      { name: "New name" },
+      named.updatedAt,
+      "legacy",
+    );
+    const updated = yield* service.put(edited, legacy);
+    assert.equal(updated.workstream.description, named.description);
+    const cleared = P.editPersonalWorkstream(
+      updated.workstream,
+      { description: "  " },
+      named.updatedAt,
+      "new",
+    );
+    yield* service.put(cleared);
+    assert.equal((yield* sql`SELECT 1 FROM jones_workstream_descriptions`).length, 0);
+    const reloaded = yield* fresh;
+    const observed = (yield* reloaded.readDefinitions())[0]!;
+    assert.equal(observed.description, null);
+    const offline = P.editPersonalWorkstream(
+      P.withoutPersonalWorkstreamDescription(cleared),
+      { name: "Offline" },
+      named.updatedAt,
+      "legacy",
+    );
+    assert.equal((yield* reloaded.put(offline)).workstream.description, null);
+    assert.equal((yield* reloaded.put(named)).workstream.description, null);
+    const failure = yield* service
+      .create({
+        id: "oversize",
+        name: "Oversize",
+        description: "x".repeat(201),
+      })
+      .pipe(Effect.flip);
+    assert.equal(failure.code, "invalid_request");
+    yield* reloaded.put(P.deletePersonalWorkstream(offline, named.updatedAt, "new"));
+    assert.deepEqual(
+      yield* sql`SELECT key FROM jones_personal_workstream_meta WHERE key LIKE 'description-clear:%'`,
+      [],
+    );
+  }).pipe(Effect.provide(fixture)),
+);
+
+// Sidebar profiles, on a fully migrated database.
+const now = "2026-12-23T12:00:00.000Z";
+
+const profilesDatabase = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runUpstreamMigrations();
+    yield* runJonesMigrations();
+    yield* sql`INSERT INTO orchestration_v2_projection_threads (
+      thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+      created_at, updated_at, deleted_at, payload_json
+    ) VALUES (${threadId}, 'project-1', 'Synthetic', 'codex', 'full-access', 'default',
+      ${now}, ${now}, NULL, '{}')`;
+  }),
+).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
+const profilesDependencies = Layer.mergeAll(
+  profilesDatabase,
+  Config.ServerConfig.layerTest(process.cwd(), { prefix: "sidebar-profiles-test-" }),
+  Layer.succeed(Environment.ServerEnvironmentIdentity, {
+    getEnvironmentId: Effect.succeed(environmentId),
+  }),
+).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
+const profilesFixture = SidebarProfiles.layer.pipe(
+  Layer.provideMerge(Personal.layer),
+  Layer.provideMerge(profilesDependencies),
+);
+
+const profile = (
+  id: string,
+  patch: Partial<Profile.SidebarProfile> = {},
+): Profile.SidebarProfile => ({
+  id,
+  name: id,
+  color: null,
+  orderKey: "n",
+  createdAt: now,
+  updatedAt: now,
+  deletedAt: null,
+  rev: 1,
+  origin: "client-a",
+  ...patch,
+});
+const workstreamMember = (id: string, profileId: string | null, rev = 1) =>
+  ({ kind: "workstream", id, profileId, updatedAt: now, rev, origin: "client-a" }) as const;
+const threadMember = (id: ThreadId, profileId: string | null, rev = 1) =>
+  ({ kind: "thread", id, profileId, updatedAt: now, rev, origin: "client-a" }) as const;
+const workstream = (id: string) =>
+  P.newPersonalWorkstream({ id, name: id, orderKey: "n", now, origin: "client-a" });
+
+it.effect("keeps profiles and members in the database for the next server start", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    yield* service.put({
+      profiles: [profile("work", { color: "#3366FF" }), profile("home", { orderKey: "t" })],
+      memberships: [workstreamMember("billing", "work"), threadMember(threadId, "home")],
+    });
+    const reopened = yield* SidebarProfiles.SidebarProfiles.pipe(
+      Effect.provide(Layer.fresh(SidebarProfiles.layer)),
+    );
+    const snapshot = yield* reopened.snapshot;
+    assert.equal(snapshot.environmentId, environmentId);
+    assert.deepEqual(
+      snapshot.profiles.map(({ id, color }) => [id, color]),
+      [
+        ["work", "#3366FF"],
+        ["home", null],
+      ],
+    );
+    assert.deepEqual(
+      snapshot.memberships.map(({ kind, id, profileId }) => [kind, id, profileId]),
+      [
+        ["thread", threadId, "home"],
+        ["workstream", "billing", "work"],
+      ],
+    );
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect("keeps the newest copy of each record whatever order copies arrive in", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    yield* service.put({
+      profiles: [profile("work", { name: "Work", rev: 2 })],
+      memberships: [workstreamMember("billing", null, 3)],
+    });
+    const before = yield* service.snapshot;
+    const stale = yield* service.put({
+      profiles: [profile("work", { name: "Old name" })],
+      memberships: [workstreamMember("billing", "work", 2)],
+    });
+    assert.deepEqual(stale.snapshot, before);
+
+    yield* service.put({ profiles: [profile("work", { deletedAt: now })], memberships: [] });
+    const revived = yield* service.put({
+      profiles: [profile("work", { rev: 9 })],
+      memberships: [],
+    });
+    assert.equal(revived.snapshot.profiles[0]?.deletedAt, now);
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect("saves the rest of a write when a thread is not on this server", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    const sql = yield* SqlClient.SqlClient;
+    const elsewhere = ThreadId.make("elsewhere");
+    const result = yield* service.put({
+      profiles: [profile("work")],
+      memberships: [threadMember(elsewhere, "work"), threadMember(threadId, "work")],
+    });
+    assert.deepEqual(result.missingThreadIds, [elsewhere]);
+    assert.deepEqual(
+      result.snapshot.memberships.map((member) => member.id),
+      [threadId],
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${now}`;
+    assert.deepEqual((yield* service.snapshot).memberships, []);
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect("keeps a thread in its profile when it leaves the Workstream or that is deleted", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    const personal = yield* Personal.PersonalWorkstreams;
+    yield* personal.put(workstream("billing"));
+    yield* personal.put(workstream("house"));
+    yield* service.put({
+      profiles: [profile("work"), profile("home")],
+      memberships: [
+        workstreamMember("billing", "work"),
+        workstreamMember("house", "home"),
+        threadMember(threadId, "home", 4),
+      ],
+    });
+    const membership = service.snapshot.pipe(
+      Effect.map((snapshot) => snapshot.memberships.find((member) => member.kind === "thread")),
+    );
+    const first = yield* personal.assign({
+      threadId,
+      workstream: workstream("billing"),
+      expectedRevision: 0,
+    });
+    assert.equal((yield* membership)?.profileId, "home");
+
+    // Clients learn about it although no profile write happened.
+    const next = yield* service.changes.pipe(
+      Stream.filter((snapshot) =>
+        snapshot.memberships.some((member) => member.kind === "thread" && member.rev === 5),
+      ),
+      Stream.runHead,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const second = yield* personal.assign({
+      threadId,
+      workstream: null,
+      expectedRevision: first.assignment.revision,
+    });
+    yield* Fiber.join(next);
+    assert.equal((yield* membership)?.profileId, "work");
+
+    yield* personal.assign({
+      threadId,
+      workstream: workstream("house"),
+      expectedRevision: second.assignment.revision,
+    });
+    yield* personal.put({ ...workstream("house"), deletedAt: now, rev: 2 });
+    assert.equal((yield* membership)?.profileId, "home");
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect("leaves the thread's own profile alone when its Workstream had none", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    const personal = yield* Personal.PersonalWorkstreams;
+    yield* personal.put(workstream("loose"));
+    yield* service.put({
+      profiles: [profile("home")],
+      memberships: [threadMember(threadId, "home")],
+    });
+    const assigned = yield* personal.assign({
+      threadId,
+      workstream: workstream("loose"),
+      expectedRevision: 0,
+    });
+    yield* personal.assign({
+      threadId,
+      workstream: null,
+      expectedRevision: assigned.assignment.revision,
+    });
+    const [member] = (yield* service.snapshot).memberships;
+    assert.deepEqual([member?.profileId, member?.rev], ["home", 1]);
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect("answers with a plain error where profile storage is not installed", () =>
+  Effect.gen(function* () {
+    const handlers = yield* sidebarProfilesRpcHandlers();
+    const error = yield* handlers["sidebarProfiles.put"]({ profiles: [], memberships: [] }).pipe(
+      Effect.flip,
+    );
+    assert.equal(error.code, "storage_unavailable");
+  }),
 );

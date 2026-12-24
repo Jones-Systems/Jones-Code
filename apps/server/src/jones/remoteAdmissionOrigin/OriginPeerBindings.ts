@@ -1,4 +1,6 @@
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionObservation } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,7 +10,6 @@ import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import type { PeerCallLimits } from "../../peer/PeerMcpClient.ts";
-import type { RemoteAdmissionObservation } from "@t3tools/contracts/jones/remoteAdmissionReview";
 
 export interface OriginPeerBinding {
   readonly environmentId: EnvironmentId;
@@ -25,10 +26,6 @@ export class OriginPeerBindings extends Context.Service<
     readonly current: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<OriginPeerBinding | null, OrchestratorMcpFailure>;
-    readonly relevant: () => Effect.Effect<
-      ReadonlyArray<OriginPeerBinding>,
-      OrchestratorMcpFailure
-    >;
     /** Retry lookup uses the registered observation identity, never client:<session> lookup. */
     readonly ackRetry: (
       binding: OriginPeerBinding,
@@ -130,31 +127,6 @@ const make = Effect.gen(function* () {
       }),
     );
   });
-  const relevant = Effect.fn("OriginPeerBindings.relevant")(function* () {
-    const listed = yield* links.list.pipe(
-      Effect.mapError(
-        () =>
-          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
-          new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: "Linked launch peers are unavailable.",
-          }),
-      ),
-    );
-    const found: OriginPeerBinding[] = [];
-    // A failed or older peer must not prevent another peer's durable delivery.
-    for (const link of listed) {
-      const binding = yield* current(link.environmentId).pipe(
-        Effect.catch(() =>
-          Effect.logDebug("Origin peer observation is unavailable for this generation.", {
-            environmentId: link.environmentId,
-          }).pipe(Effect.as(null)),
-        ),
-      );
-      if (binding) found.push(binding);
-    }
-    return found;
-  });
   const observeRetry = Effect.fn("OriginPeerBindings.observeRetry")(function* (
     binding: OriginPeerBinding,
     attemptId: string,
@@ -184,6 +156,6 @@ const make = Effect.gen(function* () {
       success: Review.RemoteAdmissionAckResult,
     });
   });
-  return OriginPeerBindings.of({ current, relevant, observeRetry, ackRetry });
+  return OriginPeerBindings.of({ current, observeRetry, ackRetry });
 });
 export const layer = Layer.effect(OriginPeerBindings, make);

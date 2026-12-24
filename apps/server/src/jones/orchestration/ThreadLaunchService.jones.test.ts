@@ -10,21 +10,14 @@ import * as WorktreeSetupTracker from "../../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import { assert, it, vi } from "@effect/vitest";
-import {
-  CommandId,
-  GitCommandError,
-  MessageId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type VcsRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError, type VcsRef } from "@t3tools/contracts/git";
 import {
   LaunchDeliveryEvidence,
   initialMessageCommandId,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -43,19 +36,19 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { launchDeliveryEvidence } from "./deliveryEvidence.ts";
 import { acquireRepos, releaseRepos } from "../projectRootRecovery/Checkout.testkit.ts";
 import { command } from "../workspaceRetirement/Conformance.testkit.ts";
@@ -95,10 +88,10 @@ const otherProject = {
 const adapter = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 
 interface HarnessOptions {
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
@@ -133,12 +126,15 @@ function makeHarness(options: HarnessOptions = {}) {
   );
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const serverSettings = ServerSettings.layerTest(options.serverSettings);
+  // The replay runtime also exposes its own settings and receipts; the test's are provided first
+  // so they are the ones thread management reads.
   const threadManagement = ThreadManagement.layer.pipe(
-    Layer.provide(orchestrator),
-    Layer.provide(receipts),
     Layer.provide(serverSettings),
+    Layer.provide(receipts),
+    Layer.provide(orchestrator),
   );
   const outbox = EffectOutbox.layer.pipe(Layer.provide(database));
+  const branches = new Map<string, string>();
   const createWorktree = vi.fn(
     options.createWorktree ??
       ((input) =>
@@ -199,14 +195,22 @@ function makeHarness(options: HarnessOptions = {}) {
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
-      currentBranch: () => Effect.succeed(null),
+      currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       listLocalBranchNames: () => Effect.succeed([]),
-      createWorktree,
+      createWorktree: (input, options) =>
+        createWorktree(input, options).pipe(
+          Effect.tap(({ worktree }) =>
+            Effect.sync(() => branches.set(worktree.path, worktree.refName)),
+          ),
+        ),
       // Every named base exists in this repository; no local branch occupies a
       // generated branch's parent path, so neither the fallback base nor flattening applies.
       hasCommit:
         options.hasCommit ?? (({ refName }) => Effect.succeed(!refName.startsWith("refs/heads/"))),
-      renameBranch,
+      renameBranch: (input) =>
+        renameBranch(input).pipe(
+          Effect.tap(({ branch }) => Effect.sync(() => branches.set(input.cwd, branch))),
+        ),
       resolveWorktreeBaseRemote:
         options.resolveWorktreeBaseRemote ??
         (({ refName }) => Effect.succeed({ remoteName: "origin", branchName: refName })),
@@ -247,13 +251,15 @@ function makeHarness(options: HarnessOptions = {}) {
   const launch = ThreadLaunch.layerProduction.pipe(
     Layer.provide(metadata),
     Layer.provide(
+      // The replay runtime also exposes its stub thread management; the real one merged
+      // after it is what the launch and these tests share.
       Layer.mergeAll(
+        orchestrator,
         externalServices,
         threadManagement,
         receipts,
         layerIdAllocatorWithRandom,
         outbox,
-        orchestrator,
         database,
         EventStore.layer.pipe(Layer.provide(database)),
       ),

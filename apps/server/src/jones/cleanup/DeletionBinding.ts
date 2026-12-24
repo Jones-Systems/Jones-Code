@@ -1,4 +1,5 @@
-import { CommandId, ThreadId, WorktreeCleanupRules } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { WorktreeCleanupRules } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import { DeletionGroupWitnessV1 } from "./DeletionGroupWitness.ts";
 import { DeletionWorktreeRemovalTargetV1 } from "./DeletionWorktreeRemovalTypes.ts";

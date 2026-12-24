@@ -7,10 +7,12 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -499,7 +501,7 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       assert.isAbove(DateTime.toEpochMillis(deadline), 5_000);
       assert.isAtMost(DateTime.toEpochMillis(deadline), 30_000);
       yield* release;
-      yield* worker.awaitWork;
+      yield* worker.awaitWork("turns");
       assert.isTrue(yield* worker.runOnce(limits));
       assert.isTrue(yield* worker.runOnce(limits));
       assert.deepEqual(started, ["a", "b"]);
@@ -522,13 +524,17 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       }).pipe(
         Effect.provideService(EffectWorker.OrchestrationEffectWorkerV2, {
           ...worker,
-          awaitWork: Deferred.succeed(sleeping, undefined).pipe(Effect.andThen(Effect.never)),
+          // Jones: upstream lanes each await their own wake; only the turns lane holds the start.
+          awaitWork: (lane) =>
+            lane === "turns"
+              ? Deferred.succeed(sleeping, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.never,
         }),
         Effect.forkScoped,
       );
       yield* Deferred.await(sleeping);
       yield* release;
-      yield* outbox.awaitAvailable;
+      yield* outbox.awaitAvailable("turns");
       yield* TestClock.adjust("29999 millis");
       assert.deepEqual(started, []);
       yield* TestClock.adjust("1 millis");
@@ -540,10 +546,12 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
     Effect.gen(function* () {
       const { outbox, started, release, makeWorker } = yield* capacityFixture;
       // Simulate a different lane taking the wake before deferForAdmission has committed.
-      const worker = yield* makeWorker(release.pipe(Effect.andThen(outbox.awaitAvailable)));
+      const worker = yield* makeWorker(
+        release.pipe(Effect.andThen(outbox.awaitAvailable("turns"))),
+      );
       yield* outbox.enqueue([pendingStart("gap")]);
       assert.isTrue(yield* worker.runOnce(limits));
-      yield* worker.awaitWork;
+      yield* worker.awaitWork("turns");
       assert.isTrue(yield* worker.runOnce(limits));
       assert.deepEqual(started, ["gap"]);
       assert.equal(Option.getOrThrow(yield* outbox.get("gap")).attemptCount, 1);
@@ -685,7 +693,7 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
         const ownerStart = pendingStart("owner-input", ownerThread);
         const stopEffect = pendingStop("stop-control");
         yield* outbox.enqueue([ownerStart, stopEffect]);
-        yield* outbox.notifyAvailable(2);
+        yield* outbox.notifyAvailable(["control", "turns"]);
 
         const priorityStarted = [yield* Queue.take(started), yield* Queue.take(started)].toSorted();
         assert.deepEqual(priorityStarted, ["owner-input", "stop-control"]);

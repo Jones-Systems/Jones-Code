@@ -1,4 +1,4 @@
-import { CommandId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -30,6 +30,7 @@ export const handlers = McpToolAccess.toLayer(
       threadId: id,
       workstreamId: a.workstreamId,
       workstreamName: w?.name ?? null,
+      ...(w?.description === undefined ? {} : { workstreamDescription: w.description }),
       revision: a.revision,
     });
     return {
@@ -45,6 +46,7 @@ export const handlers = McpToolAccess.toLayer(
               .map((w) => ({
                 id: w.id,
                 name: w.name,
+                ...(w.description === undefined ? {} : { description: w.description }),
                 lifecycle: w.lifecycle,
                 color: w.color,
                 orderKey: w.orderKey,

@@ -1,5 +1,5 @@
 import type { PreparedThreadTurn, StartThreadTurnInput } from "@t3tools/client-runtime/operations";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { sendPendingTurn } from "./send";

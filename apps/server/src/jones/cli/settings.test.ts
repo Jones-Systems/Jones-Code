@@ -8,9 +8,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
-import { vi } from "vite-plus/test";
-import * as McpBridge from "../../mcp/AcpMcpStdioBridge.ts";
+import * as Command from "effect/cli/Command";
+import { ThreadToolSessionConnector } from "../../cli/thread.ts";
+import type { McpToolSession } from "../../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -29,23 +29,27 @@ const withTransport = <A, E, R>(
       path: path.join(baseDir, "userdata", "server-runtime.json"),
       state: yield* makePersistedServerRuntimeState({
         config: { host: "127.0.0.1", devUrl: undefined },
-        port: 3_773,
+        // Never a T3 server's port: an unmocked session must not reach a live server.
+        port: 1,
       }),
     });
     const calls: unknown[] = [];
-    using _transport = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
-      Effect.succeed({
-        call: (tool, input) =>
-          Effect.sync(() => {
-            const params = Object.fromEntries(
-              Object.entries(input).filter(([, value]) => value !== undefined),
-            );
-            calls.push({ tool, params });
-            return { structuredContent: { entries: [] } };
-          }),
-      }),
+    // The CLI reads its session connector from context, so the transport is replaced there.
+    const call: McpToolSession["call"] = (tool, input) =>
+      Effect.sync(() => {
+        const params = Object.fromEntries(
+          Object.entries(input).filter(([, value]) => value !== undefined),
+        );
+        calls.push({ tool, params });
+        return { structuredContent: { entries: [] } };
+      });
+    return yield* body(
+      (args) =>
+        runCommand([...args, "--base-dir", baseDir]).pipe(
+          Effect.provideService(ThreadToolSessionConnector, () => Effect.succeed({ call })),
+        ),
+      calls,
     );
-    return yield* body((args) => runCommand([...args, "--base-dir", baseDir]), calls);
   }).pipe(
     Effect.scoped,
     Effect.provideService(HostProcess.Environment, {}),

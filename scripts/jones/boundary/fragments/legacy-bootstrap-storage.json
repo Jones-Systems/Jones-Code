@@ -21,7 +21,7 @@
     "apps/server/src/jones/legacyBootstrap/Transaction.integration.test.ts"
   ],
   "hookPaths": [
-    "apps/server/src/orchestration-v2/testkit/ProjectionReplay.ts",
+    "apps/server/testkit/ProjectionReplay.ts",
     "apps/server/src/orchestration-v2/EventStore.ts"
   ],
   "tombstones": [],
@@ -99,7 +99,7 @@
       "to": "apps/server/src/jones/legacyBootstrap/TerminalCleanupWorker.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProjectionReplay.ts",
+      "from": "apps/server/testkit/ProjectionReplay.ts",
       "to": "apps/server/src/jones/legacyBootstrap/Storage.ts"
     }
   ]

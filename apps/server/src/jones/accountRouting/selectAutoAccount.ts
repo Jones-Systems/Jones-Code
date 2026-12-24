@@ -1,14 +1,16 @@
-import type { AccountRoutingDropReason, ProviderInstanceId } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  AccountRoutingDropReason,
+  RoutingLaunchSelection,
+} from "@t3tools/contracts/jones/accountRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   resolveProjectProviderInstanceEnabled,
   textGeneratorForSelection,
-  type RoutingLaunchSelection,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -24,11 +26,16 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
-import { selectionWithBooleanOptionValues } from "../mcp/booleanOptionValues.ts";
+import { normalizeLaunchOptions } from "../mcp/booleanOptionValues.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
+import {
+  familyAdapterFor,
+  type AccountObservation,
+  type PaidUsageEvidence,
+} from "./accountObservation.ts";
 import { readRoutingEvidence } from "./policy.ts";
+import { reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
 import { evaluateRoutingPolicy } from "./routingPolicy.ts";
 import { RoutingPolicyStore, type makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 
@@ -40,11 +47,20 @@ export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRouti
       "unsupported_workspace",
       "unsupported_provider",
       "no_verified_account",
+      "fast_mode_disallowed",
       "no_available_allowance",
       "verification_unavailable",
       "previously_rejected",
     ]),
     message: Schema.String,
+    reason: Schema.optionalKey(
+      Schema.Literals([
+        "billing_unverifiable",
+        "paid_usage_enabled",
+        "phaseStalled",
+        "ruleComplete",
+      ]),
+    ),
     nextResetAt: Schema.optionalKey(Schema.String),
   },
 ) {}
@@ -61,6 +77,28 @@ const verificationUnavailable = () =>
     message:
       "Auto account routing could not verify current launch settings. Try again or select a specific account.",
   });
+
+const requestsFastMode = (options: ModelSelection["options"]) =>
+  options?.some(({ id, value }) => id === "fastMode" && (value === true || value === "true"));
+
+const fastModeDisallowed = () =>
+  new AccountAutoRoutingError({
+    code: "fast_mode_disallowed",
+    message:
+      "Claude Auto cannot use Fast Mode because it spends usage credits even with subscription allowance remaining. Turn off Fast Mode or choose a specific account.",
+  });
+
+/** A pre-upgrade claim already owns an instance. Check only that binding, never select again. */
+export const checkStoredAutoFastMode = Effect.fn("AccountRouting.checkStoredAutoFastMode")(
+  function* (selection: ModelSelection) {
+    if (!requestsFastMode(selection.options)) return;
+    const registry = yield* Effect.serviceOption(ProviderInstanceRegistry.ProviderInstanceRegistry);
+    if (Option.isNone(registry)) return yield* verificationUnavailable();
+    const instance = yield* registry.value.getInstance(selection.instanceId);
+    if (instance === undefined) return yield* verificationUnavailable();
+    if (instance.driverKind === "claudeAgent") return yield* fastModeDisallowed();
+  },
+);
 
 const resetDisplay = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -79,9 +117,11 @@ export interface SelectAutoAccountInput {
   /** Resolved launch directory. When omitted, use the expected checkout or project root. */
   readonly cwd?: string;
   readonly expectedWorkspace?: AutoLaunchWorkspace;
-  readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
+  readonly inheritedOptionsForCandidate?: (provider: ServerProvider) => ModelSelection["options"];
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
   readonly agentPinHint?: ModelSelection["instanceId"];
+  /** A pre-prompt replacement must exclude every alias, even after a fresh healthy probe. */
+  readonly excludedAccountDigest?: string;
   readonly preferredInstanceId?: ModelSelection["instanceId"];
   readonly routingPolicyStore?: Pick<ReturnType<typeof makeRoutingPolicyStore>, "evaluate">;
 }
@@ -89,7 +129,7 @@ export interface SelectAutoAccountInput {
 interface CandidateObservation {
   readonly instance: ProviderInstance;
   readonly snapshot: ServerProvider;
-  readonly observation: AccountObservation;
+  readonly observation: AccountObservation | PaidUsageEvidence;
 }
 
 export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAccounts")(function* (
@@ -170,6 +210,9 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
     });
   }
 
+  if (family.driverKind === "claudeAgent" && requestsFastMode(modelSelection.options))
+    return yield* fastModeDisallowed();
+
   const initialSettings = yield* settingsService.getSettings.pipe(
     Effect.mapError(verificationUnavailable),
   );
@@ -189,9 +232,8 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   // Scoped observations never consult cached usage merges or start a conversation.
   // Each verified observation is kept as it completes, so a lagging candidate that hits the
   // deadline cannot discard the others; only completed, verified observations are ever evaluated.
-  const completed = yield* Ref.make<
-    ReadonlyArray<{ readonly index: number; readonly entry: CandidateObservation }>
-  >([]);
+  const completed = new Map<number, CandidateObservation>();
+  const modeAdmitted = new Set<ProviderInstanceId>();
   const drops = yield* Ref.make<
     ReadonlyArray<{
       readonly instanceId: ProviderInstanceId;
@@ -208,29 +250,55 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       if (!adapter) return yield* drop("providerUnavailable");
       const snapshot = yield* instance.snapshot.getSnapshot;
       if (snapshot.availability === "unavailable") return yield* drop("providerUnavailable");
-      if (
+      let modeUnsupported =
         snapshot.supportedRuntimeModes?.includes(input.runtimeMode) === false ||
-        (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
-      )
-        return yield* drop("modeUnsupported");
-      const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
-      if (observation === undefined) return yield* drop("identityUnverified");
-      if (typeof observation === "string") return yield* drop(observation);
-      const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
-      if (limits.some((limit) => limit.mode === input.runtimeMode))
-        return yield* drop("modeUnsupported");
-      yield* Ref.update(completed, (entries) => [
-        ...entries,
-        { index, entry: { instance, snapshot, observation } },
-      ]);
+        (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false);
+      if (modeUnsupported && !family.requiresPaidSafety) return yield* drop("modeUnsupported");
+      // A mode refusal can disqualify a launch but cannot hide a paid sibling.
+      // The fallback is promptless and shares the pool's original deadline.
+      const recordPaid = (observation: PaidUsageEvidence) => {
+        completed.set(index, { instance, snapshot, observation });
+      };
+      let observation = yield* adapter.observe(
+        physicalCwd,
+        modeUnsupported ? "approval-required" : input.runtimeMode,
+        snapshot,
+        recordPaid,
+      );
+      if (
+        !modeUnsupported &&
+        family.requiresPaidSafety &&
+        observation === "modeUnsupported" &&
+        input.runtimeMode !== "approval-required"
+      ) {
+        modeUnsupported = true;
+        observation = yield* adapter.observe(
+          physicalCwd,
+          "approval-required",
+          snapshot,
+          recordPaid,
+        );
+      }
+      if (observation === undefined || typeof observation === "string")
+        return yield* drop(
+          modeUnsupported ? "modeUnsupported" : (observation ?? "identityUnverified"),
+        );
+      // A stalled final mode check must neither lose verified billing evidence
+      // nor admit an alias whose requested mode has not been checked.
+      completed.set(index, { instance, snapshot, observation });
+      if (modeUnsupported) return yield* drop("modeUnsupported");
+      if (instance.runtimeModeLimitsForCwd) {
+        const limits = yield* instance.runtimeModeLimitsForCwd(physicalCwd);
+        if (limits.some((limit) => limit.mode === input.runtimeMode))
+          return yield* drop("modeUnsupported");
+      }
+      modeAdmitted.add(instanceId);
     }),
     { concurrency: 4, discard: true },
   ).pipe(Effect.timeoutOption("45 seconds"));
   const deadlineReached = Option.isNone(traversal);
   // Candidate order, not completion order, keeps the evaluation below deterministic.
-  const observations = (yield* Ref.get(completed))
-    .toSorted((a, b) => a.index - b.index)
-    .map(({ entry }) => entry);
+  const observations = [...completed].toSorted(([a], [b]) => a - b).map(([, entry]) => entry);
 
   const latestProject = yield* projects
     .get(input.projectId)
@@ -248,14 +316,15 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   );
   const now = yield* Clock.currentTimeMillis;
   const members = [];
+  let fastModeExcluded = false;
+  const billingObservations = [];
   const accounts = [];
   const dropReasons = new Map(
     (yield* Ref.get(drops)).map(({ instanceId, reason }) => [instanceId, reason]),
   );
   if (deadlineReached) {
-    const observedIds = new Set(observations.map(({ instance }) => instance.instanceId));
     for (const { instanceId } of candidates) {
-      if (!observedIds.has(instanceId) && !dropReasons.has(instanceId))
+      if (!modeAdmitted.has(instanceId) && !dropReasons.has(instanceId))
         dropReasons.set(instanceId, "probeTimeout");
     }
   }
@@ -267,6 +336,15 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       dropReasons.set(instance.instanceId, "providerUnavailable");
       continue;
     }
+    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
+    if (family.requiresPaidSafety) {
+      billingObservations.push({
+        instanceId: instance.instanceId,
+        accountKey: digest,
+        observe: observation.billingSafety,
+      });
+    }
+    if (!modeAdmitted.has(instance.instanceId) || !("models" in observation)) continue;
     const provider: ServerProvider = {
       ...snapshot,
       installed: true, // The contextual native probe started this exact executable.
@@ -274,17 +352,24 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       auth: { status: "authenticated" },
       models: observation.models.filter((model) => !model.isCustom),
     };
-    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
     accounts.push({ instanceId: instance.instanceId, digest });
-    // Admission refuses "true" and "false" for a boolean option, so read them as booleans first.
-    const selection = selectionWithBooleanOptionValues(
-      provider,
-      input.selectionForCandidate?.(provider) ?? {
-        instanceId: instance.instanceId,
-        model: modelSelection.model,
-        ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
-      },
+    const descriptors = provider.models.find(({ slug }) => slug === modelSelection.model)
+      ?.capabilities?.optionDescriptors;
+    const options = normalizeLaunchOptions(
+      descriptors,
+      modelSelection.options,
+      input.inheritedOptionsForCandidate?.(provider),
     );
+    if (family.driverKind === "claudeAgent" && requestsFastMode(options)) {
+      fastModeExcluded = true;
+      dropReasons.set(instance.instanceId, "modelUnsupported");
+      continue;
+    }
+    const selection: ModelSelection = {
+      instanceId: instance.instanceId,
+      model: modelSelection.model,
+      ...(options === undefined ? {} : { options }),
+    };
     if (
       selectionAdmissionReason({
         providers: [provider],
@@ -316,8 +401,10 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
     }
   }
 
+  if (fastModeExcluded && members.length === 0) return yield* fastModeDisallowed();
   return {
     accounts,
+    billingObservations,
     candidateDrops: configured.flatMap(({ instanceId }) => {
       const reason = projectEnabled(instanceId, settings)
         ? dropReasons.get(instanceId)
@@ -348,7 +435,12 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
   const evaluationInput = {
     family: observed.family,
     traits: observed.traits,
-    candidates: observed.members,
+    billingObservations: observed.billingObservations,
+    candidates: observed.members.filter(
+      (member) =>
+        input.excludedAccountDigest === undefined ||
+        member.accountIdentityDigest !== input.excludedAccountDigest,
+    ),
     ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
     ...(input.preferredInstanceId === undefined
       ? {}
@@ -362,18 +454,24 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
         )
       : undefined;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const launchStore = input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore;
   const live =
-    mode === "launch"
-      ? yield* (
-          (input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore)?.evaluate(
-            evaluationInput,
-          ) ?? Effect.undefined
-        ).pipe(Effect.mapError(verificationUnavailable))
+    mode === "launch" && launchStore
+      ? yield* launchStore.evaluate(evaluationInput).pipe(Effect.mapError(verificationUnavailable))
       : undefined;
+  const limits = live
+    ? []
+    : mode === "preview" && store
+      ? yield* store.limits
+          .read(observed.family, now)
+          .pipe(Effect.mapError(verificationUnavailable))
+      : transientLimits(observed.family, now);
+  const activeLimits = reconciledLimits(limits, evaluationInput.candidates, now);
   const evaluation =
     live ??
     evaluateRoutingPolicy({
       ...evaluationInput,
+      limits: activeLimits,
       ...(persisted === undefined ? {} : persisted),
       now,
     });
@@ -395,7 +493,13 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
       return yield* verificationUnavailable();
     }
   }
-  return { observed, evaluation, provenance, previewPolicy: persisted?.policy };
+  return {
+    observed,
+    evaluation,
+    provenance,
+    previewPolicy: persisted?.policy,
+    previewLimits: activeLimits,
+  };
 });
 
 export const previewRoutingPolicy = (input: SelectAutoAccountInput) => assess(input, "preview");
@@ -420,8 +524,19 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     };
   }
   if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {
+    if (observed.family === "claudeAgent" && evaluation.billingDrops.size > 0) {
+      const unverified = [...evaluation.billingDrops.values()].includes("billingSafetyUnverified");
+      return yield* new AccountAutoRoutingError({
+        code: "no_verified_account",
+        reason: unverified ? "billing_unverifiable" : "paid_usage_enabled",
+        message: unverified
+          ? "Claude Auto could not confirm that extra usage is off for an eligible subscription. Check the account's extra usage setting. If the launcher cannot report it, Auto requires a current owner attestation for that account."
+          : "Claude Auto excluded the eligible subscriptions because paid extra usage is enabled. Check the account's extra usage setting before retrying.",
+      });
+    }
     return yield* new AccountAutoRoutingError({
       code: "no_verified_account",
+      ...(winner.reason === "phaseStalled" ? { reason: winner.reason } : {}),
       message:
         "Auto account routing could not verify an account for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly.",
     });
@@ -437,6 +552,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
         : "Auto account routing is waiting for an available account in its active phase.";
     return yield* new AccountAutoRoutingError({
       code: "no_available_allowance",
+      reason: winner.reason,
       message:
         winner.nextReset === null
           ? reason

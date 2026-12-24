@@ -1,11 +1,11 @@
 import {
   type CommandId,
   EventId,
-  type OrchestrationV2DomainEvent,
   type ProjectId,
-  type ThreadPullRequestLink,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Effect from "effect/Effect";
 import type { TurnItemPositionStoreV2Shape } from "../../orchestration-v2/TurnItemPositionStore.ts";
 import type * as PullRequestService from "../../pullRequest/PullRequestService.ts";

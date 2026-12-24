@@ -1,4 +1,14 @@
 import type {
+  DesktopUpdateActionResult,
+  DesktopUpdateChannel,
+  DesktopUpdateCheckResult,
+  DesktopUpdateState,
+} from "@t3tools/contracts/ipc";
+import type {
+  FleetDesktopRequest,
+  FleetDesktopState,
+} from "@t3tools/contracts/jones/fleet-updates";
+import type {
   JonesInstallPlanRequest,
   JonesInstallPlanResult,
 } from "@t3tools/contracts/jones/installPlan";
@@ -6,16 +16,6 @@ import type {
   JonesUpdateBuildList,
   JonesUpdateProvenance,
 } from "@t3tools/contracts/jones/jonesUpdates";
-import type {
-  FleetDesktopRequest,
-  FleetDesktopState,
-} from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  DesktopUpdateActionResult,
-  DesktopUpdateChannel,
-  DesktopUpdateCheckResult,
-  DesktopUpdateState,
-} from "@t3tools/contracts";
 import type {
   JonesDesktopDownloadSelection,
   JonesDesktopDownloadResult,

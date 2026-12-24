@@ -1,15 +1,16 @@
 import { backgroundRead, interactiveRead } from "../jones/serverParallelism/readClassification.ts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
-  type PullRequestSummary,
-  type ThreadId,
-  type ThreadPullRequestKey,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestSnapshot,
-  type ThreadPullRequestStack,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import type {
+  ThreadPullRequestKey,
+  ThreadPullRequestLink,
+  ThreadPullRequestSnapshot,
+  ThreadPullRequestStack,
+} from "@t3tools/contracts/threadPullRequest";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -485,6 +486,19 @@ function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): bool
   return thread.settledOverride !== "settled" && thread.settledAt === null;
 }
 
+// A side chat's unwatched copy of its parent's link (same linkedAt) syncs only while the parent does.
+function isActiveEntry(entry: LinkEntry, group: ReadonlyArray<LinkEntry>): boolean {
+  if (!isUnsettled(entry.thread)) return false;
+  const { lineage } = entry.thread;
+  if (lineage.sideChat !== true || entry.link.watch !== undefined) return true;
+  const parent = group.find(
+    (candidate) =>
+      candidate.thread.id === lineage.parentThreadId &&
+      candidate.link.linkedAt === entry.link.linkedAt,
+  );
+  return parent === undefined || isActiveEntry(parent, group);
+}
+
 export class PullRequestSyncReactor extends Context.Service<
   PullRequestSyncReactor,
   {
@@ -521,7 +535,7 @@ export const make = Effect.gen(function* () {
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
     if (requested.has(key)) return true;
-    const active = entries.filter((entry) => isUnsettled(entry.thread));
+    const active = entries.filter((entry) => isActiveEntry(entry, entries));
     if (active.length === 0) return false;
     const last = lastSyncedAt.get(key);
     const sinceLastMs = last === undefined ? Number.POSITIVE_INFINITY : nowMs - last;
@@ -545,10 +559,10 @@ export const make = Effect.gen(function* () {
     return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
   };
 
-  const logSkipped =
-    (message: string, fields: Record<string, unknown>) =>
-    <E>(cause: Cause.Cause<E>): Effect.Effect<void, E> =>
-      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
+  // Handlers do not run in a fiber that is itself being stopped, so an interrupt seen here came
+  // from shared work and must not end the loop.
+  const logSkipped = (message: string, fields: Record<string, unknown>) => () =>
+    Effect.logWarning(message, fields);
 
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
     const threads = yield* projections
@@ -760,11 +774,12 @@ export const make = Effect.gen(function* () {
         (entry) =>
           syncEntry(entry, fields, fetchedStack, summary).pipe(
             persistence.withPermits(1),
-            Effect.catchCause((cause) => {
-              if (!Cause.hasInterruptsOnly(cause)) retryStacks.add(key);
-              return logSkipped("pull request sync skipped", { threadId: entry.thread.id, key })(
-                cause,
-              );
+            Effect.catchCause(() => {
+              retryStacks.add(key);
+              return Effect.logWarning("pull request sync skipped", {
+                threadId: entry.thread.id,
+                key,
+              });
             }),
           ),
         { discard: true },
@@ -775,7 +790,6 @@ export const make = Effect.gen(function* () {
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
       syncGroup(key, entries).pipe(
         Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           const retryAt = rateLimitRetryAt(cause);
           if (retryAt !== undefined) {
             pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
@@ -941,15 +955,16 @@ export const make = Effect.gen(function* () {
     function* (threadId: ThreadId, item: CommandExecution) {
       if (isOrchestrationV2WorkActive(item.status) || !isPushCommand(item.input)) return;
       const threads = yield* projections.getThreadsWithPullRequests(threadId);
-      const answered = threads.some((thread) =>
-        (thread.pullRequests ?? []).some((link) => link.watch?.checksPending !== undefined),
+      const watching = threads.some((thread) =>
+        thread.pullRequests?.some((link) => link.watch !== undefined),
       );
-      if (!answered) return;
+      if (!watching) return;
       yield* engine.dispatch({
         type: "thread.pull-request-watch.checks-reopen",
         // Stable per command, so a repeated settlement clears an answer read since only once.
         commandId: CommandId.make(`server:pr-push-checks:${threadId}:${item.id}`),
         threadId,
+        afterPush: true,
       });
     },
     (effect, threadId) =>
@@ -963,18 +978,16 @@ export const make = Effect.gen(function* () {
   const start: PullRequestSyncReactor["Service"]["start"] = Effect.fn(
     "PullRequestSyncReactor.start",
   )(function* () {
-    const events = engine.streamDomainEvents;
+    const events = engine.streamReactorEvents("withTurnItems");
     // Linking and reopening dispatch under the thread's lock, so a busy thread delays only its
     // own reactions. Refreshes queue with them, so each thread's reactions keep event order.
     const threadReactions = yield* KeyedLock.makeRunner<ThreadId>();
     const inThreadOrder = <E>(threadId: ThreadId, reaction: Effect.Effect<void, E>) =>
       threadReactions.run(
         threadId,
-        // The reactions log their own failures, so this sees only defects and shutdown.
+        // The reactions log their own failures, so this sees only defects.
         Effect.catchCause(reaction, (cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("pull request sync reaction failed", { threadId, cause }),
+          Effect.logWarning("pull request sync reaction failed", { threadId, cause }),
         ),
       );
     const stateChanges = Stream.merge(
@@ -991,6 +1004,7 @@ export const make = Effect.gen(function* () {
         switch (event.type) {
           case "thread.pull-request-link-updated":
             return requestUnsyncedLinks(event.threadId, [event.payload]);
+          case "thread.created":
           case "thread.pull-request-synced":
             return requestUnsyncedLinks(
               event.threadId,

@@ -2,7 +2,7 @@ import type * as CodexClient from "effect-codex-app-server/client";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { OrchestrationV2ProviderGoal } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderGoal } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderGoalControlInput,
   ProviderGoalControlResult,

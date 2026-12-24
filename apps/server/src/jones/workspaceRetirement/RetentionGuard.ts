@@ -1,4 +1,4 @@
-import type { ServerSettingsPatch } from "@t3tools/contracts";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { RetirementError } from "./Receipts.ts";

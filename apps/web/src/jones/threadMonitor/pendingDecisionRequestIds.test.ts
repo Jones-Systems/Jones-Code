@@ -1,9 +1,5 @@
-import {
-  NodeId,
-  ProviderSessionId,
-  RuntimeRequestId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { NodeId, ProviderSessionId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { monitorDraftKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import { describe, expect, it } from "vite-plus/test";
 import { makeThreadProjectionFixture } from "../../test-fixtures";

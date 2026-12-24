@@ -1,22 +1,11 @@
 import {
   type EnvironmentId,
   MessageId,
-  OrchestrationV2Actor,
-  OrchestrationV2CreationSource,
-  OrchestrationV2RunStatus,
-  OrchestratorMcpFailure,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadResult,
-  type OrchestratorMcpThreadStatus,
-  type OrchestratorMcpThreadTimelineItem,
   ProjectId,
-  ProviderInstanceId,
-  ProviderInteractionMode,
   RunId,
-  RuntimeMode,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import type {
   HistoryMirrorListQuery,
   HistoryMirrorReadQuery,
@@ -24,6 +13,20 @@ import type {
   HistoryProvenance,
   HistorySyncState,
 } from "@t3tools/contracts/jones/historyMirror";
+import {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadStatus,
+  type OrchestratorMcpThreadTimelineItem,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

@@ -12,16 +12,17 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { publicRemoteAdmission, type EnvironmentSessionPrincipalShape } from "@t3tools/contracts";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import { publicRemoteAdmission } from "@t3tools/contracts/jones/remoteAdmission";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import type { Grant } from "../remoteAdmission/ReceiverAccess.ts";
 import { ReceiverAccessUnavailable } from "../remoteAdmission/ReceiverAccess.ts";
 import { ReviewHistoryUnavailable } from "../remoteAdmission/ReviewProjection.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
-import { isRemoteAdmissionOwner } from "./owner.ts";
+import { canReadRemoteScreening, isRemoteAdmissionOwner } from "./owner.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from "./RecoveryStore.ts";
 
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
@@ -47,10 +48,10 @@ export class ReceiverReviewReaders extends Context.Service<
     readonly receiverEnvironmentId: string;
     readonly liveDestinations: (
       ids: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
     readonly validLeaseIds: (
       grants: ReadonlyArray<Grant>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
   }
 >()("t3/jones/remoteAdmissionIntegration/ReviewService/ReceiverReviewReaders") {}
 const unavailable: DTO.RemoteAdmissionReviewUnavailable = {
@@ -461,10 +462,17 @@ export function makeReviewService(
       : read;
   });
   return {
-    capabilities: (
+    capabilities: Effect.fn("AdmissionReview.capabilities")(function* (
       principal: EnvironmentSessionPrincipalShape,
-    ): Effect.Effect<DTO.RemoteAdmissionReviewCapabilities> =>
-      Effect.succeed({
+    ): Effect.fn.Return<DTO.RemoteAdmissionReviewCapabilities> {
+      // A failed read reports nothing, so capability discovery still succeeds.
+      const screeningEnabled = canReadRemoteScreening(principal)
+        ? yield* intake.screeningEnabled().pipe(
+            Effect.tapError(Effect.logDebug),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+      return {
         version: DTO.REMOTE_ADMISSION_REVIEW_VERSION,
         features: {
           reviewV2: true,
@@ -480,7 +488,9 @@ export function makeReviewService(
           managedAccess: true,
         },
         principal: { canDecide: isRemoteAdmissionOwner(principal) },
-      } satisfies DTO.RemoteAdmissionReviewCapabilities),
+        ...(screeningEnabled === null ? {} : { screeningEnabled }),
+      };
+    }),
     page: (q: DTO.RemoteAdmissionReviewQuery, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(settings.withSettingsSnapshot(() => page(q, p, linksAllowed))),
     item: (id: string, p: EnvironmentSessionPrincipalShape) =>

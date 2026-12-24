@@ -2,7 +2,7 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectSettingsOverrides,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 
 type Access = "read_write" | "read_only" | "excluded";
 
@@ -21,6 +21,8 @@ export const agentSettingsPolicy = {
   branchNamePrefix: "read_write",
   branchNamingMode: "read_write",
   cloudSpeechCredentials: "excluded",
+  // Agents must not approve their own Codex MCP tool calls.
+  codexMcpToolApprovals: "excluded",
   compactIdleThreads: "read_write",
   continueThreadsAfterServerUpdate: "read_write",
   defaultAppearance: "read_write",
@@ -29,15 +31,21 @@ export const agentSettingsPolicy = {
   defaultModelSelection: "read_write",
   defaultProjectScripts: "read_only",
   defaultRuntimeMode: "read_only",
+  // Upstream setting added by the 8f712c20 sync; agent access awaits an owner decision.
+  defaultSidebarRowLayout: "excluded",
+  defaultSidebarRowLayoutSetAt: "excluded",
   defaultTheme: "read_write",
   defaultThemeSetAt: "excluded",
   defaultThreadEnvMode: "read_write",
+  // Deletes saved tool output for good; agent access awaits an owner decision.
+  deleteOldToolCalls: "excluded",
   deviceDisplayName: "read_write",
   deviceHosts: "read_write",
   deviceOnboardingCompleted: "excluded",
   disabledAgentMcpServers: "read_write",
   disabledSkills: "read_write",
   dismissedMcpSignIns: "read_write",
+  eagerMcpServers: "excluded",
   easDeviceHosts: "read_write",
   enableAgentBrowserAccess: "read_write",
   enableAgentDecisionSnapshotAccess: "read_write",
@@ -57,7 +65,6 @@ export const agentSettingsPolicy = {
   hideTaggedThreads: "read_write",
   idleCompaction: "read_write",
   keepAwakeWhileAgentsWork: "read_write",
-  mcpGatewayEnabled: "excluded",
   mcpServers: "excluded",
   newWorktreesStartFromOrigin: "read_write",
   observability: "read_only",
@@ -85,7 +92,6 @@ export const agentSettingsPolicy = {
   sidebarAutoSettleKeepPullRequests: "read_write",
   sidebarAutoSettleOnMerge: "read_write",
   simlockDeviceHosts: "read_write",
-  simlockDeviceHostsEnabled: "read_write",
   snoozeLimitedThreads: "read_write",
   snoozePresets: "read_write",
   sourceControlHosts: "excluded",
@@ -97,6 +103,9 @@ export const agentSettingsPolicy = {
   speechPostProcessingModelSelection: "read_write",
   speechProjectCustomWords: "read_write",
   storageCleanup: "read_only",
+  // The owner's telemetry choice; it is set through `server.setTelemetryTier`, which checks locks.
+  telemetryTier: "excluded",
+  telemetryTierUpdatedAt: "excluded",
   textGenerationModelSelection: "read_write",
   textGenerators: "read_write",
   threadGroupsEnabled: "read_write",

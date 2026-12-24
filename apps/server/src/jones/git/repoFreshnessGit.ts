@@ -1,4 +1,4 @@
-import { GitCommandError } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
 import type { LocalDefaultHealth } from "@t3tools/contracts/jones/repoFreshness";
 import * as Effect from "effect/Effect";
 

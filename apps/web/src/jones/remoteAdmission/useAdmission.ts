@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { admissionAttention, createAdmissionStore } from "./store";
 import { useEnvironmentIds } from "../../state/environments";
 import { reviewControllerFor, reviewControllersFor, useReviewRegistry } from "./reviewRuntime";

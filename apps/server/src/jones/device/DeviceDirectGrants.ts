@@ -1,12 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The server-local grant boundary retains its synchronous CSPRNG token encoding without adding a new service or error contract.
 import * as NodeCrypto from "node:crypto";
-import {
-  AuthOrchestrationReadScope,
-  AuthOrchestrationOperateScope,
-  DeviceHostId,
-  DeviceId,
-  DevicePlatform,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { DeviceHostId, DeviceId, DevicePlatform } from "@t3tools/contracts/device";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as DateTime from "effect/DateTime";

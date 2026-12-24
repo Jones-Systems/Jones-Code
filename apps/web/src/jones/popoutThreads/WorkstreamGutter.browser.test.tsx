@@ -7,11 +7,12 @@ import {
   personalThreadKey,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
-import { Atom } from "effect/reactivity";
+import * as DateTime from "effect/DateTime";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -26,6 +27,7 @@ import { environmentShell } from "../../state/shell";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import {
+  dispatchedCommands,
   ENVIRONMENT_ID,
   type FakeDriver,
   type FakeThread,
@@ -45,6 +47,8 @@ import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
 } from "../workstreams/workstreamReferenceDrop";
+import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
+import { registerWorkstreamThreadPlacement } from "../workstreams/workstreamThreadPlacement";
 import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot, workstreamSlot, type PopoutSlots } from "./popoutSlots";
@@ -132,6 +136,8 @@ interface Options {
   readonly focusPercent?: number;
   readonly focusLayout?: FocusModeLayoutPreference;
   readonly lifecycle?: "active" | "completed";
+  /** The Working shelf orders unpinned threads itself, so they only reorder with it off. */
+  readonly workingShelf?: boolean;
 }
 
 /** What a test leaves behind outside its tree: the stores, storage and viewport it set up. */
@@ -228,6 +234,7 @@ async function renderGutter(options: Options = {}) {
   usePopoutSlotStore.setState({ left: slots.left, right: slots.right });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    ...(options.workingShelf === false ? { sidebarWorkingShelfEnabled: false } : {}),
     onboardingCompletedAt: at,
   });
   await page.viewport(options.viewport ?? 1920, 1080);
@@ -327,7 +334,17 @@ it("opens the Workstream's own sidebar beside the live chat of its top thread", 
   expect(sidebar.querySelector('[data-jones-board-section="workstream"]')).not.toBeNull();
   expect(sidebar.querySelector('[data-workstream-group-slot="ws-gutter"]')).not.toBeNull();
   expect(sidebar.querySelector("[data-workstream-header]")?.textContent).toContain("Gutter Work");
-  expect(sidebar.querySelector('[data-status-pill="option-c"]')).not.toBeNull();
+  // The status pill sits above the card, so the header is one row: name, then count or actions.
+  const pill = sidebar.querySelector('[data-status-pill="option-c"]')!;
+  const card = sidebar.querySelector("[data-native-workstream]")!;
+  expect(card.contains(pill)).toBe(false);
+  expect(pill.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.getBoundingClientRect().top);
+  const middle = (selector: string) => {
+    const box = card.querySelector(selector)!.getBoundingClientRect();
+    return (box.top + box.bottom) / 2;
+  };
+  const titleMiddle = middle('[data-testid="personal-workstream-title"]');
+  expect(Math.abs(middle("[data-personal-group-count]") - titleMiddle)).toBeLessThan(3);
   expect(sidebar.textContent).not.toContain("Other Work");
   expect(railRow("elsewhere")).toBeNull();
   expect(railRow("alpha")).toBeNull();
@@ -433,6 +450,78 @@ it("keeps an explicit pick when the filter hides its row, and the sidebar's own 
   // Clearing the choice brings every thread back.
   await act(() => setWorkstreamGutterFilter("left", WORKSTREAM, null));
   await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+});
+
+it("switches the gutter's Workstream from the button beside the filter", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+
+  await userEvent.click(page.getByRole("button", { name: "Switch Workstream: Gutter Work" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Other Work" }));
+
+  await expect.poll(() => railRows()).toEqual(["elsewhere"]);
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("elsewhere");
+  // Only this gutter moved: no thread was reassigned and the main chat stayed put.
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+  expect(rail()?.querySelector("[data-jones-gutter-workstream-picker]")?.textContent).toBe(
+    "Other Work",
+  );
+});
+
+it("wraps a long thread title onto a second line and keeps a short one at one", async () => {
+  const long = make("long", {
+    title: "Diagnose the TestFlight install failures on every device we still support",
+    activeOrderKey: "b",
+  });
+  using _environment = installFakeEnvironment([main, beta, long, elsewhere]);
+  await using _gutter = await renderGutter({ assigned: ["beta", "long"] });
+  await expect.poll(() => railRows()).toEqual(["beta", "long"]);
+
+  const titleHeight = (id: string) =>
+    railRow(id)!.querySelector("[data-jones-thread-title]")!.getBoundingClientRect().height;
+  expect(titleHeight("long")).toBeCloseTo(titleHeight("beta") * 2, 0);
+});
+
+const pressNextThread = () => userEvent.keyboard("{Control>}{Shift>}]{/Shift}{/Control}");
+
+it("steps the Workstream gutter under the mouse, and leaves it alone once the mouse is elsewhere", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  const mainPath = gutter.router.history.location.pathname;
+
+  await userEvent.hover(page.elementLocator(paneChat()!));
+  await pressNextThread();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  await pressNextThread();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("delta");
+  // The last row is the end: the main chat does not move in its place.
+  await pressNextThread();
+  expect(selectedThread()).toBe("delta");
+  expect(gutter.router.history.location.pathname).toBe(mainPath);
+
+  await userEvent.hover(page.elementLocator(mainChat()!));
+  await pressNextThread();
+  expect(selectedThread()).toBe("delta");
+});
+
+it("steps a thread gutter through the sidebar's threads when the mouse is over it", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using _gutter = await renderGutter({
+    slots: { left: threadSlot(ref("beta")), right: threadSlot(ref("gamma")) },
+  });
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("beta");
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("gamma");
+
+  await userEvent.hover(page.elementLocator(paneChat("left")!));
+  await pressNextThread();
+  // The other gutter already shows gamma, so the step passes over it.
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("delta");
+  expect(paneChat("right")?.dataset.threadId).toBe("gamma");
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
 });
 
 it("falls back to the top thread when the picked thread leaves the Workstream", async () => {
@@ -749,4 +838,139 @@ it("parks a Workstream gutter chat when its picked thread is in a desktop pop-ou
   } finally {
     useThreadPopoutStore.setState({ popouts: [], citations: {}, workingKey: null });
   }
+});
+
+/** Presses a row and moves the pointer to a point, leaving it held there. */
+async function dragRow(id: string, to: { x: number; y: number }) {
+  const source = railRow(id)!.querySelector<HTMLElement>("[data-sidebar-row]")!;
+  const box = source.getBoundingClientRect();
+  const fire = (target: EventTarget, type: string, x: number, y: number) =>
+    act(() => {
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          isPrimary: true,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    });
+  await fire(source, "pointerdown", box.left + 20, box.top + 10);
+  await fire(document, "pointermove", to.x, to.y);
+  return { release: () => fire(document, "pointerup", to.x, to.y) };
+}
+const centerOf = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+};
+/** Stands in for the sidebar's own writes, after the mounted sidebar has registered them. */
+function stubPlacement() {
+  const place = vi.fn(async () => true);
+  const unregister = registerWorkstreamThreadPlacement({
+    canMove: () => true,
+    canPosition: () => true,
+    place,
+    reorderPinned: vi.fn(async () => true),
+  });
+  return { place, [Symbol.dispose]: unregister };
+}
+
+it("reorders a gutter row by dragging it onto another row's edge", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  using placement = stubPlacement();
+
+  const last = railRow("delta")!;
+  const box = last.getBoundingClientRect();
+  const drag = await dragRow("beta", { x: box.left + box.width / 2, y: box.bottom - 6 });
+  expect(last.dataset.threadTitleInsertion).toBe("after");
+  expect(document.querySelector("[data-personal-thread-drag]")).not.toBeNull();
+  await drag.release();
+
+  expect(placement.place).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "beta" }),
+    WORKSTREAM,
+    expect.objectContaining({ id: "delta" }),
+    true,
+  );
+  expect(last.dataset.threadTitleInsertion).toBeUndefined();
+  expect(document.querySelector("[data-personal-thread-drag]")).toBeNull();
+  // The drag is not a click: the gutter still shows its top thread.
+  expect(selectedThread()).toBeNull();
+});
+
+it("saves a gutter reorder while the sidebar shows Recent", async () => {
+  sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify("recent"));
+  using _filter = {
+    [Symbol.dispose]: () => sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY),
+  };
+  const pinnedAt = DateTime.makeUnsafe(at);
+  const pins = [
+    make("pin-one", { pinnedAt, pinOrderKey: "g" }),
+    make("pin-two", { pinnedAt, pinOrderKey: "t" }),
+  ];
+  using _environment = installFakeEnvironment([main, ...pins, ...members, elsewhere], {
+    activeThreadReorder: true,
+    guardedActiveThreadReorder: true,
+    pinnedThreadReorder: true,
+  });
+  await using _gutter = await renderGutter({
+    assigned: [...pins, ...members].map((thread) => thread.id),
+    workingShelf: false,
+  });
+  await expect.poll(() => railRows()).toEqual(["pin-one", "pin-two", "beta", "gamma", "delta"]);
+  const dropBelow = async (id: string, neighbor: string) => {
+    const target = railRow(neighbor)!;
+    const box = target.getBoundingClientRect();
+    const drag = await dragRow(id, { x: box.left + box.width / 2, y: box.bottom - 6 });
+    expect(target.dataset.threadTitleInsertion).toBe("after");
+    await drag.release();
+  };
+  const writes = (type: "thread.active.reorder" | "thread.pin.reorder") =>
+    dispatchedCommands().flatMap((command) => (command.type === type ? [command.threadId] : []));
+
+  await dropBelow("beta", "delta");
+  await expect.poll(() => writes("thread.active.reorder")).toEqual(["beta"]);
+  await dropBelow("pin-one", "pin-two");
+  await expect.poll(() => writes("thread.pin.reorder")).toEqual(["pin-one"]);
+});
+
+it("moves a row into the Workstream of the other gutter", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({
+    slots: { left: workstreamSlot(WORKSTREAM), right: workstreamSlot(OTHER_WORKSTREAM) },
+  });
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await expect.poll(() => rail("right")?.querySelector("[data-personal-thread]")).toBeTruthy();
+  using placement = stubPlacement();
+
+  const row = rail("right")!.querySelector("[data-personal-thread]")!;
+  const box = row.getBoundingClientRect();
+  const drag = await dragRow("gamma", { x: box.left + box.width / 2, y: box.top + 6 });
+  expect(rail("right")!.querySelector("[data-thread-drop-target]")).not.toBeNull();
+  await drag.release();
+
+  expect(placement.place).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "gamma" }),
+    OTHER_WORKSTREAM,
+    expect.objectContaining({ id: "elsewhere" }),
+    false,
+  );
+});
+
+it("picks a row dropped on its own Workstream pane and keeps the Workstream open", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+
+  const drag = await dragRow("gamma", centerOf(header()!));
+  await drag.release();
+
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  expect(selectedThread()).toBe("gamma");
+  expect(rail()).not.toBeNull();
 });

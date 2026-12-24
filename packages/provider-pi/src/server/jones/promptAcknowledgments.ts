@@ -1,8 +1,7 @@
 import type {
-  MessageId,
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderTurn,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Clock from "effect/Clock";
@@ -18,8 +17,8 @@ export interface PiPromptSend {
   readonly providerTurnId: TurnId;
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
-  readonly messageId?: MessageId;
-  readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
+  readonly steer?: ProviderAdapter.ProviderAdapterTurnMessage;
+  readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
 }
 
 type PendingPrompt = PiPromptSend & { readonly id: string };

@@ -1,28 +1,32 @@
-import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  type ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
+import {
+  DISPATCHER_FAILOVER_SYNC_VERSION,
+  DISPATCHER_SLOT_VERSION,
+} from "@t3tools/contracts/jones/dispatcher";
+import {
+  readJonesBuildSource,
+  readJonesBuildStartedAt,
+} from "@t3tools/contracts/jones/fleet-updates";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
+import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
+import { QUEUED_STEER_BATCH_CAPABILITY } from "@t3tools/contracts/jones/queuedSteerBatch";
+import { SETTLEMENT_ORIGINS_CAPABILITY } from "@t3tools/contracts/jones/settlementOrigins";
+import { SETTLEMENT_RESTORE_CAPABILITY } from "@t3tools/contracts/jones/settlementRestore";
+import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
 } from "@t3tools/contracts/jones/workspaceInspection";
 import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
-import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
-import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
-import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
-import {
-  EnvironmentId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  QUEUED_STEER_BATCH_CAPABILITY,
-  QUEUE_DISPATCH_CAPABILITY,
-  SETTLEMENT_ORIGINS_CAPABILITY,
-  SETTLEMENT_RESTORE_CAPABILITY,
-  type ExecutionEnvironmentDescriptor,
-} from "@t3tools/contracts";
+import { QUEUE_DISPATCH_CAPABILITY } from "@t3tools/contracts/queueProtocol";
+import { findVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import {
-  readJonesBuildSource,
-  readJonesBuildStartedAt,
-} from "@t3tools/contracts/jones/fleet-updates";
 import { MAX_SOCKET_ACK_WINDOW } from "@t3tools/shared/socketFrameParts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -47,6 +51,7 @@ import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
+import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
 
@@ -237,6 +242,7 @@ export const make = Effect.gen(function* () {
   const jonesSource = readJonesBuildSource(packageJson);
   const jonesBuildStartedAt = readJonesBuildStartedAt(packageJson);
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
+  const windowsDrivePaths = yield* opensWindowsDrivePaths();
   const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
     serverVersion: packageJson.version,
@@ -261,11 +267,13 @@ export const make = Effect.gen(function* () {
       supportsDestructiveGuardHolds: true,
       supportsAttentionInbox: true,
       supportsThreadChecklists: true,
+      supportsMultipleThreadChecklists: true,
       supportsIngressProvenance: true,
       supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
+      sidebarProfiles: { version: 1 },
       // Version 2 adds the review-time settings routes.
       voiceReview: { version: 2 },
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,
@@ -290,6 +298,7 @@ export const make = Effect.gen(function* () {
       issues: true,
       issueLinkedThreads: true,
       gitLabIssueSummaries: true,
+      reviewFileGroups: true,
       issueTrackerAccounts: true,
       linkedThreadRefreshes: true,
       requestManagement: true,
@@ -304,11 +313,14 @@ export const make = Effect.gen(function* () {
       threadAutoSettlement: true,
       storageCleanup: true,
       installRetention: true,
+      installCopies: true,
       storageCleanupRun: true,
+      deleteOldToolCalls: true,
       databaseStorage: true,
       otlpEndpointCheck: true,
       textGeneratorUpdates: true,
       agentMcpServerUpdates: true,
+      projectMcpServerEdits: true,
       secretSourceCheck: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
@@ -328,6 +340,7 @@ export const make = Effect.gen(function* () {
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
       accountAutoRouting: true,
+      accountAutoRoutingWorktree: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,
@@ -358,15 +371,18 @@ export const make = Effect.gen(function* () {
       projectOrganization: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
+      windowsDrivePaths,
       triage: true,
       oneTimeSchedules: true,
       freshContext: true,
       scheduledTaskThreadModes: true,
+      scheduledTaskSendMode: true,
       scheduledTaskGateScripts: true,
       npmReleaseLookup: true,
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
       voicePcm16: true,
+      voiceM4a: (yield* findVoiceDecoder) ? "decode" : "passthrough",
       ...(serverSelfUpdate === null ? {} : { serverSelfUpdate }),
       ...(serverInstallation === null ? {} : { serverInstallation }),
       ...(serverSelfUpdate === "boot-service" || desktopAppUpdate
@@ -376,6 +392,7 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       peerLinks: true,
+      threadHandoffBlocked: true,
       threadGroups: true,
       mcpModeLimitHeader: true,
       linkFence: true,
@@ -392,6 +409,8 @@ export const make = Effect.gen(function* () {
       shellOlderSettled: true,
       htmlPreviewTheme: true,
       agentFeedback: true,
+      cloudMintKeyManifests: true,
+      telemetryTiers: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

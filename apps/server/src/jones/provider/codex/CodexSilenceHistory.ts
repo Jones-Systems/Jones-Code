@@ -2,7 +2,7 @@ import type * as CodexSchema from "effect-codex-app-server/schema";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as Effect from "effect/Effect";
 
-type Turn = CodexSchema.V2ThreadReadResponse__Turn;
+type Turn = CodexSchema.V2Turn;
 type Item = Turn["items"][number];
 export type SilenceThread = Pick<
   CodexSchema.V2ThreadReadResponse["thread"],

@@ -1,9 +1,9 @@
+import type { HostStartAdmissionStatus } from "@t3tools/contracts/jones/hostStartAdmission";
 import type {
-  HostStartAdmissionStatus,
   OrchestratorMcpPoolStatusResult,
   SlotPoolCounts,
   SlotPoolSlotStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/slotPool";
 import type { SlotPoolRecord, SlotPoolSlotRecord, SlotPoolSnapshot } from "./SlotPoolStore.ts";
 
 export function computeSlotPoolCounts(

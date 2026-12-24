@@ -4,7 +4,7 @@ import * as NodeStream from "node:stream";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as SearchGitProbe from "../workspace/SearchGitProbe.ts";
 import { SearchProbeBinding, searchProbePort } from "./searchProbeBinding.ts";

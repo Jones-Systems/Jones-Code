@@ -1,0 +1,22 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "simulator-video-size",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/device/streamSizePolicy.ts",
+    "apps/web/src/jones/device/SimulatorVideoSize.tsx",
+    "apps/web/src/jones/device/SimulatorVideoSize.browser.test.tsx",
+    "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
+  ],
+  "hookPaths": ["apps/web/src/components/device/DeviceWorkspace.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/device/DeviceHubProxy.ts",
+      "to": "apps/server/src/jones/device/streamSizePolicy.ts"
+    },
+    {
+      "from": "apps/web/src/components/device/DeviceWorkspace.tsx",
+      "to": "apps/web/src/jones/device/SimulatorVideoSize.tsx"
+    }
+  ]
+}

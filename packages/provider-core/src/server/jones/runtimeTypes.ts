@@ -1,5 +1,8 @@
 import type * as Effect from "effect/Effect";
-import type { PhysicalProcessObservation, ProviderRuntimeBinding } from "@t3tools/contracts";
+import type {
+  PhysicalProcessObservation,
+  ProviderRuntimeBinding,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
 
 declare const privateGuard: unique symbol;
 export interface NativeProviderExecutionGuard {
@@ -41,13 +44,13 @@ export interface PhysicalProcessLease {
 }
 
 export interface ProviderGoalControlInput {
-  readonly providerThread: import("@t3tools/contracts").OrchestrationV2ProviderThread;
+  readonly providerThread: import("@t3tools/contracts/orchestrationV2").OrchestrationV2ProviderThread;
   readonly action: "read" | "pause" | "clear" | "replace";
   readonly objective?: string;
   readonly revalidate: Effect.Effect<boolean>;
 }
 export interface ProviderGoalControlResult {
   readonly outcome: "observed" | "applied" | "unsupported" | "unavailable" | "stale" | "unknown";
-  readonly goal: import("@t3tools/contracts").OrchestrationV2ProviderGoal | null;
+  readonly goal: import("@t3tools/contracts/orchestrationV2").OrchestrationV2ProviderGoal | null;
   readonly reason: string;
 }

@@ -4,7 +4,8 @@ import {
   dispatcherSlotFailure,
   type DispatcherFailureRecovery,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
@@ -87,12 +88,15 @@ export function ProjectedDispatcherFailure({
     ? { environmentId: target.environmentId, threadId: target.threadId, requestId: envelope.id }
     : undefined;
   const key = request && dispatcherNoticeKey(request);
+  const failedRunId =
+    recovery?.runId ?? (shell?.latestRun?.status === "failed" ? shell.latestRun.runId : undefined);
   // Local custody comes with narrower retry checks. A checkout issue still needs its slot actions.
   const claimedLocally =
     recovery?.kind === "run_failed" &&
-    key &&
-    localRecords.some(
-      (record) => dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)) === key,
+    localRecords.some((record) =>
+      key
+        ? dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)) === key
+        : failedRunId !== undefined && record.runId === failedRunId,
     );
   const projected = recovery && !claimedLocally ? recovery : null;
   return renderRequests(
@@ -285,7 +289,16 @@ function ProjectedRecoveryCard({
       identity={identity}
       environmentId={target.environmentId}
       composerVisible={actions.composerVisible}
-      notification="failure"
+      notification={{
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        requestId:
+          request?.requestId ??
+          JSON.stringify([recovery.kind, recovery.runId ?? target.slot?.revision]),
+        kind: "failure",
+        ...(recovery.message ? { messageId: recovery.message.id } : {}),
+        issue: recovery.kind === "run_failed" ? "failed" : recovery.kind,
+      }}
       attachmentNames={recovery.message?.attachments.map(({ name }) => name)}
       destinations={destinations}
       title={[title, recovery.source ? source : undefined, target.label]

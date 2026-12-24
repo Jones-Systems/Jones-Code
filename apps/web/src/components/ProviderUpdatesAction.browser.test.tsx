@@ -1,15 +1,12 @@
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import { RegistryContext } from "@effect/atom-react";
-import {
-  AuthProvidersManageScope,
-  type AuthSessionState,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { AuthProvidersManageScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -23,16 +20,29 @@ const state = vi.hoisted(() => ({
     entry: { enabled: boolean; target: BearerConnectionTarget };
   }[],
   providers: new Map<EnvironmentId, ReadonlyArray<ServerProvider>>(),
+  pending: new Map<EnvironmentId, Promise<void>>(),
   requests: [] as EnvironmentId[],
   checks: [] as { environmentId: EnvironmentId; input: unknown }[],
   checkResult: null as AsyncResult.AsyncResult<unknown, unknown> | null,
   sessions: new Map<EnvironmentId, Atom.Writable<AsyncResult.AsyncResult<AuthSessionState>>>(),
 }));
 
-vi.mock(import("~/state/environments"), () => ({
-  useEnvironments: (() => ({ environments: state.environments })) as never,
-  useEnvironmentProviders: () => state.providers,
-}));
+vi.mock(import("~/state/environments"), async () => {
+  const { reuseProviderUpdateCandidates } =
+    await import("./ProviderUpdateLaunchNotification.logic");
+  return {
+    useEnvironments: (() => ({ environments: state.environments })) as never,
+    // Jones provider updates read every provider to propagate fleet versions.
+    useEnvironmentProviders: () => state.providers,
+    useProviderUpdateCandidates: () =>
+      new Map(
+        [...state.providers].map(([environmentId, providers]) => [
+          environmentId,
+          reuseProviderUpdateCandidates(null, providers),
+        ]),
+      ),
+  };
+});
 vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
   const actual = await original();
   return {
@@ -70,6 +80,7 @@ vi.mock(import("~/state/use-atom-command"), () => ({
     async ({ environmentId, input }: { environmentId: EnvironmentId; input: unknown }) => {
       if (command !== "refresh") {
         state.requests.push(environmentId);
+        await state.pending.get(environmentId);
         return AsyncResult.success({ providers: state.providers.get(environmentId) ?? [] });
       }
       state.checks.push({ environmentId, input });
@@ -120,6 +131,7 @@ function session(
 }
 
 function setup() {
+  state.pending.clear();
   state.environments = [
     { environmentId: EnvironmentId.make("read-only"), label: "Read only" },
     { environmentId: EnvironmentId.make("writable"), label: "Writable" },
@@ -215,4 +227,43 @@ it("provider updates and checks exclude connections without a confirmed manageme
     await updates.updateAll();
   });
   expect(state.requests).toEqual([]);
+});
+
+it("reports a finished machine while another machine is still updating", async () => {
+  const { sessions } = setup();
+  const slow = state.environments[0]!.environmentId;
+  const fast = state.environments[1]!.environmentId;
+  sessions.set(slow, Atom.make(session([AuthProvidersManageScope])));
+  const gate = Promise.withResolvers<void>();
+  state.pending.set(slow, gate.promise);
+  let updates!: ReturnType<typeof useProviderUpdates>;
+  function Probe() {
+    const next = useProviderUpdates();
+    useEffect(() => {
+      updates = next;
+    }, [next]);
+    return null;
+  }
+  await using _screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <Probe />
+    </RegistryContext.Provider>,
+  );
+  const finished: EnvironmentId[] = [];
+  const first = Promise.withResolvers<void>();
+  const all = updates.updateAll({
+    quiet: true,
+    onMachineFinished(id) {
+      finished.push(id);
+      first.resolve();
+    },
+  });
+  try {
+    await first.promise;
+    expect(finished).toEqual([fast]);
+  } finally {
+    gate.resolve();
+  }
+  expect((await all).map((run) => run.environmentId)).toEqual([slow, fast]);
+  expect(finished).toEqual([fast, slow]);
 });

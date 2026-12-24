@@ -8,11 +8,12 @@ export const gen = f => effect(async c=>{const g=f();let r=g.next();while(!r.don
 export const succeed=x=>effect(async()=>x), sync=f=>effect(async()=>f()), fail=e=>effect(async()=>{throw e}), failCause=fail;
 const voidEffect=succeed(undefined);export {voidEffect as void};
 export const fn=()=> (f,...p)=>(...args)=>p.reduce((e,op)=>op(e,...args),gen(()=>f(...args)));
+export const fnUntraced=(f,...p)=>fn()(f,...p);
 export const promise=f=>effect(async()=>f());
 export const tryPromise=({try:f,catch:g})=>effect(async()=>{try{return await f()}catch(e){throw g(e)}});
 export const try_=({try:f,catch:g})=>effect(async()=>{try{return f()}catch(e){throw g(e)}});export {try_ as try};
 export const suspend=f=>effect(c=>f().run(c));
-export const map=f=>e=>effect(async c=>f(await e.run(c)));
+export const map=(a,b)=>{const m=(f,e)=>effect(async c=>f(await e.run(c)));return b===undefined?e=>m(a,e):m(b,a)};
 export const tap=f=>e=>effect(async c=>{const v=await e.run(c);await f(v).run(c);return v});
 export const flatMap=f=>e=>effect(async c=>f(await e.run(c)).run(c));
 export const andThen=n=>flatMap(()=>n), asVoid=e=>map(()=>undefined)(e), as=x=>map(()=>x);

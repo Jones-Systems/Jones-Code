@@ -1,9 +1,13 @@
-import { OrchestratorMcpEnvironmentTarget, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as DTO from "@t3tools/contracts/jones/requestManagement";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
-import type { SqlError } from "effect/sql/SqlError";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import { assertLiveCaller, readCaller } from "../../mcp/threadAccess.ts";
@@ -39,7 +43,7 @@ const reader = Effect.fn("RequestManagement.reader")(function* () {
     return { sessionId: scope.client.sessionId };
   return yield* denied();
 });
-const mcpError = (cause: DTO.RequestManagementError | SqlError) =>
+const mcpError = (cause: DTO.RequestManagementError | SqlError.SqlError) =>
   "code" in cause && cause.code === "requests_owner_required"
     ? denied()
     : new OrchestratorMcpFailure({

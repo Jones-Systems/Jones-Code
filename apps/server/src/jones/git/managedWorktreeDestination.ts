@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Directory identity needs bigint stats and releasing a verified lock must not yield.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
-import { GitCommandError } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Path from "effect/Path";

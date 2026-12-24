@@ -1,7 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { CommandId, DEFAULT_SERVER_SETTINGS, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -417,7 +418,10 @@ describe.skipIf(nativePlatform !== "darwin")("native Darwin owner retirement", (
             const [intent] = yield* store.recoveryBatch(0);
             yield* store.startScript(intent!.event_id);
             yield* store.finishScript(intent!.event_id, "completed", 0);
-            const request = (ownerCoverage?: { fingerprint: string; paths: readonly string[] }) =>
+            const requestOnce = (ownerCoverage?: {
+              fingerprint: string;
+              paths: readonly string[];
+            }) =>
               evaluate({
                 worktree: f.linked,
                 projectRoot: f.repo,
@@ -435,6 +439,26 @@ describe.skipIf(nativePlatform !== "darwin")("native Darwin owner retirement", (
                   workspaceLifecycle: undefined,
                 }),
               );
+            // The host's own launchd services can start or stop while they are listed. Retirement
+            // holds and asks for a fresh reading, so take one; any other hold is a real failure.
+            const request = Effect.fnUntraced(function* (
+              ownerCoverage?: Parameters<typeof requestOnce>[0],
+            ) {
+              let result = yield* requestOnce(ownerCoverage);
+              for (let retry = 0; retry < 5; retry += 1) {
+                const { state, details } = result.outcome;
+                const inventoryChanged =
+                  state === "held" &&
+                  details !== undefined &&
+                  details.length > 0 &&
+                  details.every((detail) =>
+                    detail.fact.includes("launchd_service_inventory_changed"),
+                  );
+                if (!inventoryChanged) break;
+                result = yield* requestOnce(ownerCoverage);
+              }
+              return result;
+            });
             const complete = (
               coverage: Record<string, { status: string; reason: string | null }>,
             ) =>

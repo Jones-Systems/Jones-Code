@@ -1,13 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { describe, expect } from "vite-plus/test";
 import { it } from "@effect/vitest";
-import {
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-  ThreadId,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -15,7 +11,7 @@ import * as Schema from "effect/Schema";
 import { makeProviderGoalState } from "./ProviderGoalState.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -58,7 +54,7 @@ describe("existing V2 provider goal observation", () => {
                 };
               }),
           }),
-    } as unknown as ProviderAdapterV2SessionRuntime;
+    } as unknown as ProviderAdapterSessionRuntime;
     const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
       getThreadShell: () => Effect.succeed(condition === "missing" ? null : ({} as never)),
       getThreadRecords: () =>

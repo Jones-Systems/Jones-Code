@@ -1,20 +1,21 @@
 import { requestUrl } from "../requestUrl.ts";
 // Loopback-only hubs expose shell execution or unauthenticated actions.
 // Proxy with environment read scope for streams and operate scope for input and tuning.
-import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import { isStreamSizePath, streamSizeBody } from "../jones/device/streamSizePolicy.ts";
 import { directAccess } from "../jones/device/directAccess.ts";
-import {
-  HttpClient,
-  HttpClientRequest,
-  HttpMethod,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpMethod from "effect/http/HttpMethod";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Socket from "effect/socket/Socket";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -30,7 +31,7 @@ const ALLOWED_PATHS: ReadonlyArray<RegExp> = [
   /^\/vendor\/serve-sim\/api$/,
   /^\/vendor\/serve-sim\/api\/screenshot$/,
   /^\/vendor\/serve-sim\/api\/event-log(\/events)?$/,
-  /^\/vendor\/serve-sim\/helper\/[^/]+\/(stream\.mjpeg|stream\.avcc|config|health|ax|foreground)$/,
+  /^\/vendor\/serve-sim\/helper\/[^/]+\/(stream\.mjpeg|stream\.avcc|config|health|ax|foreground|stream-settings)$/,
   /^\/vendor\/serve-sim\/helper\/[^/]+\/panel\/(1|3)\/stream\.avcc$/,
   /^\/vendor\/serve-sim\/helper\/[^/]+\/webrtc\/(offer|close)$/,
   /^\/vendor\/serve-sim\/appstate$/,
@@ -45,6 +46,8 @@ const MUTABLE_PATHS: ReadonlyArray<RegExp> = [
   // WebRTC signalling: opening and closing a view of the stream, so read scope.
   /^\/vendor\/serve-sim\/helper\/[^/]+\/webrtc\/(offer|close)$/,
   /^\/vendor\/serve-emu\/webrtc\/(offer|close)$/,
+  // Only PATCH with one of two video sizes; operate scope. See `streamSizeBody`.
+  /^\/vendor\/serve-sim\/helper\/[^/]+\/stream-settings$/,
   /^\/vendor\/serve-emu\/api\/(screenshot|stream-mode|stream-settings)$/,
   /^\/vendor\/serve-emu\/api\/fold$/,
 ];
@@ -161,6 +164,7 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   upstreamUrl: string,
   invalidated: Effect.Effect<void>,
   extraHeaders: Readonly<Record<string, string>> = {},
+  jsonBody?: string,
 ) {
   const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
   const method = request.method;
@@ -174,11 +178,13 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
     }),
     method === "GET" || method === "HEAD"
       ? (self) => self
-      : // A bare stream body is sent as octet-stream; serve-sim refuses WebRTC
-        // offers that are not application/json.
-        HttpClientRequest.bodyStream(request.stream, {
-          contentType: request.headers["content-type"],
-        }),
+      : jsonBody !== undefined
+        ? HttpClientRequest.bodyText(jsonBody, "application/json")
+        : // A bare stream body is sent as octet-stream; serve-sim refuses WebRTC
+          // offers that are not application/json.
+          HttpClientRequest.bodyStream(request.stream, {
+            contentType: request.headers["content-type"],
+          }),
   );
   const response = yield* httpClient.execute(upstreamRequest);
   const headers: Record<string, string> = {};
@@ -234,11 +240,16 @@ const handler = Effect.gen(function* () {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
   const readOnly = request.method === "GET" || request.method === "HEAD";
-  if (!upgrade && !matches(readOnly ? ALLOWED_PATHS : MUTABLE_PATHS)) {
+  const setsStreamSize = !readOnly && isStreamSizePath(hubPath);
+  if (
+    (!upgrade && !matches(readOnly ? ALLOWED_PATHS : MUTABLE_PATHS)) ||
+    (setsStreamSize && request.method !== "PATCH")
+  ) {
     return HttpServerResponse.text("Method Not Allowed", { status: 405 });
   }
   const controlsDevice =
     (upgrade && hubPath !== "/api/devices/ws") ||
+    setsStreamSize ||
     (!readOnly && /\/api\/(stream-(mode|settings)|fold)$/.test(hubPath));
   const session = yield* authenticateMediaRequest(
     controlsDevice ? AuthOrchestrationOperateScope : AuthOrchestrationReadScope,
@@ -250,6 +261,16 @@ const handler = Effect.gen(function* () {
         failEnvironmentInternal("internal_error", error).pipe(Effect.ignore),
     }),
   );
+  const streamSize = setsStreamSize
+    ? yield* request.text.pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(64)),
+        Effect.map(streamSizeBody),
+        Effect.orElseSucceed(() => null),
+      )
+    : undefined;
+  if (streamSize === null) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
   const devices = yield* DeviceService.DeviceService;
   const ready = yield* devices.currentReadiness(url.value.searchParams.get("hostId") ?? undefined);
   if (!ready) {
@@ -296,7 +317,7 @@ const handler = Effect.gen(function* () {
       invalidated.pipe(Effect.as(HttpServerResponse.empty())),
     );
   }
-  return yield* proxyHttp(request, upstreamUrl, invalidated, upstreamHeaders);
+  return yield* proxyHttp(request, upstreamUrl, invalidated, upstreamHeaders, streamSize);
 });
 
 export const layer = HttpRouter.add("*", `${DeviceService.DEVICE_HUB_ROUTE_PREFIX}/*`, handler);

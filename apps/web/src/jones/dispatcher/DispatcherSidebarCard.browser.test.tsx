@@ -1,17 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type DispatcherSlotState,
-  type DispatcherFailoverOrder,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  DispatcherSlotState,
+  DispatcherFailoverOrder,
+} from "@t3tools/contracts/jones/dispatcher";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mergeDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

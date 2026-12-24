@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exact disposable Git fixtures exercise qualification and preservation without live application state.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeModule from "node:module";
@@ -10,7 +11,7 @@ import * as NodeChildProcess from "node:child_process";
 import { incarnation } from "./OutputAttestation.ts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { command, completeConsumers } from "./Conformance.testkit.ts";
 import { nativePlatform } from "./Filesystem.ts";
 import { layer } from "./Receipts.ts";
@@ -26,12 +27,9 @@ async function fixture(
   run: (f: { repo: string; worktree: string; input: QualificationInput }) => Promise<void>,
   backend: "files" | "reftable" = "files",
 ) {
-  const parent = NodePath.resolve(
-    import.meta.dirname,
-    "../../../../../node_modules/.cache/jones/qualification-tests",
+  const base = await NodeFSP.realpath(
+    await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-qualification-tests-")),
   );
-  await NodeFSP.mkdir(parent, { recursive: true });
-  const base = await NodeFSP.mkdtemp(NodePath.join(parent, "case-"));
   try {
     const repo = NodePath.join(base, "repo"),
       worktree = NodePath.join(base, "checkout");
@@ -87,7 +85,7 @@ async function retireAndVerify(
         Effect.tryPromise({
           try: async () =>
             db.prepare(parts.join("?")).all(...(values as (string | number | null)[])),
-          catch: (cause) => new SqlError({ reason: new UnknownError({ cause }) }),
+          catch: (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
         }),
       {
         withTransaction: <A, E, R>(body: Effect.Effect<A, E, R>) =>

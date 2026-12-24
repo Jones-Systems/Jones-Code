@@ -9,19 +9,20 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
   ThreadId,
   RuntimeRequestId,
   TurnItemId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
-import { Tool } from "effect/ai";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Tool from "effect/ai/Tool";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -50,8 +51,8 @@ import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import * as OrchestratorMcp from "../../../mcp/OrchestratorMcpService.ts";
@@ -80,10 +81,10 @@ const scope: Invocation.McpThreadInvocationScope = {
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("This test never starts a provider"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 const database = Sqlite.layerMemory;
 const config = Layer.effect(
   ServerConfig.ServerConfig,
@@ -146,6 +147,7 @@ const testLayerWithTimeline = Layer.mergeAll(
   OrchestratorMcp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        config,
         database,
         threadManagement,
         NodeServices.layer,

@@ -7,7 +7,7 @@ import {
   type PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { classifyThreadStatus } from "../threadStatusFilter/model";
 import {

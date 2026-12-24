@@ -1,11 +1,11 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  QUEUED_STEER_BATCH_LIMITS,
   isProviderSendTurnSupportedImageMimeType,
-  parseGoalCommand,
   type ChatAttachment,
-  type OrchestrationMessageContext,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import { QUEUED_STEER_BATCH_LIMITS } from "@t3tools/contracts/jones/queuedSteerBatch";
+import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
 import { projectComposerContextForProvider } from "../composerContextReferences.ts";
 
 export interface QueuedSteerBatchMessage {

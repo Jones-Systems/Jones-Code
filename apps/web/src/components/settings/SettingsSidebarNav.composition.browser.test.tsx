@@ -6,7 +6,7 @@ import { SidebarProvider } from "../ui/sidebar";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
 import { settingsNavGroups, SETTINGS_NAV_LABELS, type SettingsSearchItem } from "./settingsSearch";
-import { m } from "../../i18n/messages";
+import { m } from "../../jones/i18n/messages";
 
 const THEME_ITEM: SettingsSearchItem = { id: "theme", title: "Theme", to: "/settings/appearance" };
 const settingsSearch = vi.hoisted((): { items: ReadonlyArray<SettingsSearchItem> } => ({
@@ -29,7 +29,6 @@ function renderNav() {
 vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => settingsSearch.items,
   useHasSecretProvidersEnvironment: () => false,
-  useHasMcpToolsEnvironment: () => false,
 }));
 vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
 
@@ -190,7 +189,7 @@ it("moves Tab through every settings section", async () => {
   await using _screen = await renderNav();
   await userEvent.click(page.getByRole("combobox", { name: "Search settings" }));
 
-  const sections = settingsNavGroups(false, false)
+  const sections = settingsNavGroups(false)
     .flatMap((group) => group.paths)
     .map((to) => m(SETTINGS_NAV_LABELS[to]));
   const tabbed: string[] = [];
@@ -247,7 +246,7 @@ it.each([1280, 390])("names each group by a heading outside it at %ipx wide", as
     ),
   );
   expect(groups.has(null)).toBe(false);
-  expect(groups.size).toBe(settingsNavGroups(false, false).length);
+  expect(groups.size).toBe(settingsNavGroups(false).length);
   for (const group of groups) {
     const first = group?.querySelector("[data-settings-section]")?.textContent;
     const heading = document.getElementById(group?.getAttribute("aria-labelledby") ?? "");

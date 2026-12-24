@@ -15,7 +15,6 @@ import {
   EnvironmentId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -23,10 +22,13 @@ import {
   RunId,
   MessageId,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurn,
-  type ProviderOptionSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { OpenCodeSettings } from "../../settings.ts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -59,7 +61,7 @@ import {
   openCodeChildPermissionRules,
   openCodePermissionRules,
   makeOpenCodeProtocolLogger,
-  makeOpenCodeAdapterV2,
+  makeOpenCodeAdapter,
   OPENCODE_PROVIDER,
 } from "../adapter.ts";
 
@@ -123,10 +125,10 @@ const layerSession = Layer.merge(
 ).pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 function runtimePolicy(
-  runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
-  override: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy> = {},
-): ProviderAdapter.ProviderAdapterV2RuntimePolicy {
-  return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  runtimeMode: ProviderAdapter.ProviderAdapterRuntimePolicy["runtimeMode"],
+  override: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy> = {},
+): ProviderAdapter.ProviderAdapterRuntimePolicy {
+  return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode,
     interactionMode: "default",
     cwd: null,
@@ -187,7 +189,7 @@ function providerTurn(input: {
 
 // Turns reach orchestration only as `provider_turn.updated` events, so tests read them there.
 function trackProviderTurns(
-  runtime: Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "events">,
+  runtime: Pick<ProviderAdapter.ProviderAdapterSessionRuntime, "events">,
 ) {
   const turns = new Map<string, OrchestrationV2ProviderTurn>();
   const events = runtime.events.pipe(
@@ -229,10 +231,10 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly model?: string;
     readonly exitCode?: Effect.Effect<number>;
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
-    readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
-    readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
+    readonly interactionMode?: ProviderAdapter.ProviderAdapterRuntimePolicy["interactionMode"];
+    readonly attachments?: ProviderAdapter.ProviderAdapterTurnInput["message"]["attachments"];
     readonly nativeEventLogger?: ProviderEventLoggers.EventNdjsonLogger;
-    readonly revalidateStartAdmission?: ProviderAdapter.ProviderAdapterV2TurnInput["revalidateStartAdmission"];
+    readonly revalidateStartAdmission?: ProviderAdapter.ProviderAdapterTurnInput["revalidateStartAdmission"];
   } = {},
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
@@ -246,7 +248,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     cwd: "/workspace",
     interactionMode: turnSettings.interactionMode ?? "default",
   });
-  const adapter = yield* makeOpenCodeAdapterV2({
+  const adapter = yield* makeOpenCodeAdapter({
     instanceId,
     settings: OPEN_CODE_TEST_SETTINGS,
     environment: {},
@@ -262,7 +264,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
           external: turnSettings.exitCode === undefined,
           exitCode: turnSettings.exitCode ?? null,
         }),
-      createOpenCodeSdkClient: () => client,
+      createOpenCodeSdkClient: () => Effect.succeed(client),
     } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
     Effect.provideService(ProviderHost.ProviderHost, {
       paths: { cwd: "/workspace" },
@@ -287,7 +289,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   const startTurn = (
     text = "hello",
     startProviderThread: OrchestrationV2ProviderThread = providerThread,
-    turnPolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = policy,
+    turnPolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = policy,
     resume = false,
     turnKey = suffix,
     continuation?: { model?: string },
@@ -350,7 +352,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   };
 });
 
-describe("OpenCodeAdapterV2", () => {
+describe("OpenCodeAdapter", () => {
   it.effect.each(["prompt", "compact"] as const)(
     "rechecks recovered checkout after outgoing %s diagnostics",
     (operation) =>
@@ -3814,7 +3816,7 @@ describe("OpenCodeAdapterV2", () => {
         },
         mcp: { add: async () => ({ data: true }) },
       };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId: ProviderInstanceId.make("opencode-test"),
         settings: OPEN_CODE_TEST_SETTINGS,
         environment: {},
@@ -3822,7 +3824,7 @@ describe("OpenCodeAdapterV2", () => {
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
           connectToOpenCodeServer: () =>
             Effect.succeed({ url: "http://test.invalid", external: true }),
-          createOpenCodeSdkClient: () => client,
+          createOpenCodeSdkClient: () => Effect.succeed(client),
         } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
         Effect.provideService(ProviderHost.ProviderHost, {
           paths: { cwd: "/workspace" },
@@ -4255,7 +4257,7 @@ describe("OpenCodeAdapterV2", () => {
         },
         mcp: { add: async () => ({ data: true }) },
       };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId: ProviderInstanceId.make("opencode-initial-stop-test"),
         settings: OPEN_CODE_TEST_SETTINGS,
         environment: {},
@@ -4263,7 +4265,7 @@ describe("OpenCodeAdapterV2", () => {
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
           connectToOpenCodeServer: () =>
             Effect.succeed({ url: "http://test.invalid", external: true }),
-          createOpenCodeSdkClient: () => client,
+          createOpenCodeSdkClient: () => Effect.succeed(client),
         } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
         Effect.provideService(ProviderHost.ProviderHost, {
           paths: { cwd: "/workspace" },
@@ -4682,14 +4684,14 @@ describe("OpenCodeAdapterV2", () => {
             external: true,
           }),
         runOpenCodeCommand: unused("runOpenCodeCommand"),
-        createOpenCodeSdkClient: () => fakeClient,
+        createOpenCodeSdkClient: () => Effect.succeed(fakeClient),
         loadOpenCodeInventory: unused("loadOpenCodeInventory"),
         loadOpenCodeSkills: unused("loadOpenCodeSkills"),
       };
       const instanceId = ProviderInstanceId.make("opencode");
       const threadId = ThreadId.make("thread-opencode-adopt");
       const modelSelection = { instanceId, model: "default" };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId,
         settings: OPENCODE_TEST_SETTINGS,
         environment: {},
@@ -5123,7 +5125,7 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
       Layer.provideMerge(NodeServices.layer),
     );
     const instanceId = ProviderInstanceId.make("opencode-auth");
-    const adapter = yield* makeOpenCodeAdapterV2({
+    const adapter = yield* makeOpenCodeAdapter({
       instanceId,
       settings: yield* decodeOpenCodeSettings({
         serverUrl: external ? url : "",
@@ -5225,12 +5227,12 @@ it.effect(
               isCurrent: Effect.succeed(true),
             },
           }),
-        createOpenCodeSdkClient: () => client,
+        createOpenCodeSdkClient: () => Effect.succeed(client),
         runOpenCodeCommand: unused,
         loadOpenCodeInventory: unused,
         loadOpenCodeSkills: unused,
       };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId,
         authority,
         settings: OPEN_CODE_TEST_SETTINGS,

@@ -56,6 +56,7 @@ const base = {
   "packages/shared/src/testing/gitEnv.ts": 'import "./gitRepositoryEnv.ts";',
   "packages/shared/src/testing/gitRepositoryEnv.ts": "export {};",
   "packages/shared/src/testing/providerEnv.ts": "export {};",
+  "packages/shared/src/testing/i18n.ts": "export {};",
   "vite.config.ts": "export default {};\n",
   "apps/server/package.json": '{"name":"t3"}\n',
   "apps/server/vite.config.ts": "export default { test: {} };\n",
@@ -134,6 +135,97 @@ NodeTest.test("the digest changes with the test, a transitive import or nothing 
   NodeAssert.equal(digest(unrelated), before.feature);
 });
 
+const claudeAdapter = "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
+const claudeLaunch = "apps/server/src/jones/provider/claudeHistoryWorkerLaunch.ts";
+const claudeEntry = "apps/server/src/claude-history-worker.ts";
+const claudeWorker = "apps/server/src/claudeHistoryWorker.ts";
+const claudeCommand = "apps/server/src/cli/claudeHistory.ts";
+
+function claudeRepository(t) {
+  // Exercise the exact pinned launch and its worker imports with a small editable caller.
+  const source = (file) =>
+    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
+  const packages = [
+    "effect",
+    "@anthropic-ai/claude-agent-sdk",
+    "@t3tools/provider-core",
+    "@t3tools/shared",
+  ];
+  return repository(t, {
+    "pnpm-lock.yaml": packages.map((name) => "  '" + name + "@1.0.0': {}").join("\n"),
+    ...Object.fromEntries(
+      packages.map((name) => [
+        "node_modules/" + name + "/package.json",
+        JSON.stringify({ name, version: "1.0.0" }),
+      ]),
+    ),
+    "apps/server/src/feature.ts": 'import "./orchestration-v2/Adapters/ClaudeAdapter.ts";',
+    [claudeAdapter]: 'import "../../jones/provider/claudeHistoryWorkerLaunch.ts";',
+    [claudeLaunch]: source(claudeLaunch),
+    [claudeEntry]: source(claudeEntry),
+    [claudeWorker]: source(claudeWorker),
+    [claudeCommand]: source(claudeCommand),
+  });
+}
+
+NodeTest.test(
+  "Claude adapter edits change importing tests' digests without losing eligibility",
+  (t) => {
+    const root = claudeRepository(t);
+    const before = digest(root);
+    const unrelated = digest(root, "src/other.test.ts");
+    append(root, claudeAdapter);
+    NodeAssert.notEqual(digest(root), before);
+    NodeAssert.equal(digest(root, "src/other.test.ts"), unrelated);
+
+    // The adapter itself has no permission to pass a checkout path to another process.
+    write(
+      root,
+      claudeAdapter,
+      'ChildProcess.make("node", [new URL("./other.ts", import.meta.url)]);',
+    );
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.reason, "anchored-path-escape:" + claudeAdapter + ":1");
+  },
+);
+
+NodeTest.test("only the reviewed Claude history launch can pass the worker path", (t) => {
+  const root = claudeRepository(t);
+  const launch = NodeFS.readFileSync(NodePath.join(root, claudeLaunch), "utf8");
+  for (const edit of [
+    launch.replace('ELECTRON_RUN_AS_NODE: "1"', 'ELECTRON_RUN_AS_NODE: "0"'),
+    launch.replace("--experimental-strip-types", "--no-warnings"),
+  ]) {
+    write(root, claudeLaunch, edit);
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false);
+    NodeAssert.ok(
+      result.reason.startsWith("anchored-path-escape:" + claudeLaunch + ":"),
+      result.reason,
+    );
+  }
+});
+
+NodeTest.test(
+  "Claude history entrypoints and worker imports invalidate the importing test",
+  (t) => {
+    const root = claudeRepository(t);
+    for (const file of [claudeEntry, claudeWorker, claudeCommand]) {
+      const before = digest(root);
+      append(root, file);
+      NodeAssert.notEqual(digest(root), before, file);
+    }
+    const withoutBundle = digest(root);
+    write(root, "apps/server/src/jones/provider/claude-history-worker.mjs", "export {};");
+    NodeAssert.notEqual(digest(root), withoutBundle);
+    write(root, claudeWorker, "await import(process.argv[2]);");
+    NodeAssert.equal(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      "dynamic-import:" + claudeWorker,
+    );
+  },
+);
+
 NodeTest.test("every shared setup, configuration and lock file invalidates every test", (t) => {
   const shared = [
     "pnpm-lock.yaml",
@@ -147,6 +239,7 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "packages/shared/src/testing/gitEnv.ts",
     "packages/shared/src/testing/gitRepositoryEnv.ts",
     "packages/shared/src/testing/providerEnv.ts",
+    "packages/shared/src/testing/i18n.ts",
     "apps/server/package.json",
     "apps/server/vite.config.ts",
     ...configHelpers,
@@ -332,11 +425,11 @@ NodeTest.test(
   "tests that must run fresh are never eligible, and unknown or odd paths are refused",
   (t) => {
     const root = repository(t, {
-      "apps/server/integration/transferBudgetV2.integration.test.ts": "export {};\n",
+      "apps/server/benchmarks/transferBudgetV2.integration.test.ts": "export {};\n",
       "apps/server/src/jones/hostService/systemServiceControl.test.ts": "export {};\n",
     });
     for (const test of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.deepEqual(inspector(root).inspect(test), {
@@ -427,6 +520,37 @@ NodeTest.test("only stable test environment inputs affect reuse", (t) => {
 
 const pathSource = `import * as fs from "node:fs"; import * as path from "node:path";
 import {join, resolve} from "node:path"; import {fileURLToPath} from "node:url";\n`;
+
+NodeTest.test(
+  "a literal rawAsset file is an input; any other use of the reader runs fresh",
+  (t) => {
+    const reader = NodeFS.readFileSync(
+      new URL("../../../apps/server/src/rawAsset.ts", import.meta.url),
+      "utf8",
+    );
+    const files = {
+      "apps/server/src/rawAsset.ts": reader,
+      "apps/server/src/worker.raw.mjs": "before",
+    };
+    const load = 'import { rawAsset } from "./rawAsset.ts";\n';
+    const helper = "apps/server/src/helper.ts";
+    const root = repository(t, { ...files, [helper]: load + 'rawAsset("worker.raw.mjs");' });
+    const before = digest(root);
+    append(root, "apps/server/src/worker.raw.mjs");
+    NodeAssert.notEqual(digest(root), before);
+    for (const [source, problem] of [
+      [load + "rawAsset(name);", "dynamic-raw-asset:"],
+      [load + "export const read = rawAsset;", "dynamic-raw-asset:"],
+      ['import * as raw from "./rawAsset.ts";\nraw.rawAsset(name);', "dynamic-raw-asset:"],
+      [load + 'rawAsset("missing.raw.mjs");', "unresolved-raw-asset:"],
+    ]) {
+      const result = inspector(repository(t, { ...files, [helper]: source })).inspect(
+        "src/feature.test.ts",
+      );
+      NodeAssert.deepEqual([result.eligible, result.reason], [false, problem + helper], source);
+    }
+  },
+);
 
 NodeTest.test("anchored path bindings and literal segments cover files and trees", (t) => {
   for (const expression of [
@@ -945,8 +1069,21 @@ NodeTest.test(
       for (const fixture of fixtures)
         NodeAssert.ok(result.paths().includes("apps/server/src/provider/" + fixture), fixture);
     }
+    const claude = inputs.inspect("src/jones/provider/claudeLaunchOptions.test.ts");
+    NodeAssert.ok(claude.eligible, JSON.stringify(claude));
+    const paths = new Set(claude.paths());
+    for (const path of [
+      claudeAdapter,
+      claudeLaunch,
+      claudeEntry,
+      claudeWorker,
+      claudeCommand,
+      "packages/provider-core/src/server/snapshotProbe.ts",
+      "packages/shared/src/HostProcess.ts",
+    ])
+      NodeAssert.ok(paths.has(path), path);
     for (const fresh of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.equal(excluded.get(fresh), "always-fresh", fresh);

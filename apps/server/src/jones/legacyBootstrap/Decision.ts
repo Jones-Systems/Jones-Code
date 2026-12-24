@@ -1,9 +1,8 @@
-import {
-  type OrchestrationV2AppThread,
-  type RunId,
-  type ThreadId,
-  type OrchestrationV2LegacyBootstrapPolicy,
-} from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2LegacyBootstrapPolicy,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

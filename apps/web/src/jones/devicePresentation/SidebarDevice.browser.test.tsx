@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -64,7 +65,7 @@ vi.mock("@dnd-kit/sortable", async (original) => ({
 }));
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
-  useThreadShell: () => state.live,
+  useQuietThreadShell: () => state.live,
 }));
 
 function rowProps(thread: SidebarThreadSummary): ComponentProps<typeof NonSortableThreadRow> {
@@ -81,7 +82,7 @@ function rowProps(thread: SidebarThreadSummary): ComponentProps<typeof NonSortab
     dropVerb: null,
     dragOverPinned: false,
     sweepAction: null,
-    snoozeWakeLabelText: null,
+    snoozedUntil: null,
     wokeAt: null,
     isActive: false,
     isRouteThread: false,

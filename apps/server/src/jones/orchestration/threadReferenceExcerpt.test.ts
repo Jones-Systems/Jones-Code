@@ -1,14 +1,11 @@
 import { describe, expect, it, assert } from "@effect/vitest";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { ThreadId, TurnItemId, RunId, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2TurnItem,
-  AuthOrchestrationReadScope,
-  ThreadId,
-  TurnItemId,
-  RunId,
-  MessageId,
   type OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";

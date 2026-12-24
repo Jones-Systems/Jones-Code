@@ -4,23 +4,23 @@ import {
   type LiveSubscriptionState,
 } from "@t3tools/client-runtime/jones/live-subscription";
 import {
+  applyOptimisticThreadChecklistStatuses,
   createThreadChecklistAtoms,
   groupThreadChecklistItems,
   nextToggledChecklistStatus,
+  supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   summarizeThreadChecklist,
-  type EnvironmentId,
   type ThreadChecklist,
   type ThreadChecklistItem,
   type ThreadChecklistItemStatus,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, TextInput, View } from "react-native";
@@ -37,9 +37,11 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const threadChecklistAtoms = createThreadChecklistAtoms(connectionAtomRuntime);
-const INACTIVE_ATOM = Atom.make<LiveSubscriptionState<ThreadChecklist | null, unknown> | null>(
-  null,
-);
+const INACTIVE_ATOM = Atom.make<LiveSubscriptionState<
+  ReadonlyArray<ThreadChecklist>,
+  unknown
+> | null>(null);
+const NO_CHECKLISTS: ReadonlyArray<ThreadChecklist> = [];
 
 const TOUCH_HIT_SLOP = 12;
 
@@ -51,6 +53,8 @@ interface OptimisticStatusEntry {
 function ThreadChecklistSheet(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** Sent with writes when the server keeps several checklists per thread. */
+  readonly targetChecklistId: string | null;
   readonly checklist: ThreadChecklist | null;
   readonly reconnecting: boolean;
   readonly canEdit: boolean;
@@ -68,13 +72,16 @@ function ThreadChecklistSheet(props: {
   >({});
 
   const rawItems = props.checklist?.items ?? [];
-  const items = rawItems.map((item) => {
+  const overrides = new Map<string, ThreadChecklistItemStatus>();
+  for (const item of rawItems) {
     const pending = optimisticStatuses[item.id];
     if (pending !== undefined && pending.baseUpdatedAt === item.updatedAt) {
-      return { ...item, status: pending.status };
+      overrides.set(item.id, pending.status);
     }
-    return item;
-  });
+  }
+  // Checked items drop to the bottom of their section right away, as the server will order them.
+  const items = applyOptimisticThreadChecklistStatuses(rawItems, overrides);
+  const target = props.targetChecklistId === null ? {} : { checklistId: props.targetChecklistId };
   const summary = summarizeThreadChecklist({ items });
   const groups = groupThreadChecklistItems(items);
   const title = props.checklist?.title ?? gt`Checklist`;
@@ -91,6 +98,7 @@ function ThreadChecklistSheet(props: {
       environmentId: props.environmentId,
       input: {
         threadId: props.threadId,
+        ...target,
         itemId: item.id,
         status: nextStatus,
       },
@@ -115,6 +123,7 @@ function ThreadChecklistSheet(props: {
       environmentId: props.environmentId,
       input: {
         threadId: props.threadId,
+        ...target,
         text: trimmed,
       },
     }).then((result) => {
@@ -134,6 +143,7 @@ function ThreadChecklistSheet(props: {
       environmentId: props.environmentId,
       input: {
         threadId: props.threadId,
+        ...target,
         itemId,
       },
     }).then((result) => {
@@ -207,7 +217,7 @@ function ThreadChecklistSheet(props: {
                           size={20}
                           tintColorClassName={
                             isDone
-                              ? "accent-success-foreground"
+                              ? "accent-icon-muted"
                               : item.status === "blocked"
                                 ? "accent-danger-foreground"
                                 : item.status === "waiting"
@@ -299,12 +309,16 @@ export function ThreadChecklistRow(props: {
   readonly threadId: ThreadId;
 }) {
   const gt = useGT();
-  const [sheetOpen, setSheetOpen] = useState(false);
+  // Checklist whose sheet is open; "" opens the primary checklist.
+  const [openChecklistId, setOpenChecklistId] = useState<string | null>(null);
   const { environments } = useEnvironments();
   const environment = environments.find((entry) => entry.environmentId === props.environmentId);
   const canRead = useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope);
   const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const supported = supportsThreadChecklists(environment?.serverConfig?.environment);
+  const multipleSupported = supportsMultipleThreadChecklists(
+    environment?.serverConfig?.environment,
+  );
   const connected = environment?.connection.phase === "connected";
   const subscribed = canRead && supported;
 
@@ -317,61 +331,79 @@ export function ThreadChecklistRow(props: {
         })
       : INACTIVE_ATOM,
   );
-  const checklist =
-    state === null ? null : Option.getOrElse(latestLiveSubscriptionValue(state), () => null);
-  const summary = summarizeThreadChecklist(checklist);
+  const checklists =
+    state === null
+      ? NO_CHECKLISTS
+      : Option.getOrElse(latestLiveSubscriptionValue(state), () => NO_CHECKLISTS);
 
   if (!subscribed) return null;
 
-  const hasItems = checklist !== null && summary.total > 0;
-  if (!hasItems && !sheetOpen) return null;
+  const withItems = checklists.filter((entry) => entry.items.length > 0);
+  const sheetOpen = openChecklistId !== null;
+  if (withItems.length === 0 && !sheetOpen) return null;
 
-  const allDone = hasItems && summary.done === summary.total;
-  const hasAttention = hasItems && (summary.blocked > 0 || summary.waiting > 0);
+  const openChecklist =
+    openChecklistId === null
+      ? null
+      : (checklists.find((entry) => entry.checklistId === openChecklistId) ??
+        (openChecklistId === "" ? (checklists[0] ?? null) : null));
   const reconnecting = !connected;
 
   return (
     <>
-      {hasItems ? (
+      {withItems.length > 0 ? (
         <View
           className={cn(
-            "flex-row items-center gap-2 px-4 py-2",
+            "flex-row flex-wrap items-center gap-2 px-4 py-2",
             Platform.OS === "android" ? "bg-thread-canvas" : "bg-screen",
           )}
         >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Open checklist, ${{ done: summary.done }} of ${{ total: summary.total }} completed`}
-            onPress={() => setSheetOpen(true)}
-            className="flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1"
-          >
-            <SymbolView
-              name={allDone ? "checkmark.circle.fill" : "checkmark.circle"}
-              size={12}
-              tintColorClassName={allDone ? "accent-success-foreground" : "accent-foreground-muted"}
-            />
-            <Text className="text-xs text-foreground">
-              {checklist.title} · {summary.done}/{summary.total}
-            </Text>
-            {hasAttention ? (
-              <View
-                className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  summary.blocked > 0 ? "bg-danger-foreground" : "bg-warning-foreground",
-                )}
-              />
-            ) : null}
-          </Pressable>
+          {withItems.map((entry) => {
+            const summary = summarizeThreadChecklist(entry);
+            const allDone = summary.done === summary.total;
+            const hasAttention = summary.blocked > 0 || summary.waiting > 0;
+            return (
+              <Pressable
+                key={entry.checklistId}
+                accessibilityRole="button"
+                accessibilityLabel={gt`Open ${entry.title}, ${{ done: summary.done }} of ${{ total: summary.total }} completed`}
+                onPress={() => setOpenChecklistId(entry.checklistId)}
+                className="flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1"
+              >
+                <SymbolView
+                  name={allDone ? "checkmark.circle.fill" : "checkmark.circle"}
+                  size={12}
+                  tintColorClassName={
+                    allDone ? "accent-success-foreground" : "accent-foreground-muted"
+                  }
+                />
+                <Text className="text-xs text-foreground">
+                  {entry.title} · {summary.done}/{summary.total}
+                </Text>
+                {hasAttention ? (
+                  <View
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      summary.blocked > 0 ? "bg-danger-foreground" : "bg-warning-foreground",
+                    )}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
         </View>
       ) : null}
       {sheetOpen ? (
         <ThreadChecklistSheet
           environmentId={props.environmentId}
           threadId={props.threadId}
-          checklist={checklist}
+          targetChecklistId={
+            multipleSupported && openChecklist !== null ? openChecklist.checklistId : null
+          }
+          checklist={openChecklist}
           reconnecting={reconnecting}
           canEdit={connected && canOperate}
-          onClose={() => setSheetOpen(false)}
+          onClose={() => setOpenChecklistId(null)}
         />
       ) : null}
     </>

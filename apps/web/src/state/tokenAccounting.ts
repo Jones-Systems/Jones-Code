@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   TokenAccountingMetric,
   TokenAccountingReadInput,
   TokenAccountingReadResult,
   TokenAccountingUnavailable,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tokenAccounting";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { useLayoutEffect, useRef, useState } from "react";
 

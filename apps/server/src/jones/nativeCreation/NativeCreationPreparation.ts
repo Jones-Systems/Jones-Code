@@ -2,11 +2,11 @@
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import * as NodeCrypto from "node:crypto";
 import * as NodeBuffer from "node:buffer";
-import type { OrchestrationV2Command } from "@t3tools/contracts";
 import {
   NativeBootstrapSubmission,
   NATIVE_BOOTSTRAP_MAX_PREPARATION_BYTES,
 } from "@t3tools/contracts/nativeCreation";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";

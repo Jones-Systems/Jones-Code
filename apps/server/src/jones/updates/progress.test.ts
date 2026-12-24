@@ -4,7 +4,9 @@ import * as NodeFSP from "node:fs/promises";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Paths belong to the native filesystem fixture consumed by the Promise adapter.
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
-import { EnvironmentId, ServerSelfUpdateError, type JonesUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
 import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import { JonesUpdater, type JonesUpdaterHost } from "./JonesUpdater.ts";

@@ -17,7 +17,7 @@ export const unknownProviderGoal = (
   nativeThreadId: string | null = null,
 ): ProviderGoalReadResult => ({ nativeThreadId, state: "unknown", reasonCode });
 
-const compiledIs1 = Schema.is(CodexSchema.V2ThreadGoalGetResponse__ThreadGoal);
+const compiledIs1 = Schema.is(CodexSchema.V2ThreadGoal);
 
 function classifyProviderGoal(response: unknown, nativeThreadId: string): ProviderGoalReadResult {
   if (typeof response !== "object" || response === null || Array.isArray(response)) {

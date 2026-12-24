@@ -1,11 +1,11 @@
 import {
   SettlementRestoreRejectionCode,
-  type OrchestrationV2AppThread,
   type SettlementRestoreBlocker,
   type SettlementRestoreCommand,
   type SettlementRestoreRecord,
   type SettlementRestoreStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

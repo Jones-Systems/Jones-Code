@@ -6,9 +6,8 @@ import {
 import type {
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
-  VoiceReviewDraftList,
-  VoiceReviewRecentList,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadRegistry";
+import type { VoiceReviewDraftList, VoiceReviewRecentList } from "@t3tools/contracts/voiceReview";
 import { useEffectEvent, useState } from "react";
 
 /** One environment's Prompts reads: pending drafts, recent prompts, thread registry, labels. */

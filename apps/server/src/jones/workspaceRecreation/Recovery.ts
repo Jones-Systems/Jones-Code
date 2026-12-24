@@ -1,7 +1,9 @@
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type {
-  OrchestrationMessageContext,
+  OrchestrationV2Actor,
   OrchestrationV2UserInputQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
@@ -16,6 +18,40 @@ export function needsOwnerChoice(cause: unknown): boolean {
     (cause.reason === "source_unavailable" ||
       cause.reason === "branch_changed" ||
       cause.reason === "branch_in_use")
+  );
+}
+
+/** The id the server gives the message carrying an answer to a deferred question. */
+const answerMessageId = (requestId: string) => `async-answer:${requestId}`;
+
+/**
+ * The context for the server's message carrying an answer to a deferred question. Only an
+ * answer the owner gave directly is marked; an agent's answer, or one sent from another thread,
+ * keeps no marker and still fails on a missing checkout instead of asking the owner.
+ */
+export function ownerAnswerContext(command: {
+  readonly requestId: RuntimeRequestId;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly senderThreadId?: string | undefined;
+}): { readonly context?: OrchestrationMessageContext } {
+  return command.createdBy === "user" && command.senderThreadId === undefined
+    ? { context: { version: 1, records: [], ownerAnswer: { requestId: command.requestId } } }
+    : {};
+}
+
+/** Whether this message is the owner's own answer to a deferred question, as the server marked. */
+export function isOwnerAnswer(message: {
+  readonly id: string;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly senderThreadId?: string | null | undefined;
+  readonly context?: OrchestrationMessageContext | null | undefined;
+}): boolean {
+  const answer = message.context?.ownerAnswer;
+  return (
+    answer !== undefined &&
+    message.createdBy === "user" &&
+    message.senderThreadId == null &&
+    message.id === answerMessageId(answer.requestId)
   );
 }
 

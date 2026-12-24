@@ -8,15 +8,14 @@ import type { UpdateProjectInput } from "@t3tools/client-runtime/state/projects"
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
-  EnvironmentId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ProjectId,
-  ProviderInstanceId,
-  ServerConfig,
   type AuthEnvironmentScope,
   type AuthSessionState,
-  type ProjectSearchEntriesResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import type { ProjectSearchEntriesResult } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import {
@@ -29,7 +28,8 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -131,10 +131,16 @@ vi.mock(import("~/components/settings/ProjectDefaultsSettings"), () => ({
 vi.mock(import("~/components/settings/ProjectActionsSettings"), () => ({
   ProjectActionsSettings: () => <></>,
 }));
-vi.mock(import("~/state/assets"), async (original) => ({
-  ...(await original()),
-  projectFaviconUrlAtom: () => emptyFavicon,
-}));
+vi.mock(import("~/state/assets"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    // The family carries a `refresh` command; keep it and stub only the URL atom.
+    projectFaviconUrlAtom: Object.assign(() => emptyFavicon, {
+      refresh: actual.projectFaviconUrlAtom.refresh,
+    }),
+  };
+});
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlState: () => ({ _tag: "Loading" as const }),

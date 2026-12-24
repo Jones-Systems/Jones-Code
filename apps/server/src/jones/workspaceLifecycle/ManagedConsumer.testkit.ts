@@ -6,12 +6,11 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -31,13 +30,13 @@ import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as GitManager from "../../git/GitManager.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as McpTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as Runtime from "../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
@@ -227,11 +226,11 @@ export const fixture = Effect.gen(function* () {
         };
       }),
   });
-  const adapter: Adapter.ProviderAdapterV2Shape = {
+  const adapter: Adapter.ProviderAdapterShape = {
     instanceId: selection.instanceId,
     driver,
     nativeCreationExecution: true,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
@@ -256,7 +255,7 @@ export const fixture = Effect.gen(function* () {
             status: "ready",
             cwd: linked,
             model: selection.model,
-            capabilities: CodexProviderCapabilitiesV2,
+            capabilities: CodexProviderCapabilities,
             createdAt: now,
             updatedAt: now,
             lastError: null,
@@ -329,7 +328,7 @@ export const fixture = Effect.gen(function* () {
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("Unused fixture read"),
           rollbackThread: () => Effect.die("Unused fixture rollback"),
-        } satisfies Adapter.ProviderAdapterV2SessionRuntime;
+        } satisfies Adapter.ProviderAdapterSessionRuntime;
       }),
   };
   const instance: ProviderInstance = {

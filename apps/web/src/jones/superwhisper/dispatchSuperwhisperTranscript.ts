@@ -4,13 +4,12 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { planThreadPullRequestMutation } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import type { AnyRouter } from "@tanstack/react-router";
-import {
-  CommandId,
-  MessageId,
-  type DesktopSuperwhisperBridge,
-  type ScopedThreadRef,
-  type SuperwhisperDeliveryPayload,
-} from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  DesktopSuperwhisperBridge,
+  SuperwhisperDeliveryPayload,
+} from "@t3tools/contracts/jones/superwhisper";
 import { msg } from "gt-react";
 import {
   checkoutPullRequestUrlToLink,
@@ -26,7 +25,7 @@ import {
 import { restoreComposerDraft } from "../../components/chat/chatViewSend";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { newThreadId } from "../../lib/utils";
@@ -34,10 +33,14 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
+import { startedThreadProfileId } from "../sidebarProfiles/draftProfile";
+import { assignNewThreadProfile } from "../sidebarProfiles/newThreadProfile";
 import { pendingSends } from "../pendingSends/store";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
+import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
+import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestionTranscript";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { composerTargetForSuperwhisper } from "./superwhisperPresentation";
@@ -55,6 +58,7 @@ type DispatchOptions = {
   bridge: DesktopSuperwhisperBridge;
   router: AnyRouter;
   sendTurn: SendTurn;
+  respondToUserInput: RespondToUserInput;
 };
 
 function resolveTarget(target: ComposerThreadTarget) {
@@ -295,6 +299,13 @@ async function sendTranscript(
             () => openSuperwhisperTarget(router, ref),
           );
         }
+        const profileId = session ? startedThreadProfileId(session) : null;
+        if (profileId !== null) {
+          void assignNewThreadProfile(
+            { environmentId: ref.environmentId, id: ref.threadId },
+            profileId,
+          );
+        }
         if (checkoutUrl) void linkCheckoutPullRequest(ref, checkoutUrl);
         toastManager.add(
           superwhisperTargetToast({
@@ -396,7 +407,8 @@ export async function dispatchSuperwhisperTranscript(
   inFlightDeliveries.add(deliveryId);
   try {
     if (!handledDeliveries.has(deliveryId)) {
-      await sendTranscript(delivery, options);
+      if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
+      else await sendTranscript(delivery, options);
       if (store.isDeliveryBlocked(delivery)) return;
       handledDeliveries.add(deliveryId);
     }

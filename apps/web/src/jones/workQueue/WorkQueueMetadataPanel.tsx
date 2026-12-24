@@ -1,5 +1,6 @@
 import { deadlineStore, toServerClock } from "@t3tools/client-runtime/clock";
-import type { EnvironmentId, WorkQueueMetadataResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkQueueMetadataResult } from "@t3tools/contracts/jones/workQueueMetadata";
 import {
   useEffect,
   useEffectEvent,

@@ -36,16 +36,14 @@ import {
   isJonesOperationNotSentError,
 } from "@t3tools/client-runtime/jones/updates";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  sessionGrantsScope,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, sessionGrantsScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { VERIFIED_LAPTOP_MAX_AGE_MS } from "@t3tools/contracts/jones/installPlan";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { ProductionExactSourceUpdateAction } from "./ProductionExactSourceUpdateAction";
@@ -339,34 +337,33 @@ export function JonesUpdateControls({
             ? undefined
             : { ...status.operation, headline: status.headline }
         }
-        extraAction={
-          showMatch || extraAction !== undefined ? (
-            <>
-              {extraAction}
-              {showMatch ? (
-                <ProductionExactSourceUpdateAction
-                  environmentId={environmentId}
-                  label="this host"
-                  targetSource={laptopSource?.sha ?? ""}
-                  matchRunningGeneration={laptop?.generation}
-                  readTargetSource={() => {
-                    const latest = runningLaptop(installStatusStore.get(), Date.now());
-                    return latest !== undefined &&
-                      laptop !== undefined &&
-                      latest.environmentId === laptop.environmentId &&
-                      latest.generation === laptop.generation
-                      ? latest.target.sourceSha
-                      : undefined;
-                  }}
-                  subject="this laptop"
-                  allowInstall={false}
-                  buttonLabel="Match laptop"
-                  compact
-                />
-              ) : null}
-            </>
-          ) : undefined
-        }
+        renderExtraAction={(onAttempt) => (
+          <>
+            {extraAction}
+            {showMatch ? (
+              <ProductionExactSourceUpdateAction
+                environmentId={environmentId}
+                label="this host"
+                targetSource={laptopSource?.sha ?? ""}
+                matchRunningGeneration={laptop?.generation}
+                readTargetSource={() => {
+                  const latest = runningLaptop(installStatusStore.get(), Date.now());
+                  return latest !== undefined &&
+                    laptop !== undefined &&
+                    latest.environmentId === laptop.environmentId &&
+                    latest.generation === laptop.generation
+                    ? latest.target.sourceSha
+                    : undefined;
+                }}
+                subject="this laptop"
+                allowInstall={false}
+                buttonLabel="Match laptop"
+                compact
+                onAttempt={onAttempt}
+              />
+            ) : null}
+          </>
+        )}
         onRequest={(request) => void run(request)}
       />
       <div className="flex flex-wrap justify-end gap-1.5 empty:hidden">

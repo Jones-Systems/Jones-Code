@@ -7,12 +7,11 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 import * as IpcChannels from "./ipc/channels.ts";
-import * as CompanionChannels from "./jones/previewCompanion/channels.ts";
 import { createSuperwhisperBridge } from "./jones/superwhisper/preloadBridge.ts";
 import { createJarvisStatusBridge } from "./jones/jarvis/preloadBridge.ts";
 import { createUiVariationsBridge } from "./jones/uiVariations/preloadBridge.ts";
@@ -135,38 +134,6 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   superwhisper: createSuperwhisperBridge(ipcRenderer),
   jarvisStatus: createJarvisStatusBridge(ipcRenderer),
   uiVariations: createUiVariationsBridge(ipcRenderer),
-  previewCompanion: {
-    getState: () => ipcRenderer.invoke(CompanionChannels.GET_STATE),
-    configure: (input) => ipcRenderer.invoke(CompanionChannels.CONFIGURE, input),
-    setTicketProviderReady: (ready) =>
-      ipcRenderer.invoke(CompanionChannels.TICKET_PROVIDER_READY, ready),
-    completeTicket: (response) => ipcRenderer.invoke(CompanionChannels.COMPLETE_TICKET, response),
-    retry: () => ipcRenderer.invoke(CompanionChannels.RETRY),
-    onTicketRequest: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
-        if (typeof value !== "object" || value === null) return;
-        listener(value as Parameters<typeof listener>[0]);
-      };
-      ipcRenderer.on(CompanionChannels.TICKET_REQUEST, handler);
-      return () => ipcRenderer.removeListener(CompanionChannels.TICKET_REQUEST, handler);
-    },
-    onNotice: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
-        if (typeof value !== "object" || value === null) return;
-        listener(value as Parameters<typeof listener>[0]);
-      };
-      ipcRenderer.on(CompanionChannels.NOTICE, handler);
-      return () => ipcRenderer.removeListener(CompanionChannels.NOTICE, handler);
-    },
-    onState: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
-        if (typeof value !== "object" || value === null) return;
-        listener(value as Parameters<typeof listener>[0]);
-      };
-      ipcRenderer.on(CompanionChannels.STATE, handler);
-      return () => ipcRenderer.removeListener(CompanionChannels.STATE, handler);
-    },
-  },
   getAppBranding: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_APP_BRANDING_CHANNEL);
     if (typeof result !== "object" || result === null) {
@@ -174,8 +141,6 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     }
     return result as ReturnType<DesktopBridge["getAppBranding"]>;
   },
-  getPreviewAutomationRuntimeIdentity: () =>
-    ipcRenderer.invoke(IpcChannels.GET_PREVIEW_AUTOMATION_RUNTIME_IDENTITY_CHANNEL),
   getRelayTelemetryEnabled: () =>
     ipcRenderer.sendSync(IpcChannels.GET_RELAY_TELEMETRY_ENABLED_CHANNEL) === true,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -351,8 +316,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   startFileDrag: (input) => ipcRenderer.invoke(IpcChannels.START_FILE_DRAG_CHANNEL, input),
   openExternal: (url: string) => ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL_CHANNEL, url),
   readMedia: (url: string) => ipcRenderer.invoke(IpcChannels.READ_MEDIA_CHANNEL, url),
+  ...(clientPlatform === "linux" && (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP)
+    ? { takeWslImagePaste: () => ipcRenderer.invoke(IpcChannels.TAKE_WSL_IMAGE_PASTE_CHANNEL) }
+    : {}),
   writeClipboardPng: (png: Uint8Array) =>
     ipcRenderer.invoke(IpcChannels.WRITE_CLIPBOARD_PNG_CHANNEL, png),
+  copyFile: (input) => ipcRenderer.invoke(IpcChannels.COPY_FILE_CHANNEL, input),
   checkSystemPermission: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL, pane),
   appleSpeech: {
@@ -427,6 +396,16 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.WINDOW_FULLSCREEN_STATE_CHANNEL, wrappedListener);
     return () => {
       ipcRenderer.removeListener(IpcChannels.WINDOW_FULLSCREEN_STATE_CHANNEL, wrappedListener);
+    };
+  },
+  onWindowHiddenStateChange: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, hidden: unknown) => {
+      if (typeof hidden === "boolean") listener(hidden);
+    };
+
+    ipcRenderer.on(IpcChannels.WINDOW_HIDDEN_STATE_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.WINDOW_HIDDEN_STATE_CHANNEL, wrappedListener);
     };
   },
   ...createDesktopUpdateBridge(ipcRenderer),
@@ -511,6 +490,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_CAPTURE_DRAWN_CHANNEL, { tabId, drawn }),
     openDevTools: (tabId) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
+    closeDevTools: (tabId) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_CLOSE_DEVTOOLS_CHANNEL, { tabId }),
     listBrowserImportSources: () => ipcRenderer.invoke(IpcChannels.PREVIEW_IMPORT_SOURCES_CHANNEL),
     importBrowserCookies: (input) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_IMPORT_COOKIES_CHANNEL, input),

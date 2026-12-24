@@ -1,7 +1,7 @@
 import { LayersIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useGT } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   environmentSupportsPersonalAlwaysShow,
@@ -29,6 +29,7 @@ import { Separator } from "../../components/ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { createWorkstreamsIn } from "../sidebarProfiles/workstreamMembership";
 import { togglePersonalThreadAlwaysShow } from "../workstreams/personalAlwaysShowAction";
 import { assignPersonalThread } from "../workstreams/personalThreadAssignmentMenu";
 import { DraftWorkstreamPicker, WorkstreamPicker } from "../workstreams/WorkstreamPicker";
@@ -38,6 +39,7 @@ import {
   useWorkstreamNameIconProjects,
 } from "../workstreams/workstreamNameIconMenuImages";
 import { availableComposerWorkstreams } from "./newThreadWorkstream";
+import { WorkstreamRadioItems } from "./WorkstreamRadioItems";
 import {
   useComposerWorkstreamStyle,
   type ComposerWorkstreamStyle,
@@ -51,6 +53,7 @@ export function NewThreadWorkstreamPicker({
   onChange,
   alwaysShow,
   onAlwaysShowChange,
+  readProfileId,
   disabled,
 }: {
   environmentId: EnvironmentId;
@@ -58,6 +61,8 @@ export function NewThreadWorkstreamPicker({
   onChange: (value: string | null) => void;
   alwaysShow: boolean;
   onAlwaysShowChange: (alwaysShow: boolean) => void;
+  /** The draft's sidebar profile, which a Workstream created here joins. */
+  readProfileId?: () => string | null;
   disabled: boolean;
 }) {
   const gt = useGT();
@@ -72,7 +77,7 @@ export function NewThreadWorkstreamPicker({
   return (
     <WorkstreamPickerPill
       state={state}
-      controller={controller}
+      controller={readProfileId ? createWorkstreamsIn(controller, readProfileId) : controller}
       value={value}
       radioValue={value ?? NO_WORKSTREAM}
       onChange={onChange}
@@ -287,22 +292,7 @@ function WorkstreamPickerPill({
           <span className="min-w-0 flex-1 truncate">{gt`Search or create Workstream…`}</span>
         </MenuItem>
         <MenuRadioGroup value={radioValue} onValueChange={(id) => onChange(id || null)}>
-          {options.map((workstream) => {
-            const iconProject = findWorkstreamNameIconProject(nameIconProjects, workstream);
-            return (
-              <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="flex w-3.5 shrink-0 items-center justify-center">
-                    <MenuRadioItemIndicator />
-                  </span>
-                  {iconProject ? (
-                    <ProjectFavicon project={iconProject} className="size-4 shrink-0" />
-                  ) : null}
-                  <span className="min-w-0 flex-1 truncate">{workstream.name}</span>
-                </span>
-              </MenuRadioItem>
-            );
-          })}
+          <WorkstreamRadioItems workstreams={options} nameIconProjects={nameIconProjects} />
           <MenuSeparator />
           <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
             <span className="flex min-w-0 items-center gap-2">

@@ -1,15 +1,12 @@
 import type {
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
-import type {
-  ServerNotification__CodexErrorInfo,
-  ServerNotification__TurnStatus,
-} from "effect-codex-app-server/schema";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { V2CodexErrorInfo, V2TurnStatus } from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -28,9 +25,9 @@ export interface CodexFailoverEvidenceInput {
   readonly providerInstanceId: ProviderInstanceId;
   /** Terminal occurrence time in ISO 8601 format, supplied by the caller. */
   readonly occurredAt: string;
-  readonly status: ServerNotification__TurnStatus | "cancelled";
+  readonly status: V2TurnStatus | "cancelled";
   readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure" | undefined;
-  readonly rawErrorInfo?: ServerNotification__CodexErrorInfo | null | undefined;
+  readonly rawErrorInfo?: V2CodexErrorInfo | null | undefined;
   readonly capacityExhausted: boolean;
 }
 

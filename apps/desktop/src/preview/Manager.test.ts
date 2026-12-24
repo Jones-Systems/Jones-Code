@@ -8,7 +8,7 @@ import type {
   DesktopPreviewRecordingInputEvent,
   PreviewAnnotationPayload,
   PreviewAnnotationRect,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseKeybindingShortcut } from "@t3tools/shared/keybindings";
 import * as Cause from "effect/Cause";
@@ -18,14 +18,13 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as FiberSet from "effect/FiberSet";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -35,9 +34,6 @@ import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
-import { monitorThrottleLease } from "../jones/threadMonitor/throttle.ts";
-import { app } from "electron";
-import { shell } from "electron";
 import { ELEMENT_PICKED_CHANNEL, START_PICK_CHANNEL } from "./GuestProtocol.ts";
 
 describe("previewWindowOpenAction", () => {
@@ -200,6 +196,7 @@ const managerLayer = (
         register: () => Effect.void,
         recordMetrics: () => Effect.void,
         shutdown: Effect.void,
+        mainRendererGone: Stream.empty,
       }),
     ),
     Layer.provideMerge(DesktopBrowserHost.layer),
@@ -288,7 +285,6 @@ const makeTestPreviewWebContents = (
   hostWebContents: TestHostWebContents = makeTestHostWebContents(),
 ) => {
   const setBackgroundThrottling = vi.fn<(enabled: boolean) => void>();
-  let debuggerAttached = false;
   return {
     id,
     mainFrame: { routingId: id },
@@ -312,13 +308,8 @@ const makeTestPreviewWebContents = (
     setIgnoreMenuShortcuts: vi.fn(),
     setWindowOpenHandler: vi.fn(),
     debugger: {
-      isAttached: () => debuggerAttached,
-      attach: vi.fn(() => {
-        debuggerAttached = true;
-      }),
-      detach: vi.fn(() => {
-        debuggerAttached = false;
-      }),
+      isAttached: () => false,
+      attach: vi.fn(),
       sendCommand: vi.fn(async () => undefined),
       on: vi.fn(),
       off: vi.fn(),
@@ -453,7 +444,6 @@ const makeFaviconWebContents = (options?: {
   });
   const off = vi.fn();
   const debuggerOff = vi.fn();
-  let debuggerAttached = false;
   const webContents = {
     id: options?.id ?? 42,
     isDestroyed: () => destroyed,
@@ -483,13 +473,8 @@ const makeFaviconWebContents = (options?: {
     setWindowOpenHandler: vi.fn(),
     executeJavaScriptInIsolatedWorld,
     debugger: {
-      isAttached: () => debuggerAttached,
-      attach: vi.fn(() => {
-        debuggerAttached = true;
-      }),
-      detach: vi.fn(() => {
-        debuggerAttached = false;
-      }),
+      isAttached: () => false,
+      attach: vi.fn(),
       sendCommand: vi.fn(async () => undefined),
       on: vi.fn(),
       off: debuggerOff,
@@ -597,122 +582,6 @@ describe("PreviewManager", () => {
     webviewSend.mockClear();
   });
 
-  effectIt.effect.each([false, true])(
-    "preserves simultaneous same-name downloads with an existing destination: %s",
-    (existing) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-download-test-" });
-        const downloads = `${dir}/downloads`;
-        yield* fs.makeDirectory(downloads);
-        using _downloads = vi.spyOn(app, "getPath").mockReturnValue(downloads);
-        if (existing) yield* fs.writeFileString(`${downloads}/report.txt`, "existing download");
-        const sources = [`${dir}/first`, `${dir}/second`];
-        yield* fs.writeFileString(sources[0]!, "first download");
-        yield* fs.writeFileString(sources[1]!, "second download");
-        const checked = yield* Deferred.make<void>();
-        const finished = makeChangeSignal();
-        const runForkDownload = yield* FiberSet.makeRuntime();
-        let probes = 0;
-        let completions = 0;
-        using _reveal = vi.spyOn(shell, "showItemInFolder").mockImplementation(() => {
-          completions += 1;
-          finished.notify();
-        });
-        const raceTarget = `${downloads}/${existing ? "report (1).txt" : "report.txt"}`;
-        const exists = (target: string) =>
-          Effect.gen(function* () {
-            const found = yield* fs.exists(target);
-            if (target === raceTarget) {
-              if (++probes === 2) yield* Deferred.succeed(checked, undefined);
-              yield* Deferred.await(checked);
-            }
-            return found;
-          });
-        const manager = yield* PreviewManager.make.pipe(
-          Effect.provideService(FileSystem.FileSystem, { ...fs, exists }),
-          Effect.provide(
-            Layer.mergeAll(
-              layerEnvironment,
-              layerBrowserSession,
-              Layer.mock(DesktopBrowserHost.DesktopBrowserHost)({
-                attach: () => {},
-                detach: () => {},
-                setShown: () => {},
-                isShown: () => false,
-                setCaptureDrawn: () => {},
-                loadFailed: () => {},
-                humanStartedDownload: () => true,
-                agentLedPage: () => false,
-                // The browser host runs the copy once Electron reports the download done.
-                placeDownload: (_source, item, copy) => {
-                  item.once("done", (_event, state) => {
-                    if (state === "completed" && copy) {
-                      runForkDownload(copy(item.getSavePath(), item.getFilename()));
-                    }
-                  });
-                  return true;
-                },
-                replaceCompanionAssignments: () => {},
-                isCompanionAssigned: () => false,
-                isCompanionOwned: () => false,
-                registerCompanionGuest: () => {},
-                isCompanionGuest: () => false,
-              }),
-              Layer.mock(PreviewPasskeys.PreviewPasskeys)({
-                bridgeEnabled: false,
-                installSessionHandlers: () => {},
-                attachGuest: () => () => {},
-              }),
-              Layer.mock(DesktopRendererHistory.DesktopRendererHistory)({}),
-              Layer.mock(ElectronDialog.ElectronDialog)({}),
-              Layer.succeed(HostProcess.Platform, "linux"),
-            ),
-          ),
-        );
-        yield* manager.getBrowserSession("downloads");
-        const listener = previewSession.on.mock.calls[0]![1] as (
-          event: unknown,
-          item: {
-            once: (event: string, done: (event: unknown, state: string) => void) => void;
-            getFilename: () => string;
-            getSavePath: () => string;
-          },
-          source: unknown,
-        ) => void;
-        for (const source of sources) {
-          listener(
-            {},
-            {
-              once: (_event, done) => done({}, "completed"),
-              getFilename: () => "report.txt",
-              getSavePath: () => source,
-            },
-            {},
-          );
-        }
-        yield* finished.until(() => completions === 2);
-        const names = yield* fs.readDirectory(downloads);
-        expect(names.toSorted()).toEqual(
-          existing
-            ? ["report (1).txt", "report (2).txt", "report.txt"]
-            : ["report (1).txt", "report.txt"],
-        );
-        const contents = yield* Effect.forEach(names, (name) =>
-          fs.readFileString(`${downloads}/${name}`),
-        );
-        expect(contents.toSorted()).toEqual(
-          (existing
-            ? ["existing download", "first download", "second download"]
-            : ["first download", "second download"]
-          ).toSorted(),
-        );
-        if (existing) {
-          expect(yield* fs.readFileString(`${downloads}/report.txt`)).toBe("existing download");
-        }
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  );
-
   effectIt.effect.each([
     ["linux", "ctrl+alt+[", "[", "BracketLeft", false],
     ["darwin", "ctrl+alt+[", "[", "BracketLeft", true],
@@ -754,11 +623,14 @@ describe("PreviewManager", () => {
   );
 
   effectIt.effect.each([
-    ["darwin", true, false, true],
-    ["linux", false, true, true],
+    ["darwin", true, false, "r", "KeyR", true],
+    ["linux", false, true, "r", "KeyR", true],
+    ["linux", false, true, "к", "KeyR", true],
+    ["linux", false, true, "p", "KeyR", false],
+    ["linux", false, true, "'", "KeyR", false],
   ] as const)(
-    "reloads the preview only on the platform refresh chord: %s meta=%s ctrl=%s",
-    ([platform, meta, control, expected]) =>
+    "reloads the preview only on the platform refresh chord: %s meta=%s ctrl=%s key=%s code=%s",
+    ([platform, meta, control, key, code, expected]) =>
       withManager(
         (manager) =>
           Effect.gen(function* () {
@@ -769,7 +641,7 @@ describe("PreviewManager", () => {
             const preventDefault = vi.fn();
             preview.listeners.get("before-input-event")!(
               { preventDefault } as never,
-              { type: "keyDown", key: "r", meta, control, shift: false, alt: false } as never,
+              { type: "keyDown", key, code, meta, control, shift: false, alt: false } as never,
             );
             expect(preventDefault).toHaveBeenCalledTimes(expected ? 1 : 0);
             expect(preview.reload).toHaveBeenCalledTimes(expected ? 1 : 0);
@@ -793,7 +665,6 @@ describe("PreviewManager", () => {
         // As in Chromium: the hung renderer answers nothing, and a terminate reaches it only
         // while no navigation is pending.
         let stopped = false;
-        let debuggerAttached = false;
         const probed = yield* Deferred.make<void>();
         const navigationFinished = yield* Deferred.make<void>();
         const navigatedAfterStop: Array<boolean> = [];
@@ -816,17 +687,14 @@ describe("PreviewManager", () => {
           navigationHistory: {
             canGoBack: () => true,
             canGoForward: () => true,
+            getActiveIndex: () => 1,
+            getEntryAtIndex: () => ({ url: "http://localhost:5173/" }),
             goBack: navigated,
             goForward: navigated,
           },
           debugger: {
-            isAttached: () => debuggerAttached,
-            attach: vi.fn(() => {
-              debuggerAttached = true;
-            }),
-            detach: vi.fn(() => {
-              debuggerAttached = false;
-            }),
+            isAttached: () => false,
+            attach: vi.fn(),
             sendCommand,
             on: vi.fn(),
             off: vi.fn(),
@@ -877,11 +745,14 @@ describe("PreviewManager", () => {
         const goBack = vi.fn();
         const goForward = vi.fn();
         const send = vi.fn();
-        let canGoBack = false;
+        // Electron counts the webview's initial about:blank as a back entry.
+        let firstEntryUrl = "about:blank";
         Object.assign(preview.webContents, {
           navigationHistory: {
-            canGoBack: () => canGoBack,
+            canGoBack: () => true,
             canGoForward: () => true,
+            getActiveIndex: () => 1,
+            getEntryAtIndex: (index: number) => (index === 0 ? { url: firstEntryUrl } : undefined),
             goBack,
             goForward,
           },
@@ -906,7 +777,7 @@ describe("PreviewManager", () => {
         expect(press("mouseUp", "back")).toHaveBeenCalledOnce();
         expect(goBack).not.toHaveBeenCalled();
 
-        canGoBack = true;
+        firstEntryUrl = "http://localhost:5173/";
         expect(press("mouseDown", "back")).toHaveBeenCalledOnce();
         expect(goBack).not.toHaveBeenCalled();
         expect(press("mouseUp", "back")).toHaveBeenCalledOnce();
@@ -961,6 +832,20 @@ describe("PreviewManager", () => {
         expect(
           (older.webContents as Electron.WebContents).setIgnoreMenuShortcuts,
         ).toHaveBeenLastCalledWith(false);
+        // Dvorak types "," on KeyW: Settings stays live and the tab is not closed as mod+w.
+        yield* manager.setForwardedShortcuts([
+          { command: "view.reopenClosed", shortcut },
+          { command: "rightPanel.close", shortcut: parseKeybindingShortcut("mod+w")! },
+        ]);
+        beforeInput(
+          { preventDefault: vi.fn() } as never,
+          { ...key, key: ",", code: "KeyW", shift: false } as never,
+        );
+        expect(
+          (older.webContents as Electron.WebContents).setIgnoreMenuShortcuts,
+        ).toHaveBeenLastCalledWith(false);
+        expect(send).not.toHaveBeenCalled();
+        yield* manager.setForwardedShortcuts([{ command: "view.reopenClosed", shortcut }]);
 
         const preventDefault = vi.fn();
         beforeInput({ preventDefault } as never, { ...key, key: "T", shift: true } as never);
@@ -1376,13 +1261,24 @@ describe("PreviewManager", () => {
     const detachListeners = new Set<(event: unknown, reason?: string) => void>();
     let chromiumDetaches = 0;
     let destroyed = false;
+    let devToolsOpened = false;
+    const openDevTools = vi.fn(() => {
+      devToolsOpened = true;
+    });
+    const closeDevTools = vi.fn(() => {
+      devToolsOpened = false;
+      listeners.get("devtools-closed")?.();
+    });
     const wc = {
       id,
       isDestroyed: () => destroyed,
       isDevToolsOpened: () => {
         if (destroyed) throw new TypeError("Object has been destroyed");
-        return false;
+        return devToolsOpened;
       },
+      devToolsWebContents: { focus: vi.fn() },
+      openDevTools,
+      closeDevTools,
       getType: () => "webview",
       getURL: () => "http://localhost:5173/README.md",
       getTitle: () => "README.md",
@@ -1406,12 +1302,12 @@ describe("PreviewManager", () => {
         attach,
         detach,
         sendCommand,
-        on: vi.fn((event: string, listener: (event: unknown, reason?: string) => void) => {
+        on: (event: string, listener: (event: unknown, reason?: string) => void) => {
           if (event === "detach") detachListeners.add(listener);
-        }),
-        off: vi.fn((event: string, listener: (event: unknown, reason?: string) => void) => {
+        },
+        off: (event: string, listener: (event: unknown, reason?: string) => void) => {
           if (event === "detach") detachListeners.delete(listener);
-        }),
+        },
       },
     };
     /** Chromium dropping the debugger without a detach() call (Electron emits "target closed"). */
@@ -1425,6 +1321,8 @@ describe("PreviewManager", () => {
       attach,
       detach,
       sendCommand,
+      openDevTools,
+      closeDevTools,
       chromiumDetach,
       detachListenerCount: () => detachListeners.size,
       destroy: () => {
@@ -1433,6 +1331,26 @@ describe("PreviewManager", () => {
       },
     };
   };
+
+  effectIt.effect("closes open DevTools when DevTools is requested again", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const guest = makeAttachingGuest(49);
+        fromId.mockReturnValue(guest.wc);
+        yield* manager.createTab("tab_devtools");
+        yield* manager.registerWebview("tab_devtools", 49);
+
+        yield* manager.openDevTools("tab_devtools");
+        expect(guest.openDevTools).toHaveBeenCalledTimes(1);
+
+        yield* manager.openDevTools("tab_devtools");
+        expect(
+          guest.closeDevTools,
+          "a second request should close the open DevTools",
+        ).toHaveBeenCalledTimes(1);
+      }),
+    ),
+  );
 
   effectIt.effect(
     "releases a Chromium-detached debugger session without reattaching before destroy",
@@ -1459,37 +1377,6 @@ describe("PreviewManager", () => {
           expect(guest.attach).toHaveBeenCalledTimes(1);
         }),
       ),
-  );
-
-  effectIt.effect("does not publish a control session detached during initialization", () =>
-    withManager((manager) =>
-      Effect.gen(function* () {
-        const guest = makeAttachingGuest(49);
-        let signalStarted = () => {};
-        const started = new Promise<void>((resolve) => {
-          signalStarted = resolve;
-        });
-        let releaseInitialization = () => {};
-        const initialization = new Promise<void>((resolve) => {
-          releaseInitialization = resolve;
-        });
-        guest.sendCommand.mockImplementationOnce(() => {
-          signalStarted();
-          return initialization;
-        });
-        const preparing = yield* manager.prepareWebview(guest.wc).pipe(Effect.forkChild);
-        yield* Effect.promise(() => started);
-        guest.chromiumDetach();
-        releaseInitialization();
-        yield* Fiber.join(preparing);
-
-        expect(guest.detach).not.toHaveBeenCalled();
-        expect(guest.wc.debugger.off).toHaveBeenCalledWith("message", expect.any(Function));
-        expect(guest.wc.debugger.off).toHaveBeenCalledWith("detach", expect.any(Function));
-        yield* manager.prepareWebview(guest.wc);
-        expect(guest.attach).toHaveBeenCalledTimes(2);
-      }),
-    ),
   );
 
   effectIt.effect("captures final pixels after warmup fails and paint readiness settles", () =>
@@ -1663,51 +1550,7 @@ describe("PreviewManager", () => {
     ),
   );
 
-  effectIt.effect("preview capture cannot release a visible monitor throttle lease", () =>
-    withManager((manager) =>
-      Effect.gen(function* () {
-        let throttled = true;
-        const publisher = {
-          getBackgroundThrottling: () => throttled,
-          setBackgroundThrottling: vi.fn((enabled: boolean) => {
-            throttled = enabled;
-          }),
-        };
-        const lease = monitorThrottleLease(publisher);
-        yield* Effect.acquireRelease(Effect.succeed(lease), (owned) =>
-          Effect.sync(() => owned.dispose()),
-        );
-        lease.visible(true);
-        const host = makeTestHostWebContents();
-        const guest = makeTestPreviewWebContents(
-          vi.fn(async () => ({
-            toJPEG: () => Buffer.from("monitor-capture-frame"),
-            getSize: () => ({ width: 1280, height: 720 }),
-          })),
-          41,
-          host,
-        );
-        fromId.mockImplementation((id) => (id === 41 ? guest : null));
-        yield* manager.createTab("tab_monitor_lease");
-        yield* manager.registerWebview("tab_monitor_lease", 41);
-        yield* manager.setMainWindow({
-          isDestroyed: () => false,
-          once: vi.fn(),
-          webContents: publisher,
-        } as never);
-        yield* manager.startRecording("tab_monitor_lease");
-        host.displayMediaHandler()?.({ frame: host.mainFrame }, () => {});
-        expect(throttled).toBe(false);
-        yield* manager.stopRecording("tab_monitor_lease");
-        expect(throttled).toBe(false);
-        lease.visible(false);
-        expect(throttled).toBe(true);
-        expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
-      }),
-    ),
-  );
-
-  effectIt.effect("tells the server when a tab it renders natively closes", () =>
+  effectIt.effect("tells the server when a tab it renders natively is recorded and closes", () =>
     Effect.gen(function* () {
       const host = yield* DesktopBrowserHost.DesktopBrowserHost;
       const serverTab = { threadId: "thread-1", tabId: "server-tab-1" };
@@ -1735,6 +1578,10 @@ describe("PreviewManager", () => {
       yield* manager.createTab("tab_1", { serverTab });
       yield* manager.registerWebview("tab_1", 42);
       expect(yield* nextType).toBe("attached");
+      yield* manager.startRecording("tab_1");
+      expect(yield* Queue.take(lines)).toContain('"recording":true');
+      yield* manager.stopRecording("tab_1");
+      expect(yield* Queue.take(lines)).toContain('"recording":false');
       yield* manager.closeTab("tab_1");
       expect(yield* nextType).toBe("detached");
     }).pipe(Effect.provide(managerLayer())),
@@ -2802,49 +2649,6 @@ describe("PreviewManager", () => {
           artifactDirectory: "/tmp/t3/dev/browser-artifacts",
         });
         expect("cause" in error).toBe(false);
-      }),
-    ),
-  );
-  effectIt.effect("hung control initialization on one tab does not block another tab", () =>
-    withManager((manager) =>
-      Effect.gen(function* () {
-        const capture = vi.fn(async () => ({
-          toPNG: () => Buffer.from("png"),
-          toJPEG: () => Buffer.from("jpeg"),
-          getSize: () => ({ width: 100, height: 80 }),
-        }));
-        const first = makeTestPreviewWebContents(capture, 41);
-        const second = makeTestPreviewWebContents(capture, 42);
-        const destructionHandlers = new Map<number, () => void>();
-        for (const guest of [first, second]) {
-          Object.assign(guest, {
-            isDevToolsOpened: () => false,
-            once: vi.fn((event: string, handler: () => void) => {
-              if (event === "destroyed") destructionHandlers.set(guest.id, handler);
-              return guest;
-            }),
-          });
-        }
-        Object.assign(first.debugger, { sendCommand: vi.fn(() => new Promise<unknown>(() => {})) });
-        fromId.mockImplementation((id) => (id === 41 ? first : second));
-        const blocked = yield* Effect.exit(manager.prepareWebview(first)).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        );
-        yield* TestClock.adjust(0);
-        Object.assign(second.debugger, {
-          sendCommand: vi.fn(async () => ({ result: { value: 42 } })),
-        });
-        yield* manager.prepareWebview(second);
-        expect(second.debugger.sendCommand).toHaveBeenCalledWith(
-          "Emulation.setDefaultBackgroundColorOverride",
-          { color: { r: 255, g: 255, b: 255, a: 1 } },
-        );
-        expect(second.debugger.attach).toHaveBeenCalledOnce();
-        expect(destructionHandlers.has(41)).toBe(true);
-        expect(destructionHandlers.has(42)).toBe(true);
-        expect(blocked.pollUnsafe()).toBeUndefined();
-        yield* TestClock.adjust(5_000);
-        yield* Fiber.join(blocked);
       }),
     ),
   );

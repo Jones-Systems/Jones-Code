@@ -1,11 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import {
@@ -45,6 +45,7 @@ const harness = (options: {
     recordQueueIngress: () => Effect.die("unused"),
     recordMessageIngress: () => Effect.die("unused"),
     readMessageOrigin: () => Effect.die("unused"),
+    readBoundDispatcherThreadId: Effect.die("unused"),
     listMessageOrigins: () => Effect.die("unused"),
     subscribeMessageOrigins: () => Stream.die("unused"),
     lineageForRun: () => Effect.die("unused"),

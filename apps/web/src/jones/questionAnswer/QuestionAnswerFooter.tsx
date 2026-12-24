@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef } from "react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
 import { PaperclipIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -20,6 +21,19 @@ import {
 } from "./questionAnswerCard";
 import { useQuestionAnswerAttachments } from "./useQuestionAnswerAttachments";
 import { observeResize } from "../../lib/observeResize";
+import { QuestionCaptureStatus } from "../superwhisper/QuestionCaptureStatus";
+import {
+  captureCoversQuestion,
+  isQuestionCaptureActive,
+  useQuestionCapture,
+} from "../superwhisper/questionCaptures";
+import {
+  QuestionSuperwhisperButton,
+  useQuestionCaptureSupported,
+} from "../superwhisper/QuestionSuperwhisperButton";
+
+// Room for none, one or both of the icons at the field's end, so text never runs under them.
+const FIELD_END_PADDING = ["pe-3", "pe-10", "pe-18"];
 
 export function QuestionAnswerFooter({
   prompt,
@@ -28,6 +42,7 @@ export function QuestionAnswerFooter({
   disabled,
   isResponding,
   capabilities,
+  unanswered,
   onChangeCustomAnswer,
   onPrevious,
   onAdvance,
@@ -38,12 +53,32 @@ export function QuestionAnswerFooter({
   disabled: boolean;
   isResponding: boolean;
   capabilities: QuestionAnswerAttachmentCapabilities;
+  /** Indexes of questions without a real answer yet. */
+  unanswered: ReadonlyArray<number>;
   onChangeCustomAnswer: (questionId: string, value: string) => void;
   onPrevious: () => void;
   onAdvance: () => void;
 }) {
   const reasonId = useId();
-  const state = deriveQuestionAnswerFooterState({ prompt, progress, disabled, isResponding });
+  const captureStatusId = useId();
+  const captureTarget: SuperwhisperQuestionTarget = {
+    kind: "question",
+    ...threadRef,
+    requestId: prompt.requestId,
+    questionId: progress.activeQuestion?.id ?? "",
+  };
+  const captureSupported = useQuestionCaptureSupported();
+  const capture = useQuestionCapture(captureTarget);
+  const captureActive = isQuestionCaptureActive(capture);
+  const state = deriveQuestionAnswerFooterState({
+    prompt,
+    progress,
+    disabled,
+    isResponding,
+    captureActive,
+    captureCovers: captureCoversQuestion(capture, captureTarget.questionId),
+  });
+  const captureHoldsSend = captureActive && progress.isLastQuestion;
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -132,7 +167,7 @@ export function QuestionAnswerFooter({
                 value={progress.customAnswer}
                 disabled={state.fieldDisabled}
                 rows={1}
-                className={`block w-full resize-none overflow-y-auto rounded-md border border-input bg-background py-1.5 ps-3 ${capabilities.supportsQuestionAttachments ? "pe-10" : "pe-3"} text-sm/5 outline-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50`}
+                className={`block w-full resize-none overflow-y-auto rounded-md border border-input bg-background py-1.5 ps-3 ${FIELD_END_PADDING[Number(capabilities.supportsQuestionAttachments) + Number(captureSupported)]} text-sm/5 outline-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50`}
                 onChange={(event) => onChangeCustomAnswer(questionId, event.target.value)}
                 onKeyDown={(event) => {
                   event.stopPropagation();
@@ -159,41 +194,49 @@ export function QuestionAnswerFooter({
                   }
                 }}
               />
-              {capabilities.supportsQuestionAttachments ? (
-                <div className="absolute end-0.5 bottom-0.5">
-                  <input
-                    ref={attachmentInputRef}
-                    type="file"
-                    multiple
-                    aria-label="Attach files to answer"
-                    disabled={!attachments.canAttach}
-                    className="hidden"
-                    onChange={(event) => {
-                      const files = Array.from(event.currentTarget.files ?? []);
-                      event.currentTarget.value = "";
-                      void attachments.addFiles(files);
-                    }}
+              <div className="absolute end-0.5 bottom-0.5 flex">
+                {captureSupported ? (
+                  <QuestionSuperwhisperButton
+                    target={captureTarget}
+                    disabled={state.fieldDisabled}
                   />
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          disabled={!attachments.canAttach}
-                          onPointerDown={(event) => event.preventDefault()}
-                          onClick={() => attachmentInputRef.current?.click()}
-                          aria-label="Attach files to answer"
-                        />
-                      }
-                    >
-                      <PaperclipIcon />
-                    </TooltipTrigger>
-                    <TooltipPopup>Attach files to answer</TooltipPopup>
-                  </Tooltip>
-                </div>
-              ) : null}
+                ) : null}
+                {capabilities.supportsQuestionAttachments ? (
+                  <>
+                    <input
+                      ref={attachmentInputRef}
+                      type="file"
+                      multiple
+                      aria-label="Attach files to answer"
+                      disabled={!attachments.canAttach}
+                      className="hidden"
+                      onChange={(event) => {
+                        const files = Array.from(event.currentTarget.files ?? []);
+                        event.currentTarget.value = "";
+                        void attachments.addFiles(files);
+                      }}
+                    />
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            disabled={!attachments.canAttach}
+                            onPointerDown={(event) => event.preventDefault()}
+                            onClick={() => attachmentInputRef.current?.click()}
+                            aria-label="Attach files to answer"
+                          />
+                        }
+                      >
+                        <PaperclipIcon />
+                      </TooltipTrigger>
+                      <TooltipPopup>Attach files to answer</TooltipPopup>
+                    </Tooltip>
+                  </>
+                ) : null}
+              </div>
             </div>
           ) : (
             <div className="flex-1" />
@@ -206,10 +249,12 @@ export function QuestionAnswerFooter({
                 state.fieldDisabled ||
                 attachments.preparationCount > 0 ||
                 progress.activeDraft?.attachmentsBlocked ||
-                (!progress.isLastQuestion && !progress.canAdvance)
+                (!progress.isLastQuestion && !state.canContinue)
               }
               aria-disabled={state.primaryDisabled || attachments.preparationCount > 0}
-              aria-describedby={state.blockedReason ? reasonId : undefined}
+              aria-describedby={
+                captureHoldsSend ? captureStatusId : state.blockedReason ? reasonId : undefined
+              }
               onClick={() => {
                 if (!state.primaryDisabled && attachments.preparationCount === 0) onAdvance();
               }}
@@ -218,6 +263,12 @@ export function QuestionAnswerFooter({
             </Button>
           </div>
         </div>
+        <QuestionCaptureStatus
+          id={captureStatusId}
+          target={captureTarget}
+          questionIds={prompt.questions.map((question) => question.id)}
+          unanswered={unanswered}
+        />
         {state.blockedReason ? (
           <p id={reasonId} className="text-xs text-muted-foreground">
             {state.blockedReason}

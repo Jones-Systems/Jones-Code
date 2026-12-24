@@ -1,11 +1,14 @@
 import type {
-  VoiceReviewDraft,
-  VoiceReviewQueueDeliveryOmission,
   WorkQueueAssignment,
   WorkQueueMetadataResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/workQueueMetadata";
+import type {
+  VoiceReviewDraft,
+  VoiceReviewQueueDeliveryOmission,
+} from "@t3tools/contracts/voiceReview";
 import { msg } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import type { PromptDestination, PromptItem, PromptTextState } from "./promptItems";
 import { formatCountdown } from "./reviewTime";
 

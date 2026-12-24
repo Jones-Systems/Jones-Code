@@ -471,9 +471,6 @@
       "JSXText/JSXElement:Direct desktop SSH target": 1,
       "Literal/JSXAttribute:\"Laptop SSH alias, e.g. mini\"": 1
     },
-    "apps/web/src/components/settings/IntegrationsSettings.tsx": {
-      "Literal/JSXAttribute:\"Agent access\"": 1
-    },
     "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx": {
       "Literal/JSXAttribute:\"Let agents here start and drive threads on another machine, such as a VPS.\"": 1,
       "Literal/JSXAttribute:\"No linked environments\"": 1
@@ -500,7 +497,7 @@
     },
     "apps/web/src/components/settings/SettingsPanels.tsx": {
       "JSXText/JSXElement:\n              Discard download\n            ": 1,
-      "JSXText/JSXElement:\n              Manage order\n            ": 1,
+      "JSXText/JSXElement:\n                Manage order\n              ": 1,
       "JSXText/JSXElement:Jones main": 1,
       "Literal/ConditionalExpression:\"Discard failed.\"": 1,
       "Literal/ConditionalExpression:\"Download failed.\"": 1,
@@ -1414,7 +1411,7 @@
       "Literal/JSXAttribute:\"Order of environments in Run on and host pickers. Doesn’t change the default.\"": 1,
       "Literal/JSXAttribute:\"Order of projects in the sidebar, new-thread palette and draft picker. Choose Manual to reorder.\"": 1,
       "Literal/JSXAttribute:\"Project and environment order\"": 1,
-      "Literal/JSXAttribute:\"Project order\"": 2,
+      "Literal/JSXAttribute:\"Project order\"": 1,
       "Literal/JSXAttribute:\"environment order\"": 1,
       "Literal/JSXAttribute:\"project order\"": 1
     },
@@ -1422,46 +1419,6 @@
       "TemplateLiteral/JSXExpressionContainer:`Move ${row.label} down`": 1,
       "TemplateLiteral/JSXExpressionContainer:`Move ${row.label} up`": 1,
       "TemplateLiteral/JSXExpressionContainer:`Reorder ${row.label}`": 1
-    },
-    "apps/web/src/jones/previewCompanion/BrowserHostsSettings.tsx": {
-      "JSXText/JSXElement:\n                  Keeps the local backend off, even while disconnected or unpaired. Downloads,\n                  uploads, recording, profile clearing and pop-up sign-in are unsupported.\n                ": 1,
-      "JSXText/JSXElement:\n                  Retry connection\n                ": 1,
-      "JSXText/JSXElement:\n              Browser-only desktop\n              ": 1,
-      "JSXText/JSXElement:Choose an environment first.": 1,
-      "JSXText/JSXElement:Unpaired": 1,
-      "Literal/ConditionalExpression:\"Fixed for this app.\"": 1,
-      "Literal/ConditionalExpression:\"Run only the browser host here. Takes effect after restart.\"": 1,
-      "Literal/JSXAttribute:\"Browser host environment\"": 1,
-      "Literal/JSXAttribute:\"Browser host label\"": 1,
-      "Literal/JSXAttribute:\"Browser host\"": 1,
-      "Literal/JSXAttribute:\"Browser hosts\"": 1,
-      "Literal/JSXAttribute:\"Browser-only desktop details\"": 1,
-      "Literal/JSXAttribute:\"Browser-only desktop\"": 1,
-      "Literal/JSXAttribute:\"Host name\"": 1,
-      "Literal/JSXAttribute:\"How this desktop appears in browser host pickers.\"": 1,
-      "Literal/JSXAttribute:\"Let the chosen environment open preview tabs on this desktop.\"": 1,
-      "Literal/JSXAttribute:\"Use this desktop as a browser host\"": 2,
-      "Literal/LogicalExpression:\"Choose environment\"": 1,
-      "Literal/Property:\"Could not update browser host\"": 1
-    },
-    "apps/web/src/jones/previewCompanion/CompanionController.tsx": {
-      "Literal/Property:\"Pop-up blocked\"": 1,
-      "TemplateLiteral/Property:`Preview doesn't support pop-up windows or pop-up sign-in yet. Use the site's same-tab sign-in if it offers one.${notice.origin ? ` (${notice.origin})` : \"\"}`": 1
-    },
-    "apps/web/src/jones/previewCompanion/HostControls.tsx": {
-      "JSXText/JSXElement:\n          Screenshots use server artifacts. Recording, uploads, downloads, profile clearing and\n          pop-up windows are unsupported.\n        ": 1,
-      "JSXText/JSXElement:Environment default": 1,
-      "JSXText/JSXElement:New tabs only; existing tabs stay bound.": 1,
-      "JSXText/JSXElement:Server": 1,
-      "Literal/ConditionalExpression:\" (offline)\"": 1,
-      "Literal/ConditionalExpression:\"Browser host for new tabs in this thread\"": 1,
-      "Literal/ConditionalExpression:\"Browser hosts aren't supported by this server.\"": 1,
-      "Literal/ConditionalExpression:\"Browser hosts unavailable.\"": 1,
-      "Literal/ConditionalExpression:\"Default browser host\"": 1,
-      "Literal/ConditionalExpression:\"Host: Server\"": 1,
-      "Literal/ConditionalExpression:\"Resolving browser host…\"": 1,
-      "Literal/Property:\"Could not change browser host\"": 1,
-      "TemplateLiteral/ConditionalExpression:`Host: ${host?.label ?? \"Companion\"}${host?.online ? \"\" : \" (unavailable)\"}`": 1
     },
     "apps/web/src/jones/pullRequestCi/PullRequestCiStatusPopover.tsx": {
       "JSXText/JSXElement:\n                Busy / online runners": 1,
@@ -1588,7 +1545,6 @@
       "JSXText/JSXElement:\n                      Save model\n                    ": 1,
       "JSXText/JSXElement:\n                  Availability unknown\n                ": 1,
       "JSXText/JSXElement:\n              Requests\n            ": 1,
-      "JSXText/JSXElement:\n              Unknown\n            ": 1,
       "JSXText/JSXElement:No supported providers": 1,
       "JSXText/JSXFragment:\n            Screens incoming tasks on ": 1,
       "JSXText/JSXFragment: before they start. Held tasks wait in": 1,
@@ -1742,7 +1698,6 @@
       "TemplateLiteral/JSXExpressionContainer:`Requests on ${label}`": 1
     },
     "apps/web/src/jones/remoteAdmission/availability.ts": {
-      "TemplateLiteral/ReturnStatement:`Owner access is unavailable for this session. Manage evaluation and held requests from ${receiver}'s own Jones Code app or signed-in browser, using Requests or Settings → Connections. Refresh here to recheck owner access.`": 1,
       "TemplateLiteral/ReturnStatement:`Owner request review is unsupported on ${receiver}. Check the receiving environment's version for support, then Refresh to recheck.`": 1,
       "TemplateLiteral/ReturnStatement:`Owner review is unavailable on ${receiver}. Current state is unknown. Retrying automatically while this page is visible, with delays up to five minutes. Refresh to retry now.`": 1
     },
@@ -2920,9 +2875,6 @@
       "Literal/ConditionalExpression:\"Peer\"": 1,
       "Literal/Property:\"Reverse status could not be updated\"": 1,
       "Literal/Property:\"Sibling\"": 1
-    },
-    "packages/client-runtime/src/jones/previewCompanion/streamUnavailable.ts": {
-      "TemplateLiteral/ReturnStatement:`${host.label || \"Selected browser host\"} is ${host.state === \"timeout\" ? \"not ready\" : host.state === \"offline\" ? \"offline\" : \"unavailable\"}. This tab stays on that host. Reconnect the host, then try again.`": 1
     },
     "packages/client-runtime/src/jones/queue/queuedSteerBatch.ts": {
       "TemplateLiteral/ConditionalExpression:`Steer all (${candidates.length})`": 1,

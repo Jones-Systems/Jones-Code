@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { WorkQueueMetadata, type VoiceReviewRecentEntry } from "@t3tools/contracts";
+import { WorkQueueMetadata } from "@t3tools/contracts/jones/workQueueMetadata";
+import type { VoiceReviewRecentEntry } from "@t3tools/contracts/voiceReview";
 import * as Schema from "effect/Schema";
 import runtimeV1Raw from "../../../../../packages/contracts/src/jones/fixtures/work_queue_metadata_v2_runtime_v1.json.fixture?raw";
 import runtimeV2Raw from "../../../../../packages/contracts/src/jones/fixtures/work_queue_metadata_v2_runtime_v2.json.fixture?raw";

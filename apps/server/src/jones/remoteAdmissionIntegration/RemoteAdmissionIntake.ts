@@ -9,21 +9,26 @@ import {
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
 /* oxlint-disable effecttsgo/node-builtin-import -- hashes and IDs bind durable receiving intents. */
 import * as NodeCrypto from "node:crypto";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  OrchestratorMcpFailure,
-  AuthOrchestrationOperateScope,
-  CommandId,
-  ProjectId,
-  ThreadId,
   RemoteAdmissionReceiverPolicy,
   publicRemoteAdmission,
   type RemoteAdmissionPublicStatus,
   type RemoteAdmissionRecord,
-  type RemoteAdmissionPolicyUpdate,
-  type RemoteAdmissionDecision,
-  type RemoteAdmissionSnapshot,
-  type EnvironmentSessionPrincipalShape,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import type {
+  RemoteAdmissionPolicyUpdate,
+  RemoteAdmissionDecision,
+  RemoteAdmissionSnapshot,
+} from "@t3tools/contracts/jones/remoteAdmissionHttp";
+import {
+  type RemoteAdmissionAccessBinding,
+  type RemoteAdmissionReviewDecision,
+  RemoteAdmissionLaunchResult,
+} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
@@ -31,10 +36,6 @@ import * as Schedule from "effect/Schedule";
 import * as DateTime from "effect/DateTime";
 import * as ServerSettings from "../../serverSettings.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import type {
-  RemoteAdmissionAccessBinding,
-  RemoteAdmissionReviewDecision,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -53,7 +54,6 @@ import {
 } from "../remoteDelegation/LaunchFences.ts";
 import { classifyLaunchEvidence, recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 import { classifyNonLaunchDispatch, reconcileDispatchOutcome } from "./DispatchOutcome.ts";
-import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import { resolveRemoteEvaluationModel } from "../../textGeneration/jones/remoteEvaluationModel.ts";
@@ -87,6 +87,7 @@ export class RemoteAdmissionIntake extends Context.Service<
     ) => Effect.Effect<unknown, OrchestratorMcpFailure>;
     readonly attention: () => Effect.Effect<{ readonly count: number }, RemoteAdmissionIntakeError>;
     readonly snapshot: () => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
+    readonly screeningEnabled: () => Effect.Effect<boolean, RemoteAdmissionIntakeError>;
     readonly updatePolicy: (
       input: RemoteAdmissionPolicyUpdate,
     ) => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
@@ -1033,6 +1034,9 @@ const make = Effect.gen(function* () {
       ),
     ),
     snapshot,
+    screeningEnabled: Effect.fn("RemoteAdmissionIntake.screeningEnabled")(function* () {
+      return (yield* policy()).enabled;
+    }, Effect.mapError(intakeError)),
     attention: Effect.fn("RemoteAdmissionIntake.attention")(() =>
       sql<{
         count: number;

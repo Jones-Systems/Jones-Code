@@ -1,9 +1,9 @@
 import {
   DispatcherServiceTier,
   type DispatcherModelSummary,
-  type ModelSelection,
-  type RuntimeIdentityAttestation,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
+import type { RuntimeIdentityAttestation } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Schema from "effect/Schema";
 
 const isServiceTier = Schema.is(DispatcherServiceTier);

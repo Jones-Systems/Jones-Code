@@ -3,15 +3,14 @@ import "~/index.css";
 
 import { RegistryProvider } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   AccountRoutingControlError,
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   type AutoRoutingFamily,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -23,6 +22,7 @@ import {
   useEnvironments,
   type EnvironmentPresentation,
 } from "../../state/environments";
+import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { useProjects } from "../../state/entities";
 import { AccountRoutingSettings } from "./AccountRoutingSettings";
 import { accountRoutingSettingsApi, type RoutingPreview, type RoutingStatus } from "./settingsApi";
@@ -39,8 +39,8 @@ vi.mock(import("../../state/entities"), async (original) => ({
 }));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentScope: () => true,
-  readEnvironmentScope: () => true,
+  useEnvironmentScope: vi.fn(),
+  readEnvironmentScope: vi.fn(),
 }));
 vi.mock(import("./settingsApi"), () => ({
   accountRoutingSettingsApi: {
@@ -199,6 +199,8 @@ const openSettings = (providers = codexProviders) =>
 
 async function setup() {
   vi.resetAllMocks();
+  vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  vi.mocked(readEnvironmentScope).mockReturnValue(true);
   await page.viewport(1000, 900);
   const environments = [
     environment(laptop, "Laptop"),
@@ -208,7 +210,6 @@ async function setup() {
   vi.mocked(useEnvironments).mockReturnValue({
     environments,
     isReady: true,
-    networkStatus: "online",
     presentationById: new Map(),
   });
   vi.mocked(readEnvironment).mockImplementation(
@@ -431,5 +432,144 @@ it("syncs a preset by verified account key and leaves other environments untouch
   await expect
     .element(card.getByText("Could not verify the same accounts on both environments"))
     .toBeVisible();
+  expect(api.update).toHaveBeenCalledTimes(1);
+});
+
+const claudeCard = () => page.getByRole("region", { name: /Claude.*account routing/ });
+const billingPreview = (revision: number): RoutingPreview => ({
+  ...preview(revision, false),
+  selectedInstanceId: null,
+  eligible: false,
+  reason: "noAllowance",
+  candidates: [],
+  billingSafety: [
+    {
+      instanceId: claude,
+      accountKey: "digest",
+      status: "unknown",
+      attestationAllowed: true,
+      paidOnVeto: false,
+    },
+    {
+      instanceId: ProviderInstanceId.make("native"),
+      accountKey: "other",
+      status: "verified_off",
+      attestationAllowed: false,
+      paidOnVeto: false,
+    },
+    {
+      instanceId: ProviderInstanceId.make("vetoed"),
+      accountKey: "veto",
+      status: "unknown",
+      attestationAllowed: true,
+      paidOnVeto: true,
+    },
+  ],
+});
+const attested = (expiresAt: string): RoutingStatus => ({
+  ...balanced("claudeAgent", 4),
+  policy: {
+    ...active(4).policy!,
+    family: ProviderDriverKind.make("claudeAgent"),
+    rules: [],
+    billingSafetyAttestations: [
+      { accountKey: "digest", issuedAt: checkedAt, expiresAt, paidSafety: "owner_attested_off" },
+    ],
+  },
+});
+
+it("attests with the displayed context and revokes even after the account leaves preview", async () => {
+  await setup();
+  let current = balanced("claudeAgent", 3);
+  api.get.mockImplementation(async (_id, family) =>
+    family === "claudeAgent" ? current : balanced(family, 3),
+  );
+  api.preview.mockImplementation(async () => billingPreview(current.revision));
+  api.update.mockImplementation(async (_id, input) => {
+    current =
+      input.action.type === "attest"
+        ? attested(input.action.expiresAt)
+        : balanced("claudeAgent", 5);
+    return current;
+  });
+  await using _screen = await openSettings(allProviders);
+  const card = claudeCard();
+  await userEvent.click(card.getByRole("button", { name: "Run preview" }));
+  await expect
+    .element(card.getByText(/Claude Extra · Unverified · attestation required/))
+    .toBeVisible();
+  await expect.element(card.getByText(/native · Verified off/)).toBeVisible();
+  await expect.element(card.getByText(/vetoed · Paid extra usage on/)).toBeVisible();
+  await userEvent.selectOptions(card.getByLabelText("Attestation duration"), "1");
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2030-03-10T12:00:00Z"));
+  await userEvent.click(card.getByRole("button", { name: "Attest extra usage off" }));
+  await expect.element(card.getByText(/Claude Extra · Attested off/)).toBeVisible();
+  await expect.element(card.getByText(/Attestation expires/)).toBeVisible();
+  expect(api.update).toHaveBeenCalledExactlyOnceWith(laptop, {
+    family: "claudeAgent",
+    expectedRevision: 3,
+    context: { projectId, model, runtimeMode: settings.defaultRuntimeMode },
+    action: { type: "attest", accountKey: "digest", expiresAt: expect.any(String) },
+  });
+  expect(current.policy!.billingSafetyAttestations![0]!.expiresAt).toBe("2030-03-11T12:00:00.000Z");
+  api.preview.mockResolvedValueOnce({ ...billingPreview(4), billingSafety: [] });
+  await userEvent.click(card.getByRole("button", { name: "Refresh preview" }));
+  await expect.element(card.getByText("Saved account digest")).toBeVisible();
+  await userEvent.click(card.getByRole("button", { name: "Revoke attestation" }));
+  await expect.element(card.getByText("Applied · revision 5")).toBeVisible();
+  expect(api.update).toHaveBeenLastCalledWith(laptop, {
+    family: "claudeAgent",
+    expectedRevision: 4,
+    action: { type: "revokeAttestation", accountKey: "digest" },
+  });
+  await expect.element(card.getByText(/Claude Extra · Unverified/)).toBeVisible();
+});
+
+it.each([AuthSettingsWriteScope, AuthProvidersManageScope])(
+  "keeps billing actions read-only without %s",
+  async (missing) => {
+    await setup();
+    vi.mocked(useEnvironmentScope).mockImplementation((_id, scope) => scope !== missing);
+    api.get.mockImplementation(async (_id, family) =>
+      family === "claudeAgent" ? attested("2099-01-01T00:00:00Z") : balanced(family, 3),
+    );
+    api.preview.mockResolvedValue({
+      ...billingPreview(4),
+      billingSafety: billingPreview(4).billingSafety!.map((row) => ({
+        ...row,
+        accountKey: "new-" + row.accountKey,
+      })),
+    });
+    await using _screen = await openSettings(allProviders);
+    const card = claudeCard();
+    await userEvent.click(card.getByRole("button", { name: "Run preview" }));
+    await expect.element(card.getByText(/Claude Extra · Unverified/)).toBeVisible();
+    await expect.element(card.getByText("Saved account digest")).toBeVisible();
+    expect(
+      card.getByRole("button", { name: /Attest extra usage off|Revoke attestation/ }).elements(),
+    ).toHaveLength(0);
+  },
+);
+
+it("refreshes both reads on a billing conflict without replaying the action", async () => {
+  await setup();
+  let revision = 3;
+  api.get.mockImplementation(async (_id, family) => balanced(family, revision));
+  api.preview.mockImplementation(async () => billingPreview(revision));
+  api.update.mockImplementationOnce(async () => {
+    revision = 4;
+    throw new AccountRoutingControlError({
+      code: "revision_conflict",
+      actualRevision: 4,
+      message: "Changed",
+    });
+  });
+  await using _screen = await openSettings(allProviders);
+  const card = claudeCard();
+  await userEvent.click(card.getByRole("button", { name: "Run preview" }));
+  await userEvent.click(card.getByRole("button", { name: "Attest extra usage off" }));
+  await expect.element(card.getByText("Epoch #4")).toBeVisible();
+  await expect.element(card.getByText(/Review the refreshed policy and retry/)).toBeVisible();
+  expect(api.preview).toHaveBeenCalledTimes(2);
   expect(api.update).toHaveBeenCalledTimes(1);
 });

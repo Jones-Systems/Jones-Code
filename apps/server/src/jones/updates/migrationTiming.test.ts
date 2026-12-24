@@ -7,7 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -20,10 +20,17 @@ const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const plan = { pendingUpstream: [127, 128, 133, 134], pendingJones: [133], previewRepairs: [] };
 it("uses size-specific priors and the median of comparable committed steps only", () => {
   const initial = Timing.predictMigrations(plan, "large", []);
-  expect(initial.steps.map(({ predictedMs }) => predictedMs)).toEqual([
-    1_000, 1_000, 149_000, 49_000, 1_000,
+  expect(initial.steps.map(({ source }) => source)).toEqual([
+    "unclassified",
+    "unclassified",
+    "large-laptop",
+    "large-laptop",
+    "unclassified",
   ]);
-  expect(initial.predictedMs).toBe(201_000);
+  expect(Timing.forecastMs(initial.steps)).toBeNull();
+  const known = { pendingUpstream: [133, 134], pendingJones: [], previewRepairs: [] };
+  expect(Timing.forecastMs(Timing.predictMigrations(known, "large", []).steps)).toBe(198_000);
+  expect(Timing.forecastMs(Timing.predictMigrations(plan, "new", []).steps)).toBe(10);
   expect(initial.steps[4]).toMatchObject({ confidence: "unknown", source: "unclassified" });
   expect(Timing.predictMigrations(plan, "small", []).steps[2]?.source).toBe("unclassified");
   const sample = (ms: number) => ({
@@ -52,6 +59,12 @@ it("uses size-specific priors and the median of comparable committed steps only"
   });
   expect(next.steps[1]).toMatchObject({ predictedMs: 150, samples: 3, source: "local-class" });
   expect(next.steps[2]).toMatchObject({ predictedMs: 149_000, samples: 0 });
+  // A calibrated step keeps its forecast and signed error in the report.
+  const measured = { ...next.steps[0]!, actualMs: 100, errorMs: -50, outcome: "success" as const };
+  expect(Timing.reportRun({ ...sample(100), steps: [measured] })).toMatchObject({
+    predictedMs: 150,
+    steps: [{ predictedMs: 150, actualMs: 100, errorMs: -50 }],
+  });
 });
 
 const fixture = Effect.gen(function* () {
@@ -98,12 +111,18 @@ it.layer(Layer.merge(NodeServices.layer, TestConsole.layer))("local migration ti
       const before = yield* fs.readFileString(file);
       yield* cli;
       const output = String((yield* TestConsole.logLines).at(-1));
-      expect(yield* decodeJson(output)).toEqual(yield* service.read);
-      expect((yield* service.read)?.runs[0]?.steps[0]).toMatchObject({
+      const stored = (yield* service.read)!;
+      expect(yield* decodeJson(output)).toEqual({
+        schema: 1,
+        runs: stored.runs.map(Timing.reportRun),
+      });
+      // An unclassified step has no forecast to miss, and neither does its run.
+      expect(Timing.reportRun(stored.runs[0]!)).toMatchObject({ predictedMs: null });
+      expect(Timing.reportRun(stored.runs[0]!).steps[0]).toMatchObject({
         outcome: "success",
         actualMs: 125,
-        errorMs: -875,
-        predictedMs: 1_000,
+        errorMs: null,
+        predictedMs: null,
       });
       expect(output).not.toContain(home);
       expect(yield* fs.readFileString(file)).toEqual(before);

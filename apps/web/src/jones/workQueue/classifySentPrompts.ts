@@ -1,8 +1,8 @@
+import type { WorkQueueMetadata } from "@t3tools/contracts/jones/workQueueMetadata";
 import type {
   VoiceReviewQueueDelivery,
   VoiceReviewRecentEntry,
-  WorkQueueMetadata,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import type { ConfirmedSentPrompt } from "./SentPrompts";
 
 export function classifySentPrompts(

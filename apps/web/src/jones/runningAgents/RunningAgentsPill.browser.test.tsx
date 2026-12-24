@@ -1,13 +1,12 @@
 import "../../index.css";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
   describeJarvisDeliveryReason,
   type DesktopJarvisStatusBridge,
   type JarvisControlRequest,
   type JarvisDispatcherTarget,
   type JarvisStatusSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/jarvisStatus";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

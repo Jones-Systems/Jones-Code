@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Option from "effect/Option";
 import { resolveDesktopUserDataOverride } from "./DesktopUserDataOverride.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -36,15 +35,13 @@ export class DesktopUserDataInitializationError extends Schema.TaggedError<Deskt
 export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPath")(
   function* (input: {
     readonly appDataDirectory: string;
+    readonly userDataDirectoryOverride?: string | undefined;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
-    readonly userDataDirectoryOverride?: Option.Option<string>;
   }) {
     const path = yield* Path.Path;
-    const override = resolveDesktopUserDataOverride(
-      Option.getOrUndefined(input.userDataDirectoryOverride ?? Option.none()),
-      path,
-    );
+    // Jones: an explicit absolute profile wins in packaged and development builds alike.
+    const override = resolveDesktopUserDataOverride(input.userDataDirectoryOverride, path);
     if (override !== null) return override;
     const fs = yield* FileSystem.FileSystem;
     const names = input.isDevelopment

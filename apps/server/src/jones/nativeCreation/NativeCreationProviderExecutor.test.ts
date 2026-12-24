@@ -4,11 +4,11 @@ import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../runtimeIdentity/CodexReplayIdentity.ts";
 import * as Guard from "./NativeCreationProviderGuard.ts";
 import * as CodexClient from "effect-codex-app-server/client";
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
-} from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -18,9 +18,23 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   runtimeBinding,
   ProviderRuntimeBindingError,
-  ProviderAdapterV2RuntimePolicy,
+  ProviderAdapterRuntimePolicy,
 } from "@t3tools/provider-core/server/ProviderAdapter";
-import { CodexSettings, OrchestrationV2AppThread, NodeId, MessageId } from "@t3tools/contracts";
+import {
+  NodeId,
+  MessageId,
+  AuthSessionId,
+  EventId,
+  RunAttemptId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import packageJson from "../../../package.json" with { type: "json" };
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -30,12 +44,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { NativeCreationExecutionReferenceV2 } from "./NativeCreationExecutionTypes.ts";
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
-import {
-  AuthSessionId,
-  EventId,
-  NativeCreationHistoricalBinding,
-  OrchestrationV2Command,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Digest from "effect/crypto/Digest";
@@ -49,13 +57,8 @@ import * as Execution from "./NativeCreationProviderExecution.ts";
 import * as Concrete from "./NativeCreationProviderExecutor.ts";
 import * as Start from "../../orchestration-v2/ProviderTurnStartService.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
+import { ProviderAdapter } from "@t3tools/provider-core/server/ProviderAdapter";
 import { NativeWorkspaceVerified } from "./NativeCreationWorkspaceTypes.ts";
-import {
-  ProviderRuntimeBinding,
-  OrchestrationV2ProviderThread,
-  RunAttemptId,
-} from "@t3tools/contracts";
 import {
   NativePreparationBinding,
   nativeCreationCanonicalJson,
@@ -65,6 +68,7 @@ import {
 } from "./NativeCreationPreparation.ts";
 import { NativeCreationWholeOperationEvidence } from "./NativeCreationExecutionTypes.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
 
 const now = "2026-10-02T12:34:56Z";
 const deadline = "2099-01-01T00:00:00.000Z";
@@ -275,6 +279,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: deadline,
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
   });
   const grant: Authority.NativeCreationGrant = {
     grantId: "sql-grant",
@@ -461,7 +466,7 @@ function codexTransportEntries(input: {
       frame: {
         id: 3,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
       },
     },
     {
@@ -709,7 +714,7 @@ const scenario = (mode: Mode) =>
           let opened = 0;
           const requests: Array<string> = [];
           const settings = yield* decodeEffectCodexSettings({});
-          const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+          const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
             instanceId: binding.providerInstanceId,
             settings,
             digest: yield* Digest.Digest,
@@ -737,7 +742,7 @@ const scenario = (mode: Mode) =>
             },
           }).pipe(Effect.provide(ControlAdmission.layer));
           if (mode === "transport-spawn-revoked") yield* f.revoke;
-          const policy = ProviderAdapterV2RuntimePolicy.make({
+          const policy = ProviderAdapterRuntimePolicy.make({
             cwd: resources.worktreePath,
             runtimeMode: "full-access",
             interactionMode: "default",
@@ -986,7 +991,7 @@ const scenario = (mode: Mode) =>
               Layer.succeed(Registry.ProviderAdapterRegistryV2, {
                 get: () =>
                   Effect.succeed(
-                    ProviderAdapterV2.of({
+                    ProviderAdapter.of({
                       instanceId: binding.providerInstanceId,
                       driver: binding.driver,
                       nativeCreationExecution: true,

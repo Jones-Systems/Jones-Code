@@ -5,7 +5,6 @@ import * as PeerLinkRequests from "../../../../../peer/PeerLinkRequests.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ConversationPolicy from "../../../../conversationWorkspace/ConversationPolicy.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as CommandReceipts from "../../../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../../../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../../../../orchestration/SupersededTerminalTrace.ts";
@@ -15,14 +14,17 @@ import * as ProjectionStore from "../../../../../orchestration-v2/ProjectionStor
 import * as DeviceService from "../../../../../device/DeviceService.ts";
 import * as ServerConfig from "../../../../../config.ts";
 import { expect, it } from "@effect/vitest";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as ServerEnvironment from "../../../../../environment/ServerEnvironment.ts";
 import * as FeedbackStore from "../../../../../feedback/FeedbackStore.ts";
@@ -37,6 +39,8 @@ import * as ProjectService from "../../../../../project/ProjectService.ts";
 import * as WorkspaceFolders from "../../../../../workspace/WorkspaceFolders.ts";
 import * as PullRequestReviewGuideService from "../../../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../../../pullRequest/PullRequestService.ts";
+import * as PullRequestSyncReactor from "../../../../../orchestration-v2/PullRequestSyncReactor.ts";
+import * as HomeWidgets from "../../../../../homeWidgets.ts";
 import * as EnvironmentTheme from "../../../../../environmentTheme.ts";
 import * as ProjectSetupScriptRunner from "../../../../../project/ProjectSetupScriptRunner.ts";
 import { ProviderInstanceRegistry } from "../../../../../provider/ProviderInstanceRegistry.ts";
@@ -58,7 +62,7 @@ import * as ManagedProjectFolders from "../../../../../project/ManagedProjectFol
 import * as ThreadLaunchService from "../../../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadImportService from "../../../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadViewers from "../../../../../orchestration-v2/ThreadViewers.ts";
-import * as HandoffTestkit from "../../../../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "../../../../mcp/handoffUnused.testkit.ts";
 import * as HostResources from "../../../../../resourceTelemetry/HostResources.ts";
 import * as ThreadIssueService from "../../../../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../../../../../orchestration-v2/ThreadSearch.ts";
@@ -73,6 +77,7 @@ import * as PreviewAutomationBroker from "../../../../../mcp/PreviewAutomationBr
 import * as PreviewBrowser from "../../../../../preview/PreviewBrowser.ts";
 import * as PeerForwarding from "../../../../../peer/PeerForwarding.ts";
 import * as Workflows from "../../../../../workflows/Workflows.ts";
+import * as Sqlite from "../../../../../persistence/Sqlite.ts";
 
 import * as PersonalWorkstreams from "../../../../workstreams/personal/service.ts";
 import * as AgentWorkstreams from "../../../../workstreams/personal/agentService.ts";
@@ -82,7 +87,7 @@ type TurnAttachment = Parameters<
 >[0];
 const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
   Layer.mergeAll(
-    Workflows.layerDisabled,
+    Layer.succeed(Workflows.Workflows, Workflows.disabled),
     MilestoneHub.layer,
     Layer.mock(ReceiverInspection.ReceiverInspection)({}),
     Layer.mock(ReceiverProtocol.ReceiverPeerProtocol)({}),
@@ -95,7 +100,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(PeerLinks.PeerLinks)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     McpProviderSessions.layer,
-    NodeSqliteClient.layer({ filename: ":memory:" }),
+    Sqlite.layerMemory,
     Layer.mock(CommandReceipts.CommandReceiptStoreV2)({}),
     Layer.mock(EventSink.EventSinkV2)({ supersededTerminalTrace: SupersededTerminalTrace.make() }),
     Layer.mock(Orchestrator.OrchestratorV2)({ ...unusedCorePorts() }),
@@ -126,7 +131,9 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
     Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
     // Listing tools never invokes the pull request or theme handlers.
-    Layer.mock(PullRequestService.PullRequestService)({}),
+    Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
+    Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
+    Layer.mock(HomeWidgets.HomeWidgetService)({}),
     Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
     ServerSettings.layerTest({}),
     Layer.mock(StorageCleanup.StorageCleanup)({}),

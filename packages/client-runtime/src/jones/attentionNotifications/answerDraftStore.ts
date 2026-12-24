@@ -134,6 +134,9 @@ const EMPTY_ENTRY = {
   lease: "inline",
 } as const satisfies Pick<AnswerDraftEntry, "answers" | "questionIndex" | "lease">;
 
+/** The part of a draft its window edits and keeps, whether or not the shared copy still exists. */
+export type LocalAnswerDraft = Pick<AnswerDraftEntry, "answers" | "questionIndex">;
+
 export interface AnswerDraftStore {
   get(key: string): AnswerDraftEntry | undefined;
   /** Replaces one question's draft. */
@@ -163,6 +166,11 @@ export function createAnswerDraftStore(
   options: {
     readonly windowId?: string;
     readonly createChannel?: () => AnswerDraftChannel | null;
+    /**
+     * The window's own draft for a key. An entry can be pruned while its question is still open;
+     * the next write recreates it from this, so the parts that write leaves alone are not blanked.
+     */
+    readonly readLocalDraft?: (key: string) => LocalAnswerDraft | undefined;
   } = {},
 ): AnswerDraftStore {
   // A per-window id that tells this window's broadcasts from another's; it is not a security token.
@@ -190,7 +198,12 @@ export function createAnswerDraftStore(
   };
   const write = (key: string, update: (entry: AnswerDraftEntry) => AnswerDraftEntry) => {
     const current = entries.get(key);
-    const base: AnswerDraftEntry = current ?? { ...EMPTY_ENTRY, revision: 0, writer: windowId };
+    const base: AnswerDraftEntry = current ?? {
+      ...EMPTY_ENTRY,
+      ...options.readLocalDraft?.(key),
+      revision: 0,
+      writer: windowId,
+    };
     const next = { ...update(base), revision: base.revision + 1, writer: windowId };
     entries.set(key, next);
     post({ kind: "put", key, entry: next });
@@ -201,8 +214,19 @@ export function createAnswerDraftStore(
     const message = decodeMessage(event.data);
     if (message === null || disposed) return;
     if (message.kind === "put") {
-      if (!supersedes(message.entry, entries.get(message.key))) return;
-      entries.set(message.key, message.entry);
+      const current = entries.get(message.key);
+      if (!supersedes(message.entry, current)) return;
+      // A window that first opens the question claims it with no answers; that is not a cleared draft.
+      const local =
+        current === undefined && Object.keys(message.entry.answers).length === 0
+          ? options.readLocalDraft?.(message.key)
+          : undefined;
+      entries.set(
+        message.key,
+        local !== undefined && Object.keys(local.answers).length > 0
+          ? { ...message.entry, ...local }
+          : message.entry,
+      );
       emit();
       return;
     }

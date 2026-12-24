@@ -1,4 +1,4 @@
-import type { OrchestrationV2Notification } from "@t3tools/contracts";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -39,6 +39,7 @@ export function makeRateLimitNotices(noticeAfterMs = RATE_LIMIT_NOTICE_AFTER_MS)
         told: current?.told ?? new Set(),
       });
     },
+    isPaused: (groupKey: string): boolean => pauses.has(groupKey),
     resumed(groupKey: string): void {
       pauses.delete(groupKey);
     },

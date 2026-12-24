@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -15,6 +16,7 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { peerTransportFailures } from "../peerTransport/PeerMcpTransport.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import { evidenceDigest } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
 import { makePeerProtocol } from "../remoteAdmissionIntegration/PeerProtocol.ts";
@@ -211,6 +213,7 @@ const regression = (
   replaceOnReply = false,
   loseAck = false,
   recovery?:
+    | "offline"
     | "expired"
     | "replaced"
     | "stopped"
@@ -248,12 +251,17 @@ const regression = (
       expectedGeneration?: string;
       limits: PeerMcpClient.PeerCallLimits;
     }> = [];
+    const stalled = EnvironmentId.make("stalled");
+    let handshakes = 0;
+    let capabilities = 0;
     const peers = PeerMcpClient.PeerMcpClient.of({
       call: (input) =>
         Effect.gen(function* () {
           let response: unknown;
           switch (input.tool) {
             case "orchestrator_capabilities":
+              if (recovery === "offline" && ++capabilities === 1)
+                return yield* peerTransportFailures.replyLost();
               response = {
                 parentThreadId: null,
                 inheritedProviderInstanceId: null,
@@ -309,6 +317,7 @@ const regression = (
                 launches += 1;
                 if (receiver) yield* recordReceiverDispatch(sql).pipe(Effect.orDie);
                 yield* Deferred.succeed(lostReply, undefined);
+                if (recovery === "offline") return yield* peerTransportFailures.replyLost();
                 return yield* new OrchestratorMcpFailure({
                   code: "orchestration_error",
                   message: "Accepted registration reply lost.",
@@ -370,17 +379,13 @@ const regression = (
         }),
     });
     const bindings = Layer.succeed(Bindings.OriginPeerBindings, {
-      current: () => Effect.sync(() => ({ ...binding, generation })),
-      relevant: () =>
-        Effect.sync(() =>
-          recovery === "expired"
-            ? []
-            : [
-                recovery === "replaced" || recovery === "stopped"
-                  ? { ...binding, generation }
-                  : binding,
-              ],
-        ),
+      current: (id) =>
+        Effect.suspend(() => {
+          if (id === stalled) return Effect.never;
+          if (recovery === "offline" && ++handshakes === 1)
+            return Effect.fail(peerTransportFailures.unreachable("Asleep"));
+          return Effect.succeed({ ...binding, generation });
+        }),
       observeRetry: (_binding, attemptId, observationKey) =>
         Effect.gen(function* () {
           expect(attemptId).toBe("attempt");
@@ -481,14 +486,42 @@ const regression = (
         SecureRandom.make((size) => new Uint8Array(size).fill(7)),
       ),
     );
-    const round = (completed: Effect.Effect<void>) =>
+    const round = <E>(completed: Effect.Effect<void, E>) =>
       Effect.scoped(
         Effect.gen(function* () {
           const coordinator = yield* Coordinator.OriginCoordinator;
-          yield* coordinator.reconcile();
+          const changes = new Map<EnvironmentId, string | null>();
+          if (recovery === "offline") changes.set(stalled, "unresponsive");
+          if (recovery !== "expired") changes.set(environmentId, generation);
+          yield* coordinator.reconcile(changes);
           yield* completed;
         }),
       ).pipe(Effect.provide(Layer.fresh(Coordinator.layer).pipe(Layer.provide(dependencies))));
+
+    if (recovery === "offline") {
+      // No link change, other caller or intent signal. A stalled first link
+      // cannot prevent the second from recovering discovery and its follower.
+      yield* round(
+        Effect.gen(function* () {
+          yield* TestClock.adjust(999);
+          expect(handshakes).toBe(1);
+          expect(capabilities).toBe(0);
+          yield* TestClock.adjust(1);
+          expect(capabilities).toBe(1);
+          yield* TestClock.adjust(2_000);
+          expect(capabilities).toBe(2);
+          expect(yield* Deferred.isDone(statusRead)).toBe(true);
+          expect(launches).toBe(1);
+          yield* TestClock.adjust(5_000);
+          expect((yield* store.get(retryKey))?.state).toBe("delivered");
+          expect(acknowledgments).toBe(1);
+          yield* TestClock.adjust(10_000);
+          expect(capabilities).toBe(2);
+          expect(launches).toBe(1);
+        }),
+      );
+      return;
+    }
 
     if (receiverMode === "upgrade" && receiver) {
       yield* TestClock.setTime(Date.parse(timestamp));
@@ -682,4 +715,9 @@ it.effect.each(["expired", "replaced", "stopped", "isolated", "provisional"] as 
 
 it.effect("delivers a second waiter's result when Stop fences a newly discovered retry", () =>
   regression("completed", false, false, "stopped-before-discovery"),
+);
+
+it.effect(
+  "a stalled peer cannot block recovery from offline discovery and a dropped follower",
+  () => regression("completed", false, false, "offline"),
 );

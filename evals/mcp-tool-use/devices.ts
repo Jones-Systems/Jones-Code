@@ -7,19 +7,19 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DeviceError,
-  type DeviceHostId,
   DeviceOperationError,
-  type DevicePlatform,
-  type DeviceSummary,
-  EnvironmentId,
   LOCAL_DEVICE_HOST_ID,
   LOCAL_DEVICE_HOST_LABEL,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+  type DeviceHostId,
+  type DevicePlatform,
+  type DeviceSummary,
+} from "@t3tools/contracts/device";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -29,8 +29,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- the eval calls the device tools McpHttpServer registered and registers none.
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as ServerConfig from "../../apps/server/src/config.ts";
 import * as AgentDeviceShim from "../../apps/server/src/device/AgentDeviceShim.ts";
@@ -638,6 +639,7 @@ const fakeHost = (
 // exports detect the newer API; makeWithHosts ignores a fifth argument it does not take.
 type BoundTarget = { readonly session: string; readonly targetArgs: ReadonlyArray<string> };
 type Launchers = {
+  readonly prepare: Effect.Effect<void, DeviceError>;
   readonly bind: (input: BoundTarget) => Effect.Effect<string, DeviceError>;
   readonly prune: (live: ReadonlySet<string>) => Effect.Effect<void>;
 };
@@ -683,6 +685,23 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
   }
   const config = ServerConfig.layerTest(environment.cwd, `${home}/.t3`);
   const files = FileSystem.layerNoop({
+    lstat: () =>
+      Effect.succeed({
+        type: "Directory" as const,
+        mode: 0o700,
+        size: ByteSize.zero,
+        dev: 0n,
+        mtime: Option.none(),
+        atime: Option.none(),
+        birthtime: Option.none(),
+        ino: Option.none(),
+        nlink: Option.none(),
+        uid: Option.none(),
+        gid: Option.none(),
+        rdev: Option.none(),
+        blksize: Option.none(),
+        blocks: Option.none(),
+      }),
     makeDirectory: () => Effect.void,
     writeFileString: () => Effect.void,
     chmod: () => Effect.void,
@@ -736,6 +755,8 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
       const launchers: Launchers | undefined =
         bind && prune
           ? {
+              // The fake hosts name an agent-device CLI that needs no install; older refs ignore this.
+              prepare: Effect.void,
               bind: (input) =>
                 AgentDeviceShim.ensureAgentDeviceShim({ entryPath: agentEntry, stateDir }).pipe(
                   Effect.andThen(bind({ entryPath: agentEntry, stateDir, ...input })),

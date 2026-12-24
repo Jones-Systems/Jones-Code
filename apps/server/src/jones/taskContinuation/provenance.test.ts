@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind, ProviderThreadId, RunAttemptId, RunId } from "@t3tools/contracts";
+import { ProviderThreadId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { nativeSessionProvenance } from "./provenance.ts";
 import { fixture } from "./testkit.ts";
 

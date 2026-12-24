@@ -5,13 +5,13 @@ import type { OpenCodeClient } from "@opencode/client/effect";
 import {
   MessageId,
   NodeId,
-  ProviderInstanceId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -121,6 +121,8 @@ describe("OpenCode owned reconnect deadline", () => {
           usageLimits: () => Effect.undefined,
           imageJobs: () => Effect.succeed([]),
           readImage: () => Effect.die("Unexpected image read"),
+          runningScripts: () => Effect.succeed({ data: [] }),
+          cancelScript: () => Effect.void,
         };
         const server = yield* OpenCode2Server.make({
           binaryPath: "opencode",

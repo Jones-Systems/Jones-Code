@@ -1,16 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  EnvironmentAuthenticatedPrincipal,
-  ORCHESTRATION_V2_WS_METHODS as Methods,
-  ThreadId,
-} from "@t3tools/contracts";
+import { AuthSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import { ORCHESTRATION_V2_WS_METHODS as Methods } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import * as NativeAuthority from "../nativeCreation/NativeCreationAuthority.ts";
@@ -40,6 +39,9 @@ const fixture = (
 ) =>
   Layer.mergeAll(
     database,
+    ServerConfig.layerTest(process.cwd(), { prefix: "jones-retained-ws-" }).pipe(
+      Layer.provide(NodeServices.layer),
+    ),
     Layer.mock(ThreadLaunch.ThreadLaunchService)(launch),
     Layer.mock(ThreadManagement.ThreadManagementService)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),

@@ -1,13 +1,7 @@
 import { describe, assert, it } from "@effect/vitest";
-import {
-  EventId,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2AppThread,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -108,8 +102,14 @@ const olderPageRows = (
 const RAW_TURN_THREAD_TURNS = 400;
 const RAW_TURN_THREAD_ROWS = RAW_TURN_THREAD_TURNS * 4;
 
+// Upstream's full timeline index reads item metadata without the input-intent column.
 const selectionMetadata = (queries: ReadonlyArray<ObservedQuery>) =>
-  queries.filter(({ query }) => query.includes("AS input_intent"));
+  queries.filter(
+    ({ query }) =>
+      query.includes("AS input_intent") ||
+      (query.includes("AS persistent_output") &&
+        query.includes("FROM orchestration_v2_projection_turn_items AS item")),
+  );
 
 const seedHistory = Effect.fn("historyPaging.test.seedHistory")(function* (
   suffix: string,
@@ -760,7 +760,10 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           assert.strictEqual(JSON.stringify(actual), JSON.stringify(expected));
           assert.isTrue(
             selectionMetadata(observation.queries).some(
-              ({ rows }) => rows !== null && rows >= 1000,
+              ({ query, rows }) =>
+                (rows ?? 0) >= 1000 ||
+                // The full timeline index arrives as one packed row.
+                (rows === 1 && query.includes("json_group_array")),
             ),
             JSON.stringify({
               shape,

@@ -82,6 +82,7 @@ export function WorkstreamNativeSidebar({
   summaryThreads = threads,
   rosterThreads = summaryThreads,
   snoozedWorkstreams = [],
+  hiddenWorkstreamIds = [],
   renderThread,
   onOpenHistoryThread,
   externalDropRef,
@@ -95,6 +96,7 @@ export function WorkstreamNativeSidebar({
   unpinSelectionThread,
   retainedPeek,
   clearRetainedPeek,
+  onShowRecent,
 }: {
   controller: PersonalWorkstreamsController;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
@@ -105,6 +107,8 @@ export function WorkstreamNativeSidebar({
   summaryThreads?: readonly EnvironmentThreadShell[];
   rosterThreads?: readonly EnvironmentThreadShell[];
   snoozedWorkstreams?: readonly PersonalWorkstreamView[];
+  /** Workstreams outside the selected sidebar profile. */
+  hiddenWorkstreamIds?: Iterable<string>;
   onOpenHistoryThread?: (thread: PersonalThreadRef) => void;
   renderThread: (thread: EnvironmentThreadShell) => ReactNode;
   externalDropRef?: RefObject<NativeThreadExternalDrop | null>;
@@ -134,9 +138,13 @@ export function WorkstreamNativeSidebar({
   unpinSelectionThread?: (thread: EnvironmentThreadShell) => Promise<boolean>;
   retainedPeek?: RetainedPersonalThreadPeek | null;
   clearRetainedPeek?: (ids: readonly string[]) => void;
+  onShowRecent?: () => void;
 }) {
   const allWorkstreams = useAtomValue(controller.state);
-  const snoozedIds = new Set(snoozedWorkstreams.map((item) => item.id));
+  const snoozedIds = new Set([
+    ...snoozedWorkstreams.map((item) => item.id),
+    ...hiddenWorkstreamIds,
+  ]);
   const state =
     snoozedIds.size === 0
       ? allWorkstreams
@@ -741,6 +749,7 @@ export function WorkstreamNativeSidebar({
         dropTargetId={drop}
         retainedPeek={retainedPeek}
         clearRetainedPeek={clearRetainedPeek}
+        onShowRecent={onShowRecent}
         membersByGroup={membersByGroup}
         summaries={
           new Map(

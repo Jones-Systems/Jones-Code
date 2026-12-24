@@ -5,7 +5,7 @@ import {
   TOKEN_ACCOUNTING_MAX_SOURCE_COLLECTION,
   TokenAccountingReportId,
   TokenAccountingUnavailable,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tokenAccounting";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

@@ -1,9 +1,9 @@
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import type {
   RemoteAdmissionDecision,
   RemoteAdmissionPolicyUpdate,
-  RemoteAdmissionRecord,
   RemoteAdmissionSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import {
   normalizeRemoteAdmissionError,
   type RemoteAdmissionFailureKind,
@@ -45,8 +45,12 @@ export function requestBlockedReason(state: AdmissionState, bindingKey: string) 
             : null;
 }
 
+/** This session was refused or the receiver has no such review; polling cannot change either. */
+export const hasTerminalLoadFailure = (state: Pick<AdmissionState, "loadFailure">) =>
+  state.loadFailure === "unauthorized" || state.loadFailure === "unsupported";
+
 export function actionableAdmissions(state: AdmissionState) {
-  if (state.loadFailure === "unauthorized" || state.loadFailure === "unsupported") return [];
+  if (hasTerminalLoadFailure(state)) return [];
   return (
     state.snapshot?.pending.filter(
       (record) => record.status === "held" && !state.unconfirmed.has(admissionBindingKey(record)),

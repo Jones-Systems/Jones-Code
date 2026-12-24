@@ -253,7 +253,7 @@ export async function loadRuntime() {
       import("effect/ManagedRuntime"),
       import("@effect/platform-node/NodeServices"),
       import("./serverFixture.ts"),
-      import("@t3tools/contracts"),
+      import("@t3tools/contracts/baseSchemas"),
       import("effect/Layer"),
       import("effect/Logger"),
     ]);

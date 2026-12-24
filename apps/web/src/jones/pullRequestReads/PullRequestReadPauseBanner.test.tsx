@@ -1,4 +1,4 @@
-import { PullRequestOperationError } from "@t3tools/contracts";
+import { PullRequestOperationError } from "@t3tools/contracts/pullRequest";
 import { describe, expect, it } from "vite-plus/test";
 
 import { pullRequestReadPause } from "./PullRequestReadPauseBanner";

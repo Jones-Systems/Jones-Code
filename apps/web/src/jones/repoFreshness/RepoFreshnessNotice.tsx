@@ -8,7 +8,7 @@ import {
   type RepoFreshnessIncident,
 } from "@t3tools/client-runtime/jones/repo-freshness";
 import { latestLiveSubscriptionValue } from "@t3tools/client-runtime/jones/live-subscription";
-import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
 import { RepoFreshnessBlocker } from "@t3tools/contracts/jones/repoFreshness";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

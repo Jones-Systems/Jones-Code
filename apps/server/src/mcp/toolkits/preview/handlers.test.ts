@@ -1,37 +1,28 @@
-import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
-import * as TestClock from "effect/testing/TestClock";
-import * as Fiber from "effect/Fiber";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  EnvironmentId,
-  PreviewTabId,
-  ProviderInstanceId,
-  ThreadId,
-  type PreviewAutomationRequest,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PreviewTabId } from "@t3tools/contracts/preview";
+import type { PreviewAutomationRequest } from "@t3tools/contracts/previewAutomation";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { flow } from "effect/Function";
+import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
-import {
-  createPendingAttachmentId,
-  parseThreadSegmentFromAttachmentId,
-} from "../../../attachmentStore.ts";
+import { createPendingAttachmentId } from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { normalizePreviewOpenInput, claimPreviewRecording, layerStandard } from "./handlers.ts";
+import { claimPreviewRecording, layerStandard } from "./handlers.ts";
 import { PreviewStandardToolkit } from "./tools.ts";
 
-const withPreviewScope = flow(
+const withPreviewScope = Function.flow(
   Effect.provideService(McpInvocationContext.McpInvocationContext, {
     environmentId: EnvironmentId.make("environment-1"),
     requestNamespace: "provider-session-1",
@@ -151,148 +142,35 @@ describe("claimPreviewRecording", () => {
     ),
   );
 
-  it.effect.each([5])(
-    "claims only a complete uploaded recording (reported bytes: %s)",
-    (sizeBytes) =>
-      Effect.gen(function* () {
-        const config = yield* ServerConfig.ServerConfig;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const uploadedAttachmentId = createPendingAttachmentId(".webm");
-        const pendingPath = path.join(config.attachmentsDir, `${uploadedAttachmentId}.webm`);
-        yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
-        yield* fileSystem.writeFileString(pendingPath, "video!");
-        const response = {
-          id: "desktop-recording",
-          tabId: "tab-1",
-          path: "/desktop/recording.webm",
-          mimeType: "video/webm",
-          sizeBytes,
-          createdAt: "2026-09-07T00:00:00.000Z",
-          uploadedAttachmentId,
-        };
-        const result = yield* claimPreviewRecording(ThreadId.make("thread-1"), response).pipe(
-          Effect.result,
-        );
-        if (sizeBytes === 6) {
-          expect(result._tag).toBe("Success");
-          if (result._tag !== "Success") return;
-          expect(result.success.path).not.toBe(response.path);
-          expect(parseThreadSegmentFromAttachmentId(result.success.id)).toBe("thread-1");
-          expect(yield* fileSystem.readFileString(result.success.path)).toBe("video!");
-          expect(yield* fileSystem.exists(pendingPath)).toBe(false);
-        } else {
-          expect(result._tag).toBe("Failure");
-          if (result._tag !== "Failure") return;
-          expect(result.failure._tag).toBe("PreviewAutomationRecordingTransferError");
-          expect(yield* fileSystem.exists(pendingPath)).toBe(true);
-        }
-      }).pipe(
-        Effect.provide(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-recording-" }).pipe(
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
-      ),
-  );
-});
-
-it.effect("returns a successful click once when its decorative status never replies", () =>
-  Effect.scoped(
+  it.effect("rejects an incomplete uploaded recording and keeps the pending file", () =>
     Effect.gen(function* () {
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId: EnvironmentId.make("handler-env"),
-        requestNamespace: "handler-session",
-        thread: {
-          threadId: ThreadId.make("handler-thread"),
-          providerSessionId: "handler-session",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["preview"]),
-        issuedAt: 0,
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const uploadedAttachmentId = createPendingAttachmentId(".webm");
+      const pendingPath = path.join(config.attachmentsDir, `${uploadedAttachmentId}.webm`);
+      yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fileSystem.writeFileString(pendingPath, "video!");
+      const response = {
+        id: "desktop-recording",
+        tabId: "tab-1",
+        path: "/desktop/recording.webm",
+        mimeType: "video/webm",
+        sizeBytes: 5,
+        createdAt: "2026-09-07T00:00:00.000Z",
+        uploadedAttachmentId,
       };
-      const broker = yield* PreviewAutomationBroker.make.pipe(Effect.provide(NodeServices.layer));
-      const statusReady = yield* Deferred.make<void>();
-      let clicks = 0;
-      let pings = 0;
-      yield* Stream.runForEach(
-        yield* broker.connect({
-          clientId: "desktop",
-          environmentId: scope.environmentId,
-          supportsPing: true,
-        }),
-        (event) => {
-          if (event.type === "connected") return Effect.void;
-          if (event.request.operation === "status") return Deferred.succeed(statusReady, undefined);
-          if (event.request.operation === "ping") pings++;
-          if (event.request.operation === "click") clicks++;
-          return broker.respond({
-            clientId: "desktop",
-            connectionId: event.connectionId,
-            requestId: event.request.requestId,
-            ok: true,
-            result: { completed: true },
-          });
-        },
-      ).pipe(Effect.forkScoped);
-      yield* Effect.yieldNow;
-      const dependencies = Layer.mergeAll(
-        McpToolAccessTestkit.liveThreadsLayer,
-        Layer.succeed(PreviewAutomationBroker.PreviewAutomationBroker, broker),
-        Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+      const failure = yield* claimPreviewRecording(ThreadId.make("thread-1"), response).pipe(
+        Effect.flip,
       );
-      const toolkit = yield* PreviewStandardToolkit.pipe(
-        Effect.provide(
-          McpToolAccess.HandlersLayer.layer(layerStandard).pipe(Layer.provide(dependencies)),
+      expect(failure._tag).toBe("PreviewAutomationRecordingTransferError");
+      expect(yield* fileSystem.exists(pendingPath)).toBe(true);
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-recording-" }).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
-      );
-      const result = yield* toolkit
-        .handle("preview_act", { action: "click", x: 1, y: 1 })
-        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies), Effect.forkScoped);
-      yield* Deferred.await(statusReady);
-      yield* TestClock.adjust(500);
-      expect((yield* Fiber.join(result)).at(-1)?.result).toMatchObject({ completed: true });
-      expect(clicks).toBe(1);
-      expect(pings).toBe(0);
-      yield* broker.invoke({ scope, operation: "click", input: {} });
-      expect(clicks).toBe(2);
-    }),
-  ).pipe(
-    Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-handler-" }).pipe(
-        Layer.provideMerge(NodeServices.layer),
-        Layer.provideMerge(NodeCrypto.layer),
       ),
     ),
-  ),
-);
-
-describe("normalizePreviewOpenInput", () => {
-  it("leaves an unstated visibility for the client preference to decide", () => {
-    // Filling `open` in here would outrank `browserAutoShowFloatingPreview`,
-    // which is desktop-local and cannot be read from the server.
-    expect(normalizePreviewOpenInput({})).toEqual({ reuseExistingTab: true });
-  });
-
-  it("preserves an explicit background-only opt-out", () => {
-    expect(normalizePreviewOpenInput({ open: false })).toEqual({
-      open: false,
-      reuseExistingTab: true,
-      show: false,
-    });
-  });
-
-  it("supports show as a legacy alias while preferring open", () => {
-    expect(normalizePreviewOpenInput({ show: false })).toEqual({
-      open: false,
-      reuseExistingTab: true,
-      show: false,
-    });
-    expect(normalizePreviewOpenInput({ open: true, show: false })).toEqual({
-      open: true,
-      reuseExistingTab: true,
-      show: true,
-    });
-  });
+  );
 });

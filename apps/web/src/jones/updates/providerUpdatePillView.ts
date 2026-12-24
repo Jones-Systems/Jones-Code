@@ -1,11 +1,9 @@
-import {
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderDriverKind,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/jones/provider-updates";
 import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { m } from "~/jones/i18n/messages";
 import type { ProviderUpdateSidebarPillSnapshot } from "./providerUpdateNoticeStore";
 import type {
   CompletedProviderUpdate,

@@ -1,19 +1,20 @@
+import type { MessageId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { GuestMessageAttribution } from "@t3tools/contracts/composerContext";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
-  MESSAGE_ORIGINS_RPC_METHODS,
-  type ExecutionEnvironmentDescriptor,
   type IngressProvenance,
-  type MessageId,
   type MessageOrigin,
   type MessageOriginsEvent,
-  type OrchestrationV2Actor,
-  type OrchestrationV2CreationSource,
-  type ScheduledTaskId,
-  type GuestMessageAttribution,
   isVoiceIngressChannel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
+import { MESSAGE_ORIGINS_RPC_METHODS } from "@t3tools/contracts/jones/messageOriginsRpc";
+import type {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Stream from "effect/Stream";
-import type { Atom } from "effect/reactivity";
-import { mFallback, msg, type M } from "gt-i18n";
+import type * as Atom from "effect/reactivity/Atom";
+import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { resolveUserMessagePresentation } from "../userMessage.ts";
@@ -23,7 +24,7 @@ import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "./liveSubscripti
 export const MOBILE_UI_INGRESS_PROVENANCE: IngressProvenance = {
   channel: "mobile_ui",
   trustTier: "interactive_authenticated",
-  originLabel: mFallback(msg("Mobile")),
+  originLabel: mSource(msg("Mobile")),
 };
 
 export const supportsMessageIngressProvenance = (
@@ -123,7 +124,7 @@ export function resolveMessageOriginBadge(
       readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
     };
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): MessageOriginBadge | null {
   const { origin, message } = input;
   if (message.role !== "user") return null;

@@ -1,13 +1,14 @@
+import type { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { mobileDispatcherRequestPrefix } from "@t3tools/contracts/jones/dispatcher";
 import {
   isVoiceIngressChannel,
-  type MessageId,
   type MessageOrigin,
-  type OrchestrationV2Actor,
-  type OrchestrationV2CreationSource,
-  type OrchestrationV2LinkedSender,
-  type ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
+import type {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2LinkedSender,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import type { IngressProvenanceService } from "./IngressProvenanceService.ts";
@@ -17,16 +18,32 @@ const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const MAX_LABEL_LENGTH = 64;
 const VCP_DIRECT_MESSAGE_PREFIX = "vcp-message-";
 const VCP_CONTINUATION_MARKER = "\n\n[voice-control-plane continuation]\n";
-const MOBILE_DISPATCHER_REQUEST_PREFIX =
-  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: ";
 
-export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "readMessageOrigin">;
+export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "readMessageOrigin"> &
+  Partial<Pick<IngressProvenanceService["Service"], "readBoundDispatcherThreadId">>;
+
+/**
+ * Server-authored routing contract for owner turns in the bound Dispatcher thread. Desktop and
+ * voice ingress carry no client preamble, and the general orchestration instructions prefer
+ * delegated children, so without this note a Dispatcher runs independent jobs itself or as
+ * hidden children instead of routing them to visible threads.
+ */
+export const DISPATCHER_ROUTING_NOTE = [
+  "[Jones Code Dispatcher routing: this thread is the bound Dispatcher. Route the owner's work; do not do it here.",
+  "- Look up routing candidates with t3_routing_index first. Avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and pass its verified createdAt as expectedThreadCreatedAt when sending.",
+  "- Reuse the visible thread that owns the work with t3_thread_send. Launch a visible standalone thread with t3_thread_launch when an independent job needs its own destination.",
+  "- Keep this thread for routing. Do not use awaitResult, keep campaign checklists here, wait for workers, or coordinate long-running work. Progress and results belong in the destination thread.",
+  "- Give multi-thread campaigns a dedicated coordinator thread that owns delegation, dependencies, monitoring, and synthesis.",
+  "- Preserve destination settings and Workstream membership, and follow the owner's Always Show instructions. Return a short routing receipt with a destination link.",
+  "- Answer quick informational questions directly. Honor no-action and test-only requests. Route follow-ups to the thread that owns the work.]",
+].join("\n");
 
 type MessageOriginPromptMessage = (
   | { readonly messageId: MessageId; readonly id?: unknown }
   | { readonly id: MessageId; readonly messageId?: undefined }
 ) & {
   readonly text: string;
+  readonly threadId?: ThreadId | undefined;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
@@ -49,6 +66,16 @@ function formatOriginMarker(channel: string, label: string): string {
   return `[Jones Code message origin: channel=${channel}, label=${encoded}]`;
 }
 
+/** A message the owner wrote, not one relayed from an agent, another thread or a schedule. */
+function isOwnerMessage(message: MessageOriginPromptMessage): boolean {
+  return (
+    message.createdBy === "user" &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined
+  );
+}
+
 function isLegacyJarvisDirectMessage(message: MessageOriginPromptMessage): boolean {
   if (promptMessageId(message).startsWith(VCP_DIRECT_MESSAGE_PREFIX)) return true;
   return message.text.includes(VCP_CONTINUATION_MARKER);
@@ -65,14 +92,7 @@ export function formatMessageOriginNote(input: {
   readonly origin?: MessageOrigin | undefined;
 }): string | undefined {
   const { message, origin } = input;
-  if (
-    message.createdBy !== "user" ||
-    message.scheduledTaskId !== undefined ||
-    message.senderThreadId !== undefined ||
-    message.linkedSender !== undefined
-  ) {
-    return undefined;
-  }
+  if (!isOwnerMessage(message)) return undefined;
 
   if (origin !== undefined) {
     if (origin.channel === "interactive_ui") return undefined;
@@ -93,11 +113,32 @@ export function formatMessageOriginNote(input: {
   }
   if (
     message.creationSource === "mobile" ||
-    message.text.startsWith(MOBILE_DISPATCHER_REQUEST_PREFIX)
+    message.text.startsWith(mobileDispatcherRequestPrefix)
   ) {
     return formatOriginMarker("mobile_ui", "Mobile");
   }
   return undefined;
+}
+
+/**
+ * The Dispatcher routing note for an owner message in the bound Dispatcher thread. A mobile
+ * routing request carries its own versioned preamble and contract, so it is left to that.
+ */
+function formatDispatcherRoutingNote(input: {
+  readonly message: MessageOriginPromptMessage;
+  readonly dispatcherThreadId: ThreadId | null | undefined;
+}): string | undefined {
+  const { message, dispatcherThreadId } = input;
+  if (
+    dispatcherThreadId === null ||
+    dispatcherThreadId === undefined ||
+    message.threadId !== dispatcherThreadId ||
+    !isOwnerMessage(message) ||
+    message.text.startsWith(mobileDispatcherRequestPrefix)
+  ) {
+    return undefined;
+  }
+  return DISPATCHER_ROUTING_NOTE;
 }
 
 export function applyMessageOriginNote(note: string | undefined, text: string): string {
@@ -110,14 +151,27 @@ export const resolveMessageOriginNote = Effect.fn("IngressProvenance.resolveMess
     readonly message: MessageOriginPromptMessage;
     readonly ingressProvenance?: MessageOriginReader | undefined;
   }) {
-    const messageId = promptMessageId(input.message);
+    const { message, ingressProvenance } = input;
+    const messageId = promptMessageId(message);
     const origin =
-      input.ingressProvenance !== undefined
-        ? yield* input.ingressProvenance
+      ingressProvenance !== undefined
+        ? yield* ingressProvenance
             .readMessageOrigin(messageId)
             .pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
-    return formatMessageOriginNote({ message: input.message, origin });
+    const dispatcherThreadId =
+      message.threadId !== undefined &&
+      isOwnerMessage(message) &&
+      ingressProvenance?.readBoundDispatcherThreadId !== undefined
+        ? yield* ingressProvenance.readBoundDispatcherThreadId.pipe(
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    const notes = [
+      formatMessageOriginNote({ message, origin }),
+      formatDispatcherRoutingNote({ message, dispatcherThreadId }),
+    ].filter((note): note is string => note !== undefined);
+    return notes.length === 0 ? undefined : notes.join("\n");
   },
 );
 

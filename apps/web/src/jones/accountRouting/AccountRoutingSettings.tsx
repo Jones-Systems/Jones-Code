@@ -1,12 +1,13 @@
 import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
-  AutoRoutingFamily,
-  PROVIDER_DISPLAY_NAMES,
-  ProviderDriverKind,
-  type EnvironmentId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+  AuthProvidersManageScope,
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AutoRoutingFamily } from "@t3tools/contracts/jones/accountRouting";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { useGT } from "gt-react";
 
@@ -39,13 +40,14 @@ export function AccountRoutingSettings({
   const projects = useProjects().filter((project) => !project.isScratch && !project.archivedAt);
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const manageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const current = environments.find((environment) => environment.environmentId === environmentId);
   if (!canRead || current?.serverConfig?.environment.capabilities.accountAutoRouting !== true)
     return null;
 
   const families = AutoRoutingFamily.literals.flatMap((family) => {
     const accounts = discoverRoutingAccounts(family, providers, settings.providerInstances);
-    return accounts.length === 0 ? [] : [{ family, accounts }];
+    return accounts.length === 0 && family !== "claudeAgent" ? [] : [{ family, accounts }];
   });
   if (families.length === 0) return null;
 
@@ -89,6 +91,7 @@ export function AccountRoutingSettings({
                 contexts,
               };
             })}
+            manageProviders={manageProviders}
             readOnly={readOnly || !canWrite}
           />
         ))}

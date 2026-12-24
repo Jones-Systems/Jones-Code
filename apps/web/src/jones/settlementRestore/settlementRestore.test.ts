@@ -1,12 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import {
-  CommandId,
-  EnvironmentId,
-  ThreadId,
-  type SettlementRestoreInspection,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SettlementRestoreInspection } from "@t3tools/contracts/jones/settlementRestore";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vite-plus/test";
 
 import { toastManager } from "../../components/ui/toast";
@@ -49,12 +45,21 @@ vi.mock("react", async (original) => ({
   useMemo: (create: () => unknown) => create(),
   useRef: (value: unknown) => ({ current: value }),
 }));
+// The hooks run outside React here, so the message resolver is the source-English one.
+vi.mock("gt-react", async (original) => {
+  const gt = await original<typeof import("gt-react")>();
+  return { ...gt, useMessages: () => gt.mSource };
+});
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: vi.fn(), state: { matches: [{ params: {} }] } }),
 }));
 vi.mock("../../hooks/useSettings", () => ({ useClientSettings: () => false }));
 vi.mock("../../hooks/useHandleNewThread", () => ({ useNewThreadHandler: () => vi.fn() }));
-vi.mock("../../composerDraftStore", () => ({ useComposerDraftStore: () => vi.fn() }));
+// Keep the store's schemas: promptStashStore reads them when the hooks module loads.
+vi.mock("../../composerDraftStore", async (original) => ({
+  ...(await original<typeof import("../../composerDraftStore")>()),
+  useComposerDraftStore: () => vi.fn(),
+}));
 vi.mock("../../terminalUiStateStore", () => ({ useTerminalUiStateStore: () => vi.fn() }));
 vi.mock("../../uiStateStore", () => ({ useUiStateStore: () => vi.fn() }));
 vi.mock("../../state/entities", async (original) => ({

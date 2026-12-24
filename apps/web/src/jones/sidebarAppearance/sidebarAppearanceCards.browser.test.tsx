@@ -4,7 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DndContext, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
-import { RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import { act, render } from "../../../test/render";
 import { makeThreadFixture } from "../../test-fixtures";
 import { NonSortableThreadRow, SortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
@@ -56,7 +56,7 @@ function rowProps(
     dropVerb: null,
     dragOverPinned: false,
     sweepAction: null,
-    snoozeWakeLabelText: null,
+    snoozedUntil: null,
     wokeAt: null,
     isActive: false,
     isRouteThread: false,

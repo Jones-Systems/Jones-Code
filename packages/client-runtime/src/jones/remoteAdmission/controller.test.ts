@@ -700,3 +700,37 @@ it("tracks resolved non-launch outcomes across mutate and change batches without
   controller.invalidateConnection();
   expect(controller.getSnapshot().resolvedItems).toEqual({});
 });
+
+it("reads screening for a receiver it cannot decide for, and drops it when a later read fails", async () => {
+  const unused = vi.fn(async () => {
+    throw new Error("Owner-only read");
+  });
+  const capabilities = vi.fn<ReviewClient["capabilities"]>(async () => ({
+    canDecide: false,
+    features: new Set(["reviewV2"]),
+    screening: "off",
+  }));
+  const controller = createReviewController({
+    capabilities,
+    page: unused,
+    lookup: unused,
+    lookupAccess: unused,
+    mutate: unused,
+    head: unused,
+    changes: unused,
+  });
+  await controller.load();
+  expect(controller.getSnapshot().capabilities).toMatchObject({
+    canDecide: false,
+    screening: "off",
+  });
+  capabilities.mockRejectedValueOnce(new Error("connection lost"));
+  await controller.load();
+  expect(controller.getSnapshot().capabilities).toMatchObject({
+    canDecide: false,
+    screening: "unread",
+  });
+  controller.invalidateConnection();
+  expect(controller.getSnapshot().capabilities).toBeNull();
+  expect(unused).not.toHaveBeenCalled();
+});

@@ -9,7 +9,7 @@ import {
   shortJonesSource,
   type JonesSourceComparison,
 } from "@t3tools/client-runtime/jones/updates";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesUpdateDownloadInput,
   JonesUpdateInstallInput,
@@ -35,6 +35,7 @@ import {
 } from "./disclosure";
 import { BuildVersion, CopyableValue } from "./updateDisplay";
 import { cn, randomUUID } from "../../lib/utils";
+import { ExactSourceStatus, useExactSourceFeedback } from "./ExactSourceUpdateAction";
 import { ProductionExactSourceUpdateAction } from "./ProductionExactSourceUpdateAction";
 
 export type JonesBuildRequest =
@@ -162,10 +163,10 @@ export function JonesBuildStatus({
   pending = false,
   actionError = null,
   layout = "inline",
-  extraAction,
+  renderExtraAction,
   check,
   operation,
-  onRequest,
+  onRequest: sendRequest,
 }: {
   readonly environmentId: EnvironmentId;
   readonly state: JonesUpdateState | null;
@@ -178,7 +179,8 @@ export function JonesBuildStatus({
   readonly pending?: boolean;
   readonly actionError?: string | null;
   readonly layout?: JonesBuildStatusLayout;
-  readonly extraAction?: ReactNode;
+  /** An action that starts its own update attempt calls `onAttempt` to clear older feedback. */
+  readonly renderExtraAction?: ((onAttempt: () => void) => ReactNode) | undefined;
   /** The latest package check. Only a failed check reaches the status line; the rest is detail. */
   readonly check?: JonesBuildCheck | undefined;
   /** The host's current update operation receipt. Its ID and plan stay in Details. */
@@ -189,6 +191,15 @@ export function JonesBuildStatus({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
   const styles = LAYOUTS[layout];
+  // The host can withdraw the offer before it refuses the replacement, which unmounts that
+  // control. Its report lives here so the reason stays beside the retained download.
+  const replacement = useExactSourceFeedback(environmentId);
+  const clearReplacement = () => void replacement.begin();
+  const extraAction = renderExtraAction?.(clearReplacement);
+  const onRequest = (request: JonesBuildRequest) => {
+    clearReplacement();
+    sendRequest(request);
+  };
   const freshnessReason =
     freshness === "fresh"
       ? undefined
@@ -478,7 +489,11 @@ export function JonesBuildStatus({
               allowInstall={false}
               buttonLabel="Replace download"
               compact
+              feedback={replacement}
             />
+          ) : replacement.report?.retainedHandle !== undefined &&
+            replacement.report.retainedHandle === state.stagedHandle ? (
+            <ExactSourceStatus tone={replacement.report.tone} text={replacement.report.text} />
           ) : null}
           {presentation.canReconcile ? (
             <Button

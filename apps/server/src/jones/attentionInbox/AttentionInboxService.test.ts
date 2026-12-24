@@ -1,14 +1,14 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  AttentionInboxEvent,
+  type AttentionInboxItem,
+} from "@t3tools/contracts/jones/attentionInbox";
 import {
   DestructiveGuardHold,
-  EnvironmentId,
-  ProjectId,
-  type AttentionInboxEvent,
-  type AttentionInboxItem,
   type DestructiveGuardHold as GuardHold,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import { ReadPriority, type SqliteReadPriority } from "@t3tools/shared/jones/sqliteReadPriority";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -23,7 +23,7 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
@@ -32,9 +32,11 @@ import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import {
   AttentionInbox,
   PENDING_ATTENTION_THREAD_IDS_SQL,
+  boundedAttentionInboxItemId,
   compareAttentionInboxItems,
   diffAttentionInbox,
   layer,
+  partitionEncodableAttentionInboxItems,
 } from "./AttentionInboxService.ts";
 
 const decodeDestructiveGuardHold = Schema.decodeSync(DestructiveGuardHold);
@@ -273,7 +275,7 @@ const makeProjectionsLayer = (hooks: MockProjectionHooks = {}) =>
       Effect.succeed((contexts[request] ?? { request: undefined, item: undefined }) as never),
     getTurnItem: ({ itemId }: { itemId: string }) =>
       Effect.succeed(
-        itemId === "card-secret"
+        itemId === "card-secret" || itemId.startsWith("card-long-")
           ? ({
               id: itemId,
               type: "secret_request",
@@ -305,7 +307,7 @@ const withInbox = <A, E>(
   body: (inbox: AttentionInbox["Service"]) => Effect.Effect<A, E>,
   options: {
     readonly projections?: MockProjectionHooks;
-    readonly seed?: Effect.Effect<void, SqlError, SqlClient.SqlClient>;
+    readonly seed?: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>;
     readonly onListHolds?: () => Effect.Effect<void>;
   } = {},
 ) =>
@@ -694,6 +696,187 @@ describe("AttentionInbox events", () => {
       );
     }),
   );
+});
+
+describe("AttentionInbox long request identifiers", () => {
+  // Delegated-task runtime request IDs of about 700 characters occur in practice; the published
+  // contract bounds `itemId` at 256, and older clients decode with that bound.
+  const longRequestId = `delegated-task:v1:${"a1b2c3d4".repeat(90)}`;
+  const longApprovalId = `delegated-task:v1:approval:${"e5f6a7b8".repeat(40)}`;
+  const longCardId = `card-long-${"c9d0".repeat(80)}`;
+  const longShells: Record<string, unknown> = {
+    "t-long": shell("t-long", longRequestId, "2026-12-06T12:03:00.000Z"),
+    "t-long-approval": shell("t-long-approval", longApprovalId, "2026-12-06T12:04:00.000Z"),
+    "t-long-secret": shell("t-long-secret", longCardId, "2026-12-06T12:06:00.000Z"),
+    "t-question": threads.question,
+  };
+  contexts[longRequestId] = {
+    request: { kind: "user_input" },
+    item: { type: "user_input_request", questions: [{ question: "Long one?" }] },
+  };
+  contexts[longApprovalId] = {
+    request: { kind: "command" },
+    item: { type: "approval_request", prompt: "Run the long one" },
+  };
+  const encodeEvent = Schema.encodeUnknownExit(AttentionInboxEvent);
+
+  const seedLong = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const id of Object.keys(longShells)) yield* insertThread(sql, id);
+    yield* insertRuntimeRequest(sql, {
+      id: "req-question",
+      threadId: "t-question",
+      kind: "user_input",
+      status: "pending",
+      createdAt: "2026-12-06T12:05:00.000Z",
+    });
+    yield* insertRuntimeRequest(sql, {
+      id: longRequestId,
+      threadId: "t-long",
+      kind: "user_input",
+      status: "pending",
+      createdAt: "2026-12-06T12:03:00.000Z",
+    });
+    yield* insertRuntimeRequest(sql, {
+      id: longApprovalId,
+      threadId: "t-long-approval",
+      kind: "command",
+      status: "pending",
+      createdAt: "2026-12-06T12:04:00.000Z",
+    });
+    yield* insertRun(sql, {
+      runId: "run-long-secret",
+      threadId: "t-long-secret",
+      status: "waiting",
+    });
+    yield* insertSecretTurnItem(sql, {
+      itemId: longCardId,
+      threadId: "t-long-secret",
+      runId: "run-long-secret",
+      status: "waiting",
+    });
+  });
+
+  it.effect("keeps the subscription encodable and the normal request intact", () =>
+    Effect.gen(function* () {
+      const holdsRef = yield* Ref.make<ReadonlyArray<GuardHold>>([]);
+      const changes = yield* PubSub.sliding<void>(1);
+      yield* withInbox(
+        holdsRef,
+        changes,
+        (inbox) =>
+          Effect.gen(function* () {
+            const opening = yield* inbox.events.pipe(Stream.take(1), Stream.runCollect);
+            const event = opening[0];
+            assert.strictEqual(event?.type, "snapshot");
+            const exit = encodeEvent(event);
+            assert.isTrue(exit._tag === "Success", String(exit));
+
+            const items = event?.type === "snapshot" ? event.snapshot.items : [];
+            for (const item of items) assert.isAtMost(item.itemId.length, 256);
+
+            const normal = items.find((item) => item.threadId === "t-question");
+            assert.deepStrictEqual(
+              normal?.kind === "user_input" ? [normal.itemId, normal.requestId] : undefined,
+              ["req-question", "req-question"],
+            );
+            // The full identifiers the client answers with still round-trip.
+            const long = items.find((item) => item.threadId === "t-long");
+            assert.strictEqual(long?.kind === "user_input" ? long.requestId : "", longRequestId);
+            const approval = items.find((item) => item.threadId === "t-long-approval");
+            assert.strictEqual(
+              approval?.kind === "tool_approval" ? approval.requestId : "",
+              longApprovalId,
+            );
+            const secret = items.find((item) => item.threadId === "t-long-secret");
+            assert.strictEqual(
+              secret?.kind === "secret_request" ? secret.turnItemId : "",
+              longCardId,
+            );
+            // A bounded item ID is stable across reads, so the diff does not churn.
+            const again = yield* inbox.snapshot;
+            assert.deepStrictEqual(
+              again.items.map((item) => item.itemId),
+              items.map((item) => item.itemId),
+            );
+            assert.strictEqual(
+              again.revision,
+              event?.type === "snapshot" ? event.snapshot.revision : -1,
+            );
+          }),
+        {
+          seed: seedLong,
+          projections: { shellOverride: (threadId) => longShells[threadId] ?? null },
+        },
+      );
+    }),
+  );
+
+  it("bounds an item ID deterministically and leaves a short one as it is", () => {
+    assert.strictEqual(boundedAttentionInboxItemId("req-question"), "req-question");
+    const atLimit = "r".repeat(256);
+    assert.strictEqual(boundedAttentionInboxItemId(atLimit), atLimit);
+    const bounded = boundedAttentionInboxItemId(longRequestId);
+    assert.strictEqual(bounded.length, 256);
+    assert.strictEqual(bounded, boundedAttentionInboxItemId(longRequestId));
+    assert.isTrue(bounded.startsWith("delegated-task:v1:"));
+    assert.match(bounded, /~sha256:[0-9a-f]{64}$/);
+    // Two IDs that share the kept prefix still get different item IDs.
+    const sibling = `${longRequestId.slice(0, -1)}z`;
+    assert.notStrictEqual(boundedAttentionInboxItemId(sibling), bounded);
+  });
+
+  it.effect("keeps serving the list when one item breaks the contract", () =>
+    Effect.gen(function* () {
+      const holdsRef = yield* Ref.make<ReadonlyArray<GuardHold>>([]);
+      const changes = yield* PubSub.sliding<void>(1);
+      const broken = { ...(threads.approval as object), projectId: " " };
+      yield* withInbox(
+        holdsRef,
+        changes,
+        (inbox) =>
+          Effect.gen(function* () {
+            const opening = yield* inbox.events.pipe(Stream.take(1), Stream.runCollect);
+            const event = opening[0];
+            assert.isTrue(encodeEvent(event)._tag === "Success");
+            assert.deepStrictEqual(
+              event?.type === "snapshot" ? event.snapshot.items.map((item) => item.itemId) : [],
+              ["card-secret", "req-question"],
+            );
+          }),
+        {
+          projections: {
+            shellOverride: (threadId) =>
+              threadId === "t-approval"
+                ? broken
+                : (Object.values(threads).find(
+                    (candidate) => (candidate as { id: string }).id === threadId,
+                  ) ?? null),
+          },
+        },
+      );
+    }),
+  );
+
+  it("drops only the item that cannot be encoded", () => {
+    const good = {
+      environmentId,
+      itemId: "req-ok",
+      threadId: ThreadId.make("t-ok"),
+      threadTitle: "OK",
+      projectId,
+      createdAt: "2026-12-06T12:00:00.000Z",
+      kind: "user_input",
+      requestId: "req-ok",
+      questionCount: 1,
+    } as unknown as AttentionInboxItem;
+    const bad = { ...good, itemId: longRequestId } as AttentionInboxItem;
+    const { encodable, rejected } = partitionEncodableAttentionInboxItems([bad, good]);
+    assert.deepStrictEqual(encodable, [good]);
+    assert.strictEqual(rejected.length, 1);
+    assert.strictEqual(rejected[0]?.item, bad);
+    assert.include(rejected[0]?.reason ?? "", "256");
+  });
 });
 
 describe("attention inbox ordering and diff", () => {

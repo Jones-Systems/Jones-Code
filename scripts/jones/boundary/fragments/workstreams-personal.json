@@ -11,6 +11,7 @@
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
     "apps/web/src/jones/composer/ComposerWorkstreamStyleRow.tsx",
+    "apps/web/src/jones/composer/WorkstreamRadioItems.tsx",
     "apps/web/src/jones/composer/composerWorkstreamStyle.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.test.ts",
@@ -53,6 +54,7 @@
     "apps/web/src/jones/workstreams/PersonalSidebarGroupHeader.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamColorMenu.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamTitleEditor.tsx",
+    "apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx",
     "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx",
     "apps/web/src/jones/workstreams/workstreamNameIconList.ts",
     "apps/web/src/jones/workstreams/workstreamNameIconList.test.ts",
@@ -122,6 +124,7 @@
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.ts",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
     "apps/web/src/jones/workstreams/threadMenuBridge.ts",
+    "apps/web/src/jones/workstreams/workstreamThreadPlacement.ts",
     "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts",
     "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx"
   ],
@@ -132,9 +135,9 @@
     "apps/desktop/src/shell/DesktopShellEnvironment.ts",
     "apps/mobile/src/features/home/HomeScreen.tsx",
     "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
-    "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
-    "apps/mobile/src/features/threads/threadListV2.test.ts",
-    "apps/mobile/src/features/threads/threadListV2.ts",
+    "apps/mobile/src/features/threads/thread-list-items.tsx",
+    "apps/mobile/src/features/threads/threadList.test.ts",
+    "apps/mobile/src/features/threads/threadList.ts",
     "apps/server/src/auth/SessionStore.test.ts",
     "apps/server/src/auth/SessionStore.ts",
     "apps/server/src/bin.ts",
@@ -149,9 +152,9 @@
     "apps/server/src/entrypoint.test.ts",
     "apps/server/src/environment/ServerEnvironment.test.ts",
     "apps/server/src/httpCors.ts",
-    "apps/server/src/orchestration-v2/Adapters/CursorAdapterV2.testkit.ts",
+    "apps/server/src/orchestration-v2/Adapters/CursorAdapter.testkit.ts",
     "apps/server/src/orchestration-v2/runtimeLayer.ts",
-    "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
+    "apps/server/testkit/ProviderReplayHarness.ts",
     "apps/server/src/serverRuntimeState.test.ts",
     "apps/server/src/serverRuntimeState.ts",
     "apps/server/src/serviceLauncher.test.ts",
@@ -814,6 +817,10 @@
   ],
   "allowedImports": [
     {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/workstreams/tools.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/workstreams/personal/guardedReorder.ts"
     },
@@ -862,6 +869,14 @@
       "to": "apps/web/src/jones/workstreams/personalSnooze.ts"
     },
     {
+      "from": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "to": "apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/workstreamThreadPlacement.ts"
+    },
+    {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/useStartWorkstreamThread.ts"
     },
@@ -894,7 +909,7 @@
       "to": "apps/mobile/src/features/workstreams/useWorkstreams.tsx"
     },
     {
-      "from": "apps/mobile/src/features/threads/threadListV2.test.ts",
+      "from": "apps/mobile/src/features/threads/threadList.test.ts",
       "to": "apps/mobile/src/features/workstreams/listProjection.ts"
     },
     {
@@ -1094,11 +1109,11 @@
       "to": "packages/contracts/src/jones/workstreamsPersonal.ts"
     },
     {
-      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "from": "apps/server/benchmarks/wireTransferBenchmark.integration.test.ts",
       "to": "apps/server/src/jones/workstreams/personal/service.ts"
     },
     {
-      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "from": "apps/server/benchmarks/wireTransferBenchmark.integration.test.ts",
       "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
     },
     {

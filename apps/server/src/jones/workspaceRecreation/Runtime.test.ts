@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { it, expect } from "@effect/vitest";
-import { CommandId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as DateTime from "effect/DateTime";
@@ -343,6 +344,36 @@ it.effect(
           ),
         );
         expect(yield* Effect.promise(() => exists(f.checkout))).toBe(true);
+        // Losing the recreated checkout again recovers from its own registration, not the consumed receipt.
+        const recreatedHead = yield* nativeOperation(() => git(f.checkout, ["rev-parse", "HEAD"]));
+        yield* FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) => fs.remove(f.checkout, { recursive: true })),
+          Effect.provide(NodeServices.layer),
+        );
+        const receiptRow = () =>
+          sql`SELECT state,receipt_json FROM jones_workspace_retirement_receipts WHERE receipt_id=${receipt.id}`;
+        const before = yield* receiptRow();
+        const again = yield* withTurnClaims(
+          "restore-later-turn",
+          Duty.withDuty(
+            f.checkout,
+            "turn",
+            "restore-later-turn",
+            prepareTurn({
+              threadId,
+              runId: "restore-later-turn",
+              projectRoot: f.repo,
+              worktree: f.checkout,
+              managed: true,
+              nativeGuarded: false,
+            }),
+          ),
+        );
+        expect(again?.path).toBe(f.checkout);
+        expect(yield* nativeOperation(() => git(f.checkout, ["rev-parse", "HEAD"]))).toEqual(
+          recreatedHead,
+        );
+        expect(yield* receiptRow()).toEqual(before);
       }).pipe(
         Effect.provideService(LifecycleConfiguration, {
           environmentId: "fixture",

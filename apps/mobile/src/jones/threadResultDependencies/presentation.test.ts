@@ -1,15 +1,10 @@
 import { presentThreadShell, applyShellStreamEvent } from "@t3tools/client-runtime/state/shell";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
-import {
-  EnvironmentId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ShellSnapshot,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { describe, expect, it } from "vite-plus/test";
-import { resolveThreadListV2Status } from "../../features/threads/threadListV2";
+import { resolveThreadListStatus } from "../../features/threads/threadList";
 import { makeRawThreadShell } from "../../test-fixtures";
 
 const environmentId = EnvironmentId.make("synthetic-result-dependencies");
@@ -37,7 +32,7 @@ describe("mobile result dependency presentation", () => {
       ...terminal,
       pendingBackgroundTasks: [child],
     });
-    expect(resolveThreadListV2Status(thread)).toBe("waiting");
+    expect(resolveThreadListStatus(thread)).toBe("waiting");
     expect(presentPendingBackgroundWork(thread.pendingBackgroundTasks)).toMatchObject({
       waiting: true,
       items: [
@@ -48,7 +43,7 @@ describe("mobile result dependency presentation", () => {
 
   it("shows Waiting after foreground completion with who and why in the background sheet", () => {
     const thread = presentThreadShell(environmentId, terminal);
-    expect(resolveThreadListV2Status(thread)).toBe("waiting");
+    expect(resolveThreadListStatus(thread)).toBe("waiting");
     expect(presentPendingBackgroundWork(thread.pendingBackgroundTasks)).toMatchObject({
       waiting: true,
       items: [{ taskId: task.taskId, label: task.description, kind: "monitor" }],
@@ -67,7 +62,7 @@ describe("mobile result dependency presentation", () => {
         createdAt: terminal.updatedAt,
       },
     });
-    expect(resolveThreadListV2Status(thread)).toBe(status);
+    expect(resolveThreadListStatus(thread)).toBe(status);
   });
 
   it("keeps active foreground work Working through the shared roster gate", () => {
@@ -87,7 +82,7 @@ describe("mobile result dependency presentation", () => {
       pendingBackgroundTasks: tasks,
     });
     expect(tasks).toEqual([]);
-    expect(resolveThreadListV2Status(thread)).toBe("working");
+    expect(resolveThreadListStatus(thread)).toBe("working");
   });
 
   it("clears the list and sheet when an answer or release refreshes the shell without an event", () => {
@@ -108,7 +103,7 @@ describe("mobile result dependency presentation", () => {
     if (source === undefined) throw new Error("The refreshed thread must remain visible");
     const thread = presentThreadShell(environmentId, source);
     expect(refreshed.snapshotSequence).toBe(7);
-    expect(resolveThreadListV2Status(thread)).toBe("ready");
+    expect(resolveThreadListStatus(thread)).toBe("ready");
     expect(presentPendingBackgroundWork(thread.pendingBackgroundTasks)).toBeNull();
   });
 });

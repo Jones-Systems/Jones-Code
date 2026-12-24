@@ -6,11 +6,13 @@ import * as Net from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import type * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
@@ -28,7 +30,7 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     const modes: string[] = [];
     const owners: string[] = [];
     const tunnelArgs: string[][] = [];
-    const tunnelStdins: unknown[] = [];
+    const tunnelStdins: ChildProcess.CommandOptions["stdin"][] = [];
     const commandArgs: string[][] = [];
     let forwards = 0;
     let failForward = true;
@@ -197,13 +199,18 @@ it.effect("preserves installed status after probes and cleans failed agent activ
       }
       // The tunnel lives only as long as the server holds the write end of its stdin.
       expect(args).not.toContain("-N");
-      expect(args.slice(args.indexOf("test.example") + 1)).toEqual([
-        "sh",
-        "-c",
-        "'echo t3-device-forwards-held; exec cat >/dev/null'",
-      ]);
+      const remote = args.slice(args.indexOf("test.example") + 1);
+      expect(remote.slice(0, 3)).toEqual(["exec", "sh", "-c"]);
+      expect(remote[3]).toContain("echo t3-device-forwards-held;");
+      // Without heartbeats the host ends its own sshd connection, which a lost link never closes.
+      expect(remote[3]).toMatch(/kill \$PPID'$/);
     }
-    expect(tunnelStdins).toEqual(tunnelArgs.map(() => "pipe"));
+    expect(tunnelStdins).toHaveLength(tunnelArgs.length);
+    for (const stdin of tunnelStdins) {
+      if (!Stream.isStream(stdin)) return yield* Effect.die("Missing heartbeat");
+      const beat = yield* stdin.pipe(Stream.decodeText(), Stream.runHead);
+      expect(Option.getOrNull(beat)).toBe("\n");
+    }
     expect(commandArgs.length).toBeGreaterThan(0);
     for (const args of commandArgs) {
       for (const option of multiplexingOff) expect(args).not.toContain(option);
@@ -370,7 +377,9 @@ it.effect("lists Android devices without probing the host again once it reports 
                 )
               : "";
           const mode = /const mode = "([^"]+)"/.exec(script)?.[1] ?? "";
-          modes.push(mode);
+          if (!command.args.some((arg) => String(arg).includes("simctl list devices"))) {
+            modes.push(mode);
+          }
           output =
             mode === ""
               ? "Pixel_8\n"
@@ -495,7 +504,8 @@ it.effect(
           let output = forwarding ? FORWARDS_HELD : "";
           let bootstrapExit = 0;
           if (forwarding) {
-            expect(command.options.stdin).toBe("pipe");
+            // The server writes the tunnel's heartbeat; ssh must not inherit stdin.
+            expect(Stream.isStream(command.options.stdin)).toBe(true);
             commands.push(
               command.args.map((word) => (Redacted.isRedacted(word) ? Redacted.value(word) : word)),
             );
@@ -546,6 +556,7 @@ it.effect(
               nodePath: "/node",
               platforms: [{ platform: "ios", available: true }],
               hubPort: 1234,
+              hubToken: "hub-token",
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(mode === "agent-start"
                 ? { daemonPort: 1235, token: "fixture", entryPath: "/agent.mjs" }
@@ -633,9 +644,10 @@ it.effect(
         expect(args).toContain("-T");
         expect(args).not.toContain("-N");
         expect(args.slice(args.indexOf("vps-mini") + 1)).toEqual([
+          "exec",
           "sh",
           "-c",
-          "'echo t3-device-forwards-held; exec cat >/dev/null'",
+          expect.stringMatching(/echo t3-device-forwards-held; .*kill \$PPID'$/),
         ]);
       }
       yield* host.stop;
@@ -677,7 +689,8 @@ it.effect(
       expect(unknown._tag).toBe("Failure");
       const modesBeforeRetry = modes.length;
       expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
-      expect(modes).toHaveLength(modesBeforeRetry + 1); // readiness probe only; no direct bootstrap retry
+      // The owed retirement is retried, but nothing starts until the host confirms it.
+      expect(modes.slice(modesBeforeRetry)).toEqual(["probe", "stop-direct"]);
       expect(forwards).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
@@ -812,6 +825,7 @@ it.effect(
               nodePath: "/node",
               platforms: [{ platform: "ios", available: true }],
               hubPort: 1234,
+              hubToken: "hub-token",
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(bootGeneration
                 ? {

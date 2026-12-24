@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
 
 const Binding = Schema.fromJsonString(
   Schema.Struct({
@@ -65,6 +65,7 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
     readonly configDir: string;
     readonly accountConfigPath: string;
     readonly email: string;
+    readonly usageAccess: Effect.Effect<boolean>;
     readonly discoverCompanion?: boolean;
   }) {
     const alias = claudeFleetLauncherAlias(input.binaryPath);
@@ -95,6 +96,7 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       )
         return undefined;
     }
+    if (!input.usageAccess || !(yield* input.usageAccess)) return undefined;
     const binding = yield* fs
       .readFileString(bindingPath)
       .pipe(Effect.flatMap(Schema.decodeEffect(Binding)));
@@ -121,6 +123,7 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       alias,
       credential_mode: "long_lived_token",
     });
+    if (!(yield* input.usageAccess)) return undefined;
     const result = yield* spawnAndCollect(
       receiver,
       ChildProcess.make(receiver, ["--binding", bindingPath], {

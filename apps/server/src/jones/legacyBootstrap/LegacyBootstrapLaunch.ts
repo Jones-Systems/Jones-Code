@@ -34,14 +34,10 @@ import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import type { LegacyWorktreePreparationHooks } from "../../vcs/GitVcsDriver.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import {
-  CommandId,
-  EventId,
-  TextGenerationError,
-  type OrchestrationV2LegacyPreflightBinding,
-  type RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, EventId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { OrchestrationV2LegacyPreflightBinding } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -77,7 +73,6 @@ import {
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 
 import { recordedLaunchMessage } from "../orchestration/deliveryEvidence.ts";
-import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import {
   ThreadLaunchError,
   type ThreadLaunchInput,
@@ -1360,6 +1355,7 @@ export const make = Effect.gen(function* () {
           ),
           Effect.flatMap((renamed) =>
             Effect.gen(function* () {
+              branch = renamed.branch;
               yield* threads
                 .dispatch({
                   type: "thread.metadata.update",
@@ -1711,6 +1707,7 @@ export const make = Effect.gen(function* () {
         yield* threads
           .dispatch({
             type: "prepared-run.release",
+            preparedCheckout: { worktreePath, branch },
             commandId:
               input.preparationReleaseCommandId ?? CommandId.make(`${input.commandId}:release`),
             threadId,

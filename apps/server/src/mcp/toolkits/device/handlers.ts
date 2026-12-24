@@ -1,3 +1,4 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type DeviceError,
   type DeviceHostId,
@@ -9,8 +10,7 @@ import {
   type DeviceToolTargetInput,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { readImageDimensions } from "@t3tools/shared/imageDimensions";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -33,7 +33,7 @@ const shellWord = (value: string) =>
 // PowerShell reads a quoted first word as a string, not a command, unless it follows `&`.
 const commandWord = (value: string, platform: NodeJS.Platform) =>
   platform === "win32" && !plainWord.test(value)
-    ? "& '" + value.replaceAll("'", "''") + "'"
+    ? "& '" + value.replace(/['\u2018-\u201b]/g, "$&$&") + "'"
     : shellWord(value);
 
 export function agentDeviceQuickStart(
@@ -50,8 +50,8 @@ export function agentDeviceQuickStart(
     host?.kind === "simlock"
       ? [
           device.physical
-            ? "This is a real device leased from a Simlock pool (alpha in T3 Code). It is not wiped when the lease ends: Simlock removes apps that were not on it when it was enrolled (on an iPhone, not App Store or TestFlight apps) and leaves all other data, including keychain items, so call device_close with shutdown: true when you are done."
-            : "This device is leased from a Simlock pool (alpha in T3 Code). The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.",
+            ? "This is a real device leased from a Simlock pool. It is not wiped when the lease ends: Simlock removes apps that were not on it when it was enrolled (on an iPhone, not App Store or TestFlight apps) and leaves all other data, including keychain items, so call device_close with shutdown: true when you are done."
+            : "This device is leased from a Simlock pool. The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.",
           host.installDirectory
             ? `agent-device accepts install for this lease only when run from ${host.installDirectory}.`
             : "",
@@ -303,7 +303,7 @@ const mutateDevice = (
   action: Parameters<typeof AgentDeviceInteraction.mutate>[1],
 ) =>
   resolveOpenSession(input).pipe(
-    Effect.flatMap((session) => AgentDeviceInteraction.mutate(session, action)),
+    Effect.flatMap((session) => AgentDeviceInteraction.mutate(session, action, settleClaims)),
   );
 
 const handlers = {
@@ -358,6 +358,8 @@ const handlers = {
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
         });
       }
+      // The client runs here even for an SSH host, whose own readiness does not install it.
+      yield* devices.prepareAgentLauncher;
       const session = yield* devices
         .open(
           {
@@ -433,7 +435,9 @@ const handlers = {
     mutateDevice(input, { kind: "open", appId: input.appId, relaunch: input.relaunch }),
   ),
   device_snapshot: McpToolAccess.readsAsCaller((input) =>
-    resolveOpenSession(input).pipe(Effect.flatMap(AgentDeviceInteraction.snapshot)),
+    resolveOpenSession(input).pipe(
+      Effect.flatMap((session) => AgentDeviceInteraction.snapshot(session, settleClaims)),
+    ),
   ),
   device_press: McpToolAccess.actsAsCaller((input) =>
     mutateDevice(input, { kind: "press", ref: input.ref }),

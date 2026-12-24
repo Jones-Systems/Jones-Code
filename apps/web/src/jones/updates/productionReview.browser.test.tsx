@@ -3,19 +3,9 @@ import { act, render, stubGlobal, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import * as Cause from "effect/Cause";
-import {
-  AuthOrchestrationReadScope,
-  EnvironmentId,
-  EnvironmentInternalError,
-} from "@t3tools/contracts";
-import {
-  JonesOperationNotSentError,
-  type JonesStopCommand,
-  type JonesUpdateObservation,
-  type JonesOperationCommand,
-} from "@t3tools/client-runtime/jones/updates";
-import { JONES_ACTION_JOURNAL_KEY } from "@t3tools/client-runtime/jones/updates/action-journal";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesOperationReceipt,
@@ -23,6 +13,14 @@ import type {
   JonesRecoveryPolicy,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import {
+  JonesOperationNotSentError,
+  type JonesStopCommand,
+  type JonesUpdateObservation,
+  type JonesOperationCommand,
+} from "@t3tools/client-runtime/jones/updates";
+import { JONES_ACTION_JOURNAL_KEY } from "@t3tools/client-runtime/jones/updates/action-journal";
 import "../../index.css";
 
 const h = vi.hoisted(() => ({

@@ -1,4 +1,5 @@
-import { type TaskFolder, TaskFolderError, type ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type TaskFolder, TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import { importedHistoryCanonicalJson as canonical } from "@t3tools/shared/jones/importedHistoryCanonical";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

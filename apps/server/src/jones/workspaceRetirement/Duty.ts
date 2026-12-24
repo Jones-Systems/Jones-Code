@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A run-local nonce distinguishes server holders; restart alone never proves a consumer absent.
 import * as Schema from "effect/Schema";
-import { PhysicalProcessObservation } from "@t3tools/contracts";
+import { PhysicalProcessObservation } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import { DutyHolderJson } from "./DurableCodecs.ts";
 import { nativePid } from "./Reservation.ts";
 import { reconcile } from "./ClaimReconciliation.ts";

@@ -1,12 +1,10 @@
+import type { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type CommandId,
-  type MessageId,
-  type ThreadId,
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2ExecutionNodeJson,
   OrchestrationV2SubagentJson,
   OrchestrationV2TurnItemJson,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

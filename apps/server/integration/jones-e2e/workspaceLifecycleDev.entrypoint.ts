@@ -8,17 +8,21 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import {
-  OrchestrationV2ThreadLaunchInput,
-  OrchestrationV2Command,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  ProjectSearchEntriesInput,
-  ServerSettingsPatch,
+} from "@t3tools/contracts/environment";
+import {
+  OrchestrationV2ThreadLaunchInput,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProjectSearchEntriesInput } from "@t3tools/contracts/project";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
+import { ServerSettingsPatch } from "@t3tools/contracts/settings";
+import {
   TerminalAttachInput,
   TerminalCloseInput,
   TerminalWriteInput,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -32,7 +36,7 @@ import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as ServerConfig from "../../src/config.ts";
 import { Configuration } from "../../src/jones/workspaceLifecycle/Configuration.ts";
 import { resolveServerParallelismProfile } from "../../src/jones/serverParallelism/config.ts";
-import { runServer } from "../../src/server.ts";
+import { runServer } from "../../src/serverStartup.ts";
 
 const Binding = Schema.Struct({
   schema: Schema.Literal("jones.workspace-lifecycle-dev.instance/v1"),
@@ -57,8 +61,8 @@ const decodeSettings = Schema.decodeUnknownEffect(ServerSettingsPatch);
 const decodeSearch = Schema.decodeUnknownEffect(ProjectSearchEntriesInput);
 
 /** Uses the production workers, adapters, terminal, MCP and settlement services. */
-const serve = (raw: unknown) =>
-  Effect.gen(function* () {
+const serve = Effect.fn("WorkspaceLifecycleDev.serve")(
+  function* (raw: unknown) {
     const binding = yield* decodeBinding(raw);
     if (
       process.versions.node !== "26.15.1" ||
@@ -129,7 +133,9 @@ const serve = (raw: unknown) =>
     // dispatches __jones-server-compute there. The proof entry is not a CLI clone.
     process.argv[1] = NodePath.join(binding.sourceRoot, "apps/server/src/bin.ts");
     return yield* runServer.pipe(Effect.provide(ServerConfig.layer(config)));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  },
+  Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
 
 // Reuse the production RPC schemas and socket codec. No test-only routes or
 // in-process service substitutes are added to runServer.

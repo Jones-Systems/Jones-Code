@@ -1,7 +1,8 @@
 import * as ConversationPolicy from "../../../jones/conversationWorkspace/ConversationPolicy.ts";
 import type { SourceRequest } from "../../../jones/conversationWorkspace/SourceBroker.ts";
 import * as WorkspaceProvenance from "../../../jones/workspaceLifecycle/Provenance.ts";
-import { OrchestratorMcpFailure, WorktreeMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { WorktreeMcpFailure } from "@t3tools/contracts/worktreeMcp";
 import * as Option from "effect/Option";
 import * as Project from "../../../project/ProjectService.ts";
 import { readThread, unavailable } from "../../threadAccess.ts";
@@ -89,13 +90,14 @@ const handlers = {
       };
     }),
   ),
-  t3_worktree_handoff: McpToolAccess.actsAsCallerWithReceipt((input, beforeWrite) =>
+  t3_worktree_handoff: McpToolAccess.actsAsCallerWithReceipt((input, beforeWrite, activeRunId) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       return yield* service.handoff(
         scope,
         input,
+        activeRunId,
         beforeWrite.pipe(
           Effect.mapError(
             (cause) =>

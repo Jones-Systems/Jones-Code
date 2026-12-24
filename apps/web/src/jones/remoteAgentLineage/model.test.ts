@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type OrchestrationV2Subagent } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadRelationshipWalkRow } from "@t3tools/client-runtime/state/thread-relationships";
 import {
   BearerConnectionTarget,
@@ -133,13 +135,14 @@ describe("combined lineage", () => {
       }
     },
   );
-  it.each(["pending", "running", "waiting"])(
+  it.each(["pending", "starting", "queued", "running", "waiting"])(
     "keeps %s current even with stoppedThere",
     (status) => {
       const grouped = groupLineageRows([local(status)], [remote(status, true)], threadId);
       expect(grouped.previous).toHaveLength(0);
       expect(grouped.active).toHaveLength(2);
       expect(grouped.runningCount).toBe(status === "running" ? 2 : 0);
+      expect(grouped.pendingCount).toBe(["pending", "starting", "queued"].includes(status) ? 2 : 0);
     },
   );
   it("counts remote childless tasks once and moves resumed history current", () => {
@@ -155,5 +158,30 @@ describe("combined lineage", () => {
     expect(grouped.active).toHaveLength(2);
     expect(grouped.previous).toHaveLength(0);
     expect(grouped.runningCount).toBe(3);
+  });
+  it("shows one row per linked-environment thread, preferring its live follow-up", () => {
+    const first = {
+      ...remote("completed", false),
+      id: "first-task",
+      startedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-01T00:01:00.000Z"),
+    } as unknown as OrchestrationV2Subagent;
+    const followUp = {
+      ...remote("running", false),
+      id: "follow-up-task",
+      startedAt: DateTime.makeUnsafe("2026-12-01T00:02:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-01T00:02:00.000Z"),
+    } as unknown as OrchestrationV2Subagent;
+    for (const agents of [
+      [first, followUp],
+      [followUp, first],
+    ]) {
+      const grouped = groupLineageRows([], agents, threadId);
+      expect(grouped.previous).toHaveLength(0);
+      expect(grouped.active).toEqual([
+        expect.objectContaining({ kind: "remote", status: "running" }),
+      ]);
+      expect(grouped.runningCount).toBe(1);
+    }
   });
 });

@@ -3,41 +3,46 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
-  OrchestratorMcpTarget,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
-  type ChatAttachment,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpTarget,
   type OrchestratorMcpDelegateTaskInput,
-  type ProviderOptionDescriptor,
-  type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
-import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread } from "../../../../testkit/PullRequestFixtures.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -49,6 +54,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import {
   selectionWithBooleanOptionValues,
@@ -60,6 +66,11 @@ const decodeTarget = Schema.decodeEffect(OrchestratorMcpTarget);
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provide(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-provider-compat-" }).pipe(
+      Layer.provide(NodeServices.layer),
+    ),
+  ),
 );
 
 describe("Jones MCP provider compatibility", () => {
@@ -126,7 +137,7 @@ describe("Jones MCP provider compatibility", () => {
           instanceIds.includes(instanceId)
             ? Effect.succeed({
                 instanceId,
-              } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
+              } as unknown as ProviderAdapter.ProviderAdapter["Service"])
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
               ),
@@ -145,6 +156,7 @@ describe("Jones MCP provider compatibility", () => {
       thread: {
         id: parentThreadId,
         projectId,
+        deletedAt: null,
         title: "MCP parent",
         createdBy: "user",
         creationSource: "web",
@@ -155,6 +167,7 @@ describe("Jones MCP provider compatibility", () => {
       runs: [
         {
           id: parentRunId,
+          threadId: parentThreadId,
           ordinal: 1,
           status: "running",
           rootNodeId: parentNodeId,
@@ -187,6 +200,7 @@ describe("Jones MCP provider compatibility", () => {
       const layerDependencies = Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
         ServerSettings.layerTest({
@@ -251,6 +265,7 @@ describe("Jones MCP provider compatibility", () => {
         const layerDependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getCommandReceipt: () => Effect.succeedNone,
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -371,6 +386,7 @@ describe("Jones MCP provider compatibility", () => {
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getCommandReceipt: () => Effect.succeedNone,
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -491,6 +507,7 @@ describe("Jones MCP provider compatibility", () => {
       const layerDependencies = Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           getCommandReceipt: () => Effect.succeedNone,
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -565,9 +582,37 @@ describe("Jones MCP provider compatibility", () => {
     "broader opt-in",
     "provider step-down",
     "accepted legacy retry",
+    "mismatched receipt node",
   ] as const)("delegated supervision: %s", (scenario) =>
     Effect.gen(function* () {
-      const accepted = scenario === "accepted legacy retry";
+      const accepted =
+        scenario === "accepted legacy retry" || scenario === "mismatched receipt node";
+      const clientRequestId = "supervision-retry-key";
+      const key = {
+        commandId: CommandId.make(
+          `command:mcp:${encodeURIComponent(scope.requestNamespace)}:delegate-task:${clientRequestId}`,
+        ),
+      };
+      const expectedTaskId = derive.delegatedTaskNode(key);
+      const expectedChildId = derive.delegatedTaskThread(key);
+      const child = {
+        ...childProjection,
+        thread: {
+          ...childProjection.thread,
+          id: expectedChildId,
+          projectId,
+          deletedAt: null,
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          runtimeMode: "approval-required" as const,
+          interactionMode: "default" as const,
+          lineage: {
+            ...childProjection.thread.lineage,
+            parentThreadId,
+            relationshipToParent: "subagent" as const,
+          },
+          forkedFrom: { type: "node" as const, nodeId: expectedTaskId },
+        },
+      };
       const parentMode: RuntimeMode =
         scenario === "broader opt-in" ? "approval-required" : "full-access";
       let ready = scenario !== "corrected opt-in";
@@ -575,7 +620,7 @@ describe("Jones MCP provider compatibility", () => {
       let delegated = accepted;
       const commands: Array<OrchestrationV2ServerCommand> = [];
       const task = {
-        id: taskId,
+        id: expectedTaskId,
         threadId: parentThreadId,
         runId: parentRunId,
         parentNodeId,
@@ -584,7 +629,7 @@ describe("Jones MCP provider compatibility", () => {
         driver: ProviderDriverKind.make("codex"),
         providerInstanceId: codexInstanceId,
         providerThreadId: null,
-        childThreadId,
+        childThreadId: expectedChildId,
         nativeTaskRef: null,
         prompt: "Inspect the diff.",
         title: null,
@@ -617,6 +662,7 @@ describe("Jones MCP provider compatibility", () => {
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         ServerSettings.layerTest(),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           getCommandReceipt: (commandId) =>
             accepted
               ? Effect.map(DateTime.now, (acceptedAt) =>
@@ -633,38 +679,39 @@ describe("Jones MCP provider compatibility", () => {
               : Effect.succeedNone,
           getThreadShell: () =>
             Effect.succeed({
-              ...childProjection.thread,
+              id: expectedChildId,
               projectId,
               deletedAt: null,
             } as OrchestrationV2ThreadShell),
-          getProjectThreadRecords: () => Effect.succeed(childProjection),
+          getProjectThreadRecords: () => Effect.succeed(child),
           getThreadRecords: (threadId) =>
-            Effect.succeed(threadId === parentThreadId ? parent() : childProjection),
+            Effect.succeed(threadId === parentThreadId ? parent() : child),
           dispatch: (command) =>
             Effect.sync(() => {
               commands.push(command);
               delegated = true;
               return {
                 sequence: 1,
+                replayed: accepted,
                 storedEvents: [
                   {
                     sequence: 1,
                     commandId: command.commandId,
-                    event: { type: "subagent.updated", threadId: parentThreadId, payload: task },
+                    event: {
+                      type: "subagent.updated",
+                      threadId: parentThreadId,
+                      nodeId: scenario === "mismatched receipt node" ? parentNodeId : task.id,
+                      runId: parentRunId,
+                      payload: task,
+                    },
                   },
                   {
                     sequence: 1,
                     commandId: command.commandId,
                     event: {
                       type: "thread.created",
-                      threadId: childThreadId,
-                      payload: {
-                        ...childProjection.thread,
-                        projectId,
-                        modelSelection: { instanceId: task.providerInstanceId, model: task.model },
-                        lineage: { parentThreadId, relationshipToParent: "subagent" },
-                        forkedFrom: { type: "node", nodeId: task.id },
-                      },
+                      threadId: expectedChildId,
+                      payload: child.thread,
                     },
                   },
                 ],
@@ -690,7 +737,7 @@ describe("Jones MCP provider compatibility", () => {
         const request: OrchestratorMcpDelegateTaskInput = {
           task: "Inspect the diff.",
           mode: "async",
-          clientRequestId: "supervision-retry-key",
+          clientRequestId,
           ...(scenario === "provider step-down"
             ? {}
             : {
@@ -715,14 +762,18 @@ describe("Jones MCP provider compatibility", () => {
             ...(scenario === "corrected opt-in" ? { supervisionRequestedByUser: true } : {}),
           })
           .pipe(Effect.result);
-        if (scenario === "broader opt-in") {
+        if (scenario === "mismatched receipt node") {
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") assert.equal(result.failure.code, "orchestration_error");
+          assert.equal(commands.length, 1);
+        } else if (scenario === "broader opt-in") {
           assert.equal(result._tag, "Failure");
           if (result._tag === "Failure")
             assert.equal(result.failure.code, "runtime_mode_escalation_denied");
           assert.equal(commands.length, 0);
         } else {
           assert.equal(result._tag, "Success");
-          if (result._tag === "Success") assert.equal(result.success.taskId, taskId);
+          if (result._tag === "Success") assert.equal(result.success.taskId, expectedTaskId);
           assert.equal(commands.length, 1);
           const command = commands[0];
           assert.equal(command?.type, "delegated_task.request");
@@ -913,6 +964,7 @@ it.effect(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getThreadRecords: (source, _fields, filter) =>
               Effect.succeed({
                 ...projection,
@@ -924,7 +976,7 @@ it.effect(
             getThreadShell: () => Effect.succeed(shell),
             getProjectThreadRecords: () => Effect.succeed(projection),
             getRunCount: () => Effect.succeed(projection.runs.length),
-            listProjectThreads: () => Effect.succeed([shell]),
+            listActiveThreadPage: () => Effect.succeed({ threads: [shell], total: 1 }),
             getShellSnapshot: (options) =>
               Effect.succeed({
                 schemaVersion: 1,

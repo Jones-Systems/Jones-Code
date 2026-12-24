@@ -5,13 +5,13 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -36,7 +36,7 @@ import {
 } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as CursorAgentSdk from "../server/CursorAgentSdk.ts";
-import { makeCursorAdapterV2 } from "../server/adapter.ts";
+import { makeCursorAdapter } from "../server/adapter.ts";
 
 const layer = Layer.mergeAll(
   NodeServices.layer,
@@ -69,7 +69,7 @@ const makeHarness = Effect.fnUntraced(function* (
   const instanceId = ProviderInstanceId.make("cursor-origin");
   const threadId = ThreadId.make("cursor-origin-thread");
   const modelSelection = { instanceId, model: "composer-2.5" };
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: workspace,
@@ -82,19 +82,19 @@ const makeHarness = Effect.fnUntraced(function* (
   const releaseSend = yield* Deferred.make<void>();
   const terminal =
     yield* Deferred.make<
-      Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+      Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
     >();
   const successorTerminal =
     yield* Deferred.make<
-      Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+      Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
     >();
-  const emitted: ProviderAdapter.ProviderAdapterV2Event[] = [];
+  const emitted: ProviderAdapter.ProviderAdapterEvent[] = [];
   const callbacks: NonNullable<CursorAgentSdk.CursorAgentSdkSendInput<never>["onDelta"]>[] = [];
   const messages: CursorAgentSdk.CursorAgentSdkSendInput<never>["message"][] = [];
   const counts = { opens: 0, sends: 0, closes: 0, cancels: 0 };
   const adapter = yield* Effect.gen(function* () {
     const host = yield* ProviderHost.ProviderHost;
-    return yield* makeCursorAdapterV2({ instanceId, environment: { HOME: workspace } }).pipe(
+    return yield* makeCursorAdapter({ instanceId, environment: { HOME: workspace } }).pipe(
       Effect.provideService(ProviderHost.ProviderHost, { ...host, appIdentity: identity }),
       Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
         assertComplete: Effect.void,
@@ -237,7 +237,7 @@ const makeHarness = Effect.fnUntraced(function* (
     Effect.forkScoped,
   );
   const now = yield* DateTime.now;
-  const turn: ProviderAdapter.ProviderAdapterV2TurnInput = {
+  const turn: ProviderAdapter.ProviderAdapterTurnInput = {
     threadId,
     providerThread,
     modelSelection,

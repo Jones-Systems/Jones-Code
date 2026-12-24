@@ -24,6 +24,7 @@ const ThreadStatusFilterSchema = Schema.Literals([
   "done",
   "hide-working",
   "pinned",
+  "recent",
 ]);
 const decodeThreadStatusFilter = Schema.decodeUnknownSync(
   Schema.fromJsonString(ThreadStatusFilterSchema),
@@ -87,7 +88,8 @@ export function useThreadStatusFilter(
   };
   const cycleStatusFilter = () => setStatusFilter(nextThreadStatusFilter);
   const hideWorkingThreads = () => setStatusFilter("hide-working");
-  const filterPinnedThreads = () => setStatusFilter("pinned");
+  const showRecentThreads = () => setStatusFilter("recent");
+  const showAllThreads = () => setStatusFilter("all");
   const selection = useThreadStatusSelection(
     scopedThreads,
     statusFilter,
@@ -99,7 +101,8 @@ export function useThreadStatusFilter(
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
-    filterPinnedThreads,
+    showRecentThreads,
+    showAllThreads,
     ...selection,
   };
 }
@@ -165,7 +168,8 @@ export function useThreadStatusSelection(
       thread.settledOverride !== "settled" &&
       !effectiveSnoozed(thread, { now: observedNow });
     const result = selectThreadStatus(topLevelThreads, statusFilter, classify, isPinned);
-    if (statusFilter === "all") return { ...result, threads: scopedThreads };
+    if (statusFilter === "all" || statusFilter === "recent")
+      return { ...result, threads: scopedThreads };
     return statusFilter === "hide-working"
       ? {
           counts: result.counts,

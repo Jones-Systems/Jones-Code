@@ -14,9 +14,10 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
@@ -109,6 +110,8 @@ it.effect("prints foreground readiness even when pairing credential creation wou
           Layer.succeed(HostProcess.Platform, "darwin"),
           // Serve is off here, so no tailnet endpoint is read.
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+          // The pair hint compares the configured base directory with the default one.
+          Path.layer,
         ),
       ),
     );

@@ -1,10 +1,7 @@
-import type {
-  AccountRoutingDropReason,
-  ProviderDriverKind,
-  RuntimeMode,
-  ServerProvider,
-  ServerProviderModel,
-} from "@t3tools/contracts";
+import type { AccountRoutingDropReason } from "@t3tools/contracts/jones/accountRouting";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as Effect from "effect/Effect";
 
@@ -17,12 +14,17 @@ export interface AccountObservation {
   readonly allowance: (model: string, now: number) => AccountAllowance | undefined;
 }
 
+export type PaidUsageEvidence = Required<
+  Pick<AccountObservation, "accountIdentity" | "billingSafety">
+>;
+
 export interface FamilyAdapter extends FamilyRoutingTraits {
   readonly driverKind: ProviderDriverKind;
   readonly observe: (
     cwd: string,
     runtimeMode: RuntimeMode,
     snapshot: ServerProvider,
+    recordPaid: (evidence: PaidUsageEvidence) => void,
   ) => Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
 }
 
