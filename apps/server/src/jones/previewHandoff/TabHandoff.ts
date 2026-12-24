@@ -48,6 +48,9 @@ const succeeds = Effect.fnUntraced(function* (callerId: string, ownerId: string)
  */
 export const makeTabHandoff = () => {
   const states = new WeakMap<SessionControl, HandoffState>();
+  // By tab key rather than control, so they outlast a page that crashed and was opened again.
+  const personOpened = new Set<string>();
+  const started = new Set<string>();
   const stateOf = (control: SessionControl) => {
     let state = states.get(control);
     if (!state)
@@ -92,6 +95,33 @@ export const makeTabHandoff = () => {
       const changedHands = inherited || control.generation > 0;
       if (changedHands && seen.get(agentId) !== control.generation)
         throw new BrowserControlInterrupted();
+    },
+
+    /** Records that a person's own click opened this tab, even when an agent owns it. */
+    openedByPerson: (tabKey: string) => void personOpened.add(tabKey),
+
+    /** An agent acted in the tab, so a person who looks at it now is not the one opening it. */
+    acted: (tabKey: string) => void started.add(tabKey),
+
+    /**
+     * Whether a viewer that just attached takes control without asking. Only the first look at a
+     * tab a person opened does: until then an agent could act in a page the person just opened.
+     * Looking at an agent's tab, or returning to any tab, leaves control where it is.
+     */
+    takesControlOnAttach: (tabKey: string, control: SessionControl) => {
+      const first = !started.has(tabKey);
+      started.add(tabKey);
+      return (
+        first &&
+        control.controller === null &&
+        (control.agentId === null || personOpened.has(tabKey))
+      );
+    },
+
+    /** The tab closed for good. */
+    forget: (tabKey: string) => {
+      personOpened.delete(tabKey);
+      started.delete(tabKey);
     },
   };
 };
