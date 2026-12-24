@@ -53,7 +53,8 @@ Known shared consumers:
   native approvals retain precedence. Working includes displayed Waiting rows in
   its count and selection; double-click Hide working excludes both. Triple-click
   opens Recent: one list of unsettled, awake threads by the user's own latest message,
-  without groups, pins or reordering; the next click returns to All. Recent cards name
+  without groups, pins or reordering; the next click returns to All. Its cards still drag
+  out to a composer, chat or Focus Mode gutter. Recent cards name
   their open Workstream after the device through
   [RecentWorkstreamLabel](../../apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx). Other filtering
   preserves the roster order, including pin order. Counts and positive status
