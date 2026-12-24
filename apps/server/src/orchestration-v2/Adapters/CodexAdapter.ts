@@ -3822,6 +3822,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           lateStartDispatch?: CodexStartDispatch | undefined;
           reconcileLateInline?: Effect.Effect<void> | undefined;
           forwardPendingStartStop?: Effect.Effect<boolean> | undefined;
+          stopRequested?: true;
           pendingStartCancelled?: Deferred.Deferred<void> | undefined;
           terminalEmitted: boolean;
         };
@@ -12005,6 +12006,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           reason: CodexCapacityCancellationReason,
         ) {
           if (request.state.phase === "awaiting_start") {
+            if (reason === "stop") request.stopRequested = true;
             yield* finishUnknownCapacityStart(
               request,
               reason === "stop" ? "interrupted" : "failed",
@@ -12088,7 +12090,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               : {}),
           };
           const inlineHistory = retryOrdinal === 0 ? yield* CodexInlineHistoryStart : undefined;
-          const stoppedByApp = retryOrdinal === 0 ? yield* CodexPendingStartStop : undefined;
+          // A retry has no app start of its own, so the Stop that cancelled it is its evidence.
+          const stoppedByApp =
+            retryOrdinal === 0
+              ? yield* CodexPendingStartStop
+              : Effect.sync(() => request.stopRequested === true);
           const promptedInline =
             inlineHistory !== undefined &&
             (request.input.inlineContextLength ?? 0) > 0 &&
@@ -15320,13 +15326,39 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   }),
                 );
               });
+              const awaitsNativeStart = (context: ActiveCodexTurnContext) =>
+                context.nativeStartReady !== undefined &&
+                !Deferred.isDoneUnsafe(context.nativeStartReady);
+              // Jones: a Stop keeps watching the queued turn it named after its caller gives up,
+              // and interrupts that exact turn if Codex starts it. A Stop captured for another
+              // attempt or runtime never outlives its caller.
+              const ownsQueuedStop = (context: ActiveCodexTurnContext) =>
+                awaitsNativeStart(context) &&
+                matchesRetainedBinding(context) &&
+                (requestedInput.committedQueuedStopAttemptId === undefined ||
+                  requestedInput.committedQueuedStopAttemptId === context.input.attemptId) &&
+                (capturedGeneration === undefined || capturedGeneration === producer.generation) &&
+                (!retainedStop || ownsRetainedTurn(context));
+              const watchesQueuedStart = (context: ActiveCodexTurnContext) =>
+                awaitsNativeStart(context) &&
+                context.queuedRootStop !== undefined &&
+                Deferred.isDoneUnsafe(context.queuedRootStop.authorized);
+              const retainQueuedStops = (contexts: ReadonlyArray<ActiveCodexTurnContext>) =>
+                Effect.forEach(
+                  contexts.filter(ownsQueuedStop),
+                  (context) =>
+                    Effect.flatMap(getNativeThreadId(context.providerThread), (threadId) =>
+                      retainRootStop(context, producer, threadId),
+                    ),
+                  { discard: true },
+                );
               // Codex may still be working, so a root stays open and marked interrupting.
               // Whatever ends it later (Codex, Force stop) settles the rest of this Stop.
               const deferToActiveRoots = Effect.gen(function* () {
                 const registered = yield* Ref.get(activeTurns);
                 const roots = interruptTargets.filter(
                   ({ context }) =>
-                    lineageRoots.includes(context) &&
+                    (lineageRoots.includes(context) || watchesQueuedStart(context)) &&
                     registered.get(context.nativeTurnId) === context,
                 );
                 if (roots.length === 0) return false;
@@ -15378,30 +15410,31 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 const interruptNativeContext = Effect.fn("CodexAdapter.interruptNativeContext")(
                   function* (context: ActiveCodexTurnContext) {
                     // Null start timestamps ACK queued turns; interruption must wait for turn/started.
-                    if (context.nativeStartReady !== undefined) {
-                      const ready = yield* Deferred.await(context.nativeStartReady).pipe(
-                        Effect.timeoutOption("10 seconds"),
-                      );
-                      if (Option.isNone(ready))
-                        return yield* toProtocolError(
-                          "Codex did not start the queued turn within 10 seconds; Stop could not be delivered.",
-                        );
-                    }
+                    // The caller bounds this wait; a retained Stop outlives it.
+                    if (context.nativeStartReady !== undefined)
+                      yield* Deferred.await(context.nativeStartReady);
                     if ((yield* Ref.get(activeTurns)).get(context.nativeTurnId) !== context) return;
-                    yield* requestTrackedInterrupt(
-                      context,
-                      yield* getNativeThreadId(context.providerThread),
-                    );
+                    const nativeThreadId = yield* getNativeThreadId(context.providerThread);
+                    const stop = context.queuedRootStop;
+                    yield* stop === undefined
+                      ? requestTrackedInterrupt(context, nativeThreadId)
+                      : sendQueuedRootStop(context, stop, nativeThreadId);
                   },
                 );
                 let childInterruptFailure:
                   | CodexErrors.CodexAppServerError
                   | ProviderAdapter.ProviderAdapterProtocolError
+                  | CodexInterruptAcknowledgementTimeout
                   | undefined;
                 // Jones: a wedged child must not prevent the root Stop request. Interrupt the
                 // native fleet in bounded batches before the root; every step ends inside the
                 // session manager's interrupt timeout (stopBudgets.ts).
                 const stopStartedAt = yield* Clock.currentTimeMillis;
+                yield* retainQueuedStops(
+                  interruptTargets
+                    .map(({ context }) => context)
+                    .filter((context) => context !== activeTurn),
+                );
                 const childFleet = yield* Effect.forEach(
                   interruptTargets.filter(
                     (target) =>
@@ -15444,7 +15477,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   // A late acknowledgement can name the predecessor of the active Goal turn.
                   const retainRootRequest =
                     committedQueuedStop || (retainedStop && ownsRetainedTurn(activeTurn));
-                  if (retainRootRequest)
+                  if (retainRootRequest || ownsQueuedStop(activeTurn))
                     yield* retainRootStop(activeTurn, producer, nativeThreadId);
                   if (activeTurn.nativeStartReady !== undefined) {
                     const startWaitMs = rootStartWaitMs(
@@ -15534,15 +15567,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   const abandon = finalizeRemainingInterruptLineage.pipe(
                     Effect.ensuring(cleanupInterruptState),
                   );
-                  // Neither a caller's deadline, a failed retry of a pending Stop, nor an
-                  // unanswered root request confirms that the turn ended.
-                  return Cause.hasInterruptsOnly(exit.cause) ||
-                    joinedPendingStop ||
-                    rootAcknowledgementUnknown
-                    ? Effect.flatMap(deferToActiveRoots, (deferred) =>
-                        deferred ? Effect.void : abandon,
-                      )
-                    : abandon;
+                  // A caller can leave before its queued root was retained.
+                  return retainQueuedStops(interruptTargets.map(({ context }) => context)).pipe(
+                    Effect.ignore,
+                    Effect.andThen(
+                      Effect.suspend(() =>
+                        // Neither a caller's deadline, a failed retry of a pending Stop, an
+                        // unanswered root request, nor a queued start confirms that the turn ended.
+                        Cause.hasInterruptsOnly(exit.cause) ||
+                        joinedPendingStop ||
+                        rootAcknowledgementUnknown ||
+                        interruptTargets.some(({ context }) => watchesQueuedStart(context))
+                          ? Effect.flatMap(deferToActiveRoots, (deferred) =>
+                              deferred ? Effect.void : abandon,
+                            )
+                          : abandon,
+                      ),
+                    ),
+                  );
                 }),
               );
               if (unconfirmed) {
