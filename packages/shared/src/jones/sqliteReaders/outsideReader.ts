@@ -1,5 +1,11 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The watch runs outside any request, on file sizes only.
+import * as NodeFSP from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- An unreferenced timer must not keep the process alive.
+import * as NodeTimers from "node:timers";
+
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 
 /** How long copying must stand still, with none of our readers open, before we blame an outside one. */
 const OUTSIDE_READER_STALL_MS = 1000;
@@ -23,18 +29,23 @@ interface CheckpointSample {
 
 export interface OutsideReaderMonitor {
   readonly trackOwnReaders: (read: () => OwnReaders) => void;
-  /** Report every finished checkpoint attempt. */
+  /** Report every finished checkpoint attempt, before publishing the state it leads to. */
   readonly sample: (sample: CheckpointSample) => void;
+  /** An outside reader is why the WAL cannot shrink, so holding our own work cannot help. */
+  readonly active: () => boolean;
 }
 
 export const inertOutsideReaderMonitor: OutsideReaderMonitor = {
   trackOwnReaders: () => {},
   sample: () => {},
+  active: () => false,
 };
 
 /**
- * Logs when a reader outside the server appears to block checkpoints. It has no say in who waits:
- * nothing here may be used to admit or hold a read or write.
+ * Decides when waiting on checkpoints is pointless. It may only admit work that would otherwise
+ * wait, never hold any: a database that grows is better than a server that stops. The verdict lasts
+ * while the copied frame count stands still. Readers admitted since start at newer frames, so any
+ * movement means the outside snapshot is gone and normal gating must resume.
  */
 export const makeOutsideReaderMonitor = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
@@ -52,7 +63,7 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
   let checkpointedFrames: number | undefined;
   let stalledSince = 0;
   let quiet: { readonly since: number; readonly granted: number } | undefined;
-  let warned = false;
+  let blocking = false;
 
   const sample = (next: CheckpointSample) => {
     const time = now();
@@ -62,17 +73,17 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       checkpointedFrames: next.checkpointedFrames,
     });
     if (!next.blocked || next.checkpointedFrames !== checkpointedFrames) {
-      if (warned) {
+      if (blocking) {
         log(
           Effect.logInfo("SQLite checkpoints are moving again after an outside reader", fields()),
         );
       }
-      warned = false;
+      blocking = false;
       stalledSince = time;
       quiet = undefined;
     }
     checkpointedFrames = next.checkpointedFrames;
-    if (!next.blocked || warned) return;
+    if (!next.blocked || blocking) return;
 
     let active = 0;
     let granted = 0;
@@ -90,10 +101,10 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       return;
     }
     if (time - quiet.since < OUTSIDE_READER_STALL_MS) return;
-    warned = true;
+    blocking = true;
     log(
       Effect.logWarning(
-        "A reader outside the server appears to be blocking SQLite checkpoints; reads and writes wait until it closes",
+        "A reader outside the server appears to be blocking SQLite checkpoints; reads and writes continue while the WAL grows",
         fields(),
       ),
     );
@@ -104,5 +115,96 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       ownReaders.push(read);
     },
     sample,
+    active: () => blocking,
   } satisfies OutsideReaderMonitor;
+});
+
+export interface WalSpaceOptions {
+  readonly intervalMs?: number | undefined;
+  readonly walWarnBytes?: number | undefined;
+  /** Free bytes on the database's file system. */
+  readonly readFreeBytes?: (() => Promise<number>) | undefined;
+}
+
+const WAL_SPACE_INTERVAL_MS = 30_000;
+const WAL_WARN_BYTES = 2 * 1024 * 1024 * 1024;
+
+/**
+ * Free space to want beyond the WAL's own size. Copying the WAL back can grow the database by as
+ * much as the WAL holds before any of it is given back.
+ */
+const FREE_SPACE_RESERVE_BYTES = 256 * 1024 * 1024;
+
+/** Runs now and then repeatedly, without keeping the process alive. */
+const repeatUnreferenced = (run: () => Promise<void>, intervalMs: number) => {
+  void run();
+  // oxlint-disable-next-line effecttsgo/global-timers -- Effect timers keep the process alive; this one is unreferenced.
+  const timer = NodeTimers.setInterval(() => void run(), intervalMs);
+  timer.unref();
+  return () => NodeTimers.clearInterval(timer);
+};
+
+/** Logs once when the WAL or the disk needs attention, and once when it no longer does. */
+export const watchWalSpace = Effect.fnUntraced(function* (
+  filename: string,
+  options: WalSpaceOptions = {},
+) {
+  const walWarnBytes = options.walWarnBytes ?? WAL_WARN_BYTES;
+  const readFreeBytes =
+    options.readFreeBytes ??
+    (async () => {
+      const { bavail, bsize } = await NodeFSP.statfs(filename);
+      return bavail * bsize;
+    });
+  const readWalBytes = async () => {
+    try {
+      return (await NodeFSP.stat(`${filename}-wal`)).size;
+    } catch (cause) {
+      if (Predicate.hasProperty(cause, "code") && cause.code === "ENOENT") return 0;
+      throw cause;
+    }
+  };
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  let closed = false;
+  let checking = false;
+  const reported = new Set<string>();
+  const report = (problem: string, present: boolean, fields: Record<string, number>) => {
+    if (closed || present === reported.has(problem)) return;
+    if (present) reported.add(problem);
+    else reported.delete(problem);
+    runFork(
+      present
+        ? Effect.logError(`SQLite storage needs attention: ${problem}. Writes continue`, fields)
+        : Effect.logInfo(
+            `SQLite storage no longer needs attention: resolved that ${problem}`,
+            fields,
+          ),
+    );
+  };
+  const check = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      const walBytes = await readWalBytes();
+      report("the WAL is unusually large", walBytes >= walWarnBytes, { walBytes });
+      const freeBytes = await readFreeBytes();
+      report("the disk is nearly full", freeBytes < walBytes + FREE_SPACE_RESERVE_BYTES, {
+        walBytes,
+        freeBytes,
+      });
+      report("the WAL size or free disk space cannot be read", false, {});
+    } catch {
+      report("the WAL size or free disk space cannot be read", true, {});
+    } finally {
+      checking = false;
+    }
+  };
+  yield* Effect.acquireRelease(
+    Effect.sync(() => repeatUnreferenced(check, options.intervalMs ?? WAL_SPACE_INTERVAL_MS)),
+    (stop) =>
+      Effect.sync(() => {
+        closed = true;
+        stop();
+      }),
+  );
 });

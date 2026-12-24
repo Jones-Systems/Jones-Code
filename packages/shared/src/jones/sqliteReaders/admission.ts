@@ -91,7 +91,9 @@ export const makeCheckpointReaderAdmission = (
   };
   return {
     outside,
-    isOpen: () => state === "open" || state === "restored",
+    // Resets still exclude every read; only waiting on an outside reader is pointless.
+    isOpen: () =>
+      state === "open" || state === "restored" || (state === "pressure" && outside.active()),
     state: () => state,
     resetAttempted: () => resetAttempted,
     onSnapshot: (read: () => CheckpointProgress) => {

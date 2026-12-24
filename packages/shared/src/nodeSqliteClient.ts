@@ -40,7 +40,11 @@ import {
   makeReaderPool,
   type CheckpointReaderAdmission,
 } from "./jones/sqliteReaders/admission.ts";
-import { makeOutsideReaderMonitor } from "./jones/sqliteReaders/outsideReader.ts";
+import {
+  makeOutsideReaderMonitor,
+  watchWalSpace,
+  type WalSpaceOptions,
+} from "./jones/sqliteReaders/outsideReader.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -65,6 +69,8 @@ export interface SqliteClientConfig {
    */
   readonly checkpointWorker?: boolean | undefined;
   readonly writerWorker?: boolean | undefined;
+  /** Jones: when a coordinated writer worker warns about WAL growth and free disk space. */
+  readonly walSpace?: WalSpaceOptions | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -2291,7 +2297,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         }
       }
       if (state.id === inFlight) inFlight = undefined;
-      // Diagnostics only. A reply sent while a reset is pending repeats an older attempt.
+      // A reply sent while a reset is pending repeats an older attempt.
       if (truncate === undefined) {
         readers.outside.sample({
           logFrames: Number(state.log),
@@ -2326,7 +2332,9 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       }
       if (
         inTransaction() ||
-        (stopped ? fallbackReady : !uncertain && !pressure && truncate === undefined)
+        (stopped
+          ? fallbackReady
+          : !uncertain && truncate === undefined && (!pressure || readers.outside.active()))
       ) {
         listeners.delete(ready);
         worker.unref();
@@ -2624,7 +2632,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
         readOnly: options.readonly ?? false,
         onReply: (transaction) => {
           writerTransactionStateAvailable = transaction !== undefined;
-          writerInTransaction = transaction === true;
+          // Unknown while a sibling statement is pending, which cannot end an open transaction unseen.
+          if (transaction !== undefined) writerInTransaction = transaction;
           checkpointAfterWrite?.();
         },
         canClose: () => !isReaderRetirementUncertain(),
@@ -2657,6 +2666,10 @@ const make = Effect.fn("makeWithDatabase")(function* (
         undefined,
       );
     }
+  }
+  // Separate from the checkpoint worker, so it also covers a worker that died or never started.
+  if (writerWorker && options.readonly !== true && coordinatedCheckpoint) {
+    yield* watchWalSpace(options.filename, options.walSpace);
   }
   const asyncCheckpoint =
     writerWorker && options.readonly !== true && coordinatedCheckpoint
