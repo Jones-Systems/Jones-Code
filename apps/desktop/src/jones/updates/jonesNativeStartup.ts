@@ -10,7 +10,6 @@ import {
   JonesNativeStartupRefusal,
   type JonesNativeWriterAdmission,
 } from "@t3tools/shared/jones/nativeWriterFence";
-import { holdJonesColdStartup } from "./jonesColdBackendCustody.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
 
@@ -94,9 +93,7 @@ export function settleInterruptedJonesActivation(
 ): void {
   if (
     !/^[a-f0-9]{64}$/.test(input.transactionId) ||
-    input.env.T3CODE_JONES_TRIAL_DESCRIPTOR !== undefined ||
-    input.env.T3CODE_JONES_COLD_TRIAL_DESCRIPTOR !== undefined ||
-    input.env.T3CODE_JONES_COLD_CHANNEL_FD !== undefined
+    input.env.T3CODE_JONES_TRIAL_DESCRIPTOR !== undefined
   )
     throw new Error("Native startup settlement ownership is unknown.");
   const helper = materializeHelper(input.home);
@@ -231,7 +228,6 @@ export function holdJonesDesktopNativeWriterFence(input: {
   readonly metadata: unknown;
 }): void {
   desktopOwnerRegistry[desktopOwnerSlot] = undefined;
-  holdJonesColdStartup(input.env);
   if (input.platform !== "darwin") return;
   const explicitHome = input.env.T3CODE_HOME?.trim();
   const home = explicitHome || NodePath.join(input.homeDirectory, ".t3");

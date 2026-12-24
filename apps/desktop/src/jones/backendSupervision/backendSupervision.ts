@@ -40,8 +40,6 @@ export interface ReadinessFailureInput {
   /** Restarts already counted since the last stable readiness. */
   readonly restartAttempt: number;
   readonly restartLimit: number;
-  /** False for a run the manager cannot restart, such as a consuming cold start. */
-  readonly restartable: boolean;
   readonly migrationStallLimitMs?: number;
 }
 
@@ -62,7 +60,7 @@ export function decideReadinessFailure(input: ReadinessFailureInput): ReadinessF
   // A slow start that keeps logging, or just finished migrating, is still working. Only a run
   // silent for the whole expired window counts as hung.
   const silentFor = input.nowMs - Math.max(input.lastOutputMs, input.lastMigrationActivityMs);
-  if (!input.restartable || silentFor < input.readinessWindowMs)
+  if (silentFor < input.readinessWindowMs)
     return { _tag: "ReportAndWait", report: READINESS_TIMEOUT_REPORT };
   if (input.restartAttempt >= input.restartLimit) {
     return {
