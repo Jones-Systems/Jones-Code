@@ -219,6 +219,7 @@ export const make = Effect.gen(function* () {
               label: current.envelope.label,
               runId: sent.runId,
             },
+            ...(sent.status === "queued" ? { queued: true } : {}),
           });
           // Core bind preserves a cancelled task's result and establishes stop debt.
           yield* store.finish(current.commandId, "recorded");
@@ -542,7 +543,11 @@ export const make = Effect.gen(function* () {
           },
         };
         yield* store.prepare(commandId, request, envelope);
-        const recorded = yield* port.dispatch(envelope.request, envelope.scope);
+        // Pending until the bind knows whether the run there started or queued.
+        const recorded = yield* port.dispatch(
+          { ...envelope.request, queued: true },
+          envelope.scope,
+        );
         const event = recorded.storedEvents.find(
           ({ event }) => event.type === "subagent.updated",
         )?.event;

@@ -1385,13 +1385,15 @@ it.effect("a follow-up queued there is pending here until its run starts there",
   Effect.scoped(
     Effect.gen(function* () {
       const { a, queued } = yield* followUpsBehindEachOther();
-      const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
-      // Jones: a follow-up's task is reserved before its send, so it cannot be recorded as
-      // pending; it is bound to the run queued there and is not settled until that run ends.
-      const task = tasks.find((candidate) => candidate.id === queued);
-      expect(task?.status).toBe("running");
+      const { subagents, nodes, turnItems } =
+        yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const task = subagents.find((candidate) => candidate.id === queued);
+      expect(task?.status).toBe("pending");
       expect(task?.remoteChild?.runId).toBeDefined();
-      expect(task?.result).toBeNull();
+      expect(nodes.find((node) => node.id === queued)?.status).toBe("pending");
+      expect(
+        turnItems.find((item) => item.type === "subagent" && item.subagentId === queued)?.status,
+      ).toBe("pending");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

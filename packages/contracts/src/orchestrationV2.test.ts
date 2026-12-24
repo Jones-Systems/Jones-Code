@@ -1,4 +1,4 @@
-import { OrchestrationV2Command } from "./orchestrationV2.ts";
+import { OrchestrationV2Command, OrchestrationV2InternalCommand } from "./orchestrationV2.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -47,6 +47,19 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes a remote task's bind with and without its queued flag", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2InternalCommand);
+    const bind = {
+      type: "delegated_task.remote.bind",
+      commandId: "bind",
+      parentThreadId: "parent",
+      taskId: "task",
+      remoteChild: { environmentId: "box", threadId: "child", label: "Box", runId: "run" },
+    };
+    expect(decode(bind)).toEqual(bind);
+    expect(decode({ ...bind, queued: true })).toEqual({ ...bind, queued: true });
+  });
+
   it("decodes guarded and legacy active reorder commands", () => {
     const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
     const reorder = {

@@ -4541,6 +4541,8 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
     remoteChild: OrchestrationV2RemoteTaskChild,
+    /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
+    queued: Schema.optional(Schema.Boolean),
   }),
   /**
    * Completes a delegated task that ran in a linked environment, with what its
