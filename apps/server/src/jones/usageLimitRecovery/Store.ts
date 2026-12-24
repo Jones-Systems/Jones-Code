@@ -184,6 +184,24 @@ export function makeUsageLimitRecoveryStore(
     return rows[0] ?? null;
   });
 
+  /** A later failure opens its own row beside an older one, so a thread can have several. */
+  const listOpenForThread = Effect.fn("UsageLimitRecoveryStore.listOpenForThread")(function* (
+    threadId: ThreadId,
+  ) {
+    if (!(yield* available)) return [];
+    return yield* sql<RecoveryRow>`
+      ${select} WHERE recovery.thread_id = ${threadId} AND ${open} AND ${originExists}
+      ORDER BY observed_at DESC, run_id, attempt_id`;
+  });
+
+  const listOpenThreads = Effect.fn("UsageLimitRecoveryStore.listOpenThreads")(function* () {
+    if (!(yield* available)) return [];
+    const rows = yield* sql<{ readonly threadId: ThreadId }>`
+      SELECT DISTINCT thread_id AS "threadId" FROM jones_usage_limit_recoveries
+      WHERE ${open} ORDER BY thread_id`;
+    return rows.map((row) => row.threadId);
+  });
+
   const getForRun = Effect.fn("UsageLimitRecoveryStore.getForRun")(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -396,6 +414,8 @@ export function makeUsageLimitRecoveryStore(
   return {
     recordFailure,
     getOpenForThread,
+    listOpenForThread,
+    listOpenThreads,
     getForRun,
     getForSuccessor,
     listUnadmitted,
