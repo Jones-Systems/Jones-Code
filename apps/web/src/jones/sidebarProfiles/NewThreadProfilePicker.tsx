@@ -14,6 +14,7 @@ import {
   MenuTrigger,
 } from "../../components/ui/menu";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { useSidebarRowShown } from "../sidebarBottomBar/rows";
 import { draftProfileId } from "./filter";
 import { chooseDraftProfile } from "./draftProfile";
 import { ProfileSwatch } from "./ProfileSwatch";
@@ -33,9 +34,12 @@ export function NewThreadProfilePicker({
   const gt = useGT();
   const composerMenuProps = useComposerMenuProps();
   const profiles = useSidebarProfiles();
+  const profilesShown = useSidebarRowShown("profiles");
   const draft = useComposerDraftStore((store) => store.draftThreadsByThreadKey[draftId]);
   if (profiles.profiles.length === 0 || !draft) return null;
   const value = draftProfileId(profiles, draft);
+  // With the circles hidden, only a draft that already chose a profile still says so.
+  if (!profilesShown && (value === null || draft.newThreadWorkstreamId)) return null;
   // An environment that cannot store profiles still honors a Workstream's profile.
   const canChoose = sidebarProfilesController.canAssignThread({
     environmentId,

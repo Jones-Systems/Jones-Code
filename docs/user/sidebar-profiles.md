@@ -33,6 +33,24 @@ or forward.
 A dot on a circle means a thread in that profile needs you or has finished. Point to the circle for the
 counts. Search, the command palette, the Dispatcher and attention cards always cover every profile.
 
+## Hide the circles or the environment filters
+
+Right-click the empty background of the bottom rows of the sidebar and clear **Profiles** or
+**Environment filters**. You can also use **Settings → Jones Code → Appearance**. The navigation icons
+always stay, so you can right-click beside them to bring a row back.
+
+A hidden row does not filter anything:
+
+- With **Profiles** hidden, the sidebar shows **All**, new threads start without a profile, and a swipe
+  over the sidebar goes back or forward.
+- With **Environment filters** hidden, threads from every environment show. The build label in that row
+  is hidden too.
+
+Nothing is deleted. Your last profile and environment choices return with the row, although environment
+choices reset when you close the window. Each client remembers which rows it hides.
+
+## Where profiles are saved
+
 Profiles are saved on your environments, so your connected web and desktop clients share them. Each
 client remembers its own selected profile. If an environment does not support profiles yet, update it
 to use them there. The mobile app does not show profiles.

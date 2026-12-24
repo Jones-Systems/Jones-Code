@@ -14627,5 +14627,12 @@
   "bd119eaca90fe559": ["Zostaną wylogowani: ", ["clients"], "."],
   "33a463528e3f883a": "Nieużyte linki parowania też przestaną działać.",
   "bac62ec12d456c64": "Uruchamiaj z każdą sesją",
-  "18865b1ff5d8d40d": "W przeciwnym razie agenci uruchamiają go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port."
+  "18865b1ff5d8d40d": "W przeciwnym razie agenci uruchamiają go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port.",
+  "d943400ad6c62785": "Pokaż na pasku bocznym",
+  "aa16c7de2a7e3b16": "Pokaż profile",
+  "5457359596b01d69": "Pokaż filtry środowisk",
+  "c1686e1830394685": "Profile",
+  "b78bc57d0f7ffc3d": "Filtry środowisk",
+  "29709503f3d7dff3": "Pokazuje kółka profili na dole paska bocznego. Gdy są ukryte, pasek boczny pokazuje Wszystkie. Twoje profile zostają zachowane.",
+  "89a5946fde25c044": "Pokazuje przyciski środowisk i etykietę kompilacji na dole paska bocznego. Gdy są ukryte, widoczne są wątki ze wszystkich środowisk."
 }

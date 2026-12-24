@@ -13295,5 +13295,12 @@
   "bd119eaca90fe559": ["This signs out: ", ["clients"], "."],
   "33a463528e3f883a": "Unused pairing links stop working too.",
   "bac62ec12d456c64": "Start with every session",
-  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port."
+  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port.",
+  "d943400ad6c62785": "Show in sidebar",
+  "aa16c7de2a7e3b16": "Show profiles",
+  "5457359596b01d69": "Show environment filters",
+  "c1686e1830394685": "Profiles",
+  "b78bc57d0f7ffc3d": "Environment filters",
+  "29709503f3d7dff3": "Show the profile circles at the bottom of the sidebar. While they are hidden, the sidebar shows All. Your profiles are kept.",
+  "89a5946fde25c044": "Show the environment buttons and build label at the bottom of the sidebar. While they are hidden, threads from every environment show."
 }

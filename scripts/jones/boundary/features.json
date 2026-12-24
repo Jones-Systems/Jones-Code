@@ -1336,6 +1336,14 @@
       "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads in sparse jones_ tables keyed by upstream IDs. A Workstream's profile decides for its threads, deletion keeps the work, and definitions converge across connected environments. The shared sidebar filters every section, switches by circle or by a desktop trackpad swipe that shares the history gesture recognizer, seeds new threads, and stays unchanged with no profiles or an older server."
     },
     {
+      "id": "sidebar-bottom-bar",
+      "tests": [
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+        "apps/web/src/jones/workMode/WorkButtonSettings.browser.test.tsx"
+      ],
+      "scope": "Right-clicking the background of the bottom sidebar rows, or Settings, shows or hides the profile circles and the environment filters on this device. Controls keep their own right-click and the navigation icons always stay. A hidden row filters nothing: the sidebar and new threads read as All, the swipe returns to history, every environment shows, and the earlier choices return with the row. The thread sidebar's footer is no longer a desktop window drag region, because a drag region takes the right-click."
+    },
+    {
       "id": "environment-sidebar-filters",
       "tests": [
         "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",

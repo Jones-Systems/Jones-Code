@@ -1,7 +1,6 @@
 import { JonesSidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { InstallStatusSidebar } from "../../jones/installStatus/InstallStatusSidebar";
-import { SidebarProfileBar } from "../../jones/sidebarProfiles/SidebarProfileBar";
-import { SidebarEnvironmentFilters } from "../../jones/environmentFilters/SidebarEnvironmentFilters";
+import { SidebarBottomBar } from "../../jones/sidebarBottomBar/SidebarBottomBar";
 import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { memo } from "react";
 import { CompactSidebarHeader } from "../../jones/sidebarHeader/CompactSidebarHeader";
@@ -238,10 +237,8 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 }
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter({
-  isElectron = false,
   profileMarksKey,
 }: {
-  readonly isElectron?: boolean;
   readonly profileMarksKey: string;
 }) {
   return (
@@ -252,11 +249,10 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
         <SidebarUpdateArchitectureWarning />
       </div>
       <InstallStatusSidebar />
-      <SidebarProfileBar marksKey={profileMarksKey} />
-      <SidebarEnvironmentFilters />
-      <div className={cn(isElectron && "drag-region")}>
+      {/* Jones: not a window drag region, which would take the right-click from its menu. */}
+      <SidebarBottomBar profileMarksKey={profileMarksKey}>
         <JonesSidebarUtilityMenu />
-      </div>
+      </SidebarBottomBar>
     </SidebarFooter>
   );
 });
