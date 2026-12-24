@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Only the environment connection is replaced; the app is real. */
 import { createMemoryHistory } from "@tanstack/react-router";
 import { ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -110,9 +111,9 @@ it("starts the Cite actions at the line's left edge after a drag that ends far t
   };
   const toolbar = page.getByRole("toolbar", { name: "Selection actions" });
 
-  // Settle the native selectionchange first, so only the drag's release places the actions below.
   window.getSelection()?.selectAllChildren(source);
-  await expect.element(toolbar).toBeVisible();
+  // Let the resize and the native selectionchange pass, so only the drag places the actions.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const { left, top } = source.getBoundingClientRect();
   const release = { bubbles: true, button: 0, clientX: left + 220, clientY: top + 8 };
   source.dispatchEvent(new PointerEvent("pointerdown", { ...release, isPrimary: true }));
