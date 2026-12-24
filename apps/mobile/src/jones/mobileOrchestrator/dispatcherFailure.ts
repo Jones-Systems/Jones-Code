@@ -3,17 +3,14 @@ import {
   dispatcherSlotFailure,
 } from "@t3tools/client-runtime/jones/dispatcher";
 import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
-import {
-  ChatAttachment,
-  EnvironmentId,
-  MessageId,
-  RunId,
-  ThreadId,
-  type DispatcherSlotState,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 

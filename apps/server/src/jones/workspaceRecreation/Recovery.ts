@@ -1,9 +1,9 @@
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type {
-  OrchestrationMessageContext,
   OrchestrationV2Actor,
   OrchestrationV2UserInputQuestion,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";

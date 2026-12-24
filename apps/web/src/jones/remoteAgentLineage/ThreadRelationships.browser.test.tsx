@@ -2,16 +2,12 @@
 import { cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { act, render as renderTest, type Screen } from "../../../test/render";
-import {
-  EnvironmentId,
-  EventId,
-  NodeId,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, EventId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";

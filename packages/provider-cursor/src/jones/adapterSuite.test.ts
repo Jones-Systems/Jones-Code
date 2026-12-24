@@ -11,15 +11,15 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
-  type OrchestrationV2ProviderTurn,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -3472,7 +3472,7 @@ describe("CursorAdapter", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 0): sleep 6",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "completed",
                 summary: 'Command "sleep 6" finished (exit 0)',
                 detail: "sleep 6",
@@ -3484,7 +3484,7 @@ describe("CursorAdapter", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 1): sleep 8\n\nOutput: /terminals/8.txt",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "failed",
                 summary: 'Command "sleep 8" failed (exit 1)',
                 detail: "sleep 8",

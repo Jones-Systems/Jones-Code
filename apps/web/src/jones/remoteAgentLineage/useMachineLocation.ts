@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isElectron } from "../../env";
 import { useEnvironment } from "../../state/environments";
 import { isClientLocalMachine, resolveMachineIdentity } from "./model";

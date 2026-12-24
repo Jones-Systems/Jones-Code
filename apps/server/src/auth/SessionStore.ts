@@ -1,19 +1,19 @@
 import { makePeerLinkSourceReadGrants } from "../jones/persistence/PeerLinkSourceReadGrants.ts";
 import {
-  AuthSessionId,
   AuthAdministrativeScopes,
   AuthStandardClientScopes,
   AuthEnvironmentScopes,
+  AuthWebSocketTicketUse,
   type AuthClientMetadata,
   type AuthClientSession,
   type AuthEnvironmentScope,
-  AuthWebSocketTicketUse,
-  RuntimeMode,
   type ServerAuthSessionMethod,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { JonesAuthClientPresentation } from "@t3tools/contracts/jones/authClientPresentation";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { makeSessionPresentation } from "../jones/auth/SessionPresentation.ts";
 import { makeConnectionBookkeeping } from "../jones/auth/connectionBookkeeping.ts";
-import type { JonesAuthClientPresentation } from "@t3tools/contracts/jones/authClientPresentation";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -720,6 +720,9 @@ export const make = Effect.gen(function* () {
           expiresAt: row.value.expiresAt,
           lastConnectedAt: row.value.lastConnectedAt,
           connected,
+          ...(row.value.proofKeyThumbprint
+            ? { proofKeyThumbprint: row.value.proofKeyThumbprint }
+            : {}),
         }),
       ),
     );
@@ -904,6 +907,7 @@ export const make = Effect.gen(function* () {
               expiresAt: sessionExpiresAt,
               lastConnectedAt: null,
               connected: false,
+              ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
             }),
           );
         }),
@@ -1299,6 +1303,7 @@ export const make = Effect.gen(function* () {
             expiresAt: row.expiresAt,
             lastConnectedAt: row.lastConnectedAt,
             connected: connectedSessions.has(row.sessionId),
+            ...(row.proofKeyThumbprint ? { proofKeyThumbprint: row.proofKeyThumbprint } : {}),
           }),
         ),
       );

@@ -8,10 +8,9 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -31,6 +30,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ScheduledTasks from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -53,6 +53,7 @@ const layer = Mcp.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       registry,
+      layerMcpServerConfig,
       NodeServices.layer,
       NodeCrypto.layer,
       Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
@@ -195,7 +196,7 @@ it.effect(
       const requests = yield* Continuations.ProviderContinuationRequests;
       const nested = yield* f.delegate(f.child, "Nested");
       yield* f.finish(nested.threadId, "completed");
-      const offer = yield* requests.take;
+      const offer = (yield* requests.take).request;
       assert.equal(offer.threadId, f.child);
       const { parentRunId, generation, messageId } = offer.delegatedCompletion!;
       const before = yield* f.read(f.child);

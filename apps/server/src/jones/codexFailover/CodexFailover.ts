@@ -2,12 +2,12 @@ import {
   CommandId,
   EventId,
   MessageId,
-  type ModelSelection,
   type NodeId,
-  type OrchestrationV2ServerCommand,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";

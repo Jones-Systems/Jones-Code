@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { ThreadId, type RemoteAdmissionRecord } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import * as Effect from "effect/Effect";
 import type { Caller } from "../../mcp/threadAccess.ts";
 import { claimForCaller } from "../linkedThreads/launch.ts";

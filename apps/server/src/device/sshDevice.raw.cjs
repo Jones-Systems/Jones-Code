@@ -439,7 +439,9 @@ const inspectPlatforms = () => {
         })
       : [];
     const emulatorExtraArgs = [
-      cameraArgs.join(" "),
+      // Headless -gpu auto selects software rendering even on GPU-equipped Macs.
+      android && process.platform === "darwin" ? "-gpu host" : "",
+      ...cameraArgs,
       process.env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS,
     ]
       .filter(Boolean)

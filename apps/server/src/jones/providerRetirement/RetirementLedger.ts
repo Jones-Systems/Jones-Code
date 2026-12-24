@@ -1,4 +1,5 @@
-import { ProviderRuntimeBinding, ProviderSessionId, type ThreadId } from "@t3tools/contracts";
+import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

@@ -1,4 +1,4 @@
-import type { ProjectSearchContentsInput } from "@t3tools/contracts";
+import type { ProjectSearchContentsInput } from "@t3tools/contracts/project";
 
 // Jones: content-search word rules shared by the native search runtime and the git search probe,
 // which cannot load the runtime. Upstream keeps them in WorkspaceSearchIndex.ts.

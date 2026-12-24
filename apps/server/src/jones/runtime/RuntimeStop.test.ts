@@ -9,17 +9,16 @@ import {
   RunId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProviderSessionId,
   ProviderThreadId,
   EventId,
   AuthSessionId,
-  EnvironmentAuthenticatedPrincipal,
-  type StopCurrentThreadRuntimeInput,
-  type ProviderRuntimeBinding,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { StopCurrentThreadRuntimeInput } from "@t3tools/contracts/jones/runtimeStop";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";

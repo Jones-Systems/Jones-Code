@@ -1,4 +1,4 @@
-import type { ProviderOptionDescriptor } from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 

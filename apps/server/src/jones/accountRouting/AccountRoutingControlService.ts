@@ -1,10 +1,4 @@
-import {
-  ProviderDriverKind,
-  type ModelSelection,
-  type ProjectId,
-  type RuntimeMode,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   AccountRoutingControlError,
   AutoRoutingFamily,
@@ -14,7 +8,10 @@ import {
   type AccountRoutingRearmInput,
   type AccountRoutingUpdateInput,
   type FamilyRoutingPolicy,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

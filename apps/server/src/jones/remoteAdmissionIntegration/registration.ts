@@ -1,4 +1,4 @@
-import { TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import { encodeJson } from "./json.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

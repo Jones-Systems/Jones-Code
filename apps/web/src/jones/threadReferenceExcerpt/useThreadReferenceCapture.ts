@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import type { ThreadContextRecord } from "@t3tools/contracts";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { composerTargetKey, type ComposerThreadTarget } from "../../composerDraftStore";
 import { readPreparedConnection } from "../../state/session";

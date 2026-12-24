@@ -7,15 +7,13 @@ import {
   type DescendantApprovalSources,
 } from "@t3tools/client-runtime/jones/descendant-approval";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type AuthSessionState,
-} from "@t3tools/contracts";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

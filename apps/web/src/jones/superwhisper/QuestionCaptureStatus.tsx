@@ -1,4 +1,4 @@
-import type { SuperwhisperQuestionTarget } from "@t3tools/contracts";
+import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
 import { part, plural, useGT, useLocale } from "gt-react";
 import { isQuestionCaptureActive, useQuestionCapture } from "./questionCaptures";
 

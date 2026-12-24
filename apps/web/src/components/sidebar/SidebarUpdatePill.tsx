@@ -10,24 +10,24 @@ import {
 } from "../../jones/installStatus/entrypoints";
 import { useInstallPlan } from "../../jones/installStatus/useInstallPlan";
 import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp";
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesUpdateBuildList,
   JonesUpdateProvenance,
 } from "@t3tools/contracts/jones/jonesUpdates";
+import { useAtomValue } from "@effect/atom-react";
+import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { getMessages, msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
-import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -315,9 +315,17 @@ export async function confirmAndInstallLocalUpdate(
   if (!version && state.jones === undefined) return;
   const m = await getMessages();
   try {
-    const confirmed = await ensureLocalApi().dialogs.confirm(
+    const confirmed = await requestConfirmDialog(
       getDesktopUpdateInstallConfirmationMessage(state, m),
-      { initialFocus: "confirm" },
+      {
+        initialFocus: "confirm",
+        details:
+          state.releaseNotes.length > 0 ? (
+            <section aria-label={m(msg("Update release notes"))} className="border-t pt-3">
+              <SidebarUpdateReleaseNotes embedded shell={bridge} state={state} />
+            </section>
+          ) : null,
+      },
     );
     if (!confirmed) return;
   } catch (error) {
@@ -589,6 +597,8 @@ function SidebarUpdateControl() {
     if (isInteractionDisabled) return;
 
     if (confirmsEverything) {
+      // A screen reader's press can move focus to the dialog without Base UI closing the popover.
+      setReleaseNotesOpen(false);
       const generation = ++reviewGeneration.current;
       setReviewedBuild(offeredBuild);
       setBuildList(undefined);
@@ -625,6 +635,7 @@ function SidebarUpdateControl() {
     }
 
     if (action === "install") {
+      setReleaseNotesOpen(false);
       void confirmAndInstallLocalUpdate(bridge, state).finally(() => setIsActionPending(false));
       return;
     }
@@ -712,6 +723,11 @@ function SidebarUpdateControl() {
         manualVersion
           ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
           : []
+      }
+      releaseNotes={
+        localUpdateVersion !== null && state && state.releaseNotes.length > 0 ? (
+          <SidebarUpdateReleaseNotes embedded shell={window.desktopBridge} state={state} />
+        ) : null
       }
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}

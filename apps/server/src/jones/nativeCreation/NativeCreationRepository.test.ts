@@ -1,11 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  NativeCreationHistoricalBinding,
-  OrchestrationV2Command,
-  ThreadId,
-  CommandId,
-  AuthSessionId,
-} from "@t3tools/contracts";
+import { ThreadId, CommandId, AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

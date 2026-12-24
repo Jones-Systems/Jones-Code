@@ -3,18 +3,20 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it, assert } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  OrchestratorMcpFailure,
   EnvironmentId,
   ThreadId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
-  ProviderDriverKind,
   RunId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderGoal,
-  type ThreadGoalInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadGoalInput } from "@t3tools/contracts/jones/threadGoal";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderGoal,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -31,7 +33,6 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { nativeConversationMustBePreserved } from "./preserveGoalConversation.ts";
 import type * as CodexClient from "effect-codex-app-server/client";
 import { controlCodexGoal } from "./CodexGoalControl.ts";
-import type { OrchestrationV2Run } from "@t3tools/contracts";
 import { hasRetainedGoalStopTarget } from "./stopTarget.ts";
 
 const threadId = ThreadId.make("goal-thread");

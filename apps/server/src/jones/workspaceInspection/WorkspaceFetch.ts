@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Git checkout and configured destination validation.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_SNAPSHOT_MEDIA_TYPE,
@@ -10,11 +9,15 @@ import {
   type WorkFetchInput,
   type WorkFetchResult,
 } from "@t3tools/contracts/jones/workspaceInspection";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";

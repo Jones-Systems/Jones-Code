@@ -1,10 +1,8 @@
 import { RemoteEnvironmentAuthorization } from "../../authorization/service.ts";
 import { unusedAuthorization } from "./unusedAuthorization.ts";
-import {
-  EnvironmentId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

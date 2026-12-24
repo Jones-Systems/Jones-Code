@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import type { SuperwhisperModeProfile } from "@t3tools/contracts";
+import type { SuperwhisperModeProfile } from "@t3tools/contracts/jones/superwhisper";
 
 const MAX_META_BYTES = 1_048_576;
 

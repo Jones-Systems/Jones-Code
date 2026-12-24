@@ -1,4 +1,5 @@
-import type { OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import { contextBoundaryOrdinal } from "../../orchestration-v2/contextBoundary.ts";

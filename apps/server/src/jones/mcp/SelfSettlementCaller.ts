@@ -1,4 +1,5 @@
-import type { CommandId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import {

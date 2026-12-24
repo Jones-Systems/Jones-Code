@@ -1,11 +1,11 @@
 import { expect, it } from "@effect/vitest";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import {
-  ProviderInstanceId,
   publicRemoteAdmission,
-  TextGenerationError,
   type RemoteAdmissionEnvelope,
   type RemoteAdmissionRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

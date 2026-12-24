@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
-import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts";
+import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
 import * as Shared from "../cleanup/sharedAdmission/Protocol.ts";
 import * as Checkout from "./OrdinaryCheckout.ts";
 import * as Targets from "./CheckoutTarget.ts";

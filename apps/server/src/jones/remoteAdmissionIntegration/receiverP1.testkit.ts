@@ -1,13 +1,8 @@
-import {
-  AuthAdministrativeScopes,
-  AuthSessionId,
-  EnvironmentId,
-  ProviderInstanceId,
-  type EnvironmentSessionPrincipalShape,
-  OrchestrationV2LinkOrigin,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { AuthAdministrativeScopes } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";

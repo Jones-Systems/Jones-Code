@@ -1,10 +1,10 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import {
-  type DesktopUpdateActionResult,
-  type DesktopUpdateCheckResult,
-  type DesktopUpdateState,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DesktopUpdateActionResult,
+  DesktopUpdateCheckResult,
+  DesktopUpdateState,
+} from "@t3tools/contracts/ipc";
 import { bulkReviewKey } from "../installStatus/BulkInstallChoices";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 

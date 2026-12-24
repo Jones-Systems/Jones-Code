@@ -4,22 +4,9 @@ import {
   stageReplacementAuthority,
 } from "../fleetUpdates/stageReplacementAuthority.ts";
 // Native activation receipt and cache paths share the detached launcher protocol.
-import {
-  EnvironmentInternalError,
-  ThreadId,
-  EnvironmentId,
-  type JonesUpdatePolicy,
-  type JonesUpdateState,
-  type JonesUpdateDownloadInput,
-  type JonesUpdateExactInput,
-  type JonesUpdateInstallInput,
-  type JonesUpdateReconcileInput,
-  type JonesUpdateRecordRetiredInput,
-  type JonesNativePrepareInput,
-  type JonesQuitPreparation,
-  ServerSelfUpdateError,
-} from "@t3tools/contracts";
-
+import { ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
+import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesLegacyOperationStartInput,
   JonesBoundOperationStartInput,
@@ -37,6 +24,19 @@ import type {
   JonesRecoveryPreflight,
   JonesRecoveryPolicy,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type {
+  JonesUpdatePolicy,
+  JonesUpdateState,
+  JonesUpdateDownloadInput,
+  JonesUpdateExactInput,
+  JonesUpdateInstallInput,
+  JonesUpdateReconcileInput,
+  JonesUpdateRecordRetiredInput,
+  JonesNativePrepareInput,
+  JonesQuitPreparation,
+} from "@t3tools/contracts/jones/jonesUpdates";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
+
 import { createOperationLedger } from "./operations/ledger.ts";
 import { createTargetOperations, unsupportedTargetOperations } from "./operations/operations.ts";
 import type { FollowerOrigin } from "./followerPolicy.ts";
@@ -122,7 +122,6 @@ import { adoptPreparedStage, adoptVerifiedStage } from "./preparation/rebind.ts"
 import * as UpdateAdmissionFence from "./UpdateAdmissionFence.ts";
 import { awaitHandoffOutcome, correlatedLauncherRejection } from "./handoffOutcome.ts";
 import { createFleetHostStore, type FleetFollowerRecord } from "../fleetUpdates/store.ts";
-import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import * as ServerConfig from "../../config.ts";
 import * as SelfUpdate from "../../cloud/selfUpdate.ts";
 import * as Launcher from "../../cloud/serviceLauncherClient.ts";

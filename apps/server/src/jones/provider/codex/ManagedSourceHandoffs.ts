@@ -1,7 +1,9 @@
-import type { EnvironmentId, ProviderSetupError } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import {
   makeSourceHandoffCustody,
   type LocalSourceTurn,

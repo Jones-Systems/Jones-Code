@@ -1,14 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  ProviderTurnId,
-  RunId,
-  RuntimeRequestId,
-  type OrchestrationV2RuntimeRequest,
-  type TaskContinueInput,
-} from "@t3tools/contracts";
+import { CommandId, ProviderTurnId, RunId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { TaskContinueInput } from "@t3tools/contracts/jones/taskContinuation";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

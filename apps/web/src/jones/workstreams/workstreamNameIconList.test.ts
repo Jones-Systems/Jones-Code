@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";
 import {
   WORKSTREAM_NAME_ICON_VISIBLE_LIMIT,

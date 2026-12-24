@@ -9,19 +9,20 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
   ThreadId,
   RuntimeRequestId,
   TurnItemId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
-import { Tool } from "effect/ai";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Tool from "effect/ai/Tool";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -146,6 +147,7 @@ const testLayerWithTimeline = Layer.mergeAll(
   OrchestratorMcp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        config,
         database,
         threadManagement,
         NodeServices.layer,

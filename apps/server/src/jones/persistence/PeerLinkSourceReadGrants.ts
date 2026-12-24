@@ -1,4 +1,4 @@
-import { AuthSessionId, ProjectId } from "@t3tools/contracts";
+import { AuthSessionId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   SourceReadGrant,
   type SetSourceReadGrantInput,

@@ -1,12 +1,12 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import type { PeerForwarding } from "../../peer/PeerForwarding.ts";
 

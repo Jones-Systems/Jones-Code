@@ -5,7 +5,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { identity } from "effect/Function";
+import * as Function from "effect/Function";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -13,7 +13,11 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Activity, DurableClock, DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
+import * as Activity from "effect/workflow/Activity";
+import * as DurableClock from "effect/workflow/DurableClock";
+import * as DurableDeferred from "effect/workflow/DurableDeferred";
+import * as Workflow from "effect/workflow/Workflow";
+import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import { UpdateAdmissionFence } from "../jones/updates/UpdateAdmissionFence.ts";
 import { workflowAdmission } from "../jones/updates/workflowAdmission.ts";
@@ -312,7 +316,7 @@ export const step = Object.assign(
     code: Effect.Effect<A, E, InStep>,
   ): Effect.Effect<A, never, InRun> => {
     checkStepOptions(`step("${name}")`, options);
-    return Effect.orDie(stepAs(claim(name), name, options, code, identity));
+    return Effect.orDie(stepAs(claim(name), name, options, code, Function.identity));
   },
   {
     /** As `step`, but a failure left after the retries comes back as `failed` with the reason. */
@@ -1232,7 +1236,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
                     reason: ended.reason,
                   }),
                 ),
-                identity,
+                Function.identity,
               ),
         ),
         Effect.provideService(WorkflowForge, forge),

@@ -1,13 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  EnvironmentId,
-  ProjectId,
   PullRequestOperationError,
-  SourceControlProviderKind,
-  ThreadId,
   type PullRequestDetailView,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type { ComponentProps } from "react";
 import { render } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";

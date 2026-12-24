@@ -1,6 +1,11 @@
 import {
   CommandId,
   type NodeId,
+  type ProviderTurnId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   OrchestrationV2ExecutionNodeJson,
@@ -8,11 +13,8 @@ import {
   OrchestrationV2ProviderTurnJson,
   type OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
-  ProviderInstanceId,
-  type ProviderTurnId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

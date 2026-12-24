@@ -1,4 +1,4 @@
-import { EventId, ThreadId } from "@t3tools/contracts";
+import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { readBreadcrumb } from "../workspaceRecreation/Native.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

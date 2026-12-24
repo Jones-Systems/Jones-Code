@@ -1,4 +1,8 @@
-import type { UiVariationEntry, UiVariationId, UiVariationsSnapshot } from "@t3tools/contracts";
+import type {
+  UiVariationEntry,
+  UiVariationId,
+  UiVariationsSnapshot,
+} from "@t3tools/contracts/jones/uiVariations";
 import { useGT } from "gt-react";
 import type { MutableRefObject } from "react";
 import { useEffect, useRef, useState } from "react";

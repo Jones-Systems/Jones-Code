@@ -1,12 +1,12 @@
 import {
-  OrchestrationV2ThreadLaunchError,
-  type ModelSelection,
-  type OrchestrationV2ThreadLaunchInput,
-} from "@t3tools/contracts";
-import {
   initialMessageCommandId,
   type LaunchDeliveryEvidence,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  OrchestrationV2ThreadLaunchError,
+  type OrchestrationV2ThreadLaunchInput,
+} from "@t3tools/contracts/orchestrationV2";
 import { findSqliteReaderAdmissionFailure } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

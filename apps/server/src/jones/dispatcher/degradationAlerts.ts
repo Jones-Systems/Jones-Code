@@ -1,4 +1,5 @@
-import type { DispatcherDegradation, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DispatcherDegradation } from "@t3tools/contracts/jones/dispatcher";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 

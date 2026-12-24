@@ -1,15 +1,14 @@
+import { ServerAuthSessionMethod } from "@t3tools/contracts/auth";
+import { CommandId, ThreadId, RunId, AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  ThreadId,
-  RunId,
-  AuthSessionId,
-  ServerAuthSessionMethod,
-  CurrentRuntimeStopTarget,
-  StopCurrentThreadRuntimeInput,
   ProviderRuntimeBinding,
   ProviderRuntimeEvidenceCapture,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import {
+  CurrentRuntimeStopTarget,
+  StopCurrentThreadRuntimeInput,
+} from "@t3tools/contracts/jones/runtimeStop";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";

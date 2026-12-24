@@ -1,17 +1,17 @@
-import {
-  WS_METHODS,
-  type EnvironmentId,
-  type ExecutionEnvironmentDescriptor,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ExecutionEnvironmentDescriptor,
+  ScopedProjectRef,
+} from "@t3tools/contracts/environment";
 import {
   RepoFreshnessUnavailableError,
   type LocalDefaultHealth,
   type RepoFreshnessProjectHealth,
   type RepoFreshnessRefreshResult,
 } from "@t3tools/contracts/jones/repoFreshness";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { request, requestGuarded } from "../rpc/client.ts";

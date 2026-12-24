@@ -1,11 +1,7 @@
-import {
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ServerConfig,
-  type ServerConfig as ServerConfigType,
-  WS_METHODS,
-  WsSubscribeServerConfigRpc,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS, WsSubscribeServerConfigRpc } from "@t3tools/contracts/rpc";
+import { ServerConfig, type ServerConfig as ServerConfigType } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -21,7 +17,12 @@ import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
-import { Rpc, RpcClient, RpcClientError, RpcGroup, RpcMessage, RpcSerialization } from "effect/rpc";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcClientError from "effect/rpc/RpcClientError";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
 
 import { PrimaryConnectionTarget, type PreparedConnection } from "../../connection/model.ts";
 import * as RpcSession from "../../rpc/session.ts";

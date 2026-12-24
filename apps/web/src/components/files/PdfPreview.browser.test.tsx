@@ -135,7 +135,7 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => ({
 }));
 import PdfPreview from "./PdfPreview";
 import { WorkspaceBrowserPreview } from "./FilePreviewPanel";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 describe("PDF zoom and lifetime", () => {
   let container: HTMLDivElement;

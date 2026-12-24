@@ -1,4 +1,4 @@
-import { AgentFeedbackKind, AgentFeedbackTrace } from "@t3tools/contracts";
+import { AgentFeedbackKind, AgentFeedbackTrace } from "@t3tools/contracts/agentFeedback";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -183,6 +183,8 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 routing preview",
   "t3 routing attest",
   "t3 routing revoke-attestation",
+  "t3 thread settle",
+  "t3 thread unsettle",
   "t3 usage",
   "t3 usage limits",
   "t3 usage tokens",
@@ -261,6 +263,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 policy check",
   "t3 policy templates",
   "t3 policy settings",
+  "t3 policy sign",
   "t3 triage",
   "t3 jones",
   "t3 jones updates",

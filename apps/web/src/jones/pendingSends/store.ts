@@ -1,16 +1,14 @@
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadShell,
-  ThreadId,
-} from "@t3tools/contracts";
-import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   CommandDeliveryStatus,
   DispatchDeliveryEvidence,
   LaunchDeliveryEvidence,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import { threadTurnDeliveryStatus } from "@t3tools/client-runtime/jones/deliveryEvidence";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { ChatMessage } from "../../types";

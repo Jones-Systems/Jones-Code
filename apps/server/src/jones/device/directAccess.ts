@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { type HttpServerRequest, HttpServerResponse } from "effect/http";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { failEnvironmentInternal } from "../../auth/http.ts";
 import type { EnvironmentAuth } from "../../auth/EnvironmentAuth.ts";
 import * as DeviceService from "../../device/DeviceService.ts";

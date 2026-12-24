@@ -1,4 +1,5 @@
-import { CommandId, ModelSelection, NonNegativeInt, type ThreadId } from "@t3tools/contracts";
+import { CommandId, NonNegativeInt, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

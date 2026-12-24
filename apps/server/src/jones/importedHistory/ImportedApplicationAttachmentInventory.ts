@@ -1,6 +1,5 @@
+import { AgentSessionImportSource } from "@t3tools/contracts/agentSessions";
 import {
-  AgentSessionImportSource,
-  ChatAttachment,
   EventId,
   IsoDateTime,
   MessageId,
@@ -9,8 +8,9 @@ import {
   ThreadId,
   TurnId,
   TrimmedNonEmptyString,
-  UserInputAttachmentAnswerPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { UserInputAttachmentAnswerPayload } from "@t3tools/contracts/providerPolicy";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { attachmentRelativePath } from "../../attachmentStore.ts";

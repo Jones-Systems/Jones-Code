@@ -1,11 +1,11 @@
-import type { ServerNotification__CodexErrorInfo } from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo } from "effect-codex-app-server/schema";
 
 export type CodexFailoverFailure = "usage_limit" | "unavailable";
 
 // This classifies native evidence only. A caller still needs an attributed failed
 // terminal after native/capacity retries finish before admitting a continuation.
 export function classifyCodexFailoverFailure(
-  info: ServerNotification__CodexErrorInfo | null | undefined,
+  info: V2CodexErrorInfo | null | undefined,
 ): CodexFailoverFailure | null {
   if (info === "usageLimitExceeded" || info === "rateLimitExceeded") return "usage_limit";
   if (info === "serverOverloaded" || info === "internalServerError" || info === "flexUnavailable")

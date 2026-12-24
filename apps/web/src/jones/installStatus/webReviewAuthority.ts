@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 export function createWebReviewAuthority(
   environmentId: EnvironmentId,

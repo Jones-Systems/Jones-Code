@@ -1,13 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import {
-  EnvironmentId,
-  USAGE_CONTRACT_VERSION,
-  type TokenAccountingReadResult,
-  type UsageSummaryInput,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { TokenAccountingReadResult } from "@t3tools/contracts/tokenAccounting";
+import { USAGE_CONTRACT_VERSION, type UsageSummaryInput } from "@t3tools/contracts/usage";
 import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";

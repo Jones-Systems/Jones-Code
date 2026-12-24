@@ -1,4 +1,4 @@
-import type { ServerConfigIssue } from "@t3tools/contracts";
+import type { ServerConfigIssue } from "@t3tools/contracts/server";
 
 const isSettingsFileIssue = (issue: ServerConfigIssue) => issue.kind.startsWith("settings.");
 

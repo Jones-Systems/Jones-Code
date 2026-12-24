@@ -1,10 +1,10 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  ThreadId,
   OrchestrationV2RunJson,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

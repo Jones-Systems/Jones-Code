@@ -1,6 +1,5 @@
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  MessageId,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendReceiptLookupInput,
@@ -8,7 +7,7 @@ import {
   LINKED_SEND_RECEIPT_VERSION,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   type OrchestratorMcpThreadSendResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import * as Effect from "effect/Effect";

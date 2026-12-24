@@ -3,7 +3,8 @@
 import * as NodeFS from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Queue from "effect/Queue";
@@ -76,6 +77,7 @@ const ports = (
     restartContinuationPending: () => Effect.succeed(false),
     awaitRestartContinuation: () => Effect.void,
     delegatedTaskResultPending: () => Effect.succeed(false),
+    recoveredQuestionPending: () => Effect.succeed(false),
     finalizeDelegatedTask: () => Effect.void,
     dispatch: (command) =>
       Effect.gen(function* () {

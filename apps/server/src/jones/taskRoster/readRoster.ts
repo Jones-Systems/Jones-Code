@@ -1,15 +1,18 @@
-import {
-  type NodeId,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestratorMcpDelegateTaskResult,
-  type OrchestratorMcpFailure,
-  type OrchestratorMcpTaskListInput,
-  type OrchestratorMcpTaskListItem,
-  type OrchestratorMcpTaskListResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestratorMcpTaskListInput,
+  OrchestratorMcpTaskListItem,
+  OrchestratorMcpTaskListResult,
+} from "@t3tools/contracts/jones/taskRoster";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
@@ -223,7 +226,12 @@ const readTaskListItem = Effect.fn("TaskRoster.readTaskListItem")(function* (
   const followupRuns =
     childRun?.delegatedTaskId === task.id ? delegatedTaskRuns(childControls, task.id) : undefined;
   const taskResultRun =
-    followupRuns === undefined ? progress.resultRun : delegatedTaskResultRun(followupRuns);
+    followupRuns === undefined
+      ? progress.resultRun
+      : delegatedTaskResultRun(
+          followupRuns,
+          task.cancelledRunId === undefined ? childControls.messages : [],
+        );
   const dependencyDuty = yield* deps.hasOutgoingDependencies(task.childThreadId);
   const taskWorkState = dependencyDuty
     ? "waiting_for_children"
@@ -239,6 +247,11 @@ const readTaskListItem = Effect.fn("TaskRoster.readTaskListItem")(function* (
     taskWorkState === "result_available" &&
     (yield* deps.threadManagement
       .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
+      .pipe(Effect.mapError(deps.mapThreadManagementError)));
+  const recoveredQuestion =
+    taskResultRun !== undefined &&
+    (yield* deps.threadManagement
+      .recoveredQuestionPending(task.childThreadId, taskResultRun, childControls.runtimeRequests)
       .pipe(Effect.mapError(deps.mapThreadManagementError)));
   const workState =
     task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
@@ -271,12 +284,13 @@ const readTaskListItem = Effect.fn("TaskRoster.readTaskListItem")(function* (
     };
   const hasPendingQuestion =
     !isTerminalDelegatedStatus(status) &&
-    childControls.runtimeRequests.some(
-      (request) =>
-        request.kind === "user_input" &&
-        request.status === "pending" &&
-        request.responseCapability.type === "live",
-    );
+    (recoveredQuestion ||
+      childControls.runtimeRequests.some(
+        (request) =>
+          request.kind === "user_input" &&
+          request.status === "pending" &&
+          request.responseCapability.type === "live",
+      ));
   const pendingApproval =
     isTerminalDelegatedStatus(status) || task.completionDelivery?.state === "disposed"
       ? null

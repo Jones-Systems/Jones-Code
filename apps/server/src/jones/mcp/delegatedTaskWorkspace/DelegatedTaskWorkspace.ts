@@ -1,10 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Canonicalizes worktree paths like t3_thread_launch's existing-worktree check without adding a FileSystem requirement to OrchestratorMcpService's layer.
 import * as NodeFSP from "node:fs/promises";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import type * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";

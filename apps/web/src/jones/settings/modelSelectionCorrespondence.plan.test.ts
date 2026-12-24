@@ -1,15 +1,13 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ProviderDriverKind,
-  type ModelSelection,
   type ServerSettings,
   type ServerSettingsPatch,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -512,6 +510,45 @@ describe("cross-environment model selection planning", () => {
       ).toBeNull();
     },
   );
+
+  it.each([
+    ["the same API", "https://models.example.invalid/v1", true],
+    ["another API", "https://other.example.invalid/v1", false],
+  ] as const)("keeps a text generator's shared id only on %s", (_, baseUrl, saves) => {
+    const instanceId = ProviderInstanceId.make("writer");
+    const withGenerator = <T extends { settings: ServerSettings }>(target: T, url: string) => ({
+      ...target,
+      settings: {
+        ...target.settings,
+        textGenerators: {
+          [instanceId]: {
+            kind: "openaiCompatible" as const,
+            baseUrl: url,
+            apiKey: "",
+            enabled: true,
+          },
+        },
+      },
+    });
+    const patch = { textGenerationModelSelection: { instanceId, model: "small" } };
+    const resolve = createModelSelectionResolver({
+      ...context,
+      representative: withGenerator(representative, "https://models.example.invalid/v1"),
+      settingsForDestination,
+    });
+    const destination = withGenerator(
+      {
+        environmentId: remote.environmentId,
+        label: remote.label,
+        settings: remote.serverConfig.settings,
+        projectId: null,
+      },
+      baseUrl,
+    );
+    const resolved = resolve(patch, destination);
+    if (saves) expect(resolved).toEqual({ patch });
+    else expect(resolved).toHaveProperty("refused");
+  });
 
   it("rejects a model absent from the destination catalog before dispatch", () => {
     expect(

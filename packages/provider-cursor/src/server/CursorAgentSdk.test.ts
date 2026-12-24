@@ -1,7 +1,7 @@
 import type { InteractionUpdate, ListRunsOptions, RunResult } from "@cursor/sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -743,9 +743,7 @@ describe("CursorAgentSdkRunner", () => {
       const start = (conversationId: string, id: number) => {
         let complete: (completion: object) => void = () => {};
         const abort = vi.fn();
-        const kept: unknown = (
-          Reflect.get(globalThis, Symbol.for("@cursor/sdk.backgroundShell")) as Function
-        )({
+        (Reflect.get(globalThis, Symbol.for("@cursor/sdk.backgroundShell")) as Function)({
           conversationId,
           command: "sleep 60",
           shell: {
@@ -755,7 +753,7 @@ describe("CursorAgentSdkRunner", () => {
             onComplete: (listener: typeof complete) => (complete = listener),
           },
         });
-        return { kept, abort, complete: (completion: object) => complete(completion) };
+        return { abort, complete: (completion: object) => complete(completion) };
       };
       const events: Array<object> = [];
       const stops: Array<() => void> = [];
@@ -785,7 +783,7 @@ describe("CursorAgentSdkRunner", () => {
 
       const killed = start("agent-cursor-agent-sdk-test", 10);
       const finished = start("agent-cursor-agent-sdk-test", 20);
-      const foreign = start("agent-someone-else", 30);
+      start("agent-someone-else", 30);
       const lost = start("agent-cursor-agent-sdk-test", 40);
       killed.complete({ exitObserved: true, code: null, aborted: true });
       finished.complete({
@@ -798,7 +796,6 @@ describe("CursorAgentSdkRunner", () => {
       yield* Deferred.await(reported);
       stops[0]!();
 
-      assert.deepStrictEqual([killed.kept, finished.kept, foreign.kept], [true, true, false]);
       assert.strictEqual(killed.abort.mock.calls.length, 1);
       const shell = (id: string, pid: number) => ({ id, pid, command: "sleep 60" });
       assert.deepStrictEqual(events, [

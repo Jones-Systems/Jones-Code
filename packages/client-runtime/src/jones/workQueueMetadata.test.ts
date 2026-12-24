@@ -1,7 +1,7 @@
 // oxlint-disable-next-line typescript/triple-slash-reference -- The shared fixture declarations are an ambient script with no module to import.
 /// <reference path="../../../contracts/src/jones/fixtureModules.d.ts" />
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { RelayConnectionTarget, type PreparedConnection } from "../connection/model.ts";

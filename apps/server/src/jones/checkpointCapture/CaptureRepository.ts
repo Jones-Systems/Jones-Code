@@ -7,7 +7,7 @@ import {
   VcsProcessExitError,
   VcsRepositoryDetectionError,
   type VcsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as VcsDriver from "../../vcs/VcsDriver.ts";
 import { CHECKPOINT_CAPTURE_OPERATION } from "../../vcs/VcsProcess.ts";

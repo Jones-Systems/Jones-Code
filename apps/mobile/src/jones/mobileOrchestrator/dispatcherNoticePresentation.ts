@@ -1,4 +1,4 @@
-import type { OrchestrationV2RunStatus } from "@t3tools/contracts";
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
 import type { DispatcherRecovery } from "./dispatcherFailure";

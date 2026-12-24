@@ -1,4 +1,5 @@
-import { ClaudeSettings, CustomModelSetting, type ServerSettings } from "@t3tools/contracts";
+import { CustomModelSetting } from "@t3tools/contracts/model";
+import { ClaudeSettings, type ServerSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";

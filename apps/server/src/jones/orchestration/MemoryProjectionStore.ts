@@ -1,13 +1,25 @@
 import * as Schema from "effect/Schema";
 import {
+  RunId,
+  ThreadId,
+  ProjectId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   idleCompactionOf,
   isDelegatedAppThread,
   OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
-  ProviderRequestKind,
   type OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+  type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadResult,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import {
   RecordedAppThread,
   RecordedRun,
@@ -44,21 +56,7 @@ import * as Stream from "effect/Stream";
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
-import {
-  type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2SearchThreadInput,
-  type OrchestrationV2SearchThreadResult,
-} from "@t3tools/contracts";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
-import {
-  ThreadId,
-  ProjectId,
-  type ProviderSessionId,
-  type ProviderThreadId,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -685,6 +683,30 @@ export const makeMemoryLayer = (
                 .sort((left, right) => left.threadId.localeCompare(right.threadId));
             }),
           ),
+        listActiveThreadPage: ({ projectId, cursor, limit }) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              const active = [...state.projections.values()]
+                .map(({ thread }) => thread)
+                .filter(
+                  (thread) =>
+                    thread.deletedAt === null &&
+                    thread.archivedAt === null &&
+                    thread.lineage.sideChat !== true &&
+                    thread.lineage.workflowStep !== true &&
+                    (projectId === null || thread.projectId === projectId),
+                )
+                .toSorted(
+                  (a, b) =>
+                    DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt) ||
+                    b.id.localeCompare(a.id),
+                );
+              return {
+                total: active.length,
+                threads: active.slice(cursor, cursor + limit).map(({ id }) => ({ id })),
+              };
+            }),
+          ),
         listActiveThreads: (projectId) =>
           Ref.get(replayState).pipe(
             Effect.map((state) =>
@@ -1050,6 +1072,7 @@ export const makeMemoryLayer = (
               history: visibleTurnItems.flatMap(({ item, visibility }) =>
                 visibility === "synthetic" ? [] : [item],
               ),
+              unreadItems: 0,
             })),
           ),
         getRestoreIsolationThreads: (threadId, worktreePath) =>
@@ -1543,6 +1566,34 @@ export const makeMemoryLayer = (
               .map((projection) => projection.thread.id);
           },
         ),
+        endDeletedThreadProviderWork: Ref.update(replayState, (state) => ({
+          ...state,
+          projections: new Map(
+            [...state.projections].map(([threadId, projection]) => {
+              const deletedAt = projection.thread.deletedAt;
+              if (deletedAt === null) return [threadId, projection] as const;
+              return [
+                threadId,
+                {
+                  ...projection,
+                  providerTurns: projection.providerTurns.map((turn) =>
+                    turn.status === "pending" || turn.status === "running"
+                      ? { ...turn, status: "cancelled" as const, completedAt: deletedAt }
+                      : turn,
+                  ),
+                  providerThreads: projection.providerThreads.map((thread) =>
+                    thread.status === "active" ? { ...thread, status: "idle" as const } : thread,
+                  ),
+                  providerSessions: projection.providerSessions.map((session) =>
+                    session.status === "stopped" || session.status === "error"
+                      ? session
+                      : { ...session, status: "stopped" as const },
+                  ),
+                },
+              ] as const;
+            }),
+          ),
+        })),
         getUnreadableThreadIds: () => Effect.succeed([]),
         getPendingNativeRequests: Effect.fn("ProjectionStore.getPendingNativeRequests")(
           function* (threadId, providerTurnId, retained) {
@@ -2261,6 +2312,8 @@ export const makeMemoryLayer = (
                 ),
               ),
             ),
+        // Rows here are already decoded, so none is too large or unreadable to hand off.
+        getBoundedHandoffItems: (threadId, runIds) => service.getHandoffItems(threadId, runIds),
         sumTurnStartHistory: (threadId, cost) =>
           service
             .getTurnStartHistory(threadId)

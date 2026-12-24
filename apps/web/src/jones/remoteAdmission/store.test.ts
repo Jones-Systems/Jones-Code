@@ -7,7 +7,7 @@ import {
 } from "./store";
 import { admissionFixture, admissionSnapshot } from "./testFixtures";
 import * as Cause from "effect/Cause";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { RemoteAdmissionError } from "@t3tools/client-runtime/jones/remote-admission";
 import { remoteAdmissionRequest } from "./runtime";
 import { attentionDismissals, receiverAttention } from "./attentionPersistence";

@@ -5,7 +5,8 @@ import {
   dispatcherSlotFailure,
   type DispatcherFailureRecovery,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import type { DispatcherSlotState, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import { useNavigate } from "@tanstack/react-router";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import * as Option from "effect/Option";

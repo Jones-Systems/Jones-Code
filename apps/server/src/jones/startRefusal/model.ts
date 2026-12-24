@@ -1,12 +1,14 @@
 import type {
   MessageId,
   CommandId,
-  OrchestrationV2DelegatedCompletionDelivery,
-  OrchestrationV2StoredEvent,
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DelegatedCompletionDelivery,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
 
 export type AttemptScope = "delegated_completion" | "dependency_wake";
 export type RefusalReason =

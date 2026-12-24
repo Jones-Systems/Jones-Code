@@ -3,9 +3,20 @@ import * as RemoteFollowUp from "../remoteDelegation/FollowUp.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { canonicalJson } from "../remoteDelegation/shared.ts";
 import type { FollowUpIntent } from "../remoteDelegation/IntentStore.ts";
-import { OrchestratorMcpThreadSendResult } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ClientLaunchSuccess } from "@t3tools/contracts/jones/clientLaunch";
+import type { LinkedSendReceiptInput } from "@t3tools/contracts/jones/linkedSendReceipt";
+import { LinkedThreadOriginLink } from "@t3tools/contracts/jones/linkedThreads";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
+import {
+  OrchestratorMcpThreadSendResult,
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
-import { RuntimeMode } from "@t3tools/contracts";
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
@@ -14,17 +25,6 @@ import {
 } from "../threadResultDependencies/DependencyStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as DependencyChanges from "../threadResultDependencies/DependencyChanges.ts";
-import {
-  ClientLaunchSuccess,
-  EnvironmentId,
-  OrchestratorMcpCapabilitiesResult,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadReadResult,
-  ThreadRequestObservation,
-  ThreadId,
-  LinkedThreadOriginLink,
-  type LinkedSendReceiptInput,
-} from "@t3tools/contracts";
 import * as LinkedThreads from "../linkedThreads/LinkedThreads.ts";
 import { actorFromCaller } from "../linkedThreads/authorization.ts";
 import * as Option from "effect/Option";
@@ -44,7 +44,6 @@ import * as RequestContextSender from "./RequestContextSender.ts";
 import * as SendOrigin from "./SendOrigin.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
-import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import {
   intent,
   isDefiniteLaunchRefusal,
@@ -203,7 +202,7 @@ export const make = Effect.gen(function* () {
       | {
           readonly createdAt: string;
           readonly runtimeMode: RuntimeMode;
-          readonly interactionMode: import("@t3tools/contracts").ProviderInteractionMode;
+          readonly interactionMode: import("@t3tools/contracts/providerPolicy").ProviderInteractionMode;
         }
       | undefined;
     let launchObservation: ObservationRow | undefined;

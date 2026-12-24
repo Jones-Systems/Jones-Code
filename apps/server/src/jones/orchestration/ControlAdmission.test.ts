@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ControlAdmission from "./ControlAdmission.ts";
-import type { ProviderRuntimeBinding } from "@t3tools/contracts";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";

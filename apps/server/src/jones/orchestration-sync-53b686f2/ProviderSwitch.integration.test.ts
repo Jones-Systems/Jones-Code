@@ -6,27 +6,28 @@ import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudge
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
-  type ChatAttachment,
   EventId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurnTokenUsage,
-  type OrchestrationV2ThreadProjection,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
-  ProviderDriverKind,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurnTokenUsage,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1186,6 +1187,17 @@ describe("orchestration v2 provider switching", () => {
           assert.isUndefined(handoff.delivery);
           yield* dispatch(3, "Continue after compact", CLAUDE_MODEL_SELECTION);
           yield* wait(3);
+          // The delivery record settles after the provider accepts the start, which can outlast the run.
+          yield* orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "context-handoff.updated" &&
+                event.payload.id !== handoff.id &&
+                event.payload.delivery !== undefined &&
+                event.payload.delivery.status !== "pending",
+            ),
+            Stream.runHead,
+          );
           const afterCompact = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(afterCompact.runs.at(-1)?.status, "completed");
           assert.include(
@@ -2352,7 +2364,7 @@ describe("orchestration v2 provider switching", () => {
 
   // regression: #15993 t3_worktree_handoff releases the Claude session that runs it. Nothing
   // was left to report how the call ended, so it stayed running and the thread stayed Waiting.
-  it.live("interrupts the handoff tool call that releases its own session", () =>
+  it.live("completes the handoff tool call that releases its own session", () =>
     Effect.gen(function* () {
       const key = "handoff-cuts-off-tool-call";
       const worktreePath = yield* checkpointWorkspace(key);
@@ -2451,7 +2463,7 @@ describe("orchestration v2 provider switching", () => {
         const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
         assert.equal(projection.runs.at(-1)?.status, "completed");
         const toolCall = projection.turnItems.find((item) => item.id === toolCallId);
-        assert.equal(toolCall?.status, "interrupted");
+        assert.equal(toolCall?.status, "completed");
         assert.isNotNull(toolCall?.completedAt);
         assert.deepEqual(
           derivePendingBackgroundWork({

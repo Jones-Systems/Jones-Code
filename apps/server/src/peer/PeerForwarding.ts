@@ -1,9 +1,15 @@
-import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts";
-import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts/jones/dispatcher";
+import { INSTALL_STATUS_TOOL } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type {
+  LinkedSendReceiptInput,
+  LinkedSendReceiptResult,
+} from "@t3tools/contracts/jones/linkedSendReceipt";
 import {
-  type EnvironmentId,
-  type LinkedSendReceiptInput,
-  type LinkedSendReceiptResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
+} from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -14,9 +20,8 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
-  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -2,7 +2,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Each native protocol fixture owns its exact root and drains its startup before cleanup.
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
 import * as NodeFSP from "node:fs/promises";

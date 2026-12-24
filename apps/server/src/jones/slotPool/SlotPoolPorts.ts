@@ -1,14 +1,10 @@
+import type { IsoDateTime, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DelegatedTaskLiveness } from "@t3tools/contracts/jones/delegatedTaskLiveness";
+import type { SlotPoolId, SlotPoolTemplate } from "@t3tools/contracts/jones/slotPool";
 import type {
-  DelegatedTaskLiveness,
-  IsoDateTime,
-  NodeId,
   OrchestratorMcpFailure,
   OrchestratorMcpTerminalDelegatedTaskStatus,
-  RunId,
-  SlotPoolId,
-  SlotPoolTemplate,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";

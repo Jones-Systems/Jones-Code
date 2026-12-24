@@ -1,4 +1,4 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesignRequestBinding } from "@t3tools/contracts/jones/designRequests";
 import {
   createDesignRequestGateway,

@@ -1,9 +1,6 @@
-import type {
-  PullRequestCheck,
-  PullRequestCheckObservation,
-  PullRequestChecksState,
-  ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheck, PullRequestChecksState } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 
 /** A first read this long after the watch started cannot have seen the checks run. */
 export const LATE_BASELINE_MS = 3 * 60_000;

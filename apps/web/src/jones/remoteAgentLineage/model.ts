@@ -1,4 +1,11 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveMachineIdentity as resolveDeviceIdentity } from "@t3tools/contracts/jones/devicePresentation";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
 import {
@@ -6,15 +13,6 @@ import {
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
 import { isPreferredRemoteSubagent } from "@t3tools/client-runtime/state/thread-subagents";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  ScopedThreadRef,
-  OrchestrationV2Subagent,
-  OrchestrationV2RemoteTaskChild,
-  OrchestrationV2ThreadShell,
-  ThreadId,
-} from "@t3tools/contracts";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 

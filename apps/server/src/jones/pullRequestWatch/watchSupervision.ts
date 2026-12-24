@@ -1,9 +1,9 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import type {
-  OrchestrationV2Notification,
-  ThreadId,
   ThreadPullRequestSnapshot,
   ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

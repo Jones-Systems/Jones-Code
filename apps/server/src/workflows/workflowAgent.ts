@@ -2,11 +2,12 @@
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { identity } from "effect/Function";
+import * as Function from "effect/Function";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Activity, DurableDeferred } from "effect/workflow";
+import * as Activity from "effect/workflow/Activity";
+import * as DurableDeferred from "effect/workflow/DurableDeferred";
 
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -132,7 +133,7 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       })
       .pipe(
         watch.onFailure === "pause"
-          ? identity
+          ? Function.identity
           : Effect.catch((error) =>
               Effect.succeed<AgentResult>({ ending: "failed", detail: text(error), reply: "" }),
             ),
@@ -153,7 +154,7 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     // the workflow even when the step normally returns failures to its caller.
     const stopping = agents
       .interrupt({ ...threadOf, turnId: turn.turnId, workflowRunId })
-      .pipe(turn.environment === undefined ? Effect.retry({ times: 2 }) : identity);
+      .pipe(turn.environment === undefined ? Effect.retry({ times: 2 }) : Function.identity);
     const stop: "stopped" | "ended" | "failed" = yield* watch.onFailure === "pause"
       ? stopping
       : stopping.pipe(
@@ -185,7 +186,11 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     };
   });
   return yield* settled.pipe(
-    Effect.map((result): TurnEnd => ({ result })),
+    Effect.map((result): TurnEnd =>
+      result.ending === "unreadable" && watch.onFailure === "pause"
+        ? { lost: result.detail }
+        : { result },
+    ),
     Effect.catch((error) =>
       Effect.succeed<TurnEnd>(
         error._tag === "WorkflowAgentMutationUncertain"
@@ -293,7 +298,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         })),
         // No machine, no project, no link: for a step that takes failure as an answer, that is one.
         onFailure === "pause"
-          ? identity
+          ? Function.identity
           : Effect.catchTags({
               WorkflowAgentError: (error) =>
                 Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
@@ -399,11 +404,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
     let stopped = false;
     let died = false;
+    let limited = false;
     for (let correction = 0; turn.failed === undefined; correction++) {
       const result = yield* ended(turn, startedAt, round, correction);
       if (result.ending !== "completed") {
         stopped = result.ending === "stopped";
         died = result.ending === "failed";
+        limited = result.usageLimited === true;
         problem = `the agent's turn was ${stopped ? "stopped" : "cut short"}: ${result.detail}`;
         break;
       }
@@ -460,10 +467,10 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         agents
           .interrupt({ ...threadOf(lost), turnId: lost.turnId, workflowRunId: run.runId })
           .pipe(
-            lost.environment === undefined ? Effect.retry({ times: 2 }) : identity,
+            lost.environment === undefined ? Effect.retry({ times: 2 }) : Function.identity,
             Effect.as(true),
             onFailure === "pause"
-              ? identity
+              ? Function.identity
               : Effect.catchTags({ WorkflowAgentError: () => Effect.succeed(false) }),
           ),
         lost.environment !== undefined,
@@ -473,8 +480,8 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // A turn that died is not the job's fault the first time: once more, on a thread of its own,
     // or on the same thread for a step that continues one, since only that thread has its project.
     // Anything else is not tried again behind a person's back: one they stopped, one that never
-    // started, or one that did its work and would not give its result, which may have acted.
-    if (round % 2 === 0 && died && !lingers) continue;
+    // started, one a usage limit ended, or one that did its work and would not give its result.
+    if (round % 2 === 0 && died && !lingers && !limited) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,
@@ -505,6 +512,8 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       // Resuming starts the agent's job again from the top, which is a person's call.
       true,
     );
+    // Odd rounds are retries. Skip the unused one so a manual resume gets its own retry.
+    if (limited && round % 2 === 0) round++;
   }
 });
 

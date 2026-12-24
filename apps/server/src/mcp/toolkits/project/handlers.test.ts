@@ -16,21 +16,15 @@ import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../../../jones/orchestration/SupersededTerminalTrace.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ProviderDriverKind,
-  type ServerProvider,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-  OrchestratorMcpThreadImportInput,
-  type ModelSelection,
-  type ProjectScript,
-  type Project as ProjectRecord,
-  type RuntimeMode,
-  GitCommandError,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadImportInput } from "@t3tools/contracts/orchestratorMcp";
+import type { ProjectScript, Project as ProjectRecord } from "@t3tools/contracts/project";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
@@ -61,7 +55,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
@@ -636,7 +630,7 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
                   : storedReceipts.getByCommandId(commandId),
         }),
   );
-  const receipt = (commandId: import("@t3tools/contracts").CommandId) =>
+  const receipt = (commandId: import("@t3tools/contracts/baseSchemas").CommandId) =>
     CommandReceipts.CommandReceiptStoreV2.pipe(
       Effect.flatMap((store) => store.getByCommandId(commandId)),
       Effect.provide(dependencies),
@@ -646,7 +640,7 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
       Effect.flatMap((threads) => threads.getThreadProjection(threadId)),
       Effect.provide(dependencies),
     );
-  const creationReceipts = (commandId: import("@t3tools/contracts").CommandId) =>
+  const creationReceipts = (commandId: import("@t3tools/contracts/baseSchemas").CommandId) =>
     SqlClient.SqlClient.pipe(
       Effect.flatMap(
         (sql) =>

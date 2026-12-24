@@ -1,5 +1,5 @@
 import type { PersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
-import type { ProjectIconColor } from "@t3tools/contracts";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { isProjectFaviconFallbackUrl } from "@t3tools/shared/projectFavicon";
 import { FolderCodeIcon } from "lucide-react";
 import { createElement } from "react";

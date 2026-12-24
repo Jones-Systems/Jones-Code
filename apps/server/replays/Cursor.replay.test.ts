@@ -1,10 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProviderSessionId,
-  ThreadId,
-  type ProviderReplayEntry,
-  type ProviderReplayTranscript,
-} from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderReplayEntry,
+  ProviderReplayTranscript,
+} from "@t3tools/contracts/orchestrationV2";
 import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,6 +17,7 @@ import {
   type CursorAgentSdkReplayTranscript,
 } from "../src/orchestration-v2/Adapters/CursorAdapter.testkit.ts";
 import { messageRestartInput } from "../testkit/fixtures/message_steering/input.ts";
+import { assertRestartSteerOutput } from "../testkit/fixtures/message_steering/shared_output.ts";
 import {
   findReplayFixture,
   itRunsReplayFixtures,
@@ -209,6 +209,7 @@ describe("Cursor replay fixtures", () => {
             "../testkit/fixtures/message_steering/cursor_restart_transcript.ndjson",
             import.meta.url,
           ),
+          assertOutput: assertRestartSteerOutput,
         },
         harness: {
           ...CursorOrchestratorReplayHarness,

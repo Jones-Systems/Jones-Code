@@ -1,4 +1,4 @@
-import type { HostStatus, HostStatusSnapshot } from "@t3tools/contracts";
+import type { HostStatus, HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 export { fetchHostStatus } from "./jones/hostStatus/state";
 
 export const HOST_STATUS_NAMES = {

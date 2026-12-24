@@ -1,9 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useSyncExternalStore } from "react";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import type { DeviceStreamClient } from "@t3tools/client-runtime/device/stream";
 import type { StreamDiagnostics } from "@t3tools/client-runtime/jones/device/stream-diagnostics";

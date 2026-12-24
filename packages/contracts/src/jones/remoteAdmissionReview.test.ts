@@ -5,11 +5,8 @@ import {
   RemoteAdmissionStatus,
   RemoteAdmissionEvaluation,
 } from "./remoteAdmission.ts";
-import {
-  EnvironmentAuthenticatedAuth,
-  EnvironmentInternalError,
-  EnvironmentHttpConflictError,
-} from "../environmentHttp.ts";
+import { EnvironmentHttpConflictError } from "../environmentConnectHttp.ts";
+import { EnvironmentAuthenticatedAuth, EnvironmentInternalError } from "../environmentHttp.ts";
 import { RemoteAdmissionDecision } from "./remoteAdmissionHttp.ts";
 import {
   REMOTE_ADMISSION_REVIEW_VERSION,

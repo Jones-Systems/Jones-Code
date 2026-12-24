@@ -3,7 +3,7 @@ import type {
   DesktopSuperwhisperBridge,
   SuperwhisperDeliveryPayload,
   SuperwhisperEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { useEffect, useEffectEvent } from "react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { subscribeDocumentReturn } from "../../lib/documentActivity";

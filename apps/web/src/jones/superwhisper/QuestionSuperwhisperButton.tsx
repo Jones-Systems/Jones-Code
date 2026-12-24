@@ -1,5 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
-import type { SuperwhisperQuestionTarget } from "@t3tools/contracts";
+import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
 import { useGT } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";

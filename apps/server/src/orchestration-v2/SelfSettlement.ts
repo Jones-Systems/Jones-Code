@@ -1,13 +1,11 @@
+import type { ProviderSessionId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
   OrchestrationV2ServerCommand,
   OrchestrationV2ThreadProjection,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 type SettlementProjection = Pick<
   OrchestrationV2ThreadProjection,

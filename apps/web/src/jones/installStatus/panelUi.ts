@@ -1,6 +1,7 @@
 import { migrationReview } from "./migrationLimit";
 import { randomUUID } from "../../lib/utils";
-import type { DesktopUpdateState, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlan,
   JonesInstallPlanState,

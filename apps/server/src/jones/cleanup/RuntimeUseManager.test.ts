@@ -13,17 +13,16 @@ import {
   CommandId,
   EventId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
   RuntimeRequestId,
   NodeId,
   ProviderThreadId,
   CheckpointId,
-  type OrchestrationV2ProviderThread,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -162,7 +161,8 @@ const fixture = <A, E>(
       drift: "target" | "claim" | "none" | "owner" | "directory",
     ) => Effect.Effect<
       { readonly refused: boolean; readonly clears: number; readonly bindings: number },
-      RuntimeUseError
+      RuntimeUseError,
+      Scope.Scope
     >;
     readonly calls: () => number;
     readonly nativeCalls: () => number;
@@ -187,7 +187,7 @@ const fixture = <A, E>(
       status: "pending" | "resolved" | "expired",
       responseSession?: ProviderSessionId,
     ) => Effect.Effect<void, EventSink.EventSinkV2Error>;
-  }) => Effect.Effect<A, E, SqlClient.SqlClient | EffectOutbox.EffectOutboxV2>,
+  }) => Effect.Effect<A, E, SqlClient.SqlClient | EffectOutbox.EffectOutboxV2 | Scope.Scope>,
   openSucceeds = false,
   rootWorkspace = false,
   conversationWorkspace = false,

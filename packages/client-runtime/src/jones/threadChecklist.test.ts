@@ -1,10 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  IsoDateTime,
-  ThreadId,
-  type ThreadChecklist,
-  type ThreadChecklistItem,
-} from "@t3tools/contracts";
+import { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ThreadChecklist,
+  ThreadChecklistItem,
+} from "@t3tools/contracts/jones/threadChecklist";
 
 import {
   distinctChecklistSections,

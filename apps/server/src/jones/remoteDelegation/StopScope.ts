@@ -1,20 +1,22 @@
 import {
   CommandId,
   NodeId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type ProviderRuntimeEvidenceCapture,
   type ProviderSessionId,
   type ProviderThreadId,
   type ProviderTurnId,
   RunAttemptId,
   RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2RunAttempt,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";

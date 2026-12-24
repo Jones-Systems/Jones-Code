@@ -1,4 +1,4 @@
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 
 export const AgentSettingsEntries = Schema.Struct({

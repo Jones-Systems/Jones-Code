@@ -1,10 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import {
-  EventId,
-  RuntimeRequestId,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EventId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { isDelegatedTaskShownUnderParent } from "@t3tools/shared/jones/threadAttention";
 import * as Effect from "effect/Effect";
 

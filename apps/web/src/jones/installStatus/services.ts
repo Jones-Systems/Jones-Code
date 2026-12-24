@@ -1,6 +1,26 @@
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
-import type { DesktopBridge, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
+import type {
+  JonesInstallPlan,
+  JonesInstallPlanDevice,
+  JonesInstallPlanGrant,
+  JonesInstallPlanRequest,
+  JonesInstallPlanReview,
+  JonesInstallPlanResult,
+  JonesInstallPlanState,
+} from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesOperationReadResult,
+  JonesOperationReceipt,
+  JonesOperationStartInput,
+  JonesAbandonStageResult,
+  JonesRecoverCleanupResult,
+  JonesRecoveryPreflight,
+} from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type {
   JonesAction,
   JonesOperationBeforeSend,
@@ -22,25 +42,6 @@ import {
   supportsOperationReceiptReads,
   type PlanEnrollmentMatch,
 } from "@t3tools/client-runtime/jones/install-plan";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  JonesOperationReadResult,
-  JonesOperationReceipt,
-  JonesOperationStartInput,
-  JonesAbandonStageResult,
-  JonesRecoverCleanupResult,
-  JonesRecoveryPreflight,
-} from "@t3tools/contracts/jones/jonesOperations";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
-import type {
-  JonesInstallPlan,
-  JonesInstallPlanDevice,
-  JonesInstallPlanGrant,
-  JonesInstallPlanRequest,
-  JonesInstallPlanReview,
-  JonesInstallPlanResult,
-  JonesInstallPlanState,
-} from "@t3tools/contracts/jones/installPlan";
 import type { InstallStatusDevice, InstallStatusStore } from "./panelUi";
 import { archivedPlanFrom, installStatusStore, isOlderNativeState, statusTurn } from "./panelUi";
 import { operationAdmissionMessage } from "./copy";

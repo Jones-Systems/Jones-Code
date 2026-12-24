@@ -1,11 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  StorageCleanupReportReadInput,
-  ThreadId,
-  type StorageCleanupReport,
-  type StorageCleanupReportEntry,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { StorageCleanupReportReadInput } from "@t3tools/contracts/jones/storageCleanupReport";
+import type { StorageCleanupReport, StorageCleanupReportEntry } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import {
   MAX_STORAGE_CLEANUP_REPORT_RESPONSE_BYTES,

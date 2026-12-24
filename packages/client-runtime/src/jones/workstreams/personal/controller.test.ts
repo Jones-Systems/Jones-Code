@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { AtomRegistry } from "effect/reactivity";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   comparePersonalWorkstreams,
   type AcknowledgeRoutedPersonalWorkstreamResult,

@@ -1,6 +1,6 @@
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import type { UpdateEverythingRow } from "../../components/sidebar/updateEverything.logic";
 import { Checkbox } from "../../components/ui/checkbox";

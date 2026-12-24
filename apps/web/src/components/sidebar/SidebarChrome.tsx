@@ -38,7 +38,7 @@ import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useGT } from "gt-react";
-import type { JarvisDispatcherTarget } from "@t3tools/contracts";
+import type { JarvisDispatcherTarget } from "@t3tools/contracts/jones/jarvisStatus";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,

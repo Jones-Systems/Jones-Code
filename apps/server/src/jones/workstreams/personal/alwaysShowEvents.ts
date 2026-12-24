@@ -1,14 +1,15 @@
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   WorkstreamsPersonalError,
   type SetPersonalWorkstreamAlwaysShowInput,
   type SetPersonalWorkstreamAlwaysShowResult,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
-import type { CommandId, OrchestrationV2DomainEvent, ThreadId } from "@t3tools/contracts";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import type { JonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 
 export interface AlwaysShowChangedRef {
@@ -27,7 +28,7 @@ export const clearAlwaysShowForEvents = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   tables: JonesTablePresence,
   events: ReadonlyArray<OrchestrationV2DomainEvent>,
-): Effect.fn.Return<boolean, SqlError> {
+): Effect.fn.Return<boolean, SqlError.SqlError> {
   const threadIds = new Set<ThreadId>();
   for (const event of events) {
     if (event.type === "thread.settled" || event.type === "thread.deleted") {

@@ -11,13 +11,8 @@ import { beforeCleanup, beforeCleanupPath } from "../workspaceLifecycle/NativeBo
 import { makeRuntimeUseStore } from "./RuntimeUseStore.ts";
 import { overlaps as runtimeUseOverlaps } from "../ordinaryCheckout/CheckoutTarget.ts";
 import * as EffectPath from "effect/Path";
-import {
-  CommandId,
-  ProjectId,
-  ThreadId,
-  WorktreeCleanupRules,
-  type ServerSettingsError,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { WorktreeCleanupRules, type ServerSettingsError } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

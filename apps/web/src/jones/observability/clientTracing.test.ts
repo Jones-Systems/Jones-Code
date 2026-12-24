@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Tracer from "effect/Tracer";
-import { OtlpTracer } from "effect/observability";
+import * as OtlpTracer from "effect/observability/OtlpTracer";
 
 vi.mock("../../environments/primary", () => ({
   resolvePrimaryEnvironmentHttpUrl: (path: string) => `https://environment.example.test${path}`,
@@ -39,10 +39,10 @@ vi.mock("../../state/browserTraceUpload", async () => {
 });
 vi.mock("../../env", () => ({ isElectron: false }));
 vi.mock("../../branding", () => ({ APP_VERSION: "0.0.0-test" }));
-vi.mock("effect/observability", async (importOriginal) => {
-  const original = await importOriginal<typeof import("effect/observability")>();
+vi.mock("effect/observability/OtlpTracer", async (importOriginal) => {
+  const original = await importOriginal<typeof import("effect/observability/OtlpTracer")>();
   // The browser trace exporter drains through the real Flusher; only the OTLP tracer is faked.
-  return { ...original, OtlpTracer: { ...original.OtlpTracer, make: vi.fn() } };
+  return { ...original, make: vi.fn() };
 });
 
 describe("client tracing recovery", () => {

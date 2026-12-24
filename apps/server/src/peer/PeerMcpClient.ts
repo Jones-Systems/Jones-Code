@@ -1,11 +1,8 @@
-import type {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  ProviderInteractionMode,
-  RuntimeMode,
-  OrchestrationV2LinkedSender,
-  LinkedRequestContext,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { LinkedRequestContext } from "@t3tools/contracts/jones/remoteAdmission";
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

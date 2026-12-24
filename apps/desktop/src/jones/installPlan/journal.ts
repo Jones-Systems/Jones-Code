@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES,
   JONES_INSTALL_PLAN_HISTORY_LIMIT,

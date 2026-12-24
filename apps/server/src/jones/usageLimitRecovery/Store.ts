@@ -1,18 +1,17 @@
-import type {
-  CommandId,
-  IsoDateTime,
-  NodeId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-  ProviderTurnId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { RunId as RunIdSchema } from "@t3tools/contracts";
+import {
+  type CommandId,
+  type IsoDateTime,
+  type NodeId,
+  type ProjectId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+  type ProviderTurnId,
+  type RunAttemptId,
+  type RunId,
+  type ThreadId,
+  RunId as RunIdSchema,
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

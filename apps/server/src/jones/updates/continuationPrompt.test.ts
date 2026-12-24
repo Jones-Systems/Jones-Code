@@ -3,11 +3,11 @@ import {
   ContextHandoffId,
   MessageId,
   NodeId,
-  ProviderDriverKind,
   RunAttemptId,
   RunId,
-} from "@t3tools/contracts";
-import type { OrchestrationV2ContextHandoff } from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ContextHandoff } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { deliverContextHandoffs } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";

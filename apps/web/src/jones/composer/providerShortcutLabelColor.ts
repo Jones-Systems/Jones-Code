@@ -1,4 +1,5 @@
-import type { ProviderDriverKind, ServerProviderUsageLimits } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import { antigravityWindowGroup } from "@t3tools/shared/usageLimits";
 
 export function providerShortcutLabelColor(

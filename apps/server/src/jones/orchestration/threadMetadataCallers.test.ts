@@ -2,17 +2,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  EventId,
-  ProjectId,
-  ProviderInstanceId,
-  SourceControlProviderKind,
-  ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -437,6 +434,15 @@ it.live(
             Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({}),
             Layer.mock(Orchestrator.OrchestratorV2)({
               ...unusedCorePorts(),
+              listActiveThreadPage: (query) =>
+                projections
+                  .listActiveThreadPage(query)
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new Orchestrator.OrchestratorProjectionError({ threadId: first.id, cause }),
+                    ),
+                  ),
               listActiveThreads: (projectId) =>
                 projections
                   .listActiveThreads(projectId)
@@ -461,6 +467,7 @@ it.live(
       );
       const dependencies = Layer.mergeAll(
         NodeCrypto.layer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "jones-metadata-callers-list-" }),
         settings,
         // Keep the real list and shell reads. Native activity observation is
         // a separate read path outside this marker's scope.
@@ -468,6 +475,7 @@ it.live(
           Effect.gen(function* () {
             const threads = yield* ThreadManagement.ThreadManagementService;
             return Layer.mock(ThreadManagement.ThreadManagementService)({
+              listActiveThreadPage: threads.listActiveThreadPage,
               listProjectThreads: threads.listProjectThreads,
               getShellSnapshot: threads.getShellSnapshot,
             });

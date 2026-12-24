@@ -570,6 +570,7 @@ const layerProviderContinuationWorkerProvided = ProviderContinuationService.laye
       StartRefusal.layer,
       layerThreadManagementProvided,
       IdAllocator.layer,
+      EffectOutbox.layer,
     ),
   ),
 );
@@ -703,8 +704,6 @@ export const layer = Layer.mergeAll(
   layerProjectionMaintenanceProvided,
   layerLegacyV1ThreadImporterProvided,
 );
-
-export const layerScheduledTask = layerScheduledTaskProvided;
 
 import * as LegacyCleanup from "../jones/legacyBootstrap/TerminalCleanupWorker.ts";
 

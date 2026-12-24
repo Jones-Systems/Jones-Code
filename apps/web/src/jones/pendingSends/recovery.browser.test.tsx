@@ -1,19 +1,19 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ThreadLaunchError,
-  ProviderInstanceId,
-  T3_PROJECT_FILE_NAME,
-  ThreadId,
-  WS_METHODS,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchInput,
-  type ProjectReadFileInput,
-} from "@t3tools/contracts";
-import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProjectReadFileInput } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import {
   createMemoryHistory,
   createRootRoute,

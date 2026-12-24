@@ -4,10 +4,12 @@ import {
   ProjectId,
   RuntimeRequestId,
   ThreadId,
-  type AttentionInboxItem,
-  type AttentionInboxSnapshot,
-  type DestructiveGuardHold,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  AttentionInboxItem,
+  AttentionInboxSnapshot,
+} from "@t3tools/contracts/jones/attentionInbox";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 
 import { applyAttentionInboxEvent, type AttentionInboxState } from "./attentionInbox.ts";
 

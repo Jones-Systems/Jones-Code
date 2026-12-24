@@ -5,10 +5,10 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
-  LOCAL_DEVICE_HOST_ID,
   type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { LOCAL_DEVICE_HOST_ID } from "@t3tools/contracts/device";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as DateTime from "effect/DateTime";
@@ -21,7 +21,9 @@ import {
 } from "./directMediaPolicy.ts";
 import * as DeviceDirectGrants from "./DeviceDirectGrants.ts";
 
-import { HttpClient, HttpClientResponse, HttpRouter } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import { mockSessionInvalidation } from "../auth/SessionInvalidation.testkit.ts";

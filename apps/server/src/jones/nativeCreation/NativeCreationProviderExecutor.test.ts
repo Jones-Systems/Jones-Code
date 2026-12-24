@@ -20,7 +20,21 @@ import {
   ProviderRuntimeBindingError,
   ProviderAdapterRuntimePolicy,
 } from "@t3tools/provider-core/server/ProviderAdapter";
-import { CodexSettings, OrchestrationV2AppThread, NodeId, MessageId } from "@t3tools/contracts";
+import {
+  NodeId,
+  MessageId,
+  AuthSessionId,
+  EventId,
+  RunAttemptId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import packageJson from "../../../package.json" with { type: "json" };
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -30,12 +44,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { NativeCreationExecutionReferenceV2 } from "./NativeCreationExecutionTypes.ts";
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
-import {
-  AuthSessionId,
-  EventId,
-  NativeCreationHistoricalBinding,
-  OrchestrationV2Command,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Digest from "effect/crypto/Digest";
@@ -51,11 +59,6 @@ import * as Start from "../../orchestration-v2/ProviderTurnStartService.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ProviderAdapter } from "@t3tools/provider-core/server/ProviderAdapter";
 import { NativeWorkspaceVerified } from "./NativeCreationWorkspaceTypes.ts";
-import {
-  ProviderRuntimeBinding,
-  OrchestrationV2ProviderThread,
-  RunAttemptId,
-} from "@t3tools/contracts";
 import {
   NativePreparationBinding,
   nativeCreationCanonicalJson,
@@ -276,6 +279,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: deadline,
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
   });
   const grant: Authority.NativeCreationGrant = {
     grantId: "sql-grant",

@@ -7,6 +7,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  MessageId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -14,7 +15,6 @@ import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
-import { MessageId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { makeAssistantStreamingFilter } from "../../orchestration-v2/assistantStreaming.ts";

@@ -1,12 +1,17 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 

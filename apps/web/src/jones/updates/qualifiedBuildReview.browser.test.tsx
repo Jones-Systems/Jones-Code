@@ -2,15 +2,16 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { useSyncExternalStore } from "react";
-import { EnvironmentId, type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
-import type {
-  JonesUpdateBuildList,
-  JonesUpdateProvenance,
-} from "@t3tools/contracts/jones/jonesUpdates";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlanRequest,
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesUpdateBuildList,
+  JonesUpdateProvenance,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
 import { act, render, stubGlobal } from "../../../test/render";
 import { SidebarProvider } from "../../components/ui/sidebar";

@@ -1,7 +1,7 @@
 import {
   DesktopDeviceMediaTunnelInputSchema,
   DesktopDeviceMediaTunnelSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/deviceMedia";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { webContents } from "electron";

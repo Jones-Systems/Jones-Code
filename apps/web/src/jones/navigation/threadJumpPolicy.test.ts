@@ -2,7 +2,7 @@ import {
   STATIC_KEYBINDING_COMMANDS,
   THREAD_JUMP_KEYBINDING_COMMANDS,
   type KeybindingCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/keybindings";
 import {
   compileResolvedKeybindingsConfig,
   DEFAULT_KEYBINDINGS,

@@ -1,7 +1,8 @@
 import { useAtomMount, useAtomRefresh } from "@effect/atom-react";
 import { useEffect } from "react";
-import { Atom } from "effect/reactivity";
-import type { EnvironmentId, ServerProvider } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { mobileProviderWorkspaceSnapshotRefresh } from "./snapshotRefresh";
 
 const idle = Atom.make<void>(undefined);

@@ -16,7 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   hasUnseenCompletion,
   resolveThreadListStatus,
@@ -58,14 +58,9 @@ import {
   adjacentGroupMembers,
   placePinnedGroups,
 } from "@t3tools/client-runtime/state/thread-groups";
-import {
-  EnvironmentId,
-  type ExecutionEnvironmentCapabilities,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
@@ -210,7 +205,7 @@ describe("filterSidebarOperatingThreads", () => {
     expect(visible.filter(isSidebarThreadOperating)).toHaveLength(2);
     expect(active.map((item) => item.id)).toEqual(["parent", "match"]);
     const matches = searchSidebarThreads(active, "Needle");
-    expect(matches.titleMatches.map((item) => item.id)).toEqual(["match"]);
+    expect(matches.results.map((item) => item.id)).toEqual(["match"]);
     expect(matches.contentMatches).toEqual([]);
     expect(visible.filter(isSidebarThreadOperating)).toHaveLength(2);
   });

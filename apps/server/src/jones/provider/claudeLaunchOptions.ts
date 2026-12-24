@@ -1,4 +1,4 @@
-import type { ClaudeSettings } from "@t3tools/contracts";
+import type { ClaudeSettings } from "@t3tools/contracts/settings";
 import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 
 export type ClaudeLaunchConfig = Partial<Pick<ClaudeSettings, "launchArgs" | "launchOptions">>;

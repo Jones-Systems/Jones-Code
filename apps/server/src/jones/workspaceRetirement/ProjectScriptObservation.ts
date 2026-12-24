@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A bounded optional terminal observer; command issuance remains the native terminal owner's effect.
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeCrypto from "node:crypto";
-import type { TerminalWriteInput } from "@t3tools/contracts";
+import type { TerminalWriteInput } from "@t3tools/contracts/terminal";
 import type { PtyProcess } from "@t3tools/shared/PtyAdapter";
 import type { DutyIdentity } from "./DutyIdentity.ts";
 import {

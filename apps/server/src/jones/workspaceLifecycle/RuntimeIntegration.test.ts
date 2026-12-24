@@ -1,10 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import {
-  CommandId,
-  ThreadId,
-  EnvironmentId,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import { CommandId, ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";

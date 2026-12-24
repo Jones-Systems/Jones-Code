@@ -1,4 +1,4 @@
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import * as NodeOS from "node:os";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -34,7 +34,7 @@ export class NativeObservations extends Context.Reference<{
     sql: SqlClient.SqlClient,
     target: string,
     admin?: string,
-  ) => Effect.Effect<Probe, SqlError>;
+  ) => Effect.Effect<Probe, SqlError.SqlError>;
   readonly temporaryRoots: readonly string[];
 }>("jones/workspaceRetirement/NativeObservations", {
   defaultValue: () => ({

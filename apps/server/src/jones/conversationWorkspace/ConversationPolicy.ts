@@ -1,10 +1,9 @@
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
-  type ChatAttachment,
-  type CommandId,
-  type ThreadId,
   WorktreeMcpHandoffResult,
   WorktreeMcpSetupScriptStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as SecureRandom from "effect/crypto/SecureRandom";

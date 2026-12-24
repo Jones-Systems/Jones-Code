@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +23,7 @@ import {
 } from "../persistence/OrchestrationEventStore.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { expiredOutputMark, makeStepRetention, shownThreads } from "./StepRetention.ts";
 import { isPublicStoredOrchestrationEvent } from "./WireProjection.ts";
 
 export interface ProjectionVerificationV2 {
@@ -82,6 +83,18 @@ export interface ProjectionMaintenanceV2Shape {
   readonly purgeDeletedThread: (
     threadId: ThreadId,
   ) => Effect.Effect<number, HistoryMaintenanceError>;
+  /**
+   * Deletes the steps of idle threads, the tool output from before a compaction, and the nodes of
+   * finished steps, which repeat their items.
+   */
+  readonly pruneSteps: (options?: { readonly betweenPages?: Effect.Effect<void> }) => Effect.Effect<
+    {
+      readonly deletedStepCount: number;
+      readonly expiredOutputCount: number;
+      readonly deletedNodeCount: number;
+    },
+    HistoryMaintenanceError
+  >;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -135,6 +148,12 @@ const HISTORY_SWEEP_TABLES = [
   ...DELETED_THREAD_PURGE_TABLES,
   "orchestration_command_receipts",
   "orchestration_v2_projection_metadata",
+] as const;
+
+const STEP_RETENTION_TABLES = [
+  "orchestration_v2_turn_item_positions",
+  "orchestration_v2_projection_turn_items",
+  "orchestration_v2_projection_nodes",
 ] as const;
 
 type MetadataRow = {
@@ -915,27 +934,7 @@ export const layer: Layer.Layer<
       sql<{
         readonly thread_id: string;
       }>`
-      WITH RECURSIVE shown(thread_id) AS (
-        -- Only deleted threads are candidates, so seed from what live run forks show.
-        SELECT CASE WHEN json_valid(payload_json)
-          THEN json_extract(payload_json, '$.forkedFrom.threadId') END
-        FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL
-          AND (CASE WHEN json_valid(payload_json)
-            THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
-        UNION
-        SELECT transfer.source_thread_id
-        FROM orchestration_v2_projection_context_transfers AS transfer
-        JOIN orchestration_v2_projection_threads AS target
-          ON target.thread_id = transfer.target_thread_id
-        WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
-          AND target.deleted_at IS NULL
-        UNION
-        SELECT json_extract(fork.payload_json, '$.forkedFrom.threadId')
-        FROM shown
-        JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
-        WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
-      ),
+      WITH RECURSIVE ${shownThreads(sql)},
       candidate(thread_id) AS (${
         deletedThreadId === undefined
           ? sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL`
@@ -1130,6 +1129,10 @@ export const layer: Layer.Layer<
             last_error = NULL
           WHERE thread_id = ${threadId} AND status = 'failed' AND ${stillDeleted}
         `;
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_metadata
+          WHERE projection_name = ${expiredOutputMark(threadId)} AND ${stillDeleted}
+        `;
         // Its v1 events then go with the imported-history prune, and no import refills it.
         yield* sql`
           UPDATE orchestration_v2_legacy_imports
@@ -1221,6 +1224,10 @@ export const layer: Layer.Layer<
               END,
                 last_error = NULL
               WHERE thread_id = ${threadId} AND status = 'failed'
+            `;
+            yield* sql`
+              DELETE FROM orchestration_v2_projection_metadata
+              WHERE projection_name = ${expiredOutputMark(threadId)}
             `;
             yield* sql`
               UPDATE orchestration_v2_legacy_imports
@@ -1341,12 +1348,32 @@ export const layer: Layer.Layer<
       };
     }, mapHistoryMaintenanceError("prune event store"));
 
+    const steps = makeStepRetention(sql);
+    const pruneSteps = Effect.fn("ProjectionMaintenance.pruneSteps")(function* ({
+      betweenPages = Effect.void,
+    }: {
+      readonly betweenPages?: Effect.Effect<void>;
+    } = {}) {
+      yield* requireHistoryMaintenanceSafety(STEP_RETENTION_TABLES).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        NodeSqliteClient.readOnly,
+        backgroundRead,
+      );
+      const now = yield* DateTime.now;
+      return {
+        deletedStepCount: yield* steps.deleteIdleSteps(now, betweenPages),
+        expiredOutputCount: yield* steps.expireCompactedOutput(now, betweenPages),
+        deletedNodeCount: yield* steps.deleteStepNodes(betweenPages),
+      };
+    }, mapHistoryMaintenanceError("prune steps"));
+
     return ProjectionMaintenanceV2.of({
       verify: mapError("verify")(verify),
       rebuild: mapError("rebuild")(rebuild),
       compactEventStore,
       pruneEventStore,
       purgeDeletedThread,
+      pruneSteps,
     });
   }),
 );

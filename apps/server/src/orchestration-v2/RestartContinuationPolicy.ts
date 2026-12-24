@@ -1,4 +1,7 @@
-import { latestProviderTurnForAttempt, type OrchestrationV2Run } from "@t3tools/contracts";
+import {
+  latestProviderTurnForAttempt,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import {

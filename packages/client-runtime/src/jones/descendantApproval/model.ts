@@ -2,12 +2,12 @@ import {
   AuthOrchestrationOperateScope,
   sessionGrantsScope,
   type AuthSessionState,
-  type EnvironmentId,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentPresentation } from "../../connection/presentation.ts";
 import type { EnvironmentThreadShell } from "../../state/models.ts";
 import type { EnvironmentShellState } from "../../state/shell.ts";

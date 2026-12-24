@@ -1,4 +1,4 @@
-import type { CommandId } from "@t3tools/contracts";
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadTitleVerdict } from "@t3tools/provider-core/server/jones/ThreadTitleAssessment";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";

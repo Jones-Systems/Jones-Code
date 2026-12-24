@@ -1,11 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Hash the exact in-memory report and measure the serialized response without filesystem or cleanup effects.
 import * as NodeCrypto from "node:crypto";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
-  StorageCleanupReport,
   StorageCleanupReportPage,
   StorageCleanupReportReadInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/storageCleanupReport";
+import type { StorageCleanupReport } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
 export const MAX_STORAGE_CLEANUP_REPORT_RESPONSE_BYTES = 256 * 1024;

@@ -1,4 +1,4 @@
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import type { CreateThreadInput, PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
@@ -9,7 +9,7 @@ import {
   type PlanCreationOperation,
   type PlanCreationSlot,
 } from "@t3tools/client-runtime/jones/planCreationOperation";
-import type { CommandId, EnvironmentId } from "@t3tools/contracts";
+import type { CommandId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { sendPendingTurn } from "./send";
 import { pendingSends, type createPendingSendStore } from "./store";
 import { planCreationStorage, type createPlanCreationStorage } from "./planCreationStorage";

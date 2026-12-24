@@ -8,13 +8,12 @@ import {
   RunId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
-  type ThreadPullRequestLink,
-  type OrchestrationV2Subagent,
-  type ThreadGuestShare,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadGuestShare } from "@t3tools/contracts/guestShare";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";

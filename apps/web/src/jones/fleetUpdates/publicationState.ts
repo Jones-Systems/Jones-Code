@@ -1,5 +1,5 @@
 import type { FleetPublicationReport } from "@t3tools/client-runtime/jones/fleet-updates";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import type { JonesInstallPlanLaptopEvidence } from "@t3tools/contracts/jones/installPlan";
 
 interface FleetPublicationView extends FleetPublicationReport {

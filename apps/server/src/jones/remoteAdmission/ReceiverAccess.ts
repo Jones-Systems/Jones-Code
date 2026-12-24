@@ -4,12 +4,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import {
   RemoteAdmissionAccessBinding,
   type RemoteAdmissionBlockedReason,
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { canonicalJsonStrict } from "../remoteDelegation/shared.ts";
 
 export class ReceiverAccessConflict extends Schema.TaggedError<
@@ -73,7 +73,9 @@ const decodeAccessBindingJson = Schema.decodeEffect(
 );
 const decodeStoredBinding = Effect.fn("ReceiverAccess.decodeStoredBinding")((json: string) =>
   decodeAccessBindingJson(json).pipe(
-    Effect.mapError((cause) => new SqlError({ reason: new UnknownError({ cause }) })),
+    Effect.mapError(
+      (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
+    ),
   ),
 );
 

@@ -1,4 +1,5 @@
-import type { OrchestrationV2LimitRecovery, RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2LimitRecovery } from "@t3tools/contracts/orchestrationV2";
 
 /** What the usage-limited child's published result depends on. */
 export interface LimitedChildResultFacts {

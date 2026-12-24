@@ -9,12 +9,12 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { threadSupportsProviderHandoff } from "@t3tools/client-runtime/state/thread-workflows";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings, resolveSendEnvMode } from "@t3tools/shared/projectSettings";
@@ -77,7 +77,7 @@ import {
   requiredComposerProvider,
 } from "../threadConfiguration/composerSelection";
 import { canRouteAccountForSelection } from "../accountRouting/composerAccountRouting";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 async function prepareWorkspace(
   session: DraftSessionState,

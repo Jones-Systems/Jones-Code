@@ -1529,7 +1529,6 @@
         "apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx",
         "apps/web/src/components/chat/ProviderModelPicker.browser.test.tsx",
         "apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx",
-        "apps/web/src/components/ChatView.modelPick.browser.test.tsx",
         "apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx",
         "apps/web/src/components/chat/composerControlsOwnership.test.ts",
         "packages/client-runtime/src/modelSearch.test.ts",
@@ -1540,7 +1539,7 @@
         "vp lint apps/web/src/jones/composer/ComposerQuickControls.tsx apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx apps/web/src/jones/composer/composerQuickControlOptions.ts apps/web/src/jones/useTimedClick.ts apps/web/src/components/chat/ComposerModelEffort.tsx apps/web/src/components/chat/ComposerControlsBar.tsx apps/web/src/components/chat/restingComposerControlsMeasurement.ts",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict",
-        "cd apps/web && vp test run --project browser src/components/chat/ProviderModelPicker.browser.test.tsx src/components/chat/ProviderModelPicker.composition.browser.test.tsx src/components/ChatView.modelPick.browser.test.tsx src/components/chat/ComposerPermissionsSection.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/components/chat/ProviderModelPicker.browser.test.tsx src/components/chat/ProviderModelPicker.composition.browser.test.tsx src/components/chat/ComposerPermissionsSection.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project unit src/components/chat/composerControlsOwnership.test.ts src/jones/composer/attachmentCapacity.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run packages/client-runtime/src/modelSearch.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
@@ -1575,14 +1574,16 @@
         "apps/web/src/jones/settings/DefaultModelPicker.browser.test.tsx",
         "apps/web/src/jones/settings/modelSelectionCorrespondence.test.ts",
         "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
-        "apps/web/src/components/settings/scopedSettings.test.ts"
+        "apps/web/src/components/settings/scopedSettings.test.ts",
+        "apps/web/src/jones/settings/scopedModelSave.test.ts"
       ],
       "commands": [
         "vp test run --root apps/web --config vite.config.ts src/jones/settings/modelSelectionCorrespondence.test.ts src/jones/settings/modelSelectionCorrespondence.plan.test.ts src/components/settings/scopedSettings.test.ts --project unit --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts src/jones/settings/DefaultModelPicker.browser.test.tsx --project browser --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
         "vp lint apps/web/src/jones/settings/DefaultModelPicker.tsx apps/web/src/jones/settings/DefaultModelPicker.browser.test.tsx apps/web/src/jones/settings/modelSelectionCorrespondence.ts apps/web/src/jones/settings/modelSelectionCorrespondence.test.ts apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts apps/web/src/components/chat/ComposerModelEffort.tsx apps/web/src/components/settings/scopedSettings.ts apps/web/src/components/settings/useScopedSettings.ts apps/web/src/components/settings/useScopedModelAvailability.ts apps/web/src/components/settings/ProjectDefaultsSettings.tsx apps/web/src/components/settings/settingsLayout.tsx apps/web/src/components/settings/SettingsPanels.tsx",
-        "node scripts/jones/check-boundary.ts --strict"
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp test run apps/web/src/jones/settings/scopedModelSave.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
@@ -1637,13 +1638,15 @@
         "apps/server/src/jones/mcp/agentMessageHeader.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
         "apps/server/src/mcp/OrchestratorMcpService.test.ts",
-        "apps/server/src/jones/platformCompatibility/mcp/toolkits/orchestrator/tools.test.ts"
+        "apps/server/src/jones/platformCompatibility/mcp/toolkits/orchestrator/tools.test.ts",
+        "apps/web/src/jones/agentMessages/header.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/jones/mcp/agentMessageHeader.test.ts apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/orchestrator/tools.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/server/src/jones/mcp/agentMessageHeader.ts apps/server/src/jones/mcp/agentMessageHeader.test.ts apps/server/src/mcp/OrchestratorMcpService.ts apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts apps/server/src/mcp/toolkits/orchestrator/tools.ts",
         "vp run --filter t3 typecheck",
-        "node scripts/jones/check-boundary.ts --strict"
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp test run apps/web/src/jones/agentMessages/header.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
@@ -2518,7 +2521,8 @@
         "packages/contracts/src/jones/jonesUpdates.catalog.test.ts",
         "apps/server/src/jones/updates/configComposition.test.ts",
         "apps/server/src/jones/updates/launcherConnectComposition.test.ts",
-        "apps/server/src/jones/updates/retainedPolicyConfig.test.ts"
+        "apps/server/src/jones/updates/retainedPolicyConfig.test.ts",
+        "apps/server/src/jones/cloud/qualifiedRollback.test.ts"
       ],
       "commands": [
         "vp test run apps/server/integration/jones-e2e/installRehearsal/fleetRehearsal.integration.test.ts apps/server/integration/jones-e2e/installRehearsal/trace.test.ts scripts/jones/updates/rehearse-install.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -2541,7 +2545,8 @@
         "vp test run apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/persistence/ForeignHistoryCompatibility.test.ts apps/server/src/persistence/Migrations/064_CanonicalizeThreadPullRequestLinks.test.ts apps/server/src/persistence/Migrations/066_RepairClientSettlementTimestamps.test.ts apps/server/src/jones/updates/recoverStagedSelection.test.ts scripts/jones/updates/recover-staged-selection.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run scripts/jones/updates/desktop-worker-smoke.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/jones/updates/qualifiedBuildReview.browser.test.tsx packages/contracts/src/jones/jonesUpdates.catalog.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/jones/updates/configComposition.test.ts apps/server/src/jones/updates/launcherConnectComposition.test.ts apps/server/src/jones/updates/retainedPolicyConfig.test.ts --maxWorkers=1 --no-file-parallelism"
+        "vp test run apps/server/src/jones/updates/configComposition.test.ts apps/server/src/jones/updates/launcherConnectComposition.test.ts apps/server/src/jones/updates/retainedPolicyConfig.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/cloud/qualifiedRollback.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
@@ -7779,13 +7784,12 @@
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
         "apps/web/src/components/sidebar/mainAppLocation.test.ts",
-        "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
         "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
         "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
         "apps/desktop/src/jones/sshRunner.test.ts"
       ],
       "commands": [
-        "vp test run apps/web/src/jones/navigation/navigationEntries.test.ts apps/web/src/components/sidebar/mainAppLocation.test.ts apps/web/src/jones/settings/mcpToolsAvailability.test.ts apps/web/src/jones/workstreams/sendAndAdvance.test.ts apps/desktop/src/jones/sshRunner.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/web/src/jones/navigation/navigationEntries.test.ts apps/web/src/components/sidebar/mainAppLocation.test.ts apps/web/src/jones/workstreams/sendAndAdvance.test.ts apps/desktop/src/jones/sshRunner.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"

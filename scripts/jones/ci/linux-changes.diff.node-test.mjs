@@ -578,7 +578,9 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends 
     ),
   );
   NodeAssert.ok(
-    [...graph.edges.values()].some((targets) => targets.has("packages/contracts/src/index.ts")),
+    [...graph.edges.values()].some((targets) =>
+      targets.has("packages/contracts/src/baseSchemas.ts"),
+    ),
   );
   // Import text inside strings, templates and comments is not an import.
   NodeAssert.ok(

@@ -4,7 +4,7 @@ import type {
   ProjectSearchContentsInput,
   ProjectSearchContentsResult,
   ProjectSearchEntriesResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/project";
 
 export type WorkspaceIndexVariant = "paths" | "content";
 

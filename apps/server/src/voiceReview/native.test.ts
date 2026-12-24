@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  AuthSessionId,
-  type EnvironmentSessionPrincipalShape,
-  type ThreadRegistryThread,
-} from "@t3tools/contracts";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import type { ThreadRegistryThread } from "@t3tools/contracts/threadRegistry";
 import * as Effect from "effect/Effect";
 import { makeVoiceReviewNativeReadPort } from "./native.ts";
 import type { VoiceReviewPersonalMembership } from "./bridge.ts";

@@ -1,8 +1,8 @@
 import type {
-  VoiceReviewRecentList,
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadRegistry";
+import type { VoiceReviewRecentList } from "@t3tools/contracts/voiceReview";
 
 const now = "2026-10-02T12:00:00Z";
 const baseDraft = {

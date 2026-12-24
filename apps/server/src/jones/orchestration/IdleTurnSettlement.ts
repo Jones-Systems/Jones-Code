@@ -1,4 +1,4 @@
-import type { ProviderTurnId } from "@t3tools/contracts";
+import type { ProviderTurnId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

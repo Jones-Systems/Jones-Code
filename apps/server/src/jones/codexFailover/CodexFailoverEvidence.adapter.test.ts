@@ -2,7 +2,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  CodexSettings,
   MessageId,
   NodeId,
   ProjectId,
@@ -10,16 +9,19 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as CodexReplay from "effect-codex-app-server/replay";
-import type { ServerNotification__CodexErrorInfo } from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo } from "effect-codex-app-server/schema";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -30,7 +32,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import packageJson from "../../../package.json" with { type: "json" };
 import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
@@ -318,10 +320,10 @@ function makeCodexReplayTranscript(input: {
 
 interface Scenario {
   readonly name: string;
-  readonly notification?: ServerNotification__CodexErrorInfo;
+  readonly notification?: V2CodexErrorInfo;
   readonly willRetry?: boolean;
   readonly replacementNotification?: boolean;
-  readonly completion?: ServerNotification__CodexErrorInfo;
+  readonly completion?: V2CodexErrorInfo;
   readonly replacementMessage?: boolean;
   readonly child?: boolean;
   readonly localFailure?: boolean;
@@ -336,7 +338,7 @@ const message = "Provider stopped this request.";
 const notification = (
   turnId: string,
   errorMessage: string,
-  info: ServerNotification__CodexErrorInfo | undefined,
+  info: V2CodexErrorInfo | undefined,
   willRetry = false,
 ): CodexReplay.CodexAppServerReplayEntry => ({
   type: "emit_inbound",
@@ -357,7 +359,7 @@ const notification = (
 const completion = (
   turnId: string,
   errorMessage: string,
-  info: ServerNotification__CodexErrorInfo | undefined,
+  info: V2CodexErrorInfo | undefined,
   status: "failed" | "completed" | "interrupted" = "failed",
 ): CodexReplay.CodexAppServerReplayEntry => ({
   type: "emit_inbound",
@@ -716,7 +718,7 @@ it.effect("the recorder blocks contrary HTTP info even when passed capacityExhau
         yield* recorder.record({
           ...harness.recorded[0]!,
           capacityExhausted: true,
-          rawErrorInfo: { [variant]: { httpStatusCode } } as ServerNotification__CodexErrorInfo,
+          rawErrorInfo: { [variant]: { httpStatusCode } } as V2CodexErrorInfo,
         });
       }
     }

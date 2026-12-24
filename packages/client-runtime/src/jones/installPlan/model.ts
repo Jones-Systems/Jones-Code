@@ -1,4 +1,9 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  FleetHostStatus,
+  FleetPlanDirectiveFenceEvidence,
+  FleetPlanDirectiveInput,
+} from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
@@ -9,20 +14,15 @@ import type {
   JonesInstallPlanTarget,
   JonesInstallPlanResult,
 } from "@t3tools/contracts/jones/installPlan";
-import { JonesOperationReceipt as ReceiptSchema } from "@t3tools/contracts/jones/jonesOperations";
-import type {
-  JonesOperationAction,
-  JonesOperationReceipt,
-  JonesOperationStartInput,
+import {
+  JonesOperationReceipt as ReceiptSchema,
+  type JonesOperationAction,
+  type JonesOperationReceipt,
+  type JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
-import type {
-  FleetHostStatus,
-  FleetPlanDirectiveFenceEvidence,
-  FleetPlanDirectiveInput,
-} from "@t3tools/contracts/jones/fleet-updates";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import { jonesInstallBlock, type JonesUpdateObservation } from "../updates/installEligibility.ts";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type { FleetStatusReadState, InstallPlanDeviceObservation } from "./presentation.ts";
 
 const terminal = new Set<JonesOperationReceipt["phase"]>([

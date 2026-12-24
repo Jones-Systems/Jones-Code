@@ -3,10 +3,10 @@ import { expect, it } from "@effect/vitest";
 import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
   AuthStandardClientScopes,
-  type EnvironmentSessionPrincipalShape,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

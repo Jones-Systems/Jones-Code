@@ -1,4 +1,7 @@
-import type { ThreadResultDependency, ThreadResultRequest } from "@t3tools/contracts";
+import type {
+  ThreadResultDependency,
+  ThreadResultRequest,
+} from "@t3tools/contracts/jones/threadResultDependency";
 
 export const terminalRun = (status: string) =>
   ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(status);

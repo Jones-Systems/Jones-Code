@@ -1,10 +1,10 @@
 import type * as Workspace from "./NativeCreationWorkspaceTypes.ts";
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
   NativeCreationEffect,
   NativeCreationHistoricalBinding,
-  type OrchestrationV2Command,
-  type AuthSessionId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nativeCreation";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -148,13 +148,13 @@ export class NativeCreationRepository extends Context.Service<
     readonly recordExecutionAcceptance?: (input: {
       readonly claimId: string;
       readonly command: OrchestrationV2Command;
-      readonly eventId: import("@t3tools/contracts").EventId;
+      readonly eventId: import("@t3tools/contracts/baseSchemas").EventId;
       readonly sequence: number;
     }) => Effect.Effect<void, NativeCreationRepositoryError>;
     readonly recordExecutionBinding?: (input: {
       readonly reference: NativeCreationExecutionReferenceV2;
       readonly expectedClaim: NativeExecutionProcessClaim;
-      readonly binding: import("@t3tools/contracts").ProviderRuntimeBinding;
+      readonly binding: import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding;
     }) => Effect.Effect<void, NativeCreationRepositoryError>;
     readonly confirmExecution?: (input: {
       readonly reference: NativeCreationExecutionReferenceV2;

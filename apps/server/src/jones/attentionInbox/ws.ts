@@ -4,10 +4,12 @@ import {
   type AttentionInboxInput,
   type AttentionInboxItemKind,
   type AttentionInboxSnapshot,
+  type GuardHoldListInput,
+} from "@t3tools/contracts/jones/attentionInbox";
+import {
   DestructiveGuardHoldError,
   type DestructiveGuardHoldResolution,
-  type GuardHoldListInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

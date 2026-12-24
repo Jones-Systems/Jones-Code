@@ -1,14 +1,16 @@
 import type { PreparedCheckout } from "../jones/orchestration/PreparedCheckout.ts";
+import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
 import {
-  type ApplicationProjectEvent,
   CommandId,
   EventId,
   RunId,
   ThreadId,
-  OrchestrationDispatchTarget,
-  ThreadTurnDispatchGuard,
-  type OrchestrationV2ServerCommand,
   NonNegativeInt,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { ThreadTurnDispatchGuard } from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import {
+  type OrchestrationV2ServerCommand,
   OrchestrationV2AppThread,
   OrchestrationV2AppThreadJson,
   OrchestrationV2DomainEvent,
@@ -20,8 +22,8 @@ import {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadDetailSnapshot,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestrationDispatchTarget } from "@t3tools/contracts/providerQueue";
 import * as Schema from "effect/Schema";
 import * as SchemaParser from "effect/SchemaParser";
 import type {

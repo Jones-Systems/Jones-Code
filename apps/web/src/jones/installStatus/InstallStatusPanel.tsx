@@ -1,6 +1,6 @@
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Children, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,

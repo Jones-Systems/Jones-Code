@@ -1,5 +1,6 @@
-import { ThreadGoalInput, ThreadGoalResult, OrchestratorMcpFailure } from "@t3tools/contracts";
-import { Tool } from "effect/ai";
+import { ThreadGoalInput, ThreadGoalResult } from "@t3tools/contracts/jones/threadGoal";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";

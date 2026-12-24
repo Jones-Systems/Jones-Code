@@ -3,14 +3,12 @@ import {
   applyGuardHoldOverlay,
   guardHoldBatchView,
 } from "@t3tools/client-runtime/jones/attention-notifications";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AttentionInboxItem } from "@t3tools/contracts/jones/attentionInbox";
 import {
   DestructiveGuardHoldError,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type AttentionInboxItem,
   type DestructiveGuardHold,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 

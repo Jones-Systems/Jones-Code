@@ -1,4 +1,4 @@
-import type { UiVariationEntry, UiVariationId } from "@t3tools/contracts";
+import type { UiVariationEntry, UiVariationId } from "@t3tools/contracts/jones/uiVariations";
 
 const SEEN_STORAGE_KEY = "jones:ui-variations:seen-v1";
 const UNSEEN_UPDATE_GRACE_MS = 5_000;

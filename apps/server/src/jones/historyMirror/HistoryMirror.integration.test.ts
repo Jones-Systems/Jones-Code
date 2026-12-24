@@ -2,19 +2,9 @@
    migrate them to Story or real in-memory layers before adding cases. */
 /* oxlint-disable effecttsgo/node-builtin-import -- synthetic replica files are inspected byte for byte. */
 import * as NodeFS from "node:fs";
-import { NodeServices } from "@effect/platform-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadResult,
-  PeerLinkError,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HISTORY_MIRROR_INVENTORY_ROUTE,
   HISTORY_MIRROR_SYNC_ROUTE,
@@ -23,6 +13,13 @@ import {
   type HistoryMirrorSyncResponse,
   THREAD_HISTORY_MIRROR_VERSION,
 } from "@t3tools/contracts/jones/historyMirror";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
@@ -37,9 +34,11 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
-import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import { describe, expect } from "vite-plus/test";
 
 import * as Auth from "../../auth/EnvironmentAuth.ts";
@@ -510,11 +509,14 @@ const POOL_SESSION = AuthSessionId.make("synthetic-mirror-session");
 const POOL_TOKEN = "synthetic-mirror-token";
 
 const poolAdmissionFailure = () =>
-  new SqlError({
-    reason: classifySqliteError(new SqliteReaderAdmissionError({ reason: "queue-timeout" }), {
-      message: "SQLite reader admission failed",
-      operation: "acquire",
-    }),
+  new SqlError.SqlError({
+    reason: SqlError.classifySqliteError(
+      new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
+      {
+        message: "SQLite reader admission failed",
+        operation: "acquire",
+      },
+    ),
   });
 
 /**
@@ -524,12 +526,15 @@ const poolAdmissionFailure = () =>
 type PoolHook = (
   text: string,
   values: ReadonlyArray<unknown>,
-) => Effect.Effect<void, SqlError> | null;
+) => Effect.Effect<void, SqlError.SqlError> | null;
 
 const poolHookedSql = (sql: SqlClient.SqlClient, hooks: { current: PoolHook | undefined }) =>
   new Proxy(sql, {
     apply(target, thisArg, args: Array<unknown>) {
-      const statement = Reflect.apply(target, thisArg, args) as Effect.Effect<unknown, SqlError>;
+      const statement = Reflect.apply(target, thisArg, args) as Effect.Effect<
+        unknown,
+        SqlError.SqlError
+      >;
       const strings = args[0];
       const hook = hooks.current;
       if (hook === undefined || !Array.isArray(strings)) return statement;
@@ -1115,8 +1120,8 @@ describe("thread history mirror across synthetic environments", () => {
       network.authFailures.set(
         laptop.origin,
         new Auth.ServerAuthSessionCredentialValidationError({
-          cause: new SqlError({
-            reason: classifySqliteError(
+          cause: new SqlError.SqlError({
+            reason: SqlError.classifySqliteError(
               new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
               {
                 message: "SQLite reader admission failed",

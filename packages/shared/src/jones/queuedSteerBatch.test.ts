@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ChatAttachmentId,
-  QUEUED_STEER_BATCH_LIMITS,
-  ThreadId,
-  type ChatAttachment,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { QUEUED_STEER_BATCH_LIMITS } from "@t3tools/contracts/jones/queuedSteerBatch";
 import { formatQueuedSteerBatch, planQueuedSteerBatch } from "./queuedSteerBatch.ts";
 const row = (text: string, attachments: ReadonlyArray<ChatAttachment> = []) => ({
   eligible: true,

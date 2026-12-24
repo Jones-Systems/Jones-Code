@@ -1,9 +1,7 @@
 import { shellAttentionInput } from "@t3tools/shared/jones/threadAttention";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 /**
  * Live agent work on one machine, read from its thread shells. Every agent there is one thread:

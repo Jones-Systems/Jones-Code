@@ -4,7 +4,8 @@ import {
   TASK_OWNED_STOP_RECEIPT,
   stopFailoverEdges,
 } from "../remoteDelegation/StopScope.ts";
-import type { CommandId, NodeId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
+import type { CommandId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

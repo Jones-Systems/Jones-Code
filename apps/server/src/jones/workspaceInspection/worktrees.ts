@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 
-import type { ProjectId, ThreadId } from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { WorkStatusResult } from "@t3tools/contracts/jones/workspaceInspection";
 
 import { checkoutProtected, protectedLocation } from "./disclosure.ts";

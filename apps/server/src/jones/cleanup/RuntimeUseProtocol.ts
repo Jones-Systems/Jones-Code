@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { ProviderRuntimeBinding } from "@t3tools/contracts";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import { canonical, digest, DirectoryIdentity, Utc } from "../ordinaryCheckout/CheckoutProtocol.ts";
 import { NativeCreationExecutionReferenceV2 } from "../nativeCreation/NativeCreationExecutionTypes.ts";
 

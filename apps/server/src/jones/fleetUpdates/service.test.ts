@@ -17,20 +17,16 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as TestClock from "effect/testing/TestClock";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  EnvironmentHttpApi,
-  EnvironmentId,
-  type JonesUpdateState,
-} from "@t3tools/contracts";
-import { FLEET_UPDATES_HTTP_BASE } from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  FleetEnrollment,
-  FleetHostOperation,
-  FleetStageInput,
+  FLEET_UPDATES_HTTP_BASE,
+  type FleetEnrollment,
+  type FleetHostOperation,
+  type FleetStageInput,
 } from "@t3tools/contracts/jones/fleet-updates";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../../auth/http.ts";
 import {

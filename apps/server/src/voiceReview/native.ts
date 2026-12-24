@@ -1,8 +1,6 @@
-import {
-  AuthOrchestrationReadScope,
-  EnvironmentAuthenticatedPrincipal,
-  VoiceReviewUnavailableError,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import { VoiceReviewUnavailableError } from "@t3tools/contracts/voiceReview";
 import * as Effect from "effect/Effect";
 import { requireEnvironmentScope } from "../auth/http.ts";
 import type {
