@@ -13,6 +13,7 @@ import {
   type SuperwhisperCancelRequest,
   type SuperwhisperCancelResult,
   type SuperwhisperDeliveryPayload,
+  type SuperwhisperRecordingCheck,
   type SuperwhisperRootResolution,
   type SuperwhisperSetRootOverrideRequest,
   type SuperwhisperStatus,
@@ -36,6 +37,11 @@ import {
   sameFile,
   trimmedString,
 } from "./metaParser.ts";
+import {
+  hasCapturableRecording,
+  recordingPhase,
+  type RecordingActivity,
+} from "./recordingActivity.ts";
 import { readSuperwhisperModeHints, resolveSuperwhisperRoot } from "./rootResolver.ts";
 
 export class DesktopSuperwhisperService extends Context.Service<
@@ -52,6 +58,8 @@ export class DesktopSuperwhisperService extends Context.Service<
     readonly setRootOverride: (
       input: SuperwhisperSetRootOverrideRequest,
     ) => Effect.Effect<SuperwhisperRootResolution, DesktopAppSettings.DesktopSettingsWriteError>;
+    /** Reads the recordings folder once; it starts no capture and no watcher. */
+    readonly detectRecording: Effect.Effect<SuperwhisperRecordingCheck>;
     readonly scanNow: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/jones/superwhisper/DesktopSuperwhisperService") {}
@@ -114,6 +122,11 @@ function folderTimestampMs(id: string): number | null {
   if (/^\d{10}$/.test(id)) return Number(id) * 1_000;
   if (/^\d{13}$/.test(id)) return Number(id);
   return null;
+}
+
+function isArchivedFolder(id: string, cutoffMs: number): boolean {
+  const timestamp = folderTimestampMs(id);
+  return timestamp !== null && timestamp < cutoffMs - FOLDER_CLOCK_SKEW_MS;
 }
 
 function folderKey(stats: NodeFS.Stats): string {
@@ -739,12 +752,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           baseline.set(id, null);
           continue;
         }
-        const timestamp = folderTimestampMs(id);
-        if (timestamp !== null && timestamp < baselineWindow.cutoff - FOLDER_CLOCK_SKEW_MS) {
-          baseline.set(id, null);
-        } else {
-          candidates.push({ id, timestamp: timestamp ?? 0 });
-        }
+        if (isArchivedFolder(id, baselineWindow.cutoff)) baseline.set(id, null);
+        else candidates.push({ id, timestamp: folderTimestampMs(id) ?? 0 });
       }
       candidates.sort(
         (left, right) => right.timestamp - left.timestamp || right.id.localeCompare(left.id),
@@ -791,6 +800,62 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         liveFolder: !hasPostArmFolder && liveFolders.length === 1 ? liveFolders[0] : undefined,
       };
     });
+
+    // Skips the mutex: an arm can hold it for its whole setup, and this only reads.
+    const detectRecording = Effect.gen(function* () {
+      const none: SuperwhisperRecordingCheck = { available: false };
+      const resolution = yield* getRoot;
+      if (resolution.recordingsDir === null) return none;
+      const dir = NodePath.resolve(resolution.recordingsDir);
+      const stats = yield* Effect.promise(() => readPathStats(dir));
+      if (stats.kind !== "ready" || !stats.stats.isDirectory()) return none;
+      const root = { dir, stats: stats.stats };
+      const ids = yield* Effect.promise(() => listFolders(root));
+      if (ids === null) return none;
+      const modeHints = yield* Effect.promise(() => readSuperwhisperModeHints(dir));
+      const cutoff = Date.parse(nowWallIso()) - baselineLookbackMs;
+      const folders: Array<RecordingActivity & { readonly key: string }> = [];
+      yield* Effect.forEach(
+        ids.filter((id) => !isArchivedFolder(id, cutoff)),
+        Effect.fnUntraced(function* (id: string) {
+          const observed = yield* Effect.promise(() =>
+            observeFolder(root, id, {
+              newFolder: true,
+              baselineWindow: { started: Infinity, cutoff },
+            }),
+          );
+          if (observed.kind !== "ready") return;
+          const { files, stats: folder } = observed.folder;
+          const phase = recordingPhase(assessRecording(files, { modeProfile: "auto", modeHints }));
+          if (phase === null) return;
+          const createdAtMs = folder.birthtimeMs > 0 ? folder.birthtimeMs : folder.mtimeMs;
+          const key = folderKey(folder);
+          folders.push({
+            key,
+            phase,
+            createdAtMs,
+            lastWriteAtMs: Math.max(
+              createdAtMs,
+              files.wavStats?.mtimeMs ?? 0,
+              files.metaMtimeMs ?? 0,
+            ),
+            taken: consumedLedger.isConsumed(dir, id, key),
+          });
+        }),
+        { concurrency: 8, discard: true },
+      );
+      // A waiting arm takes the recording first, so another arm could only catch a later one.
+      if (preparing !== null || [...activeArms.values()].some(waitingForRecording)) return none;
+      return {
+        available: hasCapturableRecording(
+          folders.map((folder) => ({
+            ...folder,
+            taken: folder.taken || claimedFolders.has(folder.key),
+          })),
+          Date.parse(nowWallIso()),
+        ),
+      };
+    }).pipe(Effect.withSpan("desktop.superwhisper.detectRecording"));
 
     const armRecording = Effect.fn("desktop.superwhisper.arm")(
       function* ({ target, modeProfile = "auto" }: SuperwhisperArmRequest) {
@@ -909,6 +974,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         },
         (effect) => mutex.withPermit(effect),
       ),
+      detectRecording,
       scanNow,
     });
   },

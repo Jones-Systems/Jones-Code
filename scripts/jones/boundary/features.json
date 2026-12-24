@@ -281,7 +281,7 @@
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx"
       ],
-      "scope": "macOS Desktop Superwhisper recording capture between the separate dictation mic and theme-colored Send action, with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, and live completion-time detached dispatch to local or linked environments."
+      "scope": "macOS Desktop Superwhisper recording capture between the separate dictation mic and theme-colored Send action, or with plain Enter in an empty composer while a recording is under way, with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, and live completion-time detached dispatch to local or linked environments."
     },
     {
       "id": "provider-recovery-deadlines",

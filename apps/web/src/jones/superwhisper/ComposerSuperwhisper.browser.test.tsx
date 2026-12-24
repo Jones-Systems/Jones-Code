@@ -2,12 +2,21 @@
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type DesktopSuperwhisperBridge,
+  type SuperwhisperTarget,
+} from "@t3tools/contracts";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { createRef, useState, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  ComposerPromptEditorTiptap,
+  type ComposerPromptEditorHandle,
+} from "../../components/ComposerPromptEditorTiptap";
 import { SidebarDraftBlock, useSidebarDrafts } from "../../components/sidebar/SidebarDraftBlock";
 import { ToastProvider } from "../../components/ui/toast";
 import { environmentThreadShells } from "../../state/threads";
@@ -739,4 +748,298 @@ it("lists an empty draft when an active Superwhisper arm arrives via event after
   await act(() => emit({ type: "arm-updated", arm }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   expect(useComposerDraftStore.getState().getDraftSession(draftId)?.retained).toBe(true);
+});
+
+const threadTarget = (threadId: string): SuperwhisperTarget => ({
+  kind: "thread",
+  environmentId: localId,
+  threadId,
+});
+const enterTarget = threadTarget("superwhisper-enter");
+
+type Detect = NonNullable<DesktopSuperwhisperBridge["detectRecording"]>;
+
+function setupEnter(detectRecording?: Detect) {
+  useSuperwhisperStore.getState().resetForTests();
+  useSuperwhisperStore.setState({ supported: true });
+  const { bridge } = bridgeFixture();
+  const stub = stubGlobal("desktopBridge", {
+    superwhisper: { ...bridge, ...(detectRecording ? { detectRecording } : {}) },
+  });
+  return {
+    bridge,
+    [Symbol.dispose]() {
+      stub[Symbol.dispose]();
+      useSuperwhisperStore.getState().resetForTests();
+    },
+  };
+}
+
+const recordingCheck = () => vi.fn<Detect>(async () => ({ available: true }));
+const idleCheck = () => vi.fn<Detect>(async () => ({ available: false }));
+
+/** The real editor and button. `onEnter` stands in for Send and Resume. */
+function EnterComposer({
+  captureTarget = enterTarget,
+  initialPrompt = "",
+  disabled = false,
+  onEnter,
+}: {
+  captureTarget?: SuperwhisperTarget;
+  initialPrompt?: string;
+  disabled?: boolean;
+  onEnter?: (key: string) => void;
+}) {
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [editorRef] = useState(() => createRef<ComposerPromptEditorHandle>());
+  return (
+    <form onSubmit={(event) => event.preventDefault()}>
+      <ComposerPromptEditorTiptap
+        editorRef={editorRef}
+        value={prompt}
+        cursor={0}
+        contextRecords={new Map()}
+        skills={[]}
+        disabled={false}
+        placeholder=""
+        onChange={(next) => setPrompt(next)}
+        onCommandKeyDown={(key) => {
+          if (key !== "Enter") return false;
+          onEnter?.(key);
+          return true;
+        }}
+        onPaste={() => {}}
+      />
+      <ComposerSuperwhisperButton
+        target={captureTarget}
+        disabled={disabled}
+        canCaptureOnEnter={() => prompt.trim().length === 0}
+      />
+    </form>
+  );
+}
+
+const editor = () => page.getByTestId("composer-editor");
+const waitingButton = () =>
+  page.getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." });
+
+async function pressEnterInEditor() {
+  await userEvent.click(editor());
+  await userEvent.keyboard("{Enter}");
+}
+
+async function pressEnterUnfocused() {
+  await act(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(document.activeElement).toBe(document.body);
+  await userEvent.keyboard("{Enter}");
+}
+
+function pressOn(element: Element, init: KeyboardEventInit) {
+  element.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    }),
+  );
+}
+
+it("arms the thread from the empty composer and never cancels it", async () => {
+  const detect = recordingCheck();
+  using fixture = setupEnter(detect);
+  const onEnter = vi.fn();
+  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
+  await pressEnterInEditor();
+  await expect.element(waitingButton()).toBeVisible();
+  expect(fixture.bridge.arm).toHaveBeenCalledExactlyOnceWith({
+    target: enterTarget,
+    modeProfile: "auto",
+  });
+
+  await userEvent.keyboard("{Enter}");
+  await pressEnterUnfocused();
+  await expect.element(waitingButton()).toBeVisible();
+  expect(fixture.bridge.arm).toHaveBeenCalledOnce();
+  expect(fixture.bridge.cancel).not.toHaveBeenCalled();
+  expect(detect).toHaveBeenCalledOnce();
+  expect(onEnter).not.toHaveBeenCalled();
+});
+
+it("does not cancel a capture that is still starting", async () => {
+  using fixture = setupEnter(recordingCheck());
+  const starting = Promise.withResolvers<ReturnType<typeof armFixture>>();
+  fixture.bridge.arm.mockReturnValueOnce(starting.promise);
+  await using _screen = await render(<EnterComposer />);
+  await pressEnterInEditor();
+  await expect
+    .element(page.getByRole("button", { name: "Starting Superwhisper capture. Click to cancel." }))
+    .toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await act(() => starting.resolve(armFixture(enterTarget)));
+  await expect.element(waitingButton()).toBeVisible();
+  expect(fixture.bridge.cancel).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["nothing is recording", idleCheck],
+  ["the check fails", () => vi.fn<Detect>(async () => Promise.reject(new Error("Unreadable")))],
+  ["the check stalls", () => vi.fn<Detect>(() => new Promise(() => {}))],
+])("keeps the composer's own Enter action when %s", async (_case, makeDetect) => {
+  const detect = makeDetect();
+  using fixture = setupEnter(detect);
+  const onEnter = vi.fn();
+  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
+  await pressEnterInEditor();
+  await expect.poll(() => onEnter.mock.calls.length, { timeout: 5_000 }).toBe(1);
+  expect(detect).toHaveBeenCalledOnce();
+  expect(fixture.bridge.arm).not.toHaveBeenCalled();
+});
+
+it("leaves Enter alone on a desktop that cannot report recordings", async () => {
+  using fixture = setupEnter();
+  const onEnter = vi.fn();
+  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
+  await pressEnterInEditor();
+  expect(onEnter).toHaveBeenCalledOnce();
+  await pressEnterUnfocused();
+  expect(fixture.bridge.arm).not.toHaveBeenCalled();
+});
+
+it("sends a composer with content", async () => {
+  const detect = recordingCheck();
+  using fixture = setupEnter(detect);
+  const onEnter = vi.fn();
+  await using _screen = await render(<EnterComposer initialPrompt="Ship it" onEnter={onEnter} />);
+  await pressEnterInEditor();
+  expect(onEnter).toHaveBeenCalledOnce();
+  expect(detect).not.toHaveBeenCalled();
+  expect(fixture.bridge.arm).not.toHaveBeenCalled();
+});
+
+it("does nothing when text arrives while the check runs", async () => {
+  const answer = Promise.withResolvers<{ available: boolean }>();
+  using fixture = setupEnter(vi.fn<Detect>(() => answer.promise));
+  const onEnter = vi.fn();
+  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
+  await pressEnterInEditor();
+  await userEvent.keyboard("typed");
+  await expect.poll(() => editor().element().textContent?.length).toBe("typed".length);
+  await act(() => answer.resolve({ available: true }));
+  expect(fixture.bridge.arm).not.toHaveBeenCalled();
+  expect(onEnter).not.toHaveBeenCalled();
+});
+
+it("leaves modified, repeated and composing Enter and a disabled button alone", async () => {
+  const detect = recordingCheck();
+  using _fixture = setupEnter(detect);
+  await using screen = await render(<EnterComposer />);
+  await userEvent.click(editor());
+  for (const init of [
+    { shiftKey: true },
+    { metaKey: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { repeat: true },
+    { isComposing: true },
+  ]) {
+    await act(() => pressOn(editor().element(), init));
+    await act(() => pressOn(document.body, init));
+  }
+  await screen.rerender(<EnterComposer disabled />);
+  await pressEnterInEditor();
+  await pressEnterUnfocused();
+  expect(detect).not.toHaveBeenCalled();
+});
+
+it("arms when nothing or plain page content has focus", async () => {
+  using fixture = setupEnter(recordingCheck());
+  await using _screen = await render(
+    <>
+      <div tabIndex={-1} data-testid="timeline">
+        Reading
+      </div>
+      <EnterComposer />
+    </>,
+  );
+  await pressEnterUnfocused();
+  await expect.element(waitingButton()).toBeVisible();
+  await waitingButton().click();
+  await expect.element(waitingButton()).not.toBeInTheDocument();
+
+  // The desktop gives every capture its own ID; the store ignores a cancelled one.
+  fixture.bridge.arm.mockResolvedValueOnce(armFixture(enterTarget, "arm-2"));
+  await page.getByTestId("timeline").click();
+  await expect.element(page.getByTestId("timeline")).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(waitingButton()).toBeVisible();
+  expect(fixture.bridge.arm).toHaveBeenCalledTimes(2);
+});
+
+const enterOwners: Record<string, ReactNode> = {
+  "a button": <button data-testid="focused">Other</button>,
+  "a link": (
+    <a data-testid="focused" href="#other">
+      Other
+    </a>
+  ),
+  "an input": <input data-testid="focused" />,
+  "a terminal": (
+    <div data-terminal-owner="drawer">
+      <div data-testid="focused" tabIndex={0} />
+    </div>
+  ),
+  "a menu": (
+    <div role="menu">
+      <div data-testid="focused" role="menuitemradio" aria-checked={false} tabIndex={0} />
+    </div>
+  ),
+  "a dialog": (
+    <div role="dialog" aria-modal="true">
+      <div data-testid="focused" tabIndex={0} />
+    </div>
+  ),
+  "a control that handles Enter": (
+    <div data-testid="focused" tabIndex={0} onKeyDown={(event) => event.preventDefault()} />
+  ),
+};
+
+it.each(Object.keys(enterOwners))("leaves Enter to %s", async (name) => {
+  const detect = recordingCheck();
+  using _fixture = setupEnter(detect);
+  await using _screen = await render(
+    <>
+      {enterOwners[name]}
+      <EnterComposer />
+    </>,
+  );
+  await act(() => (page.getByTestId("focused").element() as HTMLElement).focus());
+  await expect.element(page.getByTestId("focused")).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(detect).not.toHaveBeenCalled();
+});
+
+it("arms only the thread in the pane being read", async () => {
+  const pane = threadTarget("superwhisper-enter-pane");
+  using fixture = setupEnter(recordingCheck());
+  await using _screen = await render(
+    <>
+      <p>Main thread</p>
+      <EnterComposer />
+      <div data-side-chat-pane="">
+        <p>Pane thread</p>
+        <EnterComposer captureTarget={pane} />
+      </div>
+    </>,
+  );
+  await page.getByText("Pane thread").click();
+  await pressEnterUnfocused();
+  await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(1);
+  expect(fixture.bridge.arm).toHaveBeenLastCalledWith({ target: pane, modeProfile: "auto" });
+
+  await page.getByText("Main thread").click();
+  await pressEnterUnfocused();
+  await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(2);
+  expect(fixture.bridge.arm).toHaveBeenLastCalledWith({ target: enterTarget, modeProfile: "auto" });
 });

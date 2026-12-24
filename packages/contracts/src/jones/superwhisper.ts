@@ -9,6 +9,7 @@ export const DESKTOP_SUPERWHISPER_CHANNELS = {
   listPendingDeliveries: "desktop:superwhisper:list-pending-deliveries",
   acknowledgeDelivery: "desktop:superwhisper:acknowledge-delivery",
   setRootOverride: "desktop:superwhisper:set-root-override",
+  detectRecording: "desktop:superwhisper:detect-recording",
   event: "desktop:superwhisper:event",
 } as const;
 
@@ -128,6 +129,12 @@ export const SuperwhisperSetRootOverrideRequestSchema = Schema.Struct({
 export type SuperwhisperSetRootOverrideRequest =
   typeof SuperwhisperSetRootOverrideRequestSchema.Type;
 
+export const SuperwhisperRecordingCheckSchema = Schema.Struct({
+  /** A recording is running or being transcribed, and no capture owns it yet. */
+  available: Schema.Boolean,
+});
+export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;
+
 export const SuperwhisperDeliveryPayloadSchema = Schema.Struct({
   armId: SuperwhisperArmIdSchema,
   deliveryId: SuperwhisperDeliveryIdSchema,
@@ -170,5 +177,7 @@ export interface DesktopSuperwhisperBridge {
   readonly setRootOverride: (
     input: SuperwhisperSetRootOverrideRequest,
   ) => Promise<SuperwhisperRootResolution>;
+  /** Absent on desktop versions that cannot report a recording before it is captured. */
+  readonly detectRecording?: () => Promise<SuperwhisperRecordingCheck>;
   readonly onEvent: (listener: (event: SuperwhisperEvent) => void) => () => void;
 }

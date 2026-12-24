@@ -4050,6 +4050,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
+  // Jones: whether plain Enter may capture a running Superwhisper recording for this composer.
+  const canCaptureSuperwhisperOnEnter = useStableCallback(
+    () =>
+      !voiceInputActive &&
+      !composerMenuOpen &&
+      !isStashMenuOpen &&
+      !composerSendHeld &&
+      incomingPendingApproval === null &&
+      incomingPendingUserInputs.length === 0 &&
+      !questionCard &&
+      promptRef.current.trim().length === 0 &&
+      !composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) &&
+      countPreparingComposerImages(attachmentTargetKey) === 0 &&
+      !pendingDraftWork.has(attachmentTargetKey),
+  );
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
   );
@@ -5766,6 +5781,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       }
                       compact={isComposerPrimaryActionsCompact}
                       disabled={!canOperateThread || isEditingQueuedMessage}
+                      canCaptureOnEnter={canCaptureSuperwhisperOnEnter}
                     />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
