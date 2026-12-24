@@ -4617,7 +4617,7 @@
     {
       "id": "launch-failure-log",
       "tests": [
-        "apps/server/src/jones/launchDiagnostics/preparationFailureLog.test.ts",
+        "apps/server/src/jones/provider/startFailureDiagnostics.test.ts",
         "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
       ],
       "scope": "A launch that fails before its agent starts logs its stage, a reviewed cause code and the error types. Unrecognized text is never logged. The saved failure, its code, client messages, retry policy and persistence are unchanged."
