@@ -621,7 +621,6 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
-const NO_REORDERABLE_KEYS: ReadonlySet<string> = new Set();
 function resolveDraggedSettledOrder(
   drag: { readonly activeKey: string; readonly occurredAt: string },
   threadByKey: ReadonlyMap<string, EnvironmentThreadShell>,
@@ -893,13 +892,6 @@ function useSidebarThreads(input: {
   };
   return {
     ...partition,
-    // The Recent order is computed, so no row can be dragged to a new place in it.
-    ...(recentView
-      ? {
-          draggableThreadKeys: NO_REORDERABLE_KEYS,
-          activeReorderableThreadKeys: NO_REORDERABLE_KEYS,
-        }
-      : {}),
     recentView,
     pinnedThreads,
     activeThreads,
@@ -2538,8 +2530,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Declared before the drag callbacks that read it, so React Compiler can compile the sidebar.
   const sectionByThreadKeyRef = useRef(sectionByThreadKey);
   // Folder rows drag out to the composer or onto another project's folder. Folders own their
-  // order, so nothing sorts in the list.
+  // order, so nothing sorts in the list. Neither does Recent, whose order is computed.
   const isContextDrag =
+    recentView ||
     projectFolders !== null ||
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
@@ -2637,7 +2630,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Search results cannot reorder, so their context preview starts inside the list.
     const contextDrag = searchResultsListRef.current !== null || pointerOutsideThreadList(point);
     const bulkWorkstreamDrag =
-      workstreamsEnabled &&
+      workstreamLayout &&
       searchResultsListRef.current === null &&
       contextDragKeysRef.current.length > 1;
     const scroll = dragScrollRef.current;
@@ -2748,7 +2741,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
     if (
-      workstreamsEnabled &&
+      workstreamLayout &&
       searchResultsListRef.current === null &&
       contextDragKeysRef.current.length > 1 &&
       !pointerOutsideThreadList(point)
@@ -2959,7 +2952,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       16;
     // dnd-kit compensates for the headers above the lifted row once, on pickup.
     dragScrollRef.current =
-      viewport && projectFolders === null && activeSection !== "working" && !draggedGroup
+      viewport &&
+      !recentView &&
+      projectFolders === null &&
+      activeSection !== "working" &&
+      !draggedGroup
         ? {
             viewport,
             top: viewport.scrollTop,
@@ -3029,7 +3026,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeSection,
       targetSection: activeSection,
       targetGroup: outlines.get(activeKey)?.group.id ?? null,
-      contextDrag: workstreamsEnabled && contextDragKeysRef.current.length > 1,
+      contextDrag: workstreamLayout && contextDragKeysRef.current.length > 1,
       // Two labels, the hints, and a slim row turning into a card, less the space above the shelves
       // and the room the list gains for the labels.
       reach:
@@ -3520,7 +3517,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           activationY: dragActivationY ?? null,
         });
   const handleThreadDragEnd = (event: DragEndEvent) => {
-    if (sidebarRowsAreHeld() || projectFolders !== null) return;
+    if (sidebarRowsAreHeld() || recentView || projectFolders !== null) return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
@@ -3692,6 +3689,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const section = sectionByThreadKey.get(key);
       if (
         !list ||
+        recentView ||
         sidebarRowsAreHeld() ||
         isSearchingThreads ||
         dragSensorRef.current !== null ||

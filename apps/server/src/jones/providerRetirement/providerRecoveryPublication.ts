@@ -37,6 +37,31 @@ export interface PublicationReservation {
   readonly invalidated: Set<string>;
 }
 
+/**
+ * The provider threads a launch for `threadId` can bind or replace, with their current generation.
+ * A thread's records also reach its subagents' provider threads. Those belong to the child's app
+ * thread, and EventSink refuses to bind a row across app threads, so a child closing its own
+ * session must not look like a changed predecessor here.
+ */
+export const launchPredecessors = (
+  rows: ReadonlyArray<OrchestrationV2ProviderThread>,
+  launch: {
+    readonly threadId: ThreadId;
+    readonly instanceId: ProviderInstanceId;
+    readonly driver: ProviderAdapterV2SessionRuntime["driver"];
+  },
+): Map<string, string | null> =>
+  new Map(
+    rows
+      .filter(
+        (row) =>
+          row.appThreadId === launch.threadId &&
+          row.providerInstanceId === launch.instanceId &&
+          row.driver === launch.driver,
+      )
+      .map((row) => [String(row.id), row.runtimeIdentity?.runtimeGeneration ?? null]),
+  );
+
 const publicationKey = Schema.encodeSync(
   Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])),
 );
