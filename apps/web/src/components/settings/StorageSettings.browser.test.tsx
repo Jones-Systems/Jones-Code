@@ -1,16 +1,19 @@
 import { act, render, type Screen } from "../../../test/render";
 import { RegistryContext, RegistryProvider } from "@effect/atom-react";
-import { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type StorageCleanupReport,
 } from "@t3tools/contracts";
+import type { InstallCopiesStatus } from "@t3tools/contracts/jones/installCopies";
 import { type ReactNode } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { OldDatabaseCopies } from "~/jones/settings/OldDatabaseCopies";
+import { describeOldDatabaseCopies } from "~/jones/settings/oldDatabaseCopiesText";
 
 const state = vi.hoisted(() => ({
   settings: {} as typeof DEFAULT_SERVER_SETTINGS,
@@ -1153,4 +1156,160 @@ it("status shows without cleanup rules", async () => {
   const row = deleteButton(screen.container).parentElement!.parentElement!;
   expect(row.textContent).toContain("Retirement proposal: Completed · 2 reviewed, 0 failed");
   expect(row.textContent).toContain("Turn on a cleanup rule to use Delete now.");
+});
+
+const copiesBase: InstallCopiesStatus = {
+  checkedAt: "2026-12-01T00:00:00.000Z",
+  status: "proposed",
+  removed: 0,
+  removedBytes: 0,
+};
+const copies = {
+  offered: 4,
+  offeredBytes: 40_000_000_000,
+  keptBytes: 10_000_000_000,
+  uncovered: 0,
+  uncoveredBytes: 0,
+};
+/** English source text, as the app shows it without a translation. */
+const english = ((strings: TemplateStringsArray, ...values: ReadonlyArray<object>) =>
+  strings.reduce(
+    (text, part, index) =>
+      text + part + (index < values.length ? String(Object.values(values[index]!)[0]) : ""),
+    "",
+  )) as unknown as Parameters<typeof describeOldDatabaseCopies>[2];
+const copiesText = (status: Partial<InstallCopiesStatus>, retire = false) =>
+  describeOldDatabaseCopies({ ...copiesBase, ...status }, retire, english);
+
+describe("describeOldDatabaseCopies", () => {
+  it("says how many copies can go, their size and what stays", () => {
+    expect(copiesText({ copies })).toEqual({
+      stuck: false,
+      lines: [
+        "4 old copies (40.0 GB) can be removed.",
+        "Nothing is removed unless you choose Retire above.",
+        "One copy stays (10.0 GB): the one that undoes the version you are running.",
+      ],
+    });
+    expect(copiesText({ copies: { ...copies, offered: 1 } }, true).lines.slice(0, 2)).toEqual([
+      "1 old copy (40.0 GB) can be removed.",
+      "Removal starts about a minute after Jones Code next starts.",
+    ]);
+  });
+
+  it("says what the last cleanup removed and names copies it does not cover", () => {
+    expect(
+      copiesText({
+        status: "retired",
+        removed: 4,
+        removedBytes: 40_000_000_000,
+        copies: {
+          offered: 0,
+          offeredBytes: 0,
+          keptBytes: 0,
+          uncovered: 2,
+          uncoveredBytes: 20_000_000_000,
+        },
+      }).lines,
+    ).toEqual([
+      "The last cleanup removed 4 old copies (40.0 GB).",
+      "There are no old copies to remove.",
+      "Not part of this cleanup: 2 copies (20.0 GB) set aside by updates that were undone.",
+    ]);
+  });
+
+  it.each([
+    ["Unsettled database retirement; retention held.", "did not finish cleanly"],
+    [`stale-attempt-selection:abc->missing:${"d".repeat(64)}`, "no longer on this computer"],
+    ["Missing manual recovery generation; preserved.", "no longer on this computer"],
+    ["Unknown install retention setting; preserved.", "does not recognize"],
+  ])("explains a stuck cleanup in plain words: %s", (reason, words) => {
+    const result = copiesText({ status: "held", reason, heldBytes: 50_000_000_000 });
+    expect(result.stuck).toBe(true);
+    expect(result.lines[0]).toContain("Cleanup is stuck, so nothing is being removed.");
+    expect(result.lines[0]).toContain(words);
+    expect(result.lines[1]).toBe("About 50.0 GB of old copies is waiting.");
+    expect(result.detail).not.toMatch(/[a-f0-9]{13}/);
+  });
+
+  it("tells the owner how an interrupted cleanup finishes", () => {
+    const interrupted = {
+      status: "held",
+      reason: "database-retirement-pending:a",
+      resumable: true,
+    };
+    expect(copiesText(interrupted).lines[0]).toContain("Choose Retire above");
+    expect(copiesText(interrupted, true).lines[0]).toContain("each time it starts");
+  });
+
+  it("does not call a check that met a running install stuck", () => {
+    for (const reason of [
+      "busy",
+      "An update is being installed; cleanup continues at the next start.",
+    ])
+      expect(copiesText({ status: "held", reason })).toEqual({
+        stuck: false,
+        lines: [
+          "An update or install was running during the last check. Jones Code checks again at its next start.",
+        ],
+      });
+  });
+});
+
+const copiesMachine = (
+  id: string,
+  installRetention: "propose" | "retire",
+  installCopies = true,
+) => ({
+  environmentId: id as EnvironmentId,
+  label: id,
+  serverConfig: {
+    settings: { storageCleanup: { installRetention } },
+    environment: { capabilities: { installCopies } },
+  } as never,
+});
+const copiesAnswer = (id: string, status: InstallCopiesStatus | null) =>
+  [
+    serverEnvironment.installCopies({ environmentId: id as EnvironmentId, input: {} }),
+    AsyncResult.success(status),
+  ] as const;
+const copiesReport: InstallCopiesStatus = {
+  checkedAt: "2026-12-01T00:00:00.000Z",
+  status: "proposed",
+  copies: { offered: 2, offeredBytes: 4e9, keptBytes: 2e9, uncovered: 0, uncoveredBytes: 0 },
+  removed: 0,
+  removedBytes: 0,
+};
+const { copies: _, ...uncounted } = copiesReport;
+
+it("shows each machine's copies under its own approval and skips machines with none", async () => {
+  const screen = await render(
+    <RegistryProvider
+      initialValues={[
+        copiesAnswer("laptop", copiesReport),
+        copiesAnswer("desk", { ...uncounted, status: "held", reason: "Unsettled warm recovery." }),
+        copiesAnswer("server", null),
+        // An older server that never advertised the read stays out even if an answer is cached.
+        copiesAnswer("older", copiesReport),
+      ]}
+    >
+      <OldDatabaseCopies
+        environments={[
+          copiesMachine("laptop", "retire"),
+          copiesMachine("desk", "propose"),
+          copiesMachine("server", "propose"),
+          copiesMachine("older", "propose", false),
+        ]}
+      />
+    </RegistryProvider>,
+  );
+  await expect.element(screen.getByText("Old database copies on laptop")).toBeVisible();
+  await expect.element(screen.getByText("2 old copies (4.0 GB) can be removed.")).toBeVisible();
+  await expect
+    .element(screen.getByText("Removal starts about a minute after Jones Code next starts."))
+    .toBeVisible();
+  await expect.element(screen.getByText("Old database copies on desk")).toBeVisible();
+  await expect.element(screen.getByText(/Cleanup is stuck/)).toBeVisible();
+  await expect.element(screen.getByText("Detail: Unsettled warm recovery.")).toBeVisible();
+  expect(screen.getByText(/copies on (server|older)/).elements()).toEqual([]);
 });

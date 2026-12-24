@@ -1448,6 +1448,8 @@ class Renumbered:
 def renumber(fn):
     return lambda *args, **kwargs: Renumbered(fn(*args, **kwargs))
 os.stat, os.lstat, os.fstat = map(renumber, (os.stat, os.lstat, os.fstat))
+if hasattr(pathlib, '_NormalAccessor'):  # Python 3.9 (macOS) paths keep their own references.
+    pathlib._NormalAccessor.stat, pathlib._NormalAccessor.lstat = staticmethod(os.stat), staticmethod(os.lstat)
 assert install_retention_plan() == plan
 `),
 );
@@ -2020,6 +2022,8 @@ def renumber():
     # macOS can give the same volume another device number after a restart.
     def moved(call): return lambda *args, **kwargs: Renumbered(call(*args, **kwargs))
     os.stat, os.lstat, os.fstat = map(moved, (os.stat, os.lstat, os.fstat))
+    if hasattr(pathlib, '_NormalAccessor'):  # Python 3.9 (macOS) paths keep their own references.
+        pathlib._NormalAccessor.stat, pathlib._NormalAccessor.lstat = staticmethod(os.stat), staticmethod(os.lstat)
 def stopped_during(work, reached):
     # Run work in a child that dies at the first moment reached() holds, like a quit or power loss.
     pid = os.fork()

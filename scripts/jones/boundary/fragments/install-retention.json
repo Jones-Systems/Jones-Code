@@ -7,9 +7,7 @@
     "apps/desktop/src/jones/updates/installRetentionGc.ts",
     "apps/server/src/jones/updates/installCopies.test.ts",
     "apps/server/src/jones/updates/installCopies.ts",
-    "apps/web/src/jones/settings/OldDatabaseCopies.browser.test.tsx",
     "apps/web/src/jones/settings/OldDatabaseCopies.tsx",
-    "apps/web/src/jones/settings/oldDatabaseCopiesText.test.ts",
     "apps/web/src/jones/settings/oldDatabaseCopiesText.ts",
     "apps/server/src/jones/cloud/runtimeStagingRetention.ts"
   ],
