@@ -60,11 +60,9 @@ function GutterThreadItem({
 }
 
 /**
- * The Workstream-only sidebar of a gutter: the same card the main sidebar draws for the
- * Workstream, with its colors, status pill and thread rows, over the sidebar's own background so it
- * reads as the sidebar and not as a pane. It lists this one Workstream, keeps its own status filter,
- * and picks the thread the gutter shows without moving the main chat. Its rows drag, and it takes
- * dropped threads.
+ * The main sidebar's own card for one Workstream, over the sidebar's background so it reads as the
+ * sidebar and not as a pane. It keeps its own status filter, and picking a thread here never moves
+ * the main chat. Its rows drag, and it takes dropped threads.
  */
 export function WorkstreamGutterSidebar(props: {
   readonly slot: PopoutSlotName;
