@@ -4632,6 +4632,14 @@
       "scope": "Provider start failures preserve nonblank nested error and string messages. Blank RuntimeUseError messages use the reviewed diagnostic code to supply safe refusal text. Other blank causes use the app-authored start error text. The ProviderTurnStartService hooks select the message and fill only a null failure.code with one of 42 reviewed reasons or a fixed fallback, without exposing raw reasons or causes. The upstream service test stays in the private integration harness to prove safe text and classification, failed run and attempt, and zero native dispatch. No wire, persistence, provider execution or transport behavior changes."
     },
     {
+      "id": "launch-failure-log",
+      "tests": [
+        "apps/server/src/jones/provider/startFailureDiagnostics.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
+      ],
+      "scope": "A launch that fails before its agent starts logs its stage, a reviewed cause code and the error types. Unrecognized text is never logged. The saved failure, its code, client messages, retry policy and persistence are unchanged."
+    },
+    {
       "id": "storage-cleanup-results",
       "tests": [
         "apps/server/src/provider/AgentContextBudget.test.ts",
