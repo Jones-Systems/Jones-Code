@@ -1,6 +1,10 @@
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { makeThreadFixture } from "../../test-fixtures";
 import {
@@ -18,6 +22,7 @@ import {
   type StatusThread,
   type ThreadStatusFilter,
 } from "./model";
+import { recentWorkstreamName } from "./recentThreads";
 
 const completed = "2026-10-17T12:00:00.000Z";
 const visited = "2026-10-17T11:00:00.000Z";
@@ -478,4 +483,54 @@ describe("thread activity window", () => {
       threadIsInActivityWindow(base, { ...window, threadActivityWindowEnabled: false }, now),
     ).toBe(true);
   });
+});
+
+const at = "2026-01-01T00:00:00.000Z";
+const recentThread = makeThreadFixture({ title: "Recent" });
+
+function stateWith(
+  workstream: Partial<PersonalWorkstreamsState["workstreams"][number]>,
+  assignedTo = "a",
+): PersonalWorkstreamsState {
+  return {
+    workstreams: [
+      {
+        id: "a",
+        name: "App Flow Setup",
+        lifecycle: "active",
+        color: null,
+        orderKey: "a",
+        createdAt: at,
+        updatedAt: at,
+        ...workstream,
+      },
+    ],
+    assignmentsByThreadKey: new Map([
+      [
+        personalThreadKey(recentThread),
+        { threadId: recentThread.id, workstreamId: assignedTo, revision: 1, updatedAt: at },
+      ],
+    ]),
+    environments: [],
+    pendingThreadKeys: new Set(),
+    canCreate: false,
+  };
+}
+
+it("names an open Workstream, including a snoozed one whose thread is awake", () => {
+  expect(recentWorkstreamName(stateWith({}), recentThread)).toBe("App Flow Setup");
+  expect(
+    recentWorkstreamName(
+      stateWith({ snoozedAt: at, snoozedUntil: "2999-01-01T00:00:00.000Z" }),
+      recentThread,
+    ),
+  ).toBe("App Flow Setup");
+});
+
+it("names nothing for a closed, unknown or absent Workstream", () => {
+  expect(recentWorkstreamName(stateWith({ lifecycle: "completed" }), recentThread)).toBeNull();
+  expect(recentWorkstreamName(stateWith({}, "gone"), recentThread)).toBeNull();
+  expect(
+    recentWorkstreamName({ ...stateWith({}), assignmentsByThreadKey: new Map() }, recentThread),
+  ).toBeNull();
 });
