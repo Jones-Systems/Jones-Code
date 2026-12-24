@@ -1,8 +1,9 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Checkpoint admission is synchronous, so the WAL ceiling is read with a synchronous stat.
-import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Checkpoint admission is synchronous, so its callbacks start these reads and take the answer later.
+import * as NodeFSP from "node:fs/promises";
 
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 
 /** How long copying must stand still, with none of our readers open, before we blame an outside one. */
 const OUTSIDE_READER_STALL_MS = 1000;
@@ -12,6 +13,20 @@ const OUTSIDE_READER_STALL_MS = 1000;
  * full disk would fail this server and everything else on the machine, a paused write resumes.
  */
 const OUTSIDE_READER_WAL_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
+
+/**
+ * Free space to keep beyond the WAL's own size. Copying the WAL back can grow the database by as
+ * much as the WAL holds before any of it is given back.
+ */
+const FREE_SPACE_RESERVE_BYTES = 256 * 1024 * 1024;
+
+const FALLBACK_RETRY_MS = 1000;
+
+export interface OutsideReaderLimits {
+  readonly walLimitBytes?: number | undefined;
+  /** Free bytes on the database's file system. */
+  readonly readFreeBytes?: (() => Promise<number>) | undefined;
+}
 
 /** Leases open now, and how many were ever granted, so a short lease between samples still shows. */
 export interface OwnReaders {
@@ -24,6 +39,8 @@ interface CheckpointSample {
   readonly checkpointedFrames: number;
   /** The WAL is over its limit and this attempt could not reset it. */
   readonly blocked: boolean;
+  /** SQLite let this attempt copy. False while another connection was checkpointing. */
+  readonly attempted: boolean;
   /** No statement of our own writer overlapped this attempt. */
   readonly writerIdle: boolean;
 }
@@ -34,8 +51,19 @@ export interface OutsideReaderMonitor {
   readonly sample: (sample: CheckpointSample) => void;
   /** An outside reader is why the WAL cannot shrink, so holding our own reads cannot help. */
   readonly active: () => boolean;
-  /** As `active`, until the WAL reaches its ceiling. */
+  /**
+   * As `active`, while the disk has room for one more write. Only ask for a waiting write: each
+   * write needs a new disk reading, which this starts and `onDiskRead` announces.
+   */
   readonly admitsWrites: () => boolean;
+  /** Report every admitted write: the last disk reading no longer describes the WAL. */
+  readonly wrote: () => void;
+  readonly onDiskRead: (listener: () => void) => void;
+  /**
+   * The same limits once no checkpoint worker reports attempts. `copiesEverything` is a passive
+   * checkpoint on the writer; a WAL that it can empty is blocked by nobody.
+   */
+  readonly awaitRoom: (copiesEverything: Effect.Effect<boolean>) => Effect.Effect<void>;
 }
 
 export const inertOutsideReaderMonitor: OutsideReaderMonitor = {
@@ -43,6 +71,9 @@ export const inertOutsideReaderMonitor: OutsideReaderMonitor = {
   sample: () => {},
   active: () => false,
   admitsWrites: () => false,
+  wrote: () => {},
+  onDiskRead: () => {},
+  awaitRoom: () => Effect.void,
 };
 
 /**
@@ -52,8 +83,15 @@ export const inertOutsideReaderMonitor: OutsideReaderMonitor = {
  */
 export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
   filename: string,
-  walLimitBytes = OUTSIDE_READER_WAL_LIMIT_BYTES,
+  limits: OutsideReaderLimits = {},
 ) {
+  const walLimitBytes = limits.walLimitBytes ?? OUTSIDE_READER_WAL_LIMIT_BYTES;
+  const readFreeBytes =
+    limits.readFreeBytes ??
+    (async () => {
+      const { bavail, bsize } = await NodeFSP.statfs(filename);
+      return bavail * bsize;
+    });
   const clock = yield* Clock.Clock;
   const now = () => Number(clock.monotonicTimeNanosUnsafe()) / 1e6;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
@@ -70,7 +108,11 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
   let logFrames = 0;
   let stalledSince = 0;
   let quiet: { readonly since: number; readonly granted: number } | undefined;
-  let episode: { readonly stalledSince: number; writesHeld: boolean } | undefined;
+  let episode:
+    | { readonly stalledSince: number; writes: "unread" | "reading" | "admitted" | "held" }
+    | undefined;
+  let holdLogged = false;
+  let diskRead = () => {};
 
   const fields = (since: number) => ({
     durationMs: Math.round(now() - since),
@@ -78,13 +120,39 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
     checkpointedFrames: checkpointedFrames ?? 0,
   });
 
-  const walAtLimit = () => {
+  const readWalBytes = async () => {
     try {
-      return NodeFS.statSync(`${filename}-wal`).size >= walLimitBytes;
+      return (await NodeFSP.stat(`${filename}-wal`)).size;
+    } catch (cause) {
+      if (Predicate.hasProperty(cause, "code") && cause.code === "ENOENT") return 0;
+      throw cause;
+    }
+  };
+
+  /** Why no more may be written while something blocks checkpoints, from the disk as it is now. */
+  const readHoldReason = async (): Promise<string | undefined> => {
+    try {
+      const walBytes = await readWalBytes();
+      if (walBytes >= walLimitBytes) return "the WAL reached its size limit";
+      const freeBytes = await readFreeBytes();
+      return freeBytes >= walBytes + FREE_SPACE_RESERVE_BYTES
+        ? undefined
+        : "the disk is nearly full";
     } catch {
       // Unknown growth is not bounded growth.
-      return true;
+      return "the WAL size or free disk space cannot be read";
     }
+  };
+
+  const logHold = (reason: string, since: number) => {
+    if (holdLogged) return;
+    holdLogged = true;
+    log(
+      Effect.logError(
+        `SQLite writes are paused: ${reason} while a reader outside the server appears to be blocking checkpoints. Writes resume when that reader closes or there is room again`,
+        { ...fields(since), walLimitBytes },
+      ),
+    );
   };
 
   const sample = (next: CheckpointSample) => {
@@ -94,6 +162,7 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
     if (!next.blocked || moved) {
       if (previous !== undefined) {
         episode = undefined;
+        holdLogged = false;
         logFrames = next.logFrames;
         checkpointedFrames = next.checkpointedFrames;
         log(
@@ -108,6 +177,7 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
     }
     logFrames = next.logFrames;
     checkpointedFrames = next.checkpointedFrames;
+    if (episode?.writes === "held") episode.writes = "unread"; // Space may be back: read again.
     if (!next.blocked || episode !== undefined) return;
 
     let active = 0;
@@ -117,7 +187,7 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
       active += own.active;
       granted += own.granted;
     }
-    if (!next.writerIdle || active > 0) {
+    if (!next.attempted || !next.writerIdle || active > 0) {
       quiet = undefined;
       return;
     }
@@ -126,7 +196,7 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
       return;
     }
     if (time - quiet.since < OUTSIDE_READER_STALL_MS) return;
-    episode = { stalledSince, writesHeld: false };
+    episode = { stalledSince, writes: "unread" };
     log(
       Effect.logWarning(
         "A reader outside the server appears to be blocking SQLite checkpoints; reads and writes continue while the WAL grows",
@@ -142,18 +212,35 @@ export const makeOutsideReaderMonitor = Effect.fnUntraced(function* (
     sample,
     active: () => episode !== undefined,
     admitsWrites: () => {
-      if (episode === undefined) return false;
-      if (!episode.writesHeld && walAtLimit()) {
-        // Latched: the WAL cannot shrink before this episode ends.
-        episode.writesHeld = true;
-        log(
-          Effect.logError(
-            "SQLite writes are paused: the WAL reached its size limit while a reader outside the server appears to be blocking checkpoints. Writes resume when that reader closes",
-            { ...fields(episode.stalledSince), walLimitBytes },
-          ),
-        );
+      const current = episode;
+      if (current?.writes === "unread") {
+        current.writes = "reading";
+        void readHoldReason().then((reason) => {
+          if (episode !== current) return;
+          current.writes = reason === undefined ? "admitted" : "held";
+          if (reason !== undefined) logHold(reason, current.stalledSince);
+          diskRead();
+        });
       }
-      return !episode.writesHeld;
+      return current?.writes === "admitted";
     },
+    wrote: () => {
+      if (episode?.writes === "admitted") episode.writes = "unread";
+    },
+    onDiskRead: (listener) => {
+      diskRead = listener;
+    },
+    awaitRoom: Effect.fnUntraced(function* (copiesEverything) {
+      const since = now();
+      while (true) {
+        const reason = yield* Effect.promise(readHoldReason);
+        if (reason === undefined || (yield* copiesEverything)) {
+          holdLogged = false;
+          return;
+        }
+        logHold(reason, since);
+        yield* Effect.sleep(FALLBACK_RETRY_MS);
+      }
+    }),
   } satisfies OutsideReaderMonitor;
 });

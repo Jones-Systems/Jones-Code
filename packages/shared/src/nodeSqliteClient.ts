@@ -40,7 +40,10 @@ import {
   makeReaderPool,
   type CheckpointReaderAdmission,
 } from "./jones/sqliteReaders/admission.ts";
-import { makeOutsideReaderMonitor } from "./jones/sqliteReaders/outsideReader.ts";
+import {
+  makeOutsideReaderMonitor,
+  type OutsideReaderLimits,
+} from "./jones/sqliteReaders/outsideReader.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -65,8 +68,8 @@ export interface SqliteClientConfig {
    */
   readonly checkpointWorker?: boolean | undefined;
   readonly writerWorker?: boolean | undefined;
-  /** Jones: WAL size at which coordinated writes wait for an outside reader. Default 2 GiB. */
-  readonly outsideReaderWalLimitBytes?: number | undefined;
+  /** Jones: how far coordinated writes on a writer worker may go while an outside reader blocks. */
+  readonly outsideReader?: OutsideReaderLimits | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -598,6 +601,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly onReply?: (inTransaction: boolean | undefined) => void;
   readonly canClose?: () => boolean;
   readonly onUnprovedRetirement?: () => void;
+  /** Jones: runs once an abandoned transaction is confirmed rolled back. */
+  readonly onReset?: () => Effect.Effect<void>;
 }) {
   const label = options.role === "reader" ? "Database reader" : "Database writer";
   const readOnly = options.readOnly;
@@ -801,7 +806,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         if (writerFailure !== undefined) return Effect.fail(writerFailure);
         if (transactionState === false) return Effect.void;
         return request("reset-writer").pipe(
-          Effect.asVoid,
+          Effect.andThen(Effect.suspend(() => options.onReset?.() ?? Effect.void)),
           Effect.catchCause((cause) => {
             writerFailure ??= new SqlError.SqlError({
               reason: new SqlError.ConnectionError({
@@ -1713,9 +1718,10 @@ const check = (id, nextJournalSizeLimit, force, nextGeneration = generation) => 
   if (Number.isSafeInteger(nextGeneration)) generation = Math.max(generation, nextGeneration);
   if (Number.isSafeInteger(nextJournalSizeLimit)) journalSizeLimit = nextJournalSizeLimit;
   let state = frames.get();
+  let attempted = false;
   const oversized = exceedsSizeLimit();
   if (force || state.log - state.checkpointed >= workerData.frames || oversized) {
-    checkpoint.get();
+    attempted = checkpoint.get().busy === 0;
     state = frames.get();
   }
   if (state.checkpointed === state.log && (atCeiling(state) || oversized)) {
@@ -1730,7 +1736,7 @@ const check = (id, nextJournalSizeLimit, force, nextGeneration = generation) => 
     return;
   }
   const blocked = (atCeiling(state) || oversized) && state.checkpointed < state.log;
-  parentPort.postMessage({ type: "checkpoint", id, generation, ...state, blocked });
+  parentPort.postMessage({ type: "checkpoint", id, generation, ...state, blocked, attempted });
   schedule(state, blocked);
 };
 const finishTruncate = (truncateId) => {
@@ -1745,6 +1751,8 @@ const finishTruncate = (truncateId) => {
   } finally {
     db.exec("PRAGMA busy_timeout = 5000;");
   }
+  // A reset is also refused while another connection checkpoints, which a passive attempt reveals.
+  const attempted = !busy || checkpoint.get().busy === 0;
   const state = frames.get();
   const blocked = (atCeiling(state) && (busy || state.checkpointed < state.log)) || exceedsSizeLimit();
   pendingTruncate = undefined;
@@ -1755,6 +1763,7 @@ const finishTruncate = (truncateId) => {
     truncateId,
     ...state,
     blocked,
+    attempted,
   });
   while (pendingBarriers > 0) {
     pendingBarriers--;
@@ -1872,12 +1881,10 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
             : "open",
     });
   };
-  const pressured = () =>
+  const gated = () =>
     !stopped &&
     !writer.isTransaction &&
     (unknown || blocked || truncate !== undefined || log >= CHECKPOINT_BACKPRESSURE_FRAMES);
-  const gated = () =>
-    pressured() && (unknown || truncate !== undefined || !readers.outside.admitsWrites());
   const wake = () => {
     if (!gated() && elected === undefined) {
       elected = waiters.shift();
@@ -1951,7 +1958,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkAgain = true;
       return;
     }
-    if (!force && !pressured() && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
+    if (!force && !gated() && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     inFlight = ++nextId;
     try {
       send({
@@ -1959,7 +1966,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
         id: inFlight,
         generation,
         journalSizeLimit: readSafeSqliteInteger(sizeLimit.get()?.journal_size_limit),
-        force: force || pressured(),
+        force: force || gated(),
       });
     } catch (cause) {
       handBack(String(cause));
@@ -2006,16 +2013,6 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkpointed = message.checkpointed;
       blocked = message.blocked;
       unknown = false;
-    }
-    if (truncate === undefined) {
-      readers.outside.sample({
-        logFrames: Number("log" in message ? message.log : 0),
-        checkpointedFrames: Number("checkpointed" in message ? message.checkpointed : 0),
-        blocked: "blocked" in message && message.blocked === true,
-        writerIdle:
-          !writer.isTransaction &&
-          (completedTruncate || ("generation" in message && message.generation === generation)),
-      });
     }
     // Even a stale snapshot must retire its request so a newer check can run.
     if ("id" in message && message.id === inFlight) inFlight = undefined;
@@ -2157,6 +2154,9 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     truncateAcknowledged: !stopped && truncate !== undefined && acknowledged,
   }));
   const listeners = new Set<() => void>();
+  readers.outside.onDiskRead(() => {
+    for (const listener of listeners) listener();
+  });
   const publish = () => {
     readers.updateUnsafe({
       generation,
@@ -2307,6 +2307,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
           logFrames: Number(state.log),
           checkpointedFrames: Number(state.checkpointed),
           blocked: state.blocked === true,
+          attempted: state.attempted === true,
           writerIdle: (completed || state.generation === generation) && !active && !inTransaction(),
         });
       }
@@ -2353,32 +2354,64 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       if (listeners.size === 0) worker.unref();
     });
   });
+  // Whether everything in the WAL could be copied, so nothing keeps it from being reused.
+  const copiesEverything = query("PRAGMA wal_checkpoint(PASSIVE)").pipe(
+    Effect.map(
+      ([row]) => Number(row?.busy) === 0 && Number(row?.log) === Number(row?.checkpointed),
+    ),
+    // SQLite refused, as on a full disk, so hold. A writer that is gone reports it on the write.
+    Effect.catch(({ reason }) =>
+      Effect.succeed(
+        !(Predicate.hasProperty(reason.cause, "errcode") && reason.cause.errcode !== undefined),
+      ),
+    ),
+    Effect.uninterruptible,
+  );
+  // Jones: the size and space limits outlive the checkpoint worker.
+  const admission = wait.pipe(
+    Effect.andThen(
+      Effect.suspend(() =>
+        stopped && !inTransaction() ? readers.outside.awaitRoom(copiesEverything) : Effect.void,
+      ),
+    ),
+  );
+  const observed = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.suspend(() => {
+      active = true;
+      generation++;
+      readers.outside.wrote();
+      return effect.pipe(
+        Effect.ensuring(
+          observe.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                active = false;
+                publish();
+                request();
+                acknowledge();
+              }),
+            ),
+          ),
+        ),
+      );
+    });
   const run = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E | SqlError.SqlError> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         // Cancellation is restored only while waiting; a posted write and its observation drain.
         yield* Effect.withFiber((fiber) =>
-          (fiber.getRef(TransactionAcquire)?.restore ?? restore)(wait),
+          (fiber.getRef(TransactionAcquire)?.restore ?? restore)(admission),
         );
-        active = true;
-        generation++;
-        return yield* effect.pipe(
-          Effect.ensuring(
-            observe.pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  active = false;
-                  publish();
-                  request();
-                  acknowledge();
-                }),
-              ),
-            ),
-          ),
-        );
+        return yield* observed(effect);
       }),
     );
-  return { run };
+  return {
+    run,
+    /** Statements of a batch commit one by one, so under pressure each needs its own admission. */
+    splitsBatches: () => (stopped || pressure || uncertain) && !inTransaction(),
+    /** A lease rollback bypasses `run`, and a reset asked for during its transaction still waits. */
+    writerReset: Effect.uninterruptible(observed(Effect.void)),
+  };
 });
 
 const make = Effect.fn("makeWithDatabase")(function* (
@@ -2390,7 +2423,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
 
   const readerAdmission = makeCheckpointReaderAdmission(
-    yield* makeOutsideReaderMonitor(options.filename, options.outsideReaderWalLimitBytes),
+    yield* makeOutsideReaderMonitor(options.filename, options.outsideReader),
   );
   // Pooled workers leave this set when late termination proves their exit; legacy readers stay sticky.
   const unprovedReaderWorkers = new Set<NodeWorkerThreads.Worker>();
@@ -2626,6 +2659,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const semaphore = yield* Semaphore.make(1);
   const writerWorker = options.writerWorker === true && isFileDatabase;
   let checkpointAfterWrite: (() => void) | undefined;
+  let checkpointAfterReset: Effect.Effect<void> = Effect.void;
   let writerInTransaction = false;
   let writerTransactionStateAvailable = false;
   const workerWriter = writerWorker
@@ -2639,6 +2673,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           checkpointAfterWrite?.();
         },
         canClose: () => !isReaderRetirementUncertain(),
+        onReset: () => checkpointAfterReset,
       })
     : undefined;
   const rollback = writerWorker ? LEASE_ROLLBACK : "ROLLBACK";
@@ -2678,6 +2713,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           () => writerTransactionStateAvailable,
         )
       : undefined;
+  if (asyncCheckpoint !== undefined) checkpointAfterReset = asyncCheckpoint.writerReset;
   const admittedWriter: Effect.Effect<SqlConnection.Connection, SqlError.SqlError> =
     asyncCheckpoint === undefined
       ? writerConnection
@@ -2703,7 +2739,17 @@ const make = Effect.fn("makeWithDatabase")(function* (
               ...(connection.executeBatch !== undefined && {
                 executeBatch: (
                   statements: Parameters<NonNullable<SqlConnection.Connection["executeBatch"]>>[0],
-                ) => asyncCheckpoint.run(connection.executeBatch!(statements)),
+                ) =>
+                  Effect.flatMap(AtomicWrite, (atomic) =>
+                    !atomic && statements.length > 1 && asyncCheckpoint.splitsBatches()
+                      ? Effect.map(
+                          Effect.forEach(statements, (statement) =>
+                            asyncCheckpoint.run(connection.executeBatch!([statement])),
+                          ),
+                          (results) => results.flat(),
+                        )
+                      : asyncCheckpoint.run(connection.executeBatch!(statements)),
+                  ),
               }),
             }) satisfies SqlConnection.Connection,
         );

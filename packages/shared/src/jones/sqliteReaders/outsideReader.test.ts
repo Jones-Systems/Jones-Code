@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A real second process must hold the SQLite snapshot, and its WAL is measured on disk.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -16,7 +17,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqliteClient from "../../nodeSqliteClient.ts";
 import { withReadPriority } from "../sqliteReadPriority.ts";
 import { eventLoopTurn, isMessage, observeWorker } from "../sqliteWriterAdmission.fixture.ts";
-import { makeOutsideReaderMonitor, type OwnReaders } from "./outsideReader.ts";
+import {
+  makeOutsideReaderMonitor,
+  type OutsideReaderLimits,
+  type OwnReaders,
+} from "./outsideReader.ts";
 
 /** Records the client's real worker threads in the order it starts them. */
 const recordWorkers = Effect.acquireRelease(
@@ -46,22 +51,31 @@ const captureLogs = () => {
   };
 };
 
-const outsideReaderSource = `
+const heldProcess = (hold: string) => `
 const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync(process.argv[1], { readOnly: true });
+const db = new DatabaseSync(process.argv[1]);
+process.stdin.resume();
+process.stdin.on("end", () => { db.close(); process.exit(0); });
+${hold}
+`;
+const snapshotSource = heldProcess(`
 db.exec("BEGIN");
 db.prepare("SELECT COUNT(*) FROM entries").get();
 process.stdout.write("held");
-process.stdin.resume();
-process.stdin.on("end", () => { db.close(); process.exit(0); });
-`;
+`);
+/** Keeps SQLite's checkpoint lock while it waits for the readers that pin the WAL. */
+const checkpointerSource = heldProcess(`
+db.exec("PRAGMA busy_timeout = 60000");
+process.stdout.write("held");
+db.exec("PRAGMA wal_checkpoint(FULL)");
+`);
 
 /** Another process holding one read transaction, as a script or the sqlite3 shell would. */
-const holdOutsideReader = (filename: string) =>
+const holdOutside = (filename: string, source = snapshotSource) =>
   Effect.gen(function* () {
     const child = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        NodeChildProcess.spawn(process.execPath, ["-e", outsideReaderSource, filename], {
+        NodeChildProcess.spawn(process.execPath, ["-e", source, filename], {
           stdio: ["pipe", "pipe", "inherit"],
         }),
       ),
@@ -80,6 +94,10 @@ const holdOutsideReader = (filename: string) =>
         child.stdin.end();
         return exited;
       }),
+      kill: Effect.promise(() => {
+        child.kill("SIGKILL");
+        return exited;
+      }),
     };
   });
 
@@ -88,48 +106,72 @@ const payload = "x".repeat(8192);
 interface Server {
   readonly sql: SqlClient.SqlClient;
   readonly walSize: () => number;
-  readonly pinOutside: ReturnType<typeof holdOutsideReader>;
+  readonly pinOutside: ReturnType<typeof holdOutside>;
+  readonly checkpointOutside: ReturnType<typeof holdOutside>;
+  readonly checkpointWorker: NodeWorkerThreads.Worker;
+  /** Waits for the next message from the checkpoint worker that has these fields. */
+  readonly reply: (fields: Record<string, unknown>) => Effect.Effect<unknown>;
   /** Waits for real checkpoint attempts that end the given way, starting now. */
   readonly attempts: (blocked: boolean, times?: number) => Effect.Effect<void>;
   /** Longer than a stalled pressure lane stays open plus the outside-reader delay. */
   readonly stall: Effect.Effect<void>;
 }
 
+interface ServerOptions extends OutsideReaderLimits {
+  /** An existing database, for a server that starts again. */
+  readonly filename?: string;
+}
+
+const temporaryDatabase = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-outside-reader-" });
+  return path.join(directory, "state.sqlite");
+});
+
 const withServer = <A, E>(
-  options: { readonly writerWorker: boolean; readonly walLimitBytes?: number },
+  options: ServerOptions,
   use: (server: Server) => Effect.Effect<A, E, Scope.Scope>,
 ) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-outside-reader-" });
-    const filename = path.join(directory, "state.sqlite");
+    const filename = options.filename ?? (yield* temporaryDatabase);
     const { workers } = yield* recordWorkers;
     return yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* sql`PRAGMA journal_mode = WAL`;
-      yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
-      yield* sql`INSERT INTO entries VALUES ('first')`;
-      yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+      if (options.filename === undefined) {
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+        yield* sql`INSERT INTO entries VALUES ('first')`;
+        yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+      }
       // Node announces a new worker on the next tick.
       yield* eventLoopTurn;
-      // Readers start on demand, so only a writer worker can precede the checkpoint worker.
-      const journal = observeWorker(workers[options.writerWorker ? 1 : 0]!);
+      // Readers start on demand, so only the writer worker precedes the checkpoint worker.
+      const checkpointWorker = workers[1]!;
+      const journal = observeWorker(checkpointWorker);
       yield* Effect.addFinalizer(() => Effect.sync(journal.close));
+      const reply = (fields: Record<string, unknown>) =>
+        Effect.suspend(() =>
+          journal.wait(
+            (message) =>
+              isMessage(message) &&
+              Object.entries(fields).every(([name, value]) => message[name] === value),
+            journal.messages.length,
+          ),
+        );
       const attempts = Effect.fnUntraced(function* (blocked: boolean, times = 1) {
         for (let attempt = 0; attempt < times; attempt++) {
-          yield* journal.wait(
-            (message) =>
-              isMessage(message) && message.type === "checkpoint" && message.blocked === blocked,
-            journal.messages.length,
-          );
+          yield* reply({ type: "checkpoint", blocked });
         }
       });
       return yield* Effect.scoped(
         use({
           sql,
           walSize: () => NodeFS.statSync(`${filename}-wal`).size,
-          pinOutside: holdOutsideReader(filename),
+          pinOutside: holdOutside(filename),
+          checkpointOutside: holdOutside(filename, checkpointerSource),
+          checkpointWorker,
+          reply,
           attempts,
           stall: Effect.gen(function* () {
             for (let step = 0; step < 8; step++) {
@@ -147,8 +189,8 @@ const withServer = <A, E>(
           readerWorker: true,
           readerFailureMode: "fail",
           checkpointWorker: true,
-          writerWorker: options.writerWorker,
-          outsideReaderWalLimitBytes: options.walLimitBytes,
+          writerWorker: true,
+          outsideReader: options,
           readerPool: {
             size: 2,
             interactiveQueueCapacity: 64,
@@ -171,15 +213,23 @@ const count = (sql: SqlClient.SqlClient, priority: "interactive" | "background")
 
 const insert = (sql: SqlClient.SqlClient) => sql`INSERT INTO entries VALUES (${payload})`;
 
-it.effect.each([
-  { writerWorker: true, pinned: "before the newest frames" },
-  { writerWorker: true, pinned: "at the newest frame" },
-  { writerWorker: false, pinned: "before the newest frames" },
-] as const)(
-  "keeps serving while another process pins the WAL $pinned (writerWorker=$writerWorker)",
-  ({ writerWorker, pinned }) => {
+/** Inserts one row at a time and counts what SQLite accepted. */
+const startWriting = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, rows: number) {
+  const progress = { written: 0 };
+  const fiber = yield* Effect.forkChild(
+    insert(sql).pipe(
+      Effect.tap(() => Effect.sync(() => progress.written++)),
+      Effect.repeat({ times: rows - 1 }),
+    ),
+  );
+  return { progress, fiber };
+});
+
+it.effect.each(["before the newest frames", "at the newest frame"] as const)(
+  "keeps serving while another process pins the WAL %s",
+  (pinned) => {
     const logs = captureLogs();
-    return withServer({ writerWorker }, ({ sql, walSize, pinOutside, attempts, stall }) =>
+    return withServer({}, ({ sql, walSize, pinOutside, attempts, stall }) =>
       Effect.gen(function* () {
         if (pinned === "at the newest frame") yield* insert(sql);
         const outside = yield* pinOutside;
@@ -215,47 +265,260 @@ it.effect.each([
   },
 );
 
-it.effect.each([true, false])(
-  "pauses writes but not reads at the WAL ceiling, then resumes (writerWorker=%s)",
-  (writerWorker) => {
-    const logs = captureLogs();
-    const walLimitBytes = 256 * 1024;
-    return withServer(
-      { writerWorker, walLimitBytes },
-      ({ sql, walSize, pinOutside, attempts, stall }) =>
-        Effect.gen(function* () {
-          const outside = yield* pinOutside;
-          yield* sql`PRAGMA journal_size_limit = 1024`;
-          let written = 0;
-          const writing = yield* Effect.forkChild(
-            insert(sql).pipe(
-              Effect.tap(() => Effect.sync(() => written++)),
-              Effect.repeat({ times: 99 }),
-            ),
-          );
-          yield* stall;
-          yield* logs.paused;
-          const paused = written;
-          yield* attempts(true, 3);
-          assert.equal(written, paused, "no write may pass the ceiling");
-          assert.isBelow(paused, 100);
-          // One statement can cross the ceiling; the next one waits.
-          assert.isBelow(walSize(), walLimitBytes + 64 * 1024);
-          assert.equal(yield* count(sql, "interactive"), paused + 1);
-          assert.equal(yield* count(sql, "background"), paused + 1);
+const walLimitBytes = 256 * 1024;
 
-          yield* outside.close;
-          yield* Fiber.join(writing);
-          assert.equal(yield* count(sql, "interactive"), 101);
-          assert.deepEqual(logs.levels(), ["Warn", "Error", "Info"]);
-        }),
-    ).pipe(Effect.provide(logs.layer));
-  },
+it.effect("pauses writes but not reads at the WAL ceiling, then resumes", () => {
+  const logs = captureLogs();
+  return withServer({ walLimitBytes }, ({ sql, walSize, pinOutside, attempts, stall }) =>
+    Effect.gen(function* () {
+      const outside = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      const { progress, fiber } = yield* startWriting(sql, 100);
+      yield* stall;
+      yield* logs.paused;
+      const paused = progress.written;
+      yield* attempts(true, 3);
+      assert.equal(progress.written, paused, "no write may pass the ceiling");
+      assert.isBelow(paused, 100);
+      // One statement can cross the ceiling; the next one waits.
+      assert.isBelow(walSize(), walLimitBytes + 64 * 1024);
+      assert.equal(yield* count(sql, "interactive"), paused + 1);
+      assert.equal(yield* count(sql, "background"), paused + 1);
+
+      yield* outside.close;
+      yield* Fiber.join(fiber);
+      assert.equal(yield* count(sql, "interactive"), 101);
+      assert.deepEqual(logs.levels(), ["Warn", "Error", "Info"]);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("stops a batch at the ceiling but keeps a transaction whole", () => {
+  const logs = captureLogs();
+  return withServer({ walLimitBytes }, ({ sql, walSize, pinOutside, attempts, stall }) =>
+    Effect.gen(function* () {
+      const outside = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      yield* insert(sql);
+      yield* stall;
+      const rows = Array.from({ length: 100 }, () => insert(sql));
+      yield* sql.withTransaction(sql.batch(rows.slice(0, 5)));
+      assert.equal(yield* count(sql, "interactive"), 7);
+      const batch = yield* Effect.forkChild(
+        sql.batch([...rows, sql`SELECT COUNT(*) AS count FROM entries`]),
+      );
+      yield* logs.paused;
+      yield* attempts(true, 3);
+      assert.isUndefined(batch.pollUnsafe());
+      assert.isBelow(walSize(), walLimitBytes + 64 * 1024);
+      yield* outside.close;
+      const results = yield* Fiber.join(batch);
+      assert.lengthOf(results, 101);
+      assert.deepEqual(results[100], [{ count: 107 }], "each statement keeps its own rows");
+
+      // A transaction that was admitted below the ceiling finishes above it.
+      const again = yield* pinOutside;
+      yield* insert(sql);
+      yield* stall;
+      yield* sql.withTransaction(Effect.forEach(rows, (row) => row));
+      assert.isAbove(walSize(), walLimitBytes);
+      yield* again.close;
+      assert.equal(yield* count(sql, "interactive"), 208);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("resets the WAL after a rollback when only pooled reads follow", () =>
+  withServer({}, ({ sql, walSize, pinOutside, reply, stall }) =>
+    Effect.gen(function* () {
+      const outside = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      yield* insert(sql);
+      yield* stall;
+      const rolledBack = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* insert(sql);
+            const requested = yield* Effect.forkChild(reply({ type: "truncate-request" }), {
+              startImmediately: true,
+            });
+            yield* outside.close;
+            yield* Fiber.join(requested);
+            return yield* Effect.fail("abandoned" as const);
+          }),
+        )
+        .pipe(Effect.flip);
+      assert.equal(rolledBack, "abandoned");
+      assert.equal(yield* count(sql, "interactive"), 2);
+      assert.equal(yield* count(sql, "background"), 2);
+      assert.equal(walSize(), 0);
+    }),
+  ),
 );
+
+it.effect("keeps the ceiling after the checkpoint worker dies", () => {
+  const logs = captureLogs();
+  return withServer({ walLimitBytes }, ({ sql, walSize, pinOutside, checkpointWorker, stall }) =>
+    Effect.gen(function* () {
+      const outside = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      const { progress, fiber } = yield* startWriting(sql, 100);
+      yield* stall;
+      yield* logs.paused;
+      const paused = progress.written;
+      yield* Effect.promise(() => checkpointWorker.terminate());
+      for (let retry = 0; retry < 20; retry++) {
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* count(sql, "interactive"), paused + 1);
+      }
+      assert.equal(progress.written, paused, "losing the worker must not lift the ceiling");
+      assert.isBelow(walSize(), walLimitBytes + 64 * 1024);
+
+      yield* outside.close;
+      while (fiber.pollUnsafe() === undefined) {
+        yield* TestClock.adjust("1 second");
+        yield* eventLoopTurn;
+      }
+      yield* Fiber.join(fiber);
+      assert.equal(yield* count(sql, "interactive"), 101);
+      assert.deepEqual(logs.levels(), ["Warn", "Error"]);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("holds writes on a nearly full or unreadable disk only while a reader blocks", () => {
+  const logs = captureLogs();
+  let freeBytes: number | undefined;
+  let diskReads = 0;
+  const readFreeBytes = async () => {
+    diskReads++;
+    if (freeBytes === undefined) throw new Error("statfs failed");
+    return freeBytes;
+  };
+  return withServer({ readFreeBytes }, ({ sql, pinOutside, attempts, stall, checkpointWorker }) =>
+    Effect.gen(function* () {
+      for (let write = 0; write < 5; write++) yield* insert(sql);
+      yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+      const outside = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      yield* insert(sql);
+      yield* stall;
+      const write = yield* Effect.forkChild(insert(sql));
+      yield* logs.paused;
+      assert.match(logs.records.at(-1)!.text, /cannot be read/);
+      yield* attempts(true, 3);
+      assert.isUndefined(write.pollUnsafe(), "unknown free space holds the write");
+      freeBytes = 200 * 1024 * 1024;
+      yield* attempts(true, 3);
+      assert.isUndefined(write.pollUnsafe(), "low free space holds the write");
+      assert.equal(yield* count(sql, "interactive"), 7);
+      freeBytes = 1024 * 1024 * 1024;
+      yield* Fiber.join(write);
+      const reads = diskReads;
+      yield* attempts(true, 3);
+      assert.equal(diskReads, reads, "no writer waits, so nothing reads the disk");
+
+      freeBytes = undefined;
+      const reset = yield* Effect.forkChild(attempts(false), { startImmediately: true });
+      yield* outside.close;
+      yield* Fiber.join(reset);
+      for (let after = 0; after < 5; after++) yield* insert(sql);
+      yield* Effect.promise(() => checkpointWorker.terminate());
+      for (let after = 0; after < 5; after++) yield* insert(sql);
+      assert.equal(yield* count(sql, "interactive"), 18);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("keeps serving when a second outside reader arrives before the first leaves", () => {
+  const logs = captureLogs();
+  return withServer({}, ({ sql, walSize, pinOutside, attempts, stall }) =>
+    Effect.gen(function* () {
+      const first = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      yield* insert(sql);
+      yield* stall;
+      yield* insert(sql);
+      const second = yield* pinOutside;
+      yield* insert(sql);
+      yield* first.close;
+      yield* stall;
+      for (let write = 0; write < 5; write++) yield* insert(sql);
+      assert.equal(yield* count(sql, "interactive"), 9);
+      assert.equal(yield* count(sql, "background"), 9);
+      assert.deepEqual(logs.levels(), ["Warn", "Info", "Warn"], "each reader is its own episode");
+
+      const reset = yield* Effect.forkChild(attempts(false), { startImmediately: true });
+      yield* second.close;
+      yield* Fiber.join(reset);
+      assert.equal(walSize(), 0);
+      yield* insert(sql);
+      assert.equal(yield* count(sql, "interactive"), 10);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("shuts down and restarts while an outside reader holds a write at the ceiling", () => {
+  const before = captureLogs();
+  const after = captureLogs();
+  return Effect.gen(function* () {
+    const filename = yield* temporaryDatabase;
+    yield* Effect.sync(() => {
+      const db = new NodeSqlite.DatabaseSync(filename);
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE entries(name TEXT NOT NULL)");
+      db.exec("INSERT INTO entries VALUES ('first')");
+      db.close();
+    });
+    const outside = yield* holdOutside(filename);
+    const accepted = yield* withServer({ filename, walLimitBytes }, ({ sql, stall }) =>
+      Effect.gen(function* () {
+        yield* sql`PRAGMA journal_size_limit = 1024`;
+        const { progress } = yield* startWriting(sql, 100);
+        yield* stall;
+        yield* before.paused;
+        return progress.written;
+      }),
+    ).pipe(Effect.provide(before.layer));
+
+    yield* withServer({ filename, walLimitBytes }, ({ sql, walSize, stall }) =>
+      Effect.gen(function* () {
+        assert.equal(yield* count(sql, "interactive"), accepted + 1, "accepted writes survive");
+        yield* sql`PRAGMA journal_size_limit = 1024`;
+        const { progress, fiber } = yield* startWriting(sql, 20);
+        yield* stall;
+        yield* after.paused;
+        assert.isBelow(progress.written, 3, "the ceiling still holds after a restart");
+        assert.isBelow(walSize(), walLimitBytes + 64 * 1024);
+        assert.equal(yield* count(sql, "interactive"), accepted + 1 + progress.written);
+        yield* outside.close;
+        yield* Fiber.join(fiber);
+        assert.equal(yield* count(sql, "interactive"), accepted + 21);
+      }),
+    ).pipe(Effect.provide(after.layer));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+});
+
+it.effect("does not mistake another connection's checkpoint for an outside reader", () => {
+  const logs = captureLogs();
+  return withServer({}, ({ sql, pinOutside, checkpointOutside, reply, stall }) =>
+    Effect.gen(function* () {
+      yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      yield* insert(sql);
+      const checkpointer = yield* checkpointOutside;
+      yield* reply({ type: "checkpoint", blocked: true, attempted: false });
+      yield* stall;
+      assert.lengthOf(logs.records, 0, "a refused attempt says nothing about readers");
+      yield* checkpointer.kill;
+      yield* stall;
+      assert.deepEqual(logs.levels(), ["Warn"]);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
 
 it.effect("still holds writes and reads while our own reader pins the WAL", () => {
   const logs = captureLogs();
-  return withServer({ writerWorker: true }, ({ sql, attempts, stall }) =>
+  return withServer({}, ({ sql, attempts, stall }) =>
     Effect.gen(function* () {
       const pinned = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
@@ -293,11 +556,14 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
     const monitor = yield* makeOutsideReaderMonitor("/nonexistent/state.sqlite");
     let own: OwnReaders = { active: 0, granted: 0 };
     monitor.trackOwnReaders(() => own);
-    const sample = (overrides: { checkpointedFrames?: number; writerIdle?: boolean } = {}) =>
+    const sample = (
+      overrides: { checkpointedFrames?: number; writerIdle?: boolean; attempted?: boolean } = {},
+    ) =>
       monitor.sample({
         logFrames: 100,
         checkpointedFrames: 10,
         blocked: true,
+        attempted: true,
         writerIdle: true,
         ...overrides,
       });
@@ -319,6 +585,10 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
     yield* almost;
     sample();
     yield* almost;
+    sample({ attempted: false });
+    yield* almost;
+    sample();
+    yield* almost;
     sample({ checkpointedFrames: 11 });
     yield* almost;
     sample({ checkpointedFrames: 11 });
@@ -326,8 +596,6 @@ it.effect("needs an uninterrupted second without our readers, writer or copying 
     yield* TestClock.adjust("100 millis");
     sample({ checkpointedFrames: 11 });
     assert.isTrue(monitor.active());
-    assert.isFalse(monitor.admitsWrites(), "an unreadable WAL size must not count as bounded");
-
     own = { active: 2, granted: 9 };
     sample({ checkpointedFrames: 11 });
     assert.isTrue(monitor.active(), "readers we admitted since start at newer frames");
