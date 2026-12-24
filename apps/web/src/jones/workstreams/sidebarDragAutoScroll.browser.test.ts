@@ -111,10 +111,8 @@ describe("sidebar drag edge scrolling", () => {
     });
     f.viewport.replaceChildren(style, ...cards);
     f.viewport.scrollTop = 15_000;
-    // Offscreen cards take their estimated height once the browser has rendered a frame.
-    for (let frame = 0; frame < 3; frame++) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
+    // Wait until Chromium skips offscreen cards and replaces their real heights with estimates.
+    await vi.waitFor(() => expect(f.viewport.scrollHeight).toBeLessThan(cards.length * 98));
     const estimated = f.viewport.scrollHeight;
     const top = f.viewport.getBoundingClientRect().top;
     const visible = cards.find((card) => card.getBoundingClientRect().top >= top)!;
