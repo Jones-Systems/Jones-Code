@@ -19,6 +19,10 @@
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/popoutThreads/gutterThreadTraversal.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/popoutThreads/popoutThreadMenu.ts"
     }
   ]

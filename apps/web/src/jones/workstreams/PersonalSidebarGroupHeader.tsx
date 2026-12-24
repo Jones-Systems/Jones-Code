@@ -84,7 +84,7 @@ export function PersonalSidebarGroupHeader({
   recent,
   snoozeControl,
   newThreadControl,
-  forceFilterButtons = false,
+  filterButtonsElsewhere = false,
 }: {
   name: string;
   collapsed: boolean;
@@ -102,11 +102,12 @@ export function PersonalSidebarGroupHeader({
   recent?: PersonalRecentAction | undefined;
   snoozeControl?: ReactNode;
   newThreadControl?: ReactNode;
-  /** Shows the status pill whatever the sidebar's appearance says, for a Workstream shown outside it. */
-  forceFilterButtons?: boolean;
+  /** Keeps the one-row header whatever the appearance says, for a host that draws the status pill. */
+  filterButtonsElsewhere?: boolean;
 }) {
   const appearance = useSidebarAppearancePresentation();
-  const showFilterButtons = forceFilterButtons || appearance?.workstreamFilterButtons === "visible";
+  const showFilterButtons =
+    !filterButtonsElsewhere && appearance?.workstreamFilterButtons === "visible";
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
