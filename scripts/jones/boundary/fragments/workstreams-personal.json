@@ -11,6 +11,7 @@
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
     "apps/web/src/jones/composer/ComposerWorkstreamStyleRow.tsx",
+    "apps/web/src/jones/composer/WorkstreamRadioItems.tsx",
     "apps/web/src/jones/composer/composerWorkstreamStyle.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.test.ts",

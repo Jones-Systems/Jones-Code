@@ -38,6 +38,7 @@ import {
   useWorkstreamNameIconProjects,
 } from "../workstreams/workstreamNameIconMenuImages";
 import { availableComposerWorkstreams } from "./newThreadWorkstream";
+import { WorkstreamRadioItems } from "./WorkstreamRadioItems";
 import {
   useComposerWorkstreamStyle,
   type ComposerWorkstreamStyle,
@@ -287,22 +288,7 @@ function WorkstreamPickerPill({
           <span className="min-w-0 flex-1 truncate">{gt`Search or create Workstream…`}</span>
         </MenuItem>
         <MenuRadioGroup value={radioValue} onValueChange={(id) => onChange(id || null)}>
-          {options.map((workstream) => {
-            const iconProject = findWorkstreamNameIconProject(nameIconProjects, workstream);
-            return (
-              <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="flex w-3.5 shrink-0 items-center justify-center">
-                    <MenuRadioItemIndicator />
-                  </span>
-                  {iconProject ? (
-                    <ProjectFavicon project={iconProject} className="size-4 shrink-0" />
-                  ) : null}
-                  <span className="min-w-0 flex-1 truncate">{workstream.name}</span>
-                </span>
-              </MenuRadioItem>
-            );
-          })}
+          <WorkstreamRadioItems workstreams={options} nameIconProjects={nameIconProjects} />
           <MenuSeparator />
           <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
             <span className="flex min-w-0 items-center gap-2">
