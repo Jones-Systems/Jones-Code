@@ -8196,6 +8196,13 @@
       ]
     },
     {
+      "id": "jones-preview-secret-ref-guard",
+      "tests": ["apps/server/src/mcp/toolkits/preview/handlers.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/mcp/toolkits/preview/handlers.test.ts --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
       "id": "jones-boolean-option-values",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
