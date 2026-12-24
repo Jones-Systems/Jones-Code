@@ -5328,8 +5328,11 @@
     },
     {
       "id": "preview-secret-ref-guard",
-      "tests": ["apps/server/src/mcp/toolkits/preview/handlers.test.ts"],
-      "scope": "Preview tools refuse a request_secret handle (secretRef) anywhere in their input before any browser sees it, without repeating it. The shared preview handlers keep two small hooks into the Jones guard: one in invoke, and one before preview_act decodes its input, whose errors can quote a field. No tool, schema or wire change."
+      "tests": [
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "apps/server/src/mcp/toolkits/preview/handlers.test.ts"
+      ],
+      "scope": "Preview and device tools refuse a request_secret handle (secretRef) anywhere in their input before any browser or device sees it, without repeating it. The shared preview handlers keep two small hooks into the Jones guard: one in invoke, and one before preview_act decodes its input, whose errors can quote a field. Device tools use one hook in the shared MCP server's argument check, which runs before their input is decoded. No tool, schema or wire change."
     },
     {
       "id": "boolean-option-values",

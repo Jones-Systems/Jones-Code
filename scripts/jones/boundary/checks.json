@@ -8152,9 +8152,12 @@
     },
     {
       "id": "jones-preview-secret-ref-guard",
-      "tests": ["apps/server/src/mcp/toolkits/preview/handlers.test.ts"],
+      "tests": [
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "apps/server/src/mcp/toolkits/preview/handlers.test.ts"
+      ],
       "commands": [
-        "vp test run apps/server/src/mcp/toolkits/preview/handlers.test.ts --maxWorkers=1 --no-file-parallelism"
+        "vp test run apps/server/src/mcp/McpDeviceToolkit.test.ts apps/server/src/mcp/toolkits/preview/handlers.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
