@@ -1015,6 +1015,51 @@ it.effect(
     }),
 );
 
+it.effect("says why a prepared launch was refused at release", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const hold = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      runSetup: () =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(hold)),
+          Effect.as({ status: "no-script" as const }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:release-reason",
+          thread: "thread:release-reason",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:release-reason:branch"),
+        threadId: launched.threadId,
+        branch: "changed-during-setup",
+      });
+      yield* Deferred.succeed(hold, undefined);
+      yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "failed",
+        ),
+        Stream.runHead,
+      );
+      const { turnItems } = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(
+        turnItems.find((item) => item.type === "error")?.failure.message,
+        "Workspace preparation failed during release run: The folder or branch changed while it was being prepared. Start the task again.",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect.each([
   { caseName: "the origin remote is missing", hasOrigin: false },
   { caseName: "the base branch exists only locally", hasOrigin: true },

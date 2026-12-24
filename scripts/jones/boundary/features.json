@@ -4338,6 +4338,7 @@
         "apps/server/src/jones/conversationWorkspace/SourceBroker.node-test.mjs",
         "apps/server/src/jones/conversationWorkspace/ConversationPolicy.test.ts",
         "apps/server/src/jones/conversationWorkspace/AdapterProof.test.ts",
+        "apps/server/src/jones/conversationWorkspace/backgroundBlocker.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "packages/shared/src/projectSettings.test.ts",
@@ -4607,6 +4608,14 @@
         "packages/shared/src/jones/threadAttention.test.ts"
       ],
       "scope": "Elapsed timer rows reuse the same typed activity label, preserving startup wording until native activity is confirmed. A synthetic active-run-26/later-queued-run-27 sidebar regression expects Connecting; this does not identify the screenshot client version or its data path. Shared client presentation distinguishes local message dispatch from accepted provider startup and confirmed active work, preserving runless activity, Zen answer previews, compaction and workspace preparation. Web/desktop and mobile use small renderer hooks; the existing full timeline browser harness retains a Jones regression because it owns virtualization and projection updates. Mobile reuses its existing optional activity label and cache. The shared ChatView busy-state edit preserves the activity slot during server startup; the small mobile icon edit distinguishes startup from thinking without duplicating the work-log renderer. No wire, persistence, provider execution or transport changes. Run scheduling becomes running before provider dispatch, so the current-attempt summary separately records native output/work evidence. Shell-only summaries retain unknown activity as startup. Existing execution-summary and mobile visibility fixtures retain integration coverage to prove production propagation and confirmed Zen previews."
+    },
+    {
+      "id": "launch-failure-message",
+      "tests": [
+        "apps/server/src/jones/launchFailure/launchFailureMessage.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
+      ],
+      "scope": "A failed workspace preparation shows its stage, a reviewed reason and the next step instead of the outer dispatch error. Unknown inner causes show only their error type names. Text from any other cause is redacted. The failure class, code, retry policy and stored shape are unchanged."
     },
     {
       "id": "start-failure-message",
@@ -4962,7 +4971,8 @@
         "apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts",
         "packages/provider-acp/src/jones/adapterOriginComposition.test.ts",
         "packages/provider-cursor/src/jones/adapterOriginComposition.test.ts",
-        "packages/provider-muse/src/jones/adapterSuite.test.ts"
+        "packages/provider-muse/src/jones/adapterSuite.test.ts",
+        "packages/provider-core/src/server/jones/nativeStartFailure.test.ts"
       ]
     },
     {

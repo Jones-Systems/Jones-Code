@@ -1,6 +1,7 @@
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Storage from "./Storage.ts";
 import * as LegacyCleanup from "./TerminalCleanupWorker.ts";
+import { launchFailureMessage } from "../launchFailure/launchFailureMessage.ts";
 import * as WorkspaceProvenance from "../workspaceLifecycle/Provenance.ts";
 import {
   LegacyOwnedTerminalControl,
@@ -149,9 +150,11 @@ export const make = Effect.gen(function* () {
       });
 
   const failureDetail = (error: unknown): string =>
-    isThreadLaunchError(error)
-      ? `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`
-      : `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
+    launchFailureMessage(
+      isThreadLaunchError(error)
+        ? { stage: error.operation, cause: error.cause }
+        : { cause: error },
+    );
 
   const readReceipt = (
     input: PreparationInput & { readonly threadId?: ThreadId | undefined },
