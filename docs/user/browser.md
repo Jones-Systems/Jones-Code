@@ -18,6 +18,20 @@ Configure defaults in **Settings → Browser**:
 - **Viewport, zoom & appearance**: Set **Default browser viewport** (fill, freeform, or phone/tablet presets with portrait/landscape rotation), **Default browser zoom**, and **Default browser appearance** (system/light/dark).
 - **Links & search**: Configure **Open links in** and **Search engine**.
 
+## Use installed Google Chrome (Mac)
+
+Some sites refuse the small browser that draws streamed tabs. On a Mac, those tabs can use the computer's own Google Chrome instead. It is off by default.
+
+1. Turn on **Settings → Jones Code → Workflows → Browser engine → Use installed Google Chrome for browser tabs** for the environment that draws the tab.
+2. Open a new tab. Tabs that are already open keep the browser they started with.
+3. Point at the tab's title to see its browser and computer, such as "Google Chrome 159".
+
+Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a profile clears it in both.
+
+A Chrome profile quits after five minutes without tabs. Sites you stay signed in to keep working, but a sign-in that a site ends when the browser closes ends then too.
+
+If Chrome is missing, or the computer is not a Mac, new tabs use the built-in browser and say so when you point at them. Tabs that the desktop app draws itself are not affected.
+
 ## Pick elements, annotate, and record
 
 - **Element picker & annotations**: Pick elements or annotate regions on the page to attach them directly into the composer as inline context chips.
