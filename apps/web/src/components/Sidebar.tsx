@@ -27,6 +27,7 @@ import {
 } from "../jones/threadStatusFilter/recentThreads";
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
+import { SidebarEnvironmentEmptyState } from "../jones/environmentFilters/SidebarEnvironmentEmptyState";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
 import { SidebarProfileEmptyState } from "../jones/sidebarProfiles/SidebarProfileBar";
 import { useActiveSidebarProfile } from "../jones/sidebarProfiles/state";
@@ -5210,6 +5211,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       Show all projects
                     </button>
                   </>
+                ) : jonesExcludedEnvironmentIds.size > 0 ? (
+                  <SidebarEnvironmentEmptyState />
                 ) : activeProfile !== null ? (
                   <SidebarProfileEmptyState name={activeProfile.name} />
                 ) : (

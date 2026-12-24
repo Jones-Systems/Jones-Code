@@ -45,6 +45,7 @@ import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../..
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { useBoardAppearanceRestore } from "../../jones/sidebarAppearance/boardAppearanceRestore";
+import { ProjectSortOrderSelect } from "../../jones/presentationOrder/ProjectSortOrderSelect";
 import { openInstallStatus } from "../../jones/installStatus/entrypoints";
 import { ProviderUpdateChecksDescription } from "../../jones/settings/ProviderUpdateCopy";
 import { DesktopBackgroundPreparationRow } from "../../jones/updates/DesktopBackgroundPreparation";
@@ -1083,13 +1084,16 @@ export function GeneralSettingsPanel() {
           title="Project and environment order"
           description="Arrange projects and environments in the sidebar."
           control={
-            <Button
-              render={<Link to="/settings/jones-code" hash="project-order" />}
-              size="sm"
-              variant="outline"
-            >
-              Manage order
-            </Button>
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <ProjectSortOrderSelect />
+              <Button
+                render={<Link to="/settings/jones-code" hash="project-order" />}
+                size="sm"
+                variant="outline"
+              >
+                Manage order
+              </Button>
+            </div>
           }
         />
         <SettingsRow

@@ -1792,6 +1792,33 @@ describe("MessagesTimeline citations", () => {
     await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
   });
 
+  it("keeps an 8px minimap strip clear of the messages when a narrow chat fills its width", async () => {
+    const { innerWidth, innerHeight } = window;
+    onTestFinished(() => page.viewport(innerWidth, innerHeight));
+    await page.viewport(600, 700);
+    const entries = Array.from({ length: 8 }, (_, index) => [
+      message(`Question ${index}`, {}, `narrow-user-${index}`),
+      message(`Answer ${index}`, { role: "assistant" }, `narrow-assistant-${index}`),
+    ]).flat();
+    await using screen = await renderElement(
+      // The chat canvas supplies the side space the strip sits in.
+      <div data-chat-canvas className="relative flex h-80 w-[500px] flex-col">
+        <MessagesTimeline {...baseProps()} timelineEntries={entries} />
+      </div>,
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    await vi.waitFor(() => {
+      const strip = screen.container
+        .querySelector<HTMLElement>('[data-testid="timeline-minimap"] .pointer-events-auto')!
+        .getBoundingClientRect();
+      const lane = viewport.querySelector("[data-timeline-root]")!.getBoundingClientRect();
+      expect(strip.width).toBe(8);
+      expect(strip.left).toBe(viewport.getBoundingClientRect().left);
+      expect(strip.right).toBeLessThanOrEqual(lane.left);
+    });
+    expect(viewport.offsetWidth).toBe(viewport.clientWidth);
+  });
+
   it("shows Scroll to end when opening a remembered scrolled-up thread", async () => {
     setup();
     const routeThreadKey = `environment-local:thread-remount-${Math.random().toString(36).slice(2)}`;

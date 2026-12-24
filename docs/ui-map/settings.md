@@ -137,7 +137,8 @@ gaps. This map addition is not a full maintenance pass or product qualification.
 
 Source: [presentationOrder](../../apps/web/src/jones/presentationOrder/PresentationOrderSettings.tsx).
 Reach it at `/settings/jones-code`, General → Organization → Manage order, or
-settings search for Project order / Environment order. This device-only section
+settings search for Project order / Environment order. The automatic order can
+also be chosen beside Manage order in General. This device-only section
 does not use the project/environment scope selectors. Choose Manual to expose
 the project list; drag handles support keyboard sorting and rows provide arrows.
 Project and environment resets are independent. Restore device defaults clears

@@ -5268,6 +5268,7 @@
       "tests": [
         "packages/client-runtime/src/state/orchestrationV2Projection.test.ts",
         "apps/server/src/jones/compactThreadVisits/compatibility.test.ts",
+        "apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx",
         "apps/web/src/jones/syncComposition/retainedControllers.browser.test.tsx",
         "packages/client-runtime/src/jones/foundationComposition.test.ts",
         "packages/contracts/src/jones/compactThreadVisitCompatibility.test.ts"
@@ -5278,7 +5279,7 @@
         "vp run --filter @t3tools/client-runtime typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp test run apps/server/src/jones/compactThreadVisits/compatibility.test.ts packages/client-runtime/src/jones/foundationComposition.test.ts packages/contracts/src/jones/compactThreadVisitCompatibility.test.ts --maxWorkers=1 --no-file-parallelism",
-        "cd apps/web && vp test run --project browser src/jones/syncComposition/retainedControllers.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
+        "cd apps/web && vp test run --project browser src/jones/syncComposition/blendedChoices.browser.test.tsx src/jones/syncComposition/retainedControllers.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
@@ -7647,9 +7648,9 @@
     },
     {
       "id": "jones-assistant-citation",
-      "tests": ["apps/web/src/jones/assistantCitation/placement.test.ts"],
+      "tests": ["apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"],
       "commands": [
-        "vp test run apps/web/src/jones/assistantCitation/placement.test.ts --maxWorkers=1 --no-file-parallelism"
+        "cd apps/web && vp test run --project browser src/jones/syncComposition/blendedChoices.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {

@@ -13534,7 +13534,7 @@
   "e7de49df44a55333": "Descartar",
   "4eee0e126aaba815": "Descartar notificación de reactivación",
   "2901319785f41e37": ["Descartar ", ["title"]],
-  "f9889a2c8da07355": "Pending",
+  "61f04a48f8a7cd81": "Esperando entrega",
   "2e63a1a3203757ae": "Opens a task whose delivery is being verified.",
   "6ca37631ec036fbf": "Abre el borrador en el cuadro de mensaje de la tarea nueva. Desliza a la izquierda para descartarlo.",
   "2e185af8a72e4ed3": "Se envía cuando el entorno se vuelve a conectar. Abre la tarea para editarla. Desliza a la izquierda para eliminarla.",

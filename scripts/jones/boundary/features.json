@@ -3504,6 +3504,7 @@
       "tests": [
         "packages/client-runtime/src/state/orchestrationV2Projection.test.ts",
         "apps/server/src/jones/compactThreadVisits/compatibility.test.ts",
+        "apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx",
         "apps/web/src/jones/syncComposition/retainedControllers.browser.test.tsx",
         "packages/client-runtime/src/jones/foundationComposition.test.ts",
         "packages/contracts/src/jones/compactThreadVisitCompatibility.test.ts"
@@ -4972,8 +4973,8 @@
     },
     {
       "id": "assistant-citation",
-      "scope": "Placement of assistant citations in transcript text.",
-      "tests": ["apps/web/src/jones/assistantCitation/placement.test.ts"]
+      "scope": "Placement of the Cite and Ask in side chat actions at the start of the selected line.",
+      "tests": ["apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"]
     },
     {
       "id": "performance-fixtures",

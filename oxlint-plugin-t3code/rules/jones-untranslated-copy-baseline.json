@@ -497,7 +497,7 @@
     },
     "apps/web/src/components/settings/SettingsPanels.tsx": {
       "JSXText/JSXElement:\n              Discard download\n            ": 1,
-      "JSXText/JSXElement:\n              Manage order\n            ": 1,
+      "JSXText/JSXElement:\n                Manage order\n              ": 1,
       "JSXText/JSXElement:Jones main": 1,
       "Literal/ConditionalExpression:\"Discard failed.\"": 1,
       "Literal/ConditionalExpression:\"Download failed.\"": 1,
@@ -1411,7 +1411,7 @@
       "Literal/JSXAttribute:\"Order of environments in Run on and host pickers. Doesn’t change the default.\"": 1,
       "Literal/JSXAttribute:\"Order of projects in the sidebar, new-thread palette and draft picker. Choose Manual to reorder.\"": 1,
       "Literal/JSXAttribute:\"Project and environment order\"": 1,
-      "Literal/JSXAttribute:\"Project order\"": 2,
+      "Literal/JSXAttribute:\"Project order\"": 1,
       "Literal/JSXAttribute:\"environment order\"": 1,
       "Literal/JSXAttribute:\"project order\"": 1
     },

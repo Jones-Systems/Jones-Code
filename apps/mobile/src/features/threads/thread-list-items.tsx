@@ -1403,7 +1403,9 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
     <>
       {props.showPendingDivider ? (
         <ThreadListSectionDivider
-          label={gt({ context: "section of tasks awaiting delivery or confirmation" })`Pending`}
+          label={gt({
+            context: "section of tasks awaiting delivery or confirmation",
+          })`Awaiting delivery`}
           pane={props.pane}
         />
       ) : null}
