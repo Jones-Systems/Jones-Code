@@ -9,27 +9,14 @@ type NetworkStateWithCost = NetworkState & {
 };
 
 /**
- * True only on Wi-Fi or Ethernet with no data limit in force. An unknown type counts as metered:
- * iOS reports one behind a VPN, where the traffic may still be cellular.
+ * Whether the connection has no known cost. Wi-Fi and Ethernet qualify unless the system calls them
+ * expensive or limited. iOS names no type behind a VPN, so an unnamed one qualifies only when the
+ * system says it is neither; an older app cannot say, and the traffic may be cellular.
  */
 export function isUnmetered(state: NetworkStateWithCost): boolean {
   if (state.isConnected !== true || state.isExpensive || state.isConstrained) return false;
   // As text: importing the enum would load the native module.
   const type = String(state.type);
-  return type === "WIFI" || type === "ETHERNET";
-}
-
-/** Runs each task once the connection reads as unmetered, else drops it. One read serves a burst. */
-export function createUnmeteredGate(readNetworkState: () => Promise<NetworkState>) {
-  let reading: Promise<boolean> | null = null;
-  return (task: () => void): Promise<void> => {
-    reading ??= readNetworkState()
-      .then(isUnmetered, () => false)
-      .finally(() => {
-        reading = null;
-      });
-    return reading.then((unmetered) => {
-      if (unmetered) task();
-    });
-  };
+  if (type === "WIFI" || type === "ETHERNET") return true;
+  return type !== "CELLULAR" && state.isExpensive === false && state.isConstrained === false;
 }

@@ -1,3 +1,4 @@
+import type { PageSaveConnection } from "@t3tools/client-runtime/jones/idlePageSaves";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -190,17 +191,16 @@ export function useEnvironmentThread(
 }
 
 /** Saves a listed thread's latest page as it stops working, if likely opened and off cellular. */
-export const installIdleThreadPages = (whenUnmetered: (task: () => void) => Promise<void>) =>
+export const installIdleThreadPages = (connection: PageSaveConnection) =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+    connection,
     save: ({ environmentId, threadId }) =>
-      void whenUnmetered(() => {
-        void runAtomCommand(
-          appAtomRegistry,
-          threadEnvironment.saveLatestPage,
-          { environmentId, input: { threadId } },
-          { reportFailure: false },
-        );
-      }),
+      void runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.saveLatestPage,
+        { environmentId, input: { threadId } },
+        { reportFailure: false },
+      ),
   });

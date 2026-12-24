@@ -2,24 +2,74 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "idle-page-save-limits",
   "jonesOwnedPaths": [
+    "apps/mobile-nitro/src/jones/idlePageSaves/",
     "apps/mobile/src/jones/idlePageSaves/",
     "apps/web/src/jones/idlePageSaves/",
     "packages/client-runtime/src/jones/idlePageSaves/"
   ],
-  "hookPaths": ["packages/client-runtime/src/state/idleThreadPages.ts"],
+  "hookPaths": [
+    "apps/mobile-nitro/src/connection/runtime.ts",
+    "apps/mobile/src/connection/runtime.ts",
+    "apps/web/src/connection/runtime.ts",
+    "packages/client-runtime/src/state/idleThreadPages.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/mobile-nitro/src/connection/runtime.ts",
+      "to": "apps/mobile-nitro/src/jones/idlePageSaves/pageSaveConnection.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/connection/runtime.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/threads.ts",
+      "to": "apps/mobile-nitro/src/jones/idlePageSaves/pageSaveConnection.ts"
+    },
+    {
       "from": "apps/mobile/src/App.tsx",
-      "to": "apps/mobile/src/jones/idlePageSaves/whenUnmetered.ts"
+      "to": "apps/mobile/src/jones/idlePageSaves/pageSaveConnection.ts"
+    },
+    {
+      "from": "apps/mobile/src/connection/runtime.ts",
+      "to": "apps/mobile/src/jones/idlePageSaves/pageSaveConnection.ts"
+    },
+    {
+      "from": "apps/mobile/src/connection/runtime.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threads.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
+    },
+    {
+      "from": "apps/web/src/connection/runtime.ts",
+      "to": "apps/web/src/jones/idlePageSaves/meteredConnection.ts"
+    },
+    {
+      "from": "apps/web/src/connection/runtime.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
     },
     {
       "from": "apps/web/src/state/threads.ts",
       "to": "apps/web/src/jones/idlePageSaves/meteredConnection.ts"
     },
     {
+      "from": "packages/client-runtime/src/state/environmentThreads.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/idleThreadPages.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
+    },
+    {
       "from": "packages/client-runtime/src/state/idleThreadPages.ts",
       "to": "packages/client-runtime/src/jones/idlePageSaves/worthSaving.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/threads-sync.test.ts",
+      "to": "packages/client-runtime/src/jones/idlePageSaves/connection.ts"
     }
   ]
 }

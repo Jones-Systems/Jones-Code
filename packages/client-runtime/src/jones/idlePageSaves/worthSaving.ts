@@ -1,4 +1,6 @@
 import type { EnvironmentThreadShell } from "../../state/models.ts";
+import { isThreadRunWorking } from "../../state/threadInbox.ts";
+import { effectiveSnoozed } from "../../state/threadSettled.ts";
 
 /** A thread opened within this time is likely to be opened again when it finishes. */
 const RECENTLY_OPENED_MS = 24 * 60 * 60 * 1_000;
@@ -11,6 +13,7 @@ export function isWorthSavingAhead(
   thread: Pick<
     EnvironmentThreadShell,
     | "pinnedAt"
+    | "opens"
     | "lastVisitedAt"
     | "hasPendingApprovals"
     | "hasPendingUserInput"
@@ -32,6 +35,19 @@ export function isWorthSavingAhead(
   ) {
     return true;
   }
-  if (thread.lastVisitedAt == null) return false;
-  return Date.parse(now) - Date.parse(thread.lastVisitedAt) <= RECENTLY_OPENED_MS;
+  // Reopening a thread that has nothing new to read moves `opens`, not the visit.
+  const openedAt =
+    thread.opens?.openedAt ??
+    (thread.lastVisitedAt == null ? undefined : Date.parse(thread.lastVisitedAt));
+  return openedAt !== undefined && Date.parse(now) - openedAt <= RECENTLY_OPENED_MS;
+}
+
+/** Whether a page skipped earlier should still be saved. A working thread saves when it finishes. */
+export function isStillWorthSaving(thread: EnvironmentThreadShell, now: string): boolean {
+  return (
+    !isThreadRunWorking(thread) &&
+    thread.settledOverride !== "settled" &&
+    !effectiveSnoozed(thread, { now }) &&
+    isWorthSavingAhead(thread, now)
+  );
 }

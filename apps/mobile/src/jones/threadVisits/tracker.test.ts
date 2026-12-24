@@ -8,7 +8,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createMobileThreadVisitTracker } from "./tracker";
 import type { NetworkState } from "expo-network";
-import { createUnmeteredGate, isUnmetered } from "../idlePageSaves/unmeteredConnection";
+import { isUnmetered } from "../idlePageSaves/unmeteredConnection";
 
 const registries: AtomRegistry.AtomRegistry[] = [];
 const environmentId = EnvironmentId.make("mobile-dwell-environment");
@@ -186,34 +186,22 @@ describe("isUnmetered", () => {
     ["Wi-Fi from a hotspot", state("WIFI", { isExpensive: true }), false],
     ["cellular", state("CELLULAR"), false],
     ["unknown", state("UNKNOWN"), false],
-    ["VPN", state("VPN"), false],
+    ["VPN on an app without cost readings", state("VPN"), false],
+    [
+      "VPN the system calls free",
+      state("UNKNOWN", { isExpensive: false, isConstrained: false }),
+      true,
+    ],
+    ["VPN over cellular", state("UNKNOWN", { isExpensive: true, isConstrained: false }), false],
+    ["VPN in Low Data Mode", state("UNKNOWN", { isExpensive: false, isConstrained: true }), false],
+    [
+      "cellular the carrier calls free",
+      state("CELLULAR", { isExpensive: false, isConstrained: false }),
+      false,
+    ],
     ["offline", state("NONE", { isConnected: false }), false],
     ["empty", {}, false],
   ])("%s", (_, value, expected) => {
     expect(isUnmetered(value)).toBe(expected);
-  });
-});
-
-describe("createUnmeteredGate", () => {
-  it("reads once for a burst and again after the connection may have changed", async () => {
-    let reads = 0;
-    let type = "WIFI";
-    const ran: string[] = [];
-    const gate = createUnmeteredGate(() => {
-      reads += 1;
-      return Promise.resolve(state(type));
-    });
-    await Promise.all([gate(() => ran.push("a")), gate(() => ran.push("b"))]);
-    type = "CELLULAR";
-    await gate(() => ran.push("c"));
-    expect(ran).toEqual(["a", "b"]);
-    expect(reads).toBe(2);
-  });
-
-  it("drops the task when the connection cannot be read", async () => {
-    const ran: string[] = [];
-    const gate = createUnmeteredGate(() => Promise.reject(new Error("unavailable")));
-    await gate(() => ran.push("a"));
-    expect(ran).toEqual([]);
   });
 });

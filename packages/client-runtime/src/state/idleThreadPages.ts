@@ -3,7 +3,8 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { isWorthSavingAhead } from "../jones/idlePageSaves/worthSaving.ts";
+import type { PageSaveConnection } from "../jones/idlePageSaves/connection.ts";
+import { isStillWorthSaving, isWorthSavingAhead } from "../jones/idlePageSaves/worthSaving.ts";
 import { threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadRunWorking } from "./threadInbox.ts";
@@ -79,6 +80,8 @@ export function startIdleThreadPageSaver(input: {
   /** The rows a thread list can show: no archived rows and no subagents shown under a parent. */
   readonly threadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly save: (ref: ScopedThreadRef) => void;
+  /** Jones: hands back the pages a metered connection skipped once it allows them. */
+  readonly connection?: PageSaveConnection;
 }): () => void {
   let seen: ReadonlyMap<string, SeenThread> = new Map();
   const update = (threads: ReadonlyArray<EnvironmentThreadShell>) => {
@@ -90,5 +93,18 @@ export function startIdleThreadPageSaver(input: {
     seen = result.seen;
     for (const ref of result.idle) input.save(ref);
   };
-  return input.registry.subscribe(input.threadsAtom, update, { immediate: true });
+  const stopRetry = input.connection?.onRetry((refs) => {
+    // oxlint-disable-next-line effecttsgo/global-date -- Connection changes arrive outside an Effect runtime
+    const now = new Date().toISOString();
+    const skipped = new Set(refs.map(threadKey));
+    for (const thread of input.registry.get(input.threadsAtom)) {
+      const ref = { environmentId: thread.environmentId, threadId: thread.id };
+      if (skipped.has(threadKey(ref)) && isStillWorthSaving(thread, now)) input.save(ref);
+    }
+  });
+  const stopUpdates = input.registry.subscribe(input.threadsAtom, update, { immediate: true });
+  return () => {
+    stopRetry?.();
+    stopUpdates();
+  };
 }

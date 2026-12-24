@@ -38,7 +38,7 @@ import * as Stream from "effect/Stream";
 import { environmentCatalog } from "../connection/catalog";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { createRunningThreadSelector } from "../jones/desktopKeepAlive/selection";
-import { isMeteredBrowserConnection } from "../jones/idlePageSaves/meteredConnection";
+import { browserPageSaveConnection } from "../jones/idlePageSaves/meteredConnection";
 import { environmentPresentations } from "./presentation";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { serverEnvironment } from "./server";
@@ -290,13 +290,12 @@ export const installIdleThreadPages = () =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-    save: ({ environmentId, threadId }) => {
-      if (isMeteredBrowserConnection()) return;
+    connection: browserPageSaveConnection,
+    save: ({ environmentId, threadId }) =>
       void runAtomCommand(
         appAtomRegistry,
         threadEnvironment.saveLatestPage,
         { environmentId, input: { threadId } },
         { reportFailure: false },
-      );
-    },
+      ),
   });

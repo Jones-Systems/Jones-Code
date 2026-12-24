@@ -60,6 +60,10 @@ import {
 import * as RpcSession from "../rpc/session.ts";
 import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { onThreadRequestsResolved, type ThreadRequestsResolved } from "./threadRequests.ts";
+import {
+  createPageSaveConnection,
+  PageSaveConnections,
+} from "../jones/idlePageSaves/connection.ts";
 import { MAX_AUTO_CONTINUE_HISTORY_PAGES } from "./threadHistoryMerge.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
@@ -2408,6 +2412,22 @@ describe("EnvironmentThreads", () => {
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* harness.replaceSession;
       yield* Fiber.join(early);
+      expect(yield* Ref.get(harness.backgroundSaves)).toHaveLength(2);
+
+      // Jones: a save that reaches the front of the queue on a metered connection downloads nothing.
+      const beforeMetered = yield* Ref.get(harness.loaderCalls);
+      yield* harness
+        .saveLatestThreadPage(() => true)
+        .pipe(
+          Effect.provideService(
+            PageSaveConnections,
+            createPageSaveConnection({
+              allowsBackgroundSaves: () => Promise.resolve(false),
+              onChange: () => () => {},
+            }),
+          ),
+        );
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(beforeMetered);
       expect(yield* Ref.get(harness.backgroundSaves)).toHaveLength(2);
 
       // A server that does not page snapshots would answer with the whole thread.

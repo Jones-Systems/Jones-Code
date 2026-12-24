@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -9,6 +12,11 @@ import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { startIdleThreadPageSaver } from "../../state/idleThreadPages.ts";
 import type { EnvironmentThreadShell } from "../../state/models.ts";
+import {
+  createPageSaveConnection,
+  downloadWhileAllowed,
+  PageSaveConnections,
+} from "../idlePageSaves/connection.ts";
 import { isWorthSavingAhead } from "../idlePageSaves/worthSaving.ts";
 
 it("forwards synchronous startup and nested publications without stale replay", () => {
@@ -167,6 +175,22 @@ describe("isWorthSavingAhead", () => {
     ["never opened", {}, false],
     ["opened yesterday morning", { lastVisitedAt: "2026-12-23T11:59:59.000Z" }, false],
     ["opened within a day", { lastVisitedAt: "2026-12-23T12:00:00.000Z" }, true],
+    [
+      "an old visit, reopened today",
+      {
+        lastVisitedAt: "2026-11-01T00:00:00.000Z",
+        opens: { openedAt: Date.parse("2026-12-24T08:00:00.000Z"), score: 1, picks: [] },
+      },
+      true,
+    ],
+    [
+      "a recent visit, last opened before it",
+      {
+        lastVisitedAt: "2026-12-24T08:00:00.000Z",
+        opens: { openedAt: Date.parse("2026-12-20T08:00:00.000Z"), score: 1, picks: [] },
+      },
+      false,
+    ],
     ["pinned", { pinnedAt: "2026-01-01T00:00:00.000Z" }, true],
     ["waiting for approval", { hasPendingApprovals: true }, true],
     ["waiting for an answer", { hasPendingUserInput: true }, true],
@@ -205,3 +229,120 @@ it("saves the wanted threads even when many others finish at the same time", () 
 function remoteWorking(fields: Partial<EnvironmentThreadShell>): Partial<EnvironmentThreadShell> {
   return { ...fields, remoteWorking: true };
 }
+
+/** A connection the test moves between Wi-Fi and cellular. */
+function switchableConnection(allowed: boolean) {
+  const listeners = new Set<(allowed: boolean) => void>();
+  let current = allowed;
+  const connection = createPageSaveConnection({
+    allowsBackgroundSaves: () => Promise.resolve(current),
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  return {
+    connection,
+    listeners,
+    move: (next: boolean) => {
+      current = next;
+      for (const listener of listeners) listener(next);
+    },
+  };
+}
+
+const ref = (id: string): ScopedThreadRef => ({ environmentId, threadId: ThreadId.make(id) });
+
+describe("downloadWhileAllowed", () => {
+  it.effect("checks the connection when the download starts, not when it was queued", () =>
+    Effect.gen(function* () {
+      const { connection, listeners, move } = switchableConnection(true);
+      const retried: ScopedThreadRef[] = [];
+      connection.onRetry((refs) => retried.push(...refs));
+      let downloads = 0;
+      const save = downloadWhileAllowed(
+        ref("a"),
+        Effect.sync(() => ++downloads),
+      ).pipe(Effect.provideService(PageSaveConnections, connection));
+      move(false);
+      expect(Option.isNone(yield* save)).toBe(true);
+      expect(downloads).toBe(0);
+      expect(retried).toEqual([]);
+
+      move(true);
+      expect(retried).toEqual([ref("a")]);
+      expect(Option.getOrNull(yield* save)).toBe(1);
+      // Only the retry listener is left.
+      expect(listeners.size).toBe(1);
+    }),
+  );
+
+  it.effect("interrupts a download when the connection becomes metered, and retries it once", () =>
+    Effect.gen(function* () {
+      const { connection, move } = switchableConnection(true);
+      const retried: ScopedThreadRef[] = [];
+      connection.onRetry((refs) => retried.push(...refs));
+      const started = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const save = yield* downloadWhileAllowed(
+        ref("a"),
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+        ),
+      ).pipe(
+        Effect.provideService(PageSaveConnections, connection),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(started);
+      move(false);
+      expect(Option.isNone(yield* Fiber.join(save))).toBe(true);
+      yield* Deferred.await(interrupted);
+      move(true);
+      move(true);
+      expect(retried).toEqual([ref("a")]);
+    }),
+  );
+
+  it.effect("counts a connection that cannot be read as metered", () =>
+    Effect.gen(function* () {
+      const connection = createPageSaveConnection({
+        allowsBackgroundSaves: () => Promise.reject(new Error("unavailable")),
+        onChange: () => () => {},
+      });
+      const page = yield* downloadWhileAllowed(ref("a"), Effect.succeed("page")).pipe(
+        Effect.provideService(PageSaveConnections, connection),
+      );
+      expect(Option.isNone(page)).toBe(true);
+    }),
+  );
+});
+
+it("saves skipped threads on the next unmetered connection if they still qualify", () => {
+  const { connection, move } = switchableConnection(false);
+  const registry = AtomRegistry.make();
+  const pinned = { pinnedAt: "2026-01-01T00:00:00.000Z" };
+  const done = shell("done", { ...pinned, latestRun: run("completed", now) });
+  const threadsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([
+    done,
+    shell("again", remoteWorking({ ...pinned, latestRun: run("running") })),
+    shell("settled", { ...pinned, settledOverride: "settled" }),
+    shell("unpinned", { latestRun: run("completed", now) }),
+  ]);
+  const saved: string[] = [];
+  const stop = startIdleThreadPageSaver({
+    registry,
+    threadsAtom,
+    connection,
+    save: ({ threadId }) => saved.push(threadId),
+  });
+  for (const id of ["done", "again", "settled", "unpinned", "deleted"]) connection.skip(ref(id));
+  expect(saved).toEqual([]);
+  move(true);
+  expect(saved).toEqual(["done"]);
+
+  connection.skip(ref("done"));
+  stop();
+  move(true);
+  expect(saved).toEqual(["done"]);
+});

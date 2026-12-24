@@ -40,13 +40,10 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import { pageSaveConnection } from "../jones/idlePageSaves/pageSaveConnection.ts";
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
-import {
-  currentAppState,
-  currentNetworkPath,
-  onAppStateChange,
-} from "../platform/deviceSignals.ts";
+import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
@@ -500,15 +497,12 @@ export const installIdleThreadPages = () =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-    save: ({ environmentId, threadId }) => {
-      // Jones: no background downloads on cellular, or on a path the device cannot name.
-      const { kind } = currentNetworkPath();
-      if (kind !== "wifi" && kind !== "wired") return;
+    connection: pageSaveConnection,
+    save: ({ environmentId, threadId }) =>
       void runAtomCommand(
         appAtomRegistry,
         threadEnvironment.saveLatestPage,
         { environmentId, input: { threadId } },
         { reportFailure: false },
-      );
-    },
+      ),
   });

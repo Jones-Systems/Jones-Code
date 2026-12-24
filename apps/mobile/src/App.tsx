@@ -1,6 +1,6 @@
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
-import { whenUnmetered } from "./jones/idlePageSaves/whenUnmetered";
+import { pageSaveConnection } from "./jones/idlePageSaves/pageSaveConnection";
 import { installClarificationReplyDelivery } from "./jones/mobileOrchestrator/clarificationReplyDelivery";
 import { dispatcherOutboxFallbacksAtom } from "./jones/mobileOrchestrator/dispatcherOutboxFallbacks";
 import { opensUpstreamWelcome } from "./jones/branding/welcomeIdentity";
@@ -296,7 +296,7 @@ const appServiceDisposers = [
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(dispatcherOutboxFallbacksAtom),
   installClarificationReplyDelivery(),
-  installIdleThreadPages(whenUnmetered),
+  installIdleThreadPages(pageSaveConnection),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
