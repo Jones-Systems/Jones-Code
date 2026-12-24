@@ -21,7 +21,10 @@ import { ensureEnvironmentScope } from "../state/session";
 import { SIDEBAR_DRAG_DISTANCE } from "./Sidebar.pointer";
 import { usePendingSidebarThreads } from "../jones/pendingSends/sidebar";
 import { nextThreadStatusWakeAt } from "../jones/threadStatusFilter/model";
-import { recentThreadRoster } from "../jones/threadStatusFilter/recentThreads";
+import {
+  recentThreadRoster,
+  recentWorkstreamName,
+} from "../jones/threadStatusFilter/recentThreads";
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
@@ -5344,6 +5347,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               environmentMachine={
                                 environmentMachineById.get(thread.environmentId) ?? "server"
+                              }
+                              recentWorkstreamName={
+                                recentView && section === "active"
+                                  ? recentWorkstreamName(workstreamController.state, thread)
+                                  : null
                               }
                               project={
                                 projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ??

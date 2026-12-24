@@ -4,6 +4,10 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { deviceDisplayLabel } from "@t3tools/contracts/jones/devicePresentation";
 import { usePendingSidebarThread } from "../../jones/pendingSends/sidebar";
 import { useSidebarDevicePresentation } from "../../jones/sidebarAppearance/useSidebarDevicePresentation";
+import {
+  RecentWorkstreamHoverLine,
+  RecentWorkstreamLabel,
+} from "../../jones/workstreams/RecentWorkstreamLabel";
 import { useEnvironment } from "../../state/environments";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
@@ -324,6 +328,7 @@ function SidebarThreadTooltip({
   projectDisplayName,
   environmentLabel,
   environmentMachine,
+  workstreamName,
   providerEntry,
   providerEntryByInstanceId,
   showInstanceBadge,
@@ -339,6 +344,7 @@ function SidebarThreadTooltip({
   projectDisplayName: string | null;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
+  workstreamName?: string | null;
   providerEntry: SidebarProviderEntry | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   showInstanceBadge: boolean;
@@ -407,6 +413,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
+        {workstreamName ? <RecentWorkstreamHoverLine name={workstreamName} /> : null}
         {thread.branch ? (
           <div className="flex min-w-0 items-center gap-2">
             <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
@@ -935,6 +942,8 @@ type SidebarThreadRowProps = {
   jumpLabel: string | null;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
+  /** The Recent view's rows name their Workstream; other views group by it. */
+  recentWorkstreamName?: string | null | undefined;
   project: EnvironmentProject | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
   projectIconFallbacks?: ReadonlyArray<EnvironmentProject> | undefined;
@@ -1182,7 +1191,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     visibleLabel: deviceLabel,
     iconOverridden,
   });
-  const deviceSuffix = showDevice ? devicePresentation.accessibleSuffix : "";
+  const workstreamName = props.recentWorkstreamName ?? null;
+  const deviceSuffix =
+    (showDevice ? devicePresentation.accessibleSuffix : "") +
+    (workstreamName === null ? "" : `, ${workstreamName}`);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
@@ -1193,6 +1205,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       projectDisplayName={props.projectDisplayName}
       environmentLabel={showDevice ? deviceLabel : null}
       environmentMachine={props.environmentMachine}
+      workstreamName={workstreamName}
       providerEntry={providerEntry}
       providerEntryByInstanceId={props.providerEntryByInstanceId}
       showInstanceBadge={showInstanceBadge}
@@ -1736,6 +1749,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           ) : null;
         case "environment": {
           const showCompactIcon = token.form === "compact" && !devicePresentation.explicitDisplay;
+          if (workstreamName !== null) {
+            return (
+              <span
+                className={cn(
+                  "flex items-center gap-1.5 text-secondary-label text-xs",
+                  sidebarRowItemFlexClassName({ ...token, form: null }, titleStretches),
+                )}
+              >
+                <RecentWorkstreamLabel
+                  name={workstreamName}
+                  deviceIcon={
+                    showDevice ? (showCompactIcon ? compactEnvironment : environmentIcon) : null
+                  }
+                  deviceName={
+                    showDevice && !showCompactIcon && !devicePresentation.nameHidden
+                      ? deviceLabel
+                      : null
+                  }
+                />
+                {routedPill}
+              </span>
+            );
+          }
           if (!showDevice && !routedPill) return null;
           if (showCompactIcon && !routedPill) return compactEnvironment;
           const showLabel = showDevice && !showCompactIcon && !devicePresentation.nameHidden;
@@ -1928,14 +1964,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     // A hidden time leaves the status in the corner, so a status never goes missing.
     const statusInSlot = timeInStatusSlot || layout.hidden.some((token) => token.id === "time");
     const topTokens = tokensFor("top").filter((token) => token !== slotTime);
-    // Keep the marker on an existing line when the custom layout hides the environment token.
-    const routedFallback =
-      routedPill &&
-      ![...topTokens, ...tokensFor("middle"), ...tokensFor("bottom")].some(
-        (token) => token.id === "environment",
-      )
-        ? routedPill
-        : null;
+    // Keep these on an existing line when the custom layout hides the environment token.
+    const environmentPlaced = [...topTokens, ...tokensFor("middle"), ...tokensFor("bottom")].some(
+      (token) => token.id === "environment",
+    );
+    const routedFallback = environmentPlaced ? null : routedPill;
+    const workstreamFallback =
+      environmentPlaced || workstreamName === null ? null : (
+        <RecentWorkstreamLabel
+          name={workstreamName}
+          className={cn("text-secondary-label text-xs", bottomFolds && "max-w-2/5 shrink-0")}
+        />
+      );
     // The pin sits after a leading project icon, where it sat before the line could be arranged.
     const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
     const metaLine = bottomFolds ? null : (
@@ -1950,6 +1990,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
         )}
       >
+        {workstreamFallback}
         {routedFallback ? (
           <span className="flex grow shrink-0 items-center">{routedFallback}</span>
         ) : null}
@@ -1973,6 +2014,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       titleLineItems: (
         <>
           {titleLineItems}
+          {bottomFolds && workstreamFallback}
           {bottomFolds && routedFallback}
         </>
       ),
@@ -1983,6 +2025,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       topAfterPin: (
         <>
           {renderLine(topTokens.slice(leadingTopTokens))}
+          {bottomFolds && middleFolds && workstreamFallback}
           {bottomFolds && middleFolds && routedFallback}
         </>
       ),
@@ -1997,6 +2040,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // Only the trailing icons would remain, so the row moves them to the title line instead.
   const metaLineEmpty =
     !showDevice &&
+    workstreamName === null &&
     !routedPill &&
     prBadge === null &&
     issueBadge === null &&
@@ -2006,7 +2050,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const metaLine = metaLineEmpty ? null : (
     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs">
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        {showDevice ? (
+        {workstreamName !== null ? (
+          <RecentWorkstreamLabel
+            name={workstreamName}
+            deviceIcon={showDevice ? environmentIcon : null}
+            deviceName={showDevice && !devicePresentation.nameHidden ? deviceLabel : null}
+          />
+        ) : showDevice ? (
           <>
             {environmentIcon}
             {!routedPill || !devicePresentation.nameHidden ? (

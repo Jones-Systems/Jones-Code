@@ -146,6 +146,10 @@ through those views, then back to All. Double-click to hide working threads.
 The three counts cover unsettled threads. Find settled threads in the Settled
 section in All.
 
+Triple-click the pill for **Recent**: one list of your unsettled, awake threads, ordered by
+your latest message. Each card names the thread's Workstream after its device. Hover a card
+to read a name that is cut short.
+
 In **Settings → Jones Code → Thread activity window**, turn on a recent-activity
 window and choose an amount in minutes, hours, days or weeks. For example, use
 **3 hours** to see Done threads worked on in the past three hours, including
