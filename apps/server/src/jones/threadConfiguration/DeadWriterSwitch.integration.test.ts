@@ -1,0 +1,378 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ModelSelection,
+  type ProviderSessionId,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+
+import {
+  CLAUDE_MODEL_SELECTION,
+  MULTI_TURN_FIRST_PROMPT,
+} from "../../../testkit/fixtures/shared.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
+import {
+  ClaudeOrchestratorReplayHarness,
+  makeClaudeRestartReplayHarness,
+} from "../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+import { makeRestartAdapter, type RestartAdapterState } from "./testkit.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+const layerTest = Layer.merge(layerIdAllocatorWithRandom, NodeServices.layer);
+
+const HELD_OUTPUT = "held-output";
+const codex = ProviderDriverKind.make("codex");
+const antigravity = ProviderDriverKind.make("antigravity");
+const selection = (instanceId: string): ModelSelection => ({
+  instanceId: ProviderInstanceId.make(instanceId),
+  model: "synthetic-model",
+});
+const adapterState = Ref.make<RestartAdapterState>({
+  activeTurn: null,
+  opened: [],
+  started: [],
+  closedSessionCount: 0,
+  failedReplacementOpen: true,
+});
+
+/** A stand-in provider: every turn completes at once, and it can refuse opens or new threads. */
+const standIn = (
+  state: Ref.Ref<RestartAdapterState>,
+  instanceId: string,
+  driver: ProviderDriverKind,
+  options: {
+    readonly pooled?: boolean;
+    readonly refuseOpen?: Ref.Ref<boolean>;
+    /** The one shared process whose unconfirmed start closes it to new conversations. */
+    readonly unconfirmed?: Ref.Ref<ProviderSessionId | null>;
+  } = {},
+): ProviderAdapter.ProviderAdapter["Service"] => {
+  const adapter = makeRestartAdapter(
+    state,
+    options.pooled ? CodexProviderCapabilities : undefined,
+    ProviderInstanceId.make(instanceId),
+    false,
+    driver,
+  );
+  return {
+    ...adapter,
+    openSession: (input) =>
+      Effect.gen(function* () {
+        if (options.refuseOpen !== undefined && (yield* Ref.get(options.refuseOpen)))
+          return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver,
+            providerSessionId: input.providerSessionId,
+            cause: "Synthetic provider could not start.",
+          });
+        const runtime = yield* adapter.openSession(input);
+        const { unconfirmed } = options;
+        if (unconfirmed === undefined) return runtime;
+        const refuses = Ref.get(unconfirmed).pipe(
+          Effect.map((sessionId) => sessionId === input.providerSessionId),
+        );
+        return {
+          ...runtime,
+          refusesNewConversations: refuses,
+          ensureThread: (thread) =>
+            Effect.gen(function* () {
+              if (yield* refuses)
+                return yield* new ProviderAdapter.ProviderRuntimeBindingError({
+                  driver,
+                  detail: "Codex cannot admit a thread while a native start is unconfirmed.",
+                });
+              return yield* runtime.ensureThread(thread);
+            }),
+        } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
+      }),
+  };
+};
+
+const makeThread = Effect.fn("DeadWriterSwitch.makeThread")(function* (
+  name: string,
+  cwd: string,
+  initial: ModelSelection,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`thread:${name}`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`${name}:create`),
+    threadId,
+    projectId: ProjectId.make(`project:${name}`),
+    title: name,
+    modelSelection: initial,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: cwd,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const send = (ordinal: number, text: string, modelSelection: ModelSelection) =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`${name}:send:${ordinal}`),
+      threadId,
+      messageId: MessageId.make(`${name}:message:${ordinal}`),
+      text,
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+  const settled = (ordinal: number) =>
+    orchestrator.streamStoredEvents.pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.threadId === threadId &&
+          event.type === "run.updated" &&
+          event.payload.ordinal === ordinal &&
+          (event.payload.status === "completed" || event.payload.status === "failed"),
+      ),
+      Stream.runHead,
+      Effect.andThen(orchestrator.getThreadProjection(threadId)),
+      Effect.map((projection) => ({
+        projection,
+        run: projection.runs.find((run) => run.ordinal === ordinal)!,
+        errors: projection.turnItems.flatMap((item) =>
+          item.type === "error" &&
+          item.runId === projection.runs.find((run) => run.ordinal === ordinal)?.id
+            ? [`${item.title}: ${item.failure.message}`]
+            : [],
+        ),
+      })),
+    );
+  return { orchestrator, threadId, send, settled };
+});
+
+it.live.each([
+  { exit: "at once", late: false },
+  { exit: "after teardown gave up on it", late: true },
+])(
+  "a switch after the Claude event stream died starts from the transcript: process exits $exit",
+  ({ late }) =>
+    Effect.gen(function* () {
+      const name = `dead-claude-stream-switch-${late ? "late" : "prompt"}`;
+      const cwd = yield* checkpointWorkspace(name);
+      const recorded = yield* readProviderReplayTranscript(
+        new URL("../../../testkit/fixtures/multi_turn/claude_transcript.ndjson", import.meta.url),
+      );
+      const terminalIndex = recorded.entries.findIndex(
+        (entry) => entry.type === "emit_inbound" && entry.label === "result",
+      );
+      const terminal = recorded.entries[terminalIndex];
+      assert.ok(terminal?.type === "emit_inbound");
+      // The first turn is still running when the stream dies. The unsent outbound frame is where
+      // the replayed process stops once closed; a gated one keeps its output open until released.
+      const transcript = yield* ClaudeOrchestratorReplayHarness.decodeTranscript({
+        ...recorded,
+        entries: [
+          ...recorded.entries.slice(0, terminalIndex),
+          ...(late ? [{ ...terminal, label: HELD_OUTPUT }] : []),
+          { type: "expect_outbound", frame: { type: "query.interrupt" } },
+        ],
+      });
+      const gate = makeProviderReplayGate(late ? [HELD_OUTPUT] : []);
+      yield* Effect.addFinalizer(() => Effect.sync(() => gate.releaseAll()));
+      const streamDied = yield* Deferred.make<void>();
+      const teardownGaveUp = yield* Deferred.make<void>();
+      const nextState = yield* adapterState;
+      const next = selection("next-provider");
+      const layerRegistry = Layer.effect(
+        Adapters.ProviderAdapterRegistryV2,
+        Effect.gen(function* () {
+          const claude = yield* (yield* Adapters.ProviderAdapterRegistryV2).get(
+            CLAUDE_MODEL_SELECTION.instanceId,
+          );
+          const dying: ProviderAdapter.ProviderAdapter["Service"] = {
+            ...claude,
+            openSession: (input) =>
+              claude.openSession(input).pipe(
+                Effect.map((runtime) => ({
+                  ...runtime,
+                  // The manager asks for later proof only once the bounded teardown failed.
+                  awaitLateRetirement: Deferred.succeed(teardownGaveUp, undefined).pipe(
+                    Effect.andThen(runtime.awaitLateRetirement ?? Effect.never),
+                  ),
+                  events: runtime.events.pipe(
+                    Stream.interruptWhen(
+                      Deferred.await(streamDied).pipe(
+                        Effect.andThen(
+                          new ProviderAdapter.ProviderAdapterEventStreamError({
+                            driver: claude.driver,
+                            providerSessionId: input.providerSessionId,
+                            cause: "synthetic stream loss",
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                })),
+              ),
+          };
+          const built = yield* Layer.build(
+            Adapters.layerFromAdapters([dying, standIn(nextState, next.instanceId, antigravity)]),
+          );
+          return yield* Adapters.ProviderAdapterRegistryV2.pipe(Effect.provide(built));
+        }),
+      ).pipe(
+        Layer.provide(
+          makeClaudeRestartReplayHarness(transcript, {
+            replayGate: gate,
+          }).harness.makeProviderAdapterRegistryLayer(transcript),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const thread = yield* makeThread(name, cwd, CLAUDE_MODEL_SELECTION);
+        yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+        yield* thread.orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+        if (late) assert.isTrue(yield* Effect.promise(() => gate.waitForReached(HELD_OUTPUT)));
+        yield* Deferred.succeed(streamDied, undefined);
+        const first = yield* thread.settled(1);
+        assert.equal(first.run.status, "failed");
+        assert.include(first.errors.join("\n"), "event stream closed unexpectedly");
+
+        yield* thread.send(2, "continue elsewhere", next);
+        if (late) {
+          yield* Deferred.await(teardownGaveUp);
+          assert.lengthOf((yield* Ref.get(nextState)).opened, 0, "the old process may still run");
+          gate.release(HELD_OUTPUT);
+        }
+        const second = yield* thread.settled(2);
+        assert.equal(second.run.status, "completed", second.errors.join("\n"));
+        const started = (yield* Ref.get(nextState)).started;
+        assert.lengthOf(started, 1);
+        assert.equal(started[0]!.instanceId, next.instanceId);
+        assert.include(started[0]!.input.message.text, MULTI_TURN_FIRST_PROMPT);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Harness.layerWithRegistry({ name, runtimePolicyOverride: { cwd } }, layerRegistry),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("a Codex account switch starts after an intermediate provider never started", () =>
+  Effect.gen(function* () {
+    const name = "codex-unstarted-intermediate-codex";
+    const cwd = yield* checkpointWorkspace(name);
+    const first = selection("codex-first");
+    const middle = selection("antigravity-middle");
+    const second = selection("codex-second");
+    const firstState = yield* adapterState;
+    const secondState = yield* adapterState;
+    const refuseOpen = yield* Ref.make(true);
+    yield* Effect.gen(function* () {
+      const thread = yield* makeThread(name, cwd, first);
+      yield* thread.send(1, "remember the first request", first);
+      const original = yield* thread.settled(1);
+      assert.equal(original.run.status, "completed", original.errors.join("\n"));
+
+      yield* thread.send(2, "try the other provider", middle);
+      assert.equal((yield* thread.settled(2)).run.status, "failed");
+
+      yield* thread.send(3, "use the other account", second);
+      const switched = yield* thread.settled(3);
+      assert.equal(switched.run.status, "completed", switched.errors.join("\n"));
+      const started = (yield* Ref.get(secondState)).started;
+      assert.lengthOf(started, 1);
+      assert.include(started[0]!.input.message.text, "remember the first request");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Harness.layerWithRegistry(
+          { name, runtimePolicyOverride: { cwd } },
+          Adapters.layerFromAdapters(
+            [
+              standIn(firstState, first.instanceId, codex, { pooled: true }),
+              standIn(yield* adapterState, middle.instanceId, antigravity, { refuseOpen }),
+              standIn(secondState, second.instanceId, codex, { pooled: true }),
+            ],
+            {
+              continuationKeys: {
+                [first.instanceId]: "shared-codex-home",
+                [second.instanceId]: "shared-codex-home",
+              },
+            },
+          ),
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live(
+  "a switch to Codex starts while another conversation's start is unconfirmed in its process",
+  () =>
+    Effect.gen(function* () {
+      const name = "codex-unconfirmed-neighbour";
+      const cwd = yield* checkpointWorkspace(name);
+      const source = selection("antigravity-source");
+      const target = selection("codex-target");
+      const targetState = yield* adapterState;
+      const unconfirmed = yield* Ref.make<ProviderSessionId | null>(null);
+      yield* Effect.gen(function* () {
+        const neighbour = yield* makeThread(`${name}-neighbour`, cwd, target);
+        yield* neighbour.send(1, "unrelated work", target);
+        const unrelated = yield* neighbour.settled(1);
+        assert.equal(unrelated.run.status, "completed", unrelated.errors.join("\n"));
+        const sharedSession = (yield* Ref.get(targetState)).started[0]!.sessionId;
+        yield* Ref.set(unconfirmed, sharedSession);
+
+        const thread = yield* makeThread(name, cwd, source);
+        yield* thread.send(1, "remember the first request", source);
+        assert.equal((yield* thread.settled(1)).run.status, "completed");
+        yield* thread.send(2, "continue on codex", target);
+        const switched = yield* thread.settled(2);
+        assert.equal(switched.run.status, "completed", switched.errors.join("\n"));
+        const started = (yield* Ref.get(targetState)).started;
+        assert.lengthOf(started, 2);
+        assert.notEqual(started[1]!.sessionId, sharedSession);
+        assert.include(started[1]!.input.message.text, "remember the first request");
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        assert.isTrue(yield* sessions.isLive(sharedSession), "the neighbour keeps its process");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Harness.layerWithRegistry(
+            { name, runtimePolicyOverride: { cwd } },
+            Adapters.layerFromAdapters([
+              standIn(yield* adapterState, source.instanceId, antigravity),
+              standIn(targetState, target.instanceId, codex, { pooled: true, unconfirmed }),
+            ]),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);

@@ -1452,6 +1452,16 @@ export interface ProviderAdapterSessionRuntime {
     },
     ProviderAdapterError
   >;
+  /**
+   * After the session finalizer reported an unconfirmed stop: completes once every native process
+   * this session started has provably exited. Never completes when that cannot be proven.
+   */
+  readonly awaitLateRetirement?: Effect.Effect<void>;
+  /**
+   * True while this shared process refuses every new conversation over an earlier unconfirmed
+   * start, so a new one needs its own process.
+   */
+  readonly refusesNewConversations?: Effect.Effect<boolean>;
   /** True while an archive by `unloadThread` holds, so the thread is unloaded and asking again is futile. */
   readonly isThreadArchived?: (providerThread: OrchestrationV2ProviderThread) => boolean;
   readonly respondToRuntimeRequest: (

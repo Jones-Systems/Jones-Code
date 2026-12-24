@@ -1227,6 +1227,7 @@
     "apps/server/src/jones/threadAttention.test.ts": "jones-owned",
     "apps/server/src/jones/threadAttention.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/CodexSelfConfiguration.integration.test.ts": "jones-owned",
+    "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/SharedSessionWorkspace.test.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.ts": "jones-owned",

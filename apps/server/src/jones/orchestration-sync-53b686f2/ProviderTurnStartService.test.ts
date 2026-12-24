@@ -2308,6 +2308,7 @@ function makeLocalCommandHarness(
           ...absentOptional<ProviderSessionManager.ProviderSessionManagerV2["Service"]>(
             "awaitThreadRetirement",
             "hasRetiredWriter",
+            "refusesNewConversations",
             "captureThreadRetirement",
           ),
           get: () =>

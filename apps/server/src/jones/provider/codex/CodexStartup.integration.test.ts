@@ -731,6 +731,10 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
         const attempt = admitted.attempts[0]!;
         assert.equal(run.status, "starting");
         assert.equal(run.activeAttemptId, attempt.id);
+        const refusesNewConversations = sessions.refusesNewConversations!(
+          session.providerSessionId,
+        );
+        assert.isFalse(yield* refusesNewConversations, "a start still in progress is not unknown");
         const admittedEffects = yield* outbox.listByCommandId(command.commandId);
         const starts = admittedEffects.filter(
           (effect) => effect.request.type === "provider-turn.start",
@@ -776,6 +780,11 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
         assert.equal(released.status, "succeeded");
         assert.equal(released.attemptCount, 1);
         assert.isNull(released.leaseOwner);
+        assert.equal(
+          yield* refusesNewConversations,
+          !explicitRejection,
+          "only an unconfirmed start closes the shared process to other new conversations",
+        );
         const failed = yield* orchestrator.getThreadProjection(failedThreadId);
         assert.equal(failed.runs[0]?.id, run.id);
         assert.equal(failed.runs[0]?.status, "failed");

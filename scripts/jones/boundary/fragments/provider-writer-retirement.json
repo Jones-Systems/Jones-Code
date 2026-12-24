@@ -27,7 +27,8 @@
     "apps/server/src/jones/providerRetirement/admissionWait.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.ts",
-    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts"
+    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
+    "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],

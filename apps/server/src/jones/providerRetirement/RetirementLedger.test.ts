@@ -227,3 +227,36 @@ it.effect(
       assert.isFalse(ledger.pendingFor({ providerSessionId: sessionId, threadId }));
     }),
 );
+
+it.effect("only a teardown that can still finish is worth waiting for", () =>
+  Effect.gen(function* () {
+    const ledger = makeRetirementLedger();
+    const retain = (scope: Scope.Closeable, kind: "session" | "opening" | "transfer") =>
+      ledger.retain({
+        source: {},
+        scope,
+        providerSessionId: sessionId,
+        threadIds: new Set([threadId]),
+        kind,
+        sessionWide: true,
+        bindings: [],
+      });
+    const failedScope = yield* Scope.make();
+    const closing = retain(yield* Scope.make(), "session");
+    const opening = retain(yield* Scope.make(), "opening");
+    retain(yield* Scope.make(), "transfer");
+    retain(failedScope, "session");
+    ledger.markUnprovable(failedScope);
+    assert.deepEqual(ledger.pendingClosures(threadId), [closing, opening]);
+    assert.deepEqual(ledger.pendingClosures(ThreadId.make("sibling")), []);
+    yield* ledger.complete(closing);
+    yield* ledger.complete(opening);
+    assert.deepEqual(ledger.pendingClosures(threadId), []);
+    assert.isTrue(
+      ledger.blocks({ providerSessionId: ProviderSessionId.make("different"), threadId }),
+      "an unprovable writer stays fenced",
+    );
+    assert.isTrue(ledger.pendingForThread(threadId));
+    assert.isFalse(ledger.pendingForThread(ThreadId.make("sibling")));
+  }),
+);
