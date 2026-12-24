@@ -157,10 +157,6 @@ export function useDispatcherSelection(
 
   const begin = (environmentId: EnvironmentId, prepare: (host: DispatcherHost) => Selection) =>
     run(async () => {
-      if (pending.current) {
-        setError(gt`Retry the pending dispatcher change first.`);
-        return;
-      }
       const host = hosts.find((candidate) => candidate.environmentId === environmentId);
       const blocker = dispatcherSelectionBlocker(host);
       if (blocker === "subscription_failed") {

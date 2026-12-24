@@ -1,5 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
@@ -11,6 +17,7 @@ import {
 } from "./draft";
 
 const files = vi.hoisted(() => new Map<string, string>());
+const preferences = vi.hoisted(() => ({ json: null as string | null }));
 vi.mock("react-native", () => ({}));
 vi.mock("../../state/shell", () => ({ environmentShell: {} }));
 vi.mock("expo-file-system", () => {
@@ -58,6 +65,30 @@ vi.mock("expo-file-system", () => {
   return { Directory, File, Paths: { document: "/documents" } };
 });
 
+vi.mock("expo-secure-store", () => ({}));
+vi.mock("expo-sqlite", () => ({}));
+vi.mock("../../lib/runtime", async () => {
+  const Effect = await import("effect/Effect");
+  const Layer = await import("effect/Layer");
+  const Option = await import("effect/Option");
+  const { MobileDatabase } = await import("../../persistence/mobile-database");
+  const { MobileSecureStorage } = await import("../../persistence/mobile-secure-storage");
+  const { layer } = await import("../../persistence/mobile-preferences");
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.sync(() =>
+      Option.map(Option.fromNullOr(preferences.json), (payload) => ({ payload, updatedAt: 1 })),
+    ),
+    savePreferencesJson: (payload) =>
+      Effect.sync(() => {
+        preferences.json = payload;
+      }),
+  });
+  const secureStorage = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+  });
+  return { layer: layer.pipe(Layer.provide([database, secureStorage])) };
+});
+
 async function boot() {
   vi.resetModules();
   const drafts = await import("../../state/use-composer-drafts");
@@ -66,12 +97,14 @@ async function boot() {
   const { removeThreadOutboxMessage } = await import("../../state/thread-outbox-removal");
   const replyDrafts = await import("./answerReplyDrafts");
   const submission = await import("./draftSubmission");
+  const clarifications = await import("./clarificationReplyStore");
   await drafts.waitForComposerDraftsLoaded();
   await submission.reconcileOrchestratorDraftSubmissions(await threadOutboxManager.load());
   return {
     ...drafts,
     ...replyDrafts,
     ...submission,
+    ...clarifications,
     removeThreadOutboxMessage,
     selectedDraftKey: () =>
       replyDrafts.selectedAnswerReplyDraftKey(appAtomRegistry.get(drafts.composerDraftsAtom)),
@@ -213,5 +246,38 @@ describe("answer reply draft persistence", () => {
       orchestratorAnswerReply: { binding: answer, selected: true },
     });
     expect(app.queued()).toHaveLength(1);
+  });
+});
+
+describe("a clarification reply whose question is gone", () => {
+  beforeEach(() => {
+    files.clear();
+    preferences.json = null;
+  });
+
+  it("returns to the dispatcher draft when its notice is dismissed", async () => {
+    let app = await boot();
+    const reply = {
+      ...scope,
+      requestId: RuntimeRequestId.make("question"),
+      questionId: "which-logs",
+      originalMessageId: MessageId.make("original"),
+      routingRequestId: "routing",
+      text: followUp,
+      commandId: CommandId.make("answer"),
+      state: "queued" as const,
+    };
+    app.setComposerDraftText(ordinaryKey, "Ordinary dispatcher draft");
+    await app.flushComposerDrafts();
+    await app.saveClarificationReply(reply);
+    const unavailable = await app.advanceClarificationReply(reply, "unavailable");
+
+    await app.dismissClarificationReply(unavailable!);
+
+    app = await boot();
+    expect(preferences.json).not.toContain(reply.requestId);
+    const draft = app.getComposerDraftSnapshot(ordinaryKey).text;
+    expect(draft).toContain("Ordinary dispatcher draft");
+    expect(draft).toContain(followUp);
   });
 });
