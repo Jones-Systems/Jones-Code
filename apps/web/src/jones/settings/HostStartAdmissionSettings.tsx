@@ -2,9 +2,11 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_ADMISSION_MAX_BATCH_CAP,
   HOST_ADMISSION_MAX_COOLDOWN_MS,
+  HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT,
   HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_BATCH_CAP,
   HOST_ADMISSION_MIN_COOLDOWN_MS,
+  HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
   type HostStartAdmissionCustomConfig,
   type HostStartAdmissionMode,
@@ -73,7 +75,9 @@ function describeSnapshot(
     parts.push(gt`${{ count: snapshot.queueDepth }} queued`);
   }
   if (snapshot.state === "held" && snapshot.holdReason !== null) {
-    parts.push(gt`held (${{ reason: snapshot.holdReason }})`);
+    // Load holds carry `batch_cooldown` for clients that predate `hostLoad`.
+    const reason = snapshot.hostLoad?.held ? "linux_load_hold" : snapshot.holdReason;
+    parts.push(gt`held (${{ reason }})`);
   }
   return parts.join(" · ");
 }
@@ -83,6 +87,8 @@ interface CustomDraft {
   readonly cooldownMs: string;
   readonly swapHoldEnabled: boolean;
   readonly swapThresholdMiBPerSec: string;
+  readonly loadHoldEnabled: boolean;
+  readonly loadThresholdPercent: string;
 }
 
 function initialDraft(snapshot: HostStartAdmissionSnapshot): CustomDraft {
@@ -93,6 +99,8 @@ function initialDraft(snapshot: HostStartAdmissionSnapshot): CustomDraft {
     swapThresholdMiBPerSec: String(
       snapshot.custom?.swapThresholdMiBPerSec ?? snapshot.swapThresholdMiBPerSec ?? 150,
     ),
+    loadHoldEnabled: snapshot.hostLoad?.enabled ?? false,
+    loadThresholdPercent: String(snapshot.hostLoad?.thresholdPercent ?? 150),
   };
 }
 
@@ -190,7 +198,23 @@ function EnvironmentAdmissionRow({
       batchCap,
       cooldownMs,
       ...(snapshot.profile !== "linux" ? { swapHoldEnabled: draft.swapHoldEnabled } : {}),
+      ...(snapshot.hostLoad !== undefined ? { loadHoldEnabled: draft.loadHoldEnabled } : {}),
     };
+    if (snapshot.hostLoad !== undefined && draft.loadHoldEnabled) {
+      const loadThresholdPercent = Number(draft.loadThresholdPercent.trim());
+      if (
+        !Number.isSafeInteger(loadThresholdPercent) ||
+        loadThresholdPercent < HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT ||
+        loadThresholdPercent > HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT
+      ) {
+        setErrorMessage(
+          gt`Load threshold must be an integer between ${{ min: HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT }} and ${{ max: HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT }}%.`,
+        );
+        return;
+      }
+      void applyMode("custom", { ...custom, loadThresholdPercent });
+      return;
+    }
     if (snapshot.profile !== "linux" && draft.swapHoldEnabled) {
       const swapThreshold = Number.parseFloat(draft.swapThresholdMiBPerSec.trim());
       if (
@@ -319,6 +343,45 @@ function EnvironmentAdmissionRow({
                         setDraft((prev) => ({
                           ...prev,
                           swapThresholdMiBPerSec: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </label>
+              ) : null}
+            </div>
+          ) : null}
+          {snapshot.hostLoad !== undefined ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch
+                  checked={draft.loadHoldEnabled}
+                  disabled={!allowed || saving}
+                  onCheckedChange={(checked) =>
+                    setDraft((prev) => ({ ...prev, loadHoldEnabled: Boolean(checked) }))
+                  }
+                />
+                <span>
+                  <T>Linux load hold</T>
+                </span>
+              </label>
+              {draft.loadHoldEnabled ? (
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">
+                    <T>Threshold (% of usable CPUs)</T>
+                  </span>
+                  <div className="w-24">
+                    <Input
+                      size="sm"
+                      type="number"
+                      min={HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT}
+                      max={HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT}
+                      value={draft.loadThresholdPercent}
+                      disabled={!allowed || saving}
+                      onChange={(event) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          loadThresholdPercent: event.target.value,
                         }))
                       }
                     />

@@ -4997,7 +4997,7 @@
     },
     {
       "id": "host-start-admission",
-      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
+      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, Linux load hold for new workers, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
       "tests": [
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",

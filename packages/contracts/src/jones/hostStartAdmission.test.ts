@@ -6,6 +6,7 @@ import {
   OrchestratorMcpThreadReadResult,
 } from "../orchestratorMcp.ts";
 import {
+  HostStartAdmissionHoldReason,
   HostStartAdmissionModeUpdateInput,
   HostStartAdmissionSnapshot,
   HostStartAdmissionStatus,
@@ -147,6 +148,39 @@ describe("host start admission MCP contracts", () => {
     ).toBe("batch_cooldown");
   });
 
+  it("keeps a Linux load hold readable by clients that predate it", () => {
+    const loadHold = {
+      state: "held",
+      reason: "batch_cooldown",
+      detail: "Host is overloaded: 1-minute load is 200% of 14 usable CPUs.",
+      nextEligibleAt: "2026-12-24T06:00:30.000Z",
+      batchCap: 10,
+      cooldownMs: 10_000,
+      hostLoad: {
+        enabled: true,
+        held: true,
+        thresholdPercent: 150,
+        resumePercent: 120,
+        loadPercent: 200,
+        cpuPressurePercent: 40,
+        usableCpus: 14,
+      },
+    };
+    expect(Schema.decodeUnknownSync(HostStartAdmissionStatus)(loadHold)).toEqual(loadHold);
+
+    // The released shape: the same closed reasons, without `hostLoad`.
+    const { hostLoad: _hostLoad, ...releasedFields } = HostStartAdmissionStatus.fields;
+    const decodeReleased = Schema.decodeUnknownSync(Schema.Struct(releasedFields));
+    const { hostLoad: _load, ...withoutLoad } = loadHold;
+    expect(decodeReleased(loadHold)).toEqual(withoutLoad);
+    expect(() => decodeReleased({ ...loadHold, reason: "linux_load_hold" })).toThrow();
+    expect(HostStartAdmissionHoldReason.literals).toEqual([
+      "batch_cooldown",
+      "macos_swap_hold",
+      "reserved_capacity",
+    ]);
+  });
+
   it("validates standard, fast, and bounded custom mode update inputs", () => {
     const decodeUpdate = Schema.decodeUnknownSync(HostStartAdmissionModeUpdateInput);
     expect(decodeUpdate({ mode: "standard" })).toEqual({ mode: "standard" });
@@ -176,5 +210,9 @@ describe("host start admission MCP contracts", () => {
     expect(() => decodeUpdate({ mode: "custom", custom: { cooldownMs: -1 } })).toThrow();
     expect(() => decodeUpdate({ mode: "custom", custom: { cooldownMs: 300_001 } })).toThrow();
     expect(() => decodeUpdate({ mode: "custom", custom: { swapThresholdMiBPerSec: 5 } })).toThrow();
+
+    const load = { mode: "custom", custom: { loadHoldEnabled: true, loadThresholdPercent: 180 } };
+    expect(decodeUpdate(load)).toEqual(load);
+    expect(() => decodeUpdate({ mode: "custom", custom: { loadThresholdPercent: 49 } })).toThrow();
   });
 });
