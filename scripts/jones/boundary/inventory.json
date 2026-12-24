@@ -1581,6 +1581,7 @@
     "apps/server/src/preview/ServerBrowserContexts.test.ts": "jones-tests-in-upstream",
     "apps/server/src/preview/Manager.ts": "accepted-shared",
     "apps/server/src/preview/ServerBrowser.ts": "accepted-shared",
+    "apps/server/src/preview/ServerBrowser.test.ts": "accepted-shared",
     "apps/server/src/preview/ServerBrowserContexts.ts": "accepted-shared",
     "apps/server/src/preview/testing/DesktopPipeLifecycle.fixture.ts": "upstream-deleted",
     "apps/server/src/process/agentScope.test.ts": "jones-tests-in-upstream",

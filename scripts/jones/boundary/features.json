@@ -5416,7 +5416,8 @@
         "apps/server/src/jones/browserEngine/installedChrome.test.ts",
         "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
         "apps/server/src/preview/Manager.test.ts",
-        "apps/server/scripts/jones/currentFixtures.test.ts"
+        "apps/server/src/policy/ManagedPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
       ],
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
     }
