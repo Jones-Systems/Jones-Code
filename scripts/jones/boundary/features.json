@@ -13,9 +13,10 @@
         "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts",
         "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
-        "apps/server/src/provider/AgentContextBudget.test.ts"
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/mcp/toolkits/core.test.ts"
       ],
-      "scope": "Search eligible unsettled main threads by routing metadata and owner excerpts, hydrate the winning page, and guide Dispatcher turns to verify one target before sending."
+      "scope": "Find the main thread a request belongs to, here or in a linked environment. A query weighs routing metadata and a bounded amount of owner and forwarded request text by word rarity, marks settled matches, and leaves out Dispatcher threads and the caller. A linked server that cannot search settled threads is refused. The winning page is hydrated, and Dispatcher turns are guided to verify one target before sending. The shared t3_thread_search tool gains an allProjects flag, two small edits to its existing schema and handler."
     },
     {
       "id": "attachment-upload-recovery",
@@ -240,7 +241,6 @@
         "packages/contracts/src/jones/dispatcher.test.ts",
         "packages/contracts/src/jones/dispatcherSettings.test.ts",
         "packages/shared/src/jones/dispatcherSettings.test.ts",
-        "apps/web/src/jones/dispatcher/DispatcherModelSettings.browser.test.tsx",
         "packages/shared/src/agentAwareness.test.ts",
         "packages/shared/src/dispatcherFailoverOrder.test.ts",
         "infra/relay/stories/AgentActivityAndPush.story.ts",
@@ -4785,10 +4785,7 @@
     },
     {
       "id": "history-navigation-focus",
-      "tests": [
-        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
-        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"],
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     },
     {
