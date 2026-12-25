@@ -99,7 +99,7 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 
 - All four pull requests are merged: #2113, #2114, #2119, #2123. The usage limit stopped agent A at about 10:35; work went
   on after 12:50.
-- #2126 (extra task from the overseer, outside the four): `migrationTemplateStore.test.ts` no longer fails at random and
+- #2126 (extra task from the overseer, outside the four), MERGED 13:08 UTC: `migrationTemplateStore.test.ts` no longer fails at random and
   now catches a store that writes in place. Old test: normal 5/5 passed, writers a second late failed, in-place store
   5/5 passed (missed). New test: 8/8, 5/5 passed, in-place store failed 10/10. Test only.
 - `cloud/harden-20261225-jace-jones-code-clients-app-fixes` (`ab4fcbbfbd`, from `main` `daeec51de1`, NO pull request)
