@@ -10,7 +10,9 @@ const { spawn } = childProcess;
 const F = require("./files.cjs");
 const {
   serviceAdapter,
+  databaseOf,
   inventory,
+  everyFile,
   holdState,
   writerProofReady,
   byHand,
@@ -20,6 +22,7 @@ const {
   proveDarwinImage,
 } = require("./native.cjs");
 const { quote } = require("./transport.cjs");
+const { readHostProcess } = require("./host-process.mjs");
 
 const p = {
   uid: 1000,
@@ -136,7 +139,7 @@ test("an interrupted elevated config install can be repeated", async (t) => {
   assert.equal(fs.readFileSync(live.path, "utf8"), "new");
 });
 
-const linuxOnly = { skip: process.platform !== "linux" || process.getuid() === 0 };
+const linuxOnly = { skip: readHostProcess().platform !== "linux" || process.getuid() === 0 };
 function stateFixture(t) {
   // The name would break out of a careless script or shell command.
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "server-swap-it's $(id) ")));
@@ -204,11 +207,14 @@ test(
     await assert.rejects(broken.release(), /opened a state file for writing/);
     // Ended by the signal itself. A handler can miss it and freeze the writer for 45 seconds.
     assert.equal(os.constants.signals[helper.signalCode], os.constants.signals.SIGIO);
-    // Released state is free at once, so the server that starts next never waits for this tool.
+    // Released state is free at once, so the server that starts next never waits for this tool. A
+    // writer that will not wait is refused while a lease is there.
+    const write = () => fs.openSync(f.database, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+    const interrupted = await f.hold();
+    assert.throws(write, /EAGAIN/);
+    await assert.rejects(interrupted.release(), /opened a state file for writing/);
     await (await f.hold()).release();
-    const started = Date.now();
-    fs.closeSync(fs.openSync(f.database, "a"));
-    assert.ok(Date.now() - started < 1000);
+    fs.closeSync(write());
   },
 );
 
@@ -246,6 +252,29 @@ test(
   },
 );
 
+test("every file SQLite keeps beside a database counts as part of it", (t) => {
+  const f = stateFixture(t);
+  fs.mkdirSync(path.join(f.plan.home, "other"));
+  f.plan.stateFiles.push("other/extra.db");
+  const add = (name) => fs.writeFileSync(path.join(f.plan.home, name), "data");
+  add("other/extra.db");
+  add("userdata/notes.txt-wal");
+  assert.equal(inventory(f.plan).length, 4);
+  // Named by no plan, but holding part of a database that one names.
+  for (const name of ["userdata/statev2.sqlite-journal", "other/extra.db-wal"]) {
+    add(name);
+    assert.throws(
+      () => inventory(f.plan),
+      (error) => error.unlisted.length === 1 && error.message.includes(name),
+    );
+    assert.ok(everyFile(f.plan).some((file) => file.name === name));
+    fs.rmSync(path.join(f.plan.home, name));
+  }
+  assert.ok(!everyFile(f.plan).some((file) => file.name === F.IDENTITY));
+  assert.equal(databaseOf("userdata/statev2.sqlite-journal"), "userdata/statev2.sqlite");
+  assert.equal(databaseOf("userdata/notes.txt-wal"), "userdata/notes.txt-wal");
+});
+
 test("the way back clears the manager's failure count, and by-hand commands match the manager", async () => {
   const commands = [];
   const service = serviceAdapter(p, async (file, args) => {
@@ -267,22 +296,6 @@ test("the way back clears the manager's failure count, and by-hand commands matc
   const launchd = { manager: "launchd", domain: "gui/501", configPath: "/a b/t3.plist" };
   assert.equal(by(launchd, "start"), "launchctl bootstrap gui/501 '/a b/t3.plist'");
   assert.equal(by(launchd, "stop"), "launchctl bootout gui/501/t3code.service");
-  // Files are moved by hand only when the manager says "stopped", not when it cannot answer.
-  const { spawnSync } = require("node:child_process");
-  const stopped = (command, answer, code) =>
-    spawnSync("/bin/sh", [
-      "-c",
-      `systemctl() { ${answer}; return ${code}; }; launchctl() { ${answer}; return ${code}; }; ${command}`,
-    ]).status === 0;
-  const states = ["inactive", "failed", "active", "activating", "deactivating"];
-  assert.deepEqual(
-    states.filter((state) => stopped(by({}, "idle"), `echo ${state}`, 0)),
-    ["inactive", "failed"],
-  );
-  assert.equal(stopped(by({}, "idle"), "echo 'Failed to connect to bus' >&2", 1), false);
-  assert.equal(stopped(by(launchd, "idle"), "echo 'Could not find service' >&2", 113), true);
-  assert.equal(stopped(by(launchd, "idle"), "echo 'Could not find domain' >&2", 113), false);
-  assert.equal(stopped(by(launchd, "idle"), "echo 'state = running'", 0), false);
 });
 
 test("launchd bootout readback distinguishes absent service from manager failure", async () => {

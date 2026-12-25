@@ -105,6 +105,7 @@ function readJson(file) {
   regular(file);
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
+const IDENTITY = "userdata/environment-id";
 const STATE_FILES = [
   "userdata/state.sqlite",
   "userdata/state.sqlite-wal",
@@ -115,7 +116,7 @@ const STATE_FILES = [
   "userdata/settings.json",
   "userdata/keybindings.json",
   "userdata/server-runtime.json",
-  "userdata/environment-id",
+  IDENTITY,
   "userdata/anonymous-id",
   "runtime/service-state.json",
 ];
@@ -377,8 +378,7 @@ function verifyHost(p) {
     "State home must be canonical and owned by the operator",
   );
   insist(
-    fs.readFileSync(path.join(p.home, "userdata/environment-id"), "utf8").trim() ===
-      p.environmentId,
+    fs.readFileSync(path.join(p.home, IDENTITY), "utf8").trim() === p.environmentId,
     "State environment ID mismatch",
   );
 }
@@ -466,6 +466,7 @@ module.exports = {
   writeJson,
   readJson,
   syncDirectory,
+  IDENTITY,
   STATE_FILES,
   bindingDigest,
   validatePlan,

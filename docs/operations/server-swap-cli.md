@@ -28,6 +28,8 @@ node apps/server-swap-cli/cli.cjs status /absolute/host-plan.json
 node apps/server-swap-cli/cli.cjs reconcile /absolute/host-plan.json
 node apps/server-swap-cli/cli.cjs resume /absolute/host-plan.json
 node apps/server-swap-cli/cli.cjs rollback /absolute/host-plan.json
+node apps/server-swap-cli/cli.cjs restore /absolute/host-plan.json
+node apps/server-swap-cli/cli.cjs set-aside /absolute/host-plan.json
 ```
 
 `plan` and `apply` refuse while the server is still running when the disk lacks
@@ -248,19 +250,19 @@ Every refusal, and `status` in its `next` field, prints the exact command to run
 next, including the ones to type by hand. They carry the tool's full path, so
 they work from any folder. Read that first; this table is the overview:
 
-| Situation                                           | What to do                                                       |
-| --------------------------------------------------- | ---------------------------------------------------------------- |
-| Server stopped, data untouched                      | `rollback`; to continue instead, `reconcile`, then `resume`      |
-| Previous server running again, also after a restart | `rollback` closes the swap and keeps it                          |
-| New server running, also after a restart or by hand | `reconcile` keeps it and installs its configuration              |
-| New server keeps failing to start                   | Stop it with the printed command, then `rollback`                |
-| Previous server came back, wrote data and went down | Start it with the printed command, then `rollback`               |
-| New server wrote data and went down                 | Start it again, then `reconcile`; or put the backup back by hand |
-| New server made a database the plan does not list   | Set it aside with the printed command, then `rollback`           |
-| Putting the backup back stopped partway             | Run the newly printed command, then `rollback`                   |
-| Journal missing or damaged                          | `rollback`, or `reconcile` if the new server runs                |
-| Swap finished, but its server is down               | Start it with the printed command, then repeat the command       |
-| Worker launched, but `status` stays `not-started`   | Read the printed `worker.log`, then `apply` on that host         |
+| Situation                                           | What to do                                                      |
+| --------------------------------------------------- | --------------------------------------------------------------- |
+| Server stopped, data untouched                      | `rollback`; to continue instead, `reconcile`, then `resume`     |
+| Previous server running again, also after a restart | `rollback` closes the swap and keeps it                         |
+| New server running, also after a restart or by hand | `reconcile` keeps it and installs its configuration             |
+| New server keeps failing to start                   | Stop it with the printed command, then `rollback`               |
+| Previous server came back, wrote data and went down | Start it with the printed command, then `rollback`              |
+| New server wrote data and went down                 | Start it again, then `reconcile`; or `restore`, then `rollback` |
+| New server made a database the plan does not list   | `restore`, or `set-aside` without a backup; then `rollback`     |
+| `restore` stopped partway                           | `restore` again, then `rollback`                                |
+| Journal missing or damaged                          | `rollback`, or `reconcile` if the new server runs               |
+| Swap finished, but its server is down               | Start it with the printed command, then repeat the command      |
+| Worker launched, but `status` stays `not-started`   | Read the printed `worker.log`, then `apply` on that host        |
 
 Rollback never stops a server, never copies data back and never deletes a backup.
 It restores the previous configuration and starts the previous release only when
@@ -282,26 +284,40 @@ never used. A swap closed by `reconcile` without a complete backup says
 because each step is recorded before it runs. After `rolled-back`, use a new plan
 ID for the next attempt.
 
-After target startup may have written data, the CLI does not automatically put
-back an old database or start an old binary against advanced state. When a
-complete backup exists, the refusal prints one command that puts it back by hand:
+After target startup may have written data, the CLI never puts back an old
+database or starts an old binary against advanced state on its own. When a
+complete backup exists, the refusal offers `restore`, which:
 
-1. It does nothing unless the service manager says the server is stopped.
-2. It copies the backup to a new `.server-swap-<id>-restore-<time>` folder in
-   `home`. That needs room for a second copy; without it, the refusal says how
-   much to free instead of printing the command.
-3. It renames the current files into `replaced` in that folder, then renames the
-   copies into place.
+1. Refuses unless the server is stopped and no process can write the state.
+2. Copies what it needs from the backup to a new
+   `.server-swap-<id>-restore-<time>` folder in `home`. Without room for that,
+   it says how much is missing.
+3. Lists every state file again, including any `-wal`, `-shm` or `-journal` and
+   any database the plan does not list. It moves each database that differs into
+   `replaced` in that folder, with everything beside it, and links the copies into
+   place. Before every move it checks again that the server is stopped.
+4. Runs SQLite's integrity check, compares every file with the backup, and only
+   then answers `restored`, naming the folder that holds the replaced files.
 
-It overwrites and deletes nothing, so it can be typed twice. If it is cut short,
-run `rollback` again, which prints a command for only what is left. The files it
-moved aside stay in `replaced`. A database the plan does not list is set aside in
-the same way, in `.server-swap-<id>-unlisted-<time>`.
+It overwrites and deletes none of those files, and never touches
+`userdata/environment-id`. If it is cut short, or a server starts meanwhile,
+`rollback` and `reconcile` refuse until `restore` has been run again. That run
+goes by what it finds, and uses the copies the first one finished. If the
+integrity check fails, the database was already damaged when the previous server
+stopped; `restore` says so and exits with code 2.
+
+`set-aside` moves databases the plan does not list to
+`.server-swap-<id>-unlisted-<time>` in the same way. It is offered only without a
+complete backup, because `restore` moves them too. It refuses to move a `-wal`,
+`-shm` or `-journal` of a database the plan lists: that file holds part of the
+database, and only the release that wrote it can finish that write.
 
 A missing or damaged journal is described from the ownership files, which say
-whether this plan still holds the server and since when. `rollback` and
-`reconcile` then go on with the same checks as before; a damaged journal is kept
-as `journal.json.damaged-*`. `resume` refuses, because the step it stopped at is
+whether this plan still holds the server, since when, and whether a `restore` was
+under way. `rollback` and `reconcile` then go on with the same checks as before; a
+damaged journal is kept as `journal.json.damaged-*`. Without a complete backup
+nothing shows how the previous server left its data any more, so `rollback` starts
+nothing and names both choices. `resume` refuses, because the step it stopped at is
 no longer known.
 
 Backups are retained; this CLI has no cleanup or delete command.

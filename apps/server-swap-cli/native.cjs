@@ -14,6 +14,7 @@ const {
   syncDirectory,
   readJson,
   hashFile,
+  IDENTITY,
 } = require("./files.cjs");
 const { quote } = require("./transport.cjs");
 const exec = promisify(childProcess.execFile);
@@ -387,14 +388,56 @@ async function descendsFrom(pid, ancestor) {
   }
   return false;
 }
-function inventory(p) {
+const DATABASE = /\.(sqlite\d*|db)$/;
+const isDatabase = (name) => DATABASE.test(name);
+const COMPANIONS = ["-wal", "-shm", "-journal"];
+// The database a file belongs to, or the file itself. SQLite keeps part of a database's data in the
+// files beside it, so they are only ever listed and moved together.
+function databaseOf(name) {
+  const suffix = COMPANIONS.find((each) => name.endsWith(each));
+  const database = suffix ? name.slice(0, -suffix.length) : name;
+  return isDatabase(database) ? database : name;
+}
+function unlistedFiles(p) {
   const userdata = path.join(p.home, "userdata");
   insist(fs.realpathSync(userdata) === userdata, "State directory must be canonical");
-  const unlisted = fs
+  const databases = fs
     .readdirSync(userdata)
-    .filter((name) => /\.(sqlite\d*|db)(-(wal|shm|journal))?$/.test(name))
     .map((name) => `userdata/${name}`)
-    .filter((name) => !p.stateFiles.includes(name));
+    .filter((name) => isDatabase(databaseOf(name)));
+  const beside = p.stateFiles
+    .filter(isDatabase)
+    .flatMap((name) => COMPANIONS.map((suffix) => `${name}${suffix}`))
+    .filter((name) => fs.existsSync(path.join(p.home, name)));
+  return [...new Set([...databases, ...beside])].filter((name) => !p.stateFiles.includes(name));
+}
+function stateFile(p, name) {
+  const file = path.join(p.home, name);
+  try {
+    regular(file);
+    const st = fs.statSync(file, { bigint: true });
+    insist(st.uid === BigInt(p.uid), "State file has a different owner");
+    return {
+      name,
+      path: file,
+      identity: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
+      mode: Number(st.mode & 0o777n),
+    };
+  } catch (error) {
+    if (error.code === "ENOENT" && name !== IDENTITY) return { name, path: file, absent: true };
+    throw error;
+  }
+}
+// Every state file there right now, listed or not. The identity is left out because it never
+// changes, so nothing may move it.
+const everyFile = (p) =>
+  [...p.stateFiles, ...unlistedFiles(p)]
+    .filter((name) => name !== IDENTITY)
+    .map((name) => stateFile(p, name))
+    .filter((file) => !file.absent);
+// An error with `unlisted` is about the data itself, not about whether something can be proved.
+function inventory(p) {
+  const unlisted = unlistedFiles(p);
   if (unlisted.length > 0)
     throw Object.assign(
       new Error(
@@ -402,28 +445,10 @@ function inventory(p) {
       ),
       { unlisted },
     );
-  insist(
-    ["state.sqlite", "statev2.sqlite"].some((name) => fs.existsSync(path.join(userdata, name))),
-    "No recognized state database exists",
-  );
-  return p.stateFiles.map((name) => {
-    const file = path.join(p.home, name);
-    try {
-      regular(file);
-      const st = fs.statSync(file, { bigint: true });
-      insist(st.uid === BigInt(p.uid), "State file has a different owner");
-      return {
-        name,
-        path: file,
-        identity: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
-        mode: Number(st.mode & 0o777n),
-      };
-    } catch (error) {
-      if (error.code === "ENOENT" && name !== "userdata/environment-id")
-        return { name, path: file, absent: true };
-      throw error;
-    }
-  });
+  const databases = ["userdata/state.sqlite", "userdata/statev2.sqlite"];
+  if (!databases.some((name) => fs.existsSync(path.join(p.home, name))))
+    throw Object.assign(new Error("No recognized state database exists"), { unlisted });
+  return p.stateFiles.map((name) => stateFile(p, name));
 }
 // macOS only. Linux hides some processes from this kind of scan; see takeLease.
 async function writerScan(p, files) {
@@ -456,11 +481,10 @@ async function writerScan(p, files) {
     else throw new Error("Unknown writer scan output");
   }
 }
-// Linux grants a read lease only while nobody, whichever user or namespace, has the file open or
-// mapped for writing, and signals the holder before a later writer gets in. Node cannot request
-// one, so this fixed script does; file names reach it only as arguments. It ends with its stdin, or
-// at once by that signal's default action. A Perl handler would run too late now and then, and the
-// writer, perhaps a server starting up, would then wait 45 seconds for the kernel to end the lease.
+// Linux grants a read lease only while no process of any user has the file open for writing, and
+// signals the holder before a later writer gets in. Node cannot request one, so this script does.
+// The signal must end it by default action: a Perl handler can run too late, and the writer, perhaps
+// a server starting up, then waits 45 seconds.
 const PERL = "/usr/bin/perl";
 const LEASE_HELPER = String.raw`use strict; use Fcntl qw(F_SETLEASE F_GETLEASE F_RDLCK O_RDONLY O_NOFOLLOW);
 $| = 1; $SIG{IO} = 'DEFAULT';
@@ -557,39 +581,30 @@ async function writerProofReady(p) {
     }
   }
 }
-async function quiescence(p, service) {
+async function quiescence(p, service, list = inventory) {
   insist((await service.observe()).stopped, "Service is not proved stopped");
-  const before = inventory(p);
+  const before = list(p);
   const hold = await holdState(p, before);
   try {
-    insist(
-      canonical(inventory(p)) === canonical(before),
-      "State identity changed during writer proof",
-    );
+    insist(canonical(list(p)) === canonical(before), "State identity changed during writer proof");
     await hold.release();
   } finally {
     hold.drop();
   }
   return before;
 }
-// What a person types to do by hand what this tool refuses to decide for them. "idle" is the test
-// that lets a longer command go on only while the server is not running.
+// What a person types to do by hand what this tool refuses to decide for them.
 function byHand(p, verb) {
   const { manager, name, domain, configPath } = p.service;
   if (manager === "launchd")
     return {
       stop: `launchctl bootout ${domain}/${name}`,
       start: `launchctl bootstrap ${domain} ${quote(configPath)}`,
-      idle: `launchctl print ${domain}/${name} 2>&1 | grep -q 'Could not find service'`,
     }[verb];
-  const user = manager === "systemd-user" ? " --user" : "";
-  const systemctl = user ? "systemctl --user" : "sudo systemctl";
+  const systemctl = manager === "systemd-user" ? "systemctl --user" : "sudo systemctl";
   return {
     stop: `${systemctl} stop ${name}`,
     start: `${systemctl} daemon-reload; ${systemctl} reset-failed ${name}; ${systemctl} start ${name}`,
-    // "Not active" is not enough: a crash-looping server is that between restarts, and so is one
-    // whose manager cannot be asked.
-    idle: `systemctl${user} show --property=ActiveState --value ${name} | grep -qxE 'inactive|failed'`,
   }[verb];
 }
 function proveDarwinImage(output, expected) {
@@ -724,7 +739,11 @@ module.exports = {
   validateConfig,
   parseProperties,
   serviceAdapter,
+  COMPANIONS,
+  isDatabase,
+  databaseOf,
   inventory,
+  everyFile,
   holdState,
   writerProofReady,
   quiescence,
