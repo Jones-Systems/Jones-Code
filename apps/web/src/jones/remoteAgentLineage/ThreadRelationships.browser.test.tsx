@@ -897,7 +897,7 @@ it("shows a delegated child's hidden browser tab in the parent thread and opens 
       agent("remote", "Check the page", { remoteChild: { ...remoteRef, label: "Mac mini" } }),
     ],
   };
-  const listTab = (ref: typeof localRef, tabId: string) =>
+  const listTab = (ref: typeof localRef, tabId: string, privateSignIn = false) =>
     reconcilePreviewServerSessions(ref, {
       sessions: [
         {
@@ -910,10 +910,11 @@ it("shows a delegated child's hidden browser tab in the parent thread and opens 
           runtime: "server",
           automationOwner: "agent",
           reveal: false,
+          ...(privateSignIn ? { privateSignIn } : {}),
         },
       ],
       serverEpoch: "epoch",
-      revision: 1,
+      revision: privateSignIn ? 2 : 1,
     });
   listTab(localRef, "tab_local");
   listTab(remoteRef, "tab_remote");
@@ -930,6 +931,10 @@ it("shows a delegated child's hidden browser tab in the parent thread and opens 
   expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
   const browsers = container.querySelector('[aria-label="Agent browsers"]')!;
   expect(browsers.querySelectorAll("button")).toHaveLength(2);
+  expect(browsers.textContent).not.toContain("Private sign-in");
+  // A child that waits for a person to sign in is found from its parent thread.
+  await act(async () => listTab(localRef, "tab_local", true));
+  expect(browsers.textContent).toContain("Fill in the formPrivate sign-in");
 
   await click(byLabel("Open the browser of Fill in the form"));
   expect(usePreviewMiniPlayerStore.getState().byThreadKey["test:parent"]?.source).toEqual(

@@ -10,7 +10,7 @@ const VERSION =
 const MAX_STAGES = 2;
 const GIB = 1024n ** 3n;
 
-interface StageReservation {
+export interface StageReservation {
   readonly handle: string;
   readonly version: string;
   readonly mode: "private" | "legacy";
@@ -167,6 +167,8 @@ export async function reserveStageStorage(
   artifactBytes: number,
   reservation: StageReservation,
   jobDir: string,
+  /** Says what holds the slots. Only the caller can read selections without an import cycle. */
+  describeFull?: (held: ReadonlyArray<StageReservation>) => Promise<string>,
 ): Promise<void> {
   const target = receiptPath(home, reservation.handle);
   if (
@@ -176,13 +178,13 @@ export async function reserveStageStorage(
     artifactBytes > Number(2n * GIB)
   )
     throw new Error("Invalid server update storage request.");
-  if (
-    (await listStageReservations(home)).filter((entry) => entry.mode === reservation.mode).length >=
-    MAX_STAGES
-  )
+  const held = (await listStageReservations(home)).filter(
+    (entry) => entry.mode === reservation.mode,
+  );
+  if (held.length >= MAX_STAGES)
     throw new Error(
-      "Two server update allocations are still in use or held. New downloads are paused until " +
-        "the running download or install finishes; install the ready build to free a slot.",
+      (await describeFull?.(held)) ??
+        "Both server update slots are in use, so new downloads are paused until one is free.",
     );
 
   await makePrivateDirectory(cacheRoot, { recursive: true });

@@ -240,6 +240,8 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
 vi.mock("../../features/threads/useOpenThreadLink", () => ({
   useOpenThreadLink: () => mocks.openThread,
 }));
+vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: mocks.openWeb }));
 vi.mock("../../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: ({

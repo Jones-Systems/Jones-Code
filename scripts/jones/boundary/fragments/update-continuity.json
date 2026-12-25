@@ -17,7 +17,6 @@
     "apps/server/src/jones/updates/plannedContinuityPolicy.test.ts",
     "apps/server/src/jones/updates/plannedContinuityStartup.ts",
     "apps/server/src/jones/cloud/shutdownBudget.ts",
-    "apps/server/src/jones/cloud/shutdownBudget.test.ts",
     "apps/server/src/jones/updates/stageRevocation.ts",
     "apps/desktop/src/jones/updates/jonesQuitPreparation.ts",
     "apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts",

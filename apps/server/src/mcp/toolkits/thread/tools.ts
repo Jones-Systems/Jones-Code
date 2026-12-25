@@ -47,6 +47,8 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
+import * as OwnerSelectedSettle from "../../../jones/settlementOrigins/ownerSelectedSettle.ts";
+import * as SettlementOrigins from "../../../jones/settlementOrigins/SettlementOrigins.ts";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -56,7 +58,8 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    'Pin, snooze, settle, archive, or mark a thread unread. Omit threadId for this thread, snoozedUntil to never wake. Existing thread lifecycle rules apply. Settling or archiving this thread takes effect when your turn completes; a turn that fails or is interrupted, or a queued message, cancels it. For pin, placement chooses the slot in the pinned list: position top or bottom, or above or below anchorThreadId, which must be a pinned thread (threads sharing the anchor\'s order key stay together with it). An already pinned thread moves to that slot. To pin an ordered run under a thread, pin each one below the previous: A with placement {position:"below",anchorThreadId:<anchor>}, then B below A, and so on. To restore a pin recorded earlier from list_organization_thread_metadata, use placement {position:"exact",orderKey:<recorded pinOrderKey>}; it rewrites no other thread and is refused when another pinned thread holds that key. A placed pin returns its pinOrderKey and any other threads whose keys were rewritten to keep their order. Without placement, a new pin joins the bottom of the pinned section, following the client default.',
+    'Pin, snooze, settle, archive, or mark a thread unread. Omit threadId for this thread, snoozedUntil to never wake. Existing thread lifecycle rules apply. Settling or archiving this thread takes effect when your turn completes; a turn that fails or is interrupted, or a queued message, cancels it. For pin, placement chooses the slot in the pinned list: position top or bottom, or above or below anchorThreadId, which must be a pinned thread (threads sharing the anchor\'s order key stay together with it). An already pinned thread moves to that slot. To pin an ordered run under a thread, pin each one below the previous: A with placement {position:"below",anchorThreadId:<anchor>}, then B below A, and so on. To restore a pin recorded earlier from list_organization_thread_metadata, use placement {position:"exact",orderKey:<recorded pinOrderKey>}; it rewrites no other thread and is refused when another pinned thread holds that key. A placed pin returns its pinOrderKey and any other threads whose keys were rewritten to keep their order. Without placement, a new pin joins the bottom of the pinned section, following the client default. ' +
+    OwnerSelectedSettle.OWNER_SELECTED_GUIDANCE,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -73,6 +76,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
     placement: Schema.optional(JonesPinPlacement.PinPlacement),
+    ownerSelected: OwnerSelectedSettle.OwnerSelected,
   }),
   success: Schema.Union([
     // First, so encoding a placed pin keeps its readback fields.
@@ -87,6 +91,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     ThreadMetadataReads.ThreadMetadataReads,
+    SettlementOrigins.SettlementOrigins,
     SecureRandom.SecureRandom,
   ],
 })
