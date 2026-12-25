@@ -10,11 +10,13 @@ import type { V2CodexErrorInfo, V2TurnStatus } from "effect-codex-app-server/sch
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { classifyCodexFailoverFailure } from "../provider/codex/CodexFailoverFailure.ts";
 import { codexFailoverContraryInfo } from "./CodexFailoverNativeEvidence.ts";
+import * as GoalRestart from "./CodexGoalRestart.ts";
 
 export interface CodexFailoverEvidenceInput {
   readonly providerTurnId: ProviderTurnId;
@@ -29,17 +31,26 @@ export interface CodexFailoverEvidenceInput {
   readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure" | undefined;
   readonly rawErrorInfo?: V2CodexErrorInfo | null | undefined;
   readonly capacityExhausted: boolean;
+  /** The native goal this turn was working on, saved for restart if a usage limit ended the turn. */
+  readonly goal?: {
+    readonly nativeThreadId: string;
+    readonly revision: GoalRestart.CodexGoalRevision;
+  };
 }
 
 export class CodexFailoverEvidence extends Context.Service<
   CodexFailoverEvidence,
-  { readonly record: (input: CodexFailoverEvidenceInput) => Effect.Effect<void> }
+  {
+    readonly record: (input: CodexFailoverEvidenceInput) => Effect.Effect<void>;
+    readonly goals?: Omit<GoalRestart.CodexGoalRestartStore, "save">;
+  }
 >()("t3/jones/codexFailover/CodexFailoverEvidence") {}
 
 /** Record native evidence before terminal normalization discards HTTP status. */
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tablePresent = makeJonesTablePresence(sql);
+  const goalRestarts = GoalRestart.makeStore(sql);
 
   const record = Effect.fn("CodexFailoverEvidence.record")(
     function* (input: CodexFailoverEvidenceInput) {
@@ -74,11 +85,21 @@ export const make = Effect.gen(function* () {
           VALUES (${input.providerTurnId}, ${input.threadId}, ${input.runId}, ${input.attemptId},
             ${input.providerThreadId}, ${input.providerInstanceId}, ${disposition}, ${input.occurredAt})
           ON CONFLICT(provider_turn_id) DO NOTHING`;
+          if (disposition === "usage_limit" && input.goal !== undefined)
+            yield* goalRestarts.save({
+              nativeThreadId: input.goal.nativeThreadId,
+              threadId: input.threadId,
+              providerTurnId: input.providerTurnId,
+              runId: input.runId,
+              goal: input.goal.revision,
+            });
         }),
       );
     },
     (effect, input) =>
       effect.pipe(
+        // Repeating is safe: the evidence is kept once and the goal's restart is replaced.
+        Effect.retry({ times: 2, schedule: Schedule.spaced("100 millis") }),
         // Catch outside the transaction so failed writes roll back before terminal
         // processing resumes. Do not log native payloads or SQL error text.
         Effect.catchCause(() =>
@@ -93,7 +114,7 @@ export const make = Effect.gen(function* () {
       ),
   );
 
-  return { record };
+  return { record, goals: goalRestarts };
 });
 
 export const layer = Layer.effect(CodexFailoverEvidence, make);

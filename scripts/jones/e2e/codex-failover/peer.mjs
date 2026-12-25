@@ -40,6 +40,7 @@ for (let i = 0; i < args.length; i++) {
       "--limit",
       "--goal-change",
       "--goal-limit",
+      "--goal-reply",
     ].includes(arg) &&
     args[i + 1]
   )
@@ -315,7 +316,9 @@ const finish = (status) => {
   clearTimeout(timer);
   let error = null;
   if (status !== "interrupted") {
-    if (options["--outcome"] !== "success" && instance === "A" && outOfUsage())
+    // With --goal-reply after-limit, this account runs out as soon as the goal is active.
+    const usageLimited = instance === "A" || options["--goal-reply"] === "after-limit";
+    if (options["--outcome"] !== "success" && usageLimited && outOfUsage())
       error = {
         message: "SYNTHETIC_A_USAGE_LIMIT",
         codexErrorInfo: "usageLimitExceeded",
@@ -527,6 +530,13 @@ const handle = ({ id, method, params = {} }) => {
   }
   if (method === "thread/goal/set" && thread?.syntheticGoal) {
     setGoal(params.status);
+    if (options["--goal-reply"] === "after-limit") {
+      const goal = { ...thread.syntheticGoal };
+      reportGoal();
+      finish("completed");
+      setTimeout(() => respond({ goal }), 250);
+      return;
+    }
     respond({ goal: thread.syntheticGoal });
     reportGoal();
     setTimeout(continueGoal, 5);
@@ -774,11 +784,6 @@ const handle = ({ id, method, params = {} }) => {
     if (options["--steer"] === "record-refuse") {
       record();
       return refuse();
-    }
-    // An error that does not say whether Codex took the message.
-    if (options["--steer"] === "error" || options["--steer"] === "error-then-read") {
-      write({ id, error: { code: -32000, message: "Synthetic server error" } });
-      return options["--steer"] === "error" ? undefined : read();
     }
     if (options["--steer"] === "read-then-refuse") {
       read();

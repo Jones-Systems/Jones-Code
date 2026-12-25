@@ -495,6 +495,7 @@ it.effect(
         [201, "ReactiveAccountLimits"],
         [202, "SidebarProfiles"],
         [205, "RemoteDelegationKeyIndexes"],
+        [207, "CodexGoalRestarts"],
         [208, "MessageAccountChoices"],
       ]);
       assert.deepStrictEqual(

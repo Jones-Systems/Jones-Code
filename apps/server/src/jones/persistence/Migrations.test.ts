@@ -536,6 +536,7 @@ it.effect(
           [201, "ReactiveAccountLimits"],
           [202, "SidebarProfiles"],
           [205, "RemoteDelegationKeyIndexes"],
+          [207, "CodexGoalRestarts"],
           [208, "MessageAccountChoices"],
         ],
       );
@@ -846,6 +847,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [201, "ReactiveAccountLimits"],
       [202, "SidebarProfiles"],
       [205, "RemoteDelegationKeyIndexes"],
+      [207, "CodexGoalRestarts"],
       [208, "MessageAccountChoices"],
     ]);
     const proofs = yield* sql<{
