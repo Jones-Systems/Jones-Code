@@ -34,6 +34,7 @@ import {
   installFakeEnvironment,
   threadWithHistory,
   runningRun,
+  updateFakeServerConfig,
 } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
 import {
@@ -48,6 +49,7 @@ import {
   startWorkstreamReferenceDrag,
 } from "../workstreams/workstreamReferenceDrop";
 import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
+import { useThreadTitleDrag } from "../threadTitleDrag/threadTitleDrag";
 import { registerWorkstreamThreadPlacement } from "../workstreams/workstreamThreadPlacement";
 import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
@@ -866,6 +868,21 @@ const centerOf = (element: Element) => {
   const box = element.getBoundingClientRect();
   return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
 };
+function SettledTitle() {
+  const onPointerDown = useThreadTitleDrag(
+    scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("done")),
+    "Done",
+  );
+  return (
+    <button
+      type="button"
+      onPointerDown={onPointerDown}
+      style={{ position: "fixed", top: 0, left: 0 }}
+    >
+      Done
+    </button>
+  );
+}
 /** Stands in for the sidebar's own writes, after the mounted sidebar has registered them. */
 function stubPlacement() {
   const place = vi.fn(async () => true);
@@ -960,6 +977,48 @@ it("moves a row into the Workstream of the other gutter", async () => {
     expect.objectContaining({ id: "elsewhere" }),
     false,
   );
+});
+
+it("restores a settled member dropped on its own Workstream's gutter", async () => {
+  const done = make("done", { settled: true });
+  using _environment = installFakeEnvironment([main, ...members, elsewhere, done]);
+  await using _gutter = await renderGutter({ assigned: [...members, done].map(({ id }) => id) });
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await updateFakeServerConfig((config) => ({
+    ...config,
+    environment: {
+      ...config.environment,
+      capabilities: { ...config.environment.capabilities, threadSettlement: true },
+    },
+  }));
+  await using title = await render(<SettledTitle />, { router: false });
+  const fire = (target: EventTarget, type: string, { x, y }: { x: number; y: number }) =>
+    act(() =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          isPrimary: true,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX: x,
+          clientY: y,
+        }),
+      ),
+    );
+  const source = title.container.querySelector("button")!;
+  const to = centerOf(railRow("beta")!);
+  await fire(source, "pointerdown", centerOf(source));
+  await fire(document, "pointermove", to);
+  expect(rail()!.querySelector("[data-thread-drop-target]")).not.toBeNull();
+  await fire(document, "pointerup", to);
+  await expect
+    .poll(() =>
+      dispatchedCommands().flatMap((command) =>
+        command.type === "thread.unsettle" ? [command.threadId] : [],
+      ),
+    )
+    .toEqual(["done"]);
 });
 
 it("picks a row dropped on its own Workstream pane and keeps the Workstream open", async () => {

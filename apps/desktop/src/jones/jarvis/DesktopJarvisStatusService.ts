@@ -16,15 +16,21 @@ import {
   OFFLINE_JARVIS_STATUS,
   UNSUPPORTED_JARVIS_STATUS,
   probeJarvisControlSocket,
+  readJarvisAutoRetranscribeEnabled,
   resolveJarvisSocketPath,
   sendJarvisControlCommand,
 } from "./jarvisSocketClient.ts";
+
+/** `busy`: Jarvis is recording, and imports nothing until it stops. */
+export type JarvisAutoRetranscribe = "off" | "busy" | "ready";
 
 export class DesktopJarvisStatusService extends Context.Service<
   DesktopJarvisStatusService,
   {
     readonly getStatus: Effect.Effect<JarvisStatusSnapshot>;
     readonly pollNow: Effect.Effect<JarvisStatusSnapshot>;
+    /** Whether Jarvis would transcribe a long Superwhisper recording again. */
+    readonly autoRetranscribe: Effect.Effect<JarvisAutoRetranscribe>;
     readonly control: (request: JarvisControlRequest) => Effect.Effect<JarvisControlResult>;
   }
 >()("@t3tools/desktop/jones/jarvis/DesktopJarvisStatusService") {}
@@ -49,6 +55,7 @@ export const makeDesktopJarvisStatusService = Effect.fn("DesktopJarvisStatusServ
       return DesktopJarvisStatusService.of({
         getStatus: Effect.succeed(UNSUPPORTED_JARVIS_STATUS),
         pollNow: Effect.succeed(UNSUPPORTED_JARVIS_STATUS),
+        autoRetranscribe: Effect.succeed("off"),
         control: Effect.fn("DesktopJarvisStatusService.control")(() =>
           Effect.succeed({ ok: false, outcome: "unsupported", status: UNSUPPORTED_JARVIS_STATUS }),
         ),
@@ -151,6 +158,12 @@ export const makeDesktopJarvisStatusService = Effect.fn("DesktopJarvisStatusServ
     return DesktopJarvisStatusService.of({
       getStatus: Effect.promise(async () => (hasProbed ? current : pollOnce())),
       pollNow: Effect.promise(() => pollOnce()),
+      autoRetranscribe: Effect.promise(async () => {
+        const { availability, captureState } = hasProbed ? current : await pollOnce();
+        if (availability !== "connected" || captureState === "off") return "off";
+        if (!(await readJarvisAutoRetranscribeEnabled(options))) return "off";
+        return captureState === "recording" ? "busy" : "ready";
+      }),
       control: Effect.fn("DesktopJarvisStatusService.control")((request: JarvisControlRequest) =>
         Effect.promise(async (): Promise<JarvisControlResult> => {
           if (controlPending || closed) return { ok: false, outcome: "rejected", status: current };

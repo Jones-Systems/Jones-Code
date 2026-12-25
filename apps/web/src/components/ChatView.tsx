@@ -387,6 +387,7 @@ import {
   resolveProviderMentionSkillsForCwd,
   resolveProvidersForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import { usePausedWhileHeld } from "../state/threadUpdateHold";
 import { vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
@@ -2151,7 +2152,8 @@ export default function ChatView(props: ChatViewProps) {
   const threadWorkspace = { detailRef: routeThreadDetailRef, visit: workspaceVisit };
   const gitStatusQuery = {
     data: useThreadChatGitStatus(environmentId, gitStatusCwd, threadWorkspace),
-    refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
+    refresh: useEnvironmentQueryRefresh(usePausedWhileHeld(gitStatusAtom, routeThreadDetailRef))
+      .refresh,
   };
   // A checkout, reset or pull changes files without a workspace mutation, so Files also keys on
   // Git's HEAD commit, or on its branch from a server that does not send the commit.

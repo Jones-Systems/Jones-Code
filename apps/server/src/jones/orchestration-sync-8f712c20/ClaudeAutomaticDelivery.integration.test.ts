@@ -2348,6 +2348,7 @@ const steerRefusals = [
   "Claude discards it before a restart",
   "Claude discards it and then reads it",
   "Claude reads it and then discards it",
+  "Claude's turn fails before it discards it",
 ] as const;
 
 it.live.each(steerRefusals)("delivers a refused steer once: %s", (refusalCase) =>
@@ -2536,6 +2537,38 @@ it.live.each(steerRefusals)("delivers a refused steer once: %s", (refusalCase) =
         if (refusalCase === "Claude reads it and then discards it") {
           yield* report("started");
           yield* Fiber.join(steerRead);
+        }
+        if (refusalCase === "Claude's turn fails before it discards it") {
+          const ended = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === first.id &&
+              event.payload.status === "failed",
+          );
+          yield* Queue.offer(native, {
+            ...result("failed", false),
+            subtype: "error_during_execution",
+            is_error: true,
+            errors: ["synthetic failure"],
+          } as unknown as SDKMessage);
+          yield* Fiber.join(ended);
+          yield* report("discarded");
+          yield* Queue.end(native);
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            projection.turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.title === "Steer delivery not confirmed" &&
+                item.message.includes("PELICAN"),
+            ),
+            "a steer Claude may still have must not vanish",
+          );
+          assert.lengthOf(projection.runs, 1);
+          assert.lengthOf(offers, 2);
+          return;
         }
         if (!offerFails) {
           // Claude's frames are handled in order, so its next words prove the refusal was handled.

@@ -281,4 +281,9 @@ describe("whether Codex said what it read before a turn ended", () => {
   it("never applies to a steer that was not offered", () => {
     assert.isFalse(unknown("failed", [], "not-offered"));
   });
+
+  it.each(["unconfirmed", "unreported"])("always applies to an offer saved as %s", (offer) => {
+    assert.isTrue(unknown("completed", [], offer));
+    assert.isTrue(unknown("failed", ["usageLimitExceeded"], offer));
+  });
 });

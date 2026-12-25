@@ -19,6 +19,7 @@ import {
   historyInjectionRejection,
 } from "../../jones/provider/codex/HistoryDeliveryOutcome.ts";
 import { codexCommandApprovalOptions } from "../../jones/threadMonitor/codexCommandApprovalOptions.ts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { GoalNotificationNotDelivered } from "../../jones/goals/GoalNotificationDelivery.ts";
@@ -5258,6 +5259,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const emitProviderEvent = Effect.fn("CodexAdapter.emitProviderEvent")(
           (event: ProviderAdapterEvent, capturedTurn?: ActiveCodexTurnContext) =>
             Effect.gen(function* () {
+              yield* Effect.annotateCurrentSpan(routineSpan);
               const producer = (yield* CodexProducerContext) ?? currentProducer;
               if (!(yield* canEmitFor(producer))) return;
               if (event.type === "runtime_identity.observed") {
@@ -14891,22 +14893,28 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               // A steer Codex did not take is not waiting to be read; the caller handles the
                               // failure. One the orchestrator requeues is reported unread instead.
                               Effect.onError((cause) =>
-                                turnInput.onRefused !== undefined &&
-                                Option.exists(Cause.findErrorOption(cause), isNonApplyingRejection)
-                                  ? // Still registered, so a later record of it wins over the refusal.
-                                    turnInput.onRefused(clientUserMessageId)
-                                  : pendingSteers.delete(clientUserMessageId)
-                                    ? emitProviderEvent(
-                                        {
-                                          ...pendingSteer,
-                                          status:
-                                            turnInput.requeuedIfUnread === true
-                                              ? "cancelled"
-                                              : "completed",
-                                        },
-                                        capturedTurn,
-                                      )
-                                    : Effect.void,
+                                Effect.gen(function* () {
+                                  // Both stay registered, so a later record of the steer still wins.
+                                  if (
+                                    turnInput.onRefused !== undefined &&
+                                    Option.exists(
+                                      Cause.findErrorOption(cause),
+                                      isNonApplyingRejection,
+                                    )
+                                  )
+                                    return yield* turnInput.onRefused(clientUserMessageId);
+                                  const unconfirmed = turnInput.onUnconfirmed;
+                                  if (!pendingSteers.has(clientUserMessageId)) return;
+                                  if (unconfirmed !== undefined && (yield* unconfirmed)) return;
+                                  if (!pendingSteers.delete(clientUserMessageId)) return;
+                                  const unread =
+                                    turnInput.requeuedIfUnread === true ||
+                                    unconfirmed !== undefined;
+                                  yield* emitProviderEvent(
+                                    { ...pendingSteer, status: unread ? "cancelled" : "completed" },
+                                    capturedTurn,
+                                  );
+                                }),
                               ),
                             ),
                         ),

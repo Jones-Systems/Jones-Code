@@ -55,6 +55,8 @@ export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnCon
     providerTurnId: ProviderTurnId,
     turnCompleted: Schema.optional(Schema.Boolean),
     steerDeclined: Schema.optional(Schema.Boolean),
+    /** The provider was offered the steer, failed, and cannot say whether it took it. */
+    steerUnreported: Schema.optional(Schema.Boolean),
     /** The provider never confirmed the stop; Force stop is the way out. */
     unresponsive: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
@@ -96,6 +98,7 @@ export interface ProviderTurnControlServiceV2Shape {
     /** Set when an earlier claim may already have offered this steer. */
     readonly retry?: boolean;
     readonly onRefused?: ProviderAdapter.ProviderAdapterSteerInput["onRefused"];
+    readonly onUnconfirmed?: ProviderAdapter.ProviderAdapterSteerInput["onUnconfirmed"];
     readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
   }) => Effect.Effect<void | ProviderAdapter.ProviderAdapterSteerResult, ProviderTurnControlError>;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
@@ -785,6 +788,7 @@ export const layer: Layer.Layer<
               ),
               ingressProvenance: Option.getOrUndefined(ingressProvenance),
             }));
+          const reportsReads = loaded.session.value.reportsSteerAcceptance === true;
           return yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -804,7 +808,12 @@ export const layer: Layer.Layer<
               storedMessage.notification !== undefined ||
               storedMessage.delegatedCompletion !== undefined
                 ? {}
-                : { onRefused: input.onRefused }),
+                : {
+                    onRefused: input.onRefused,
+                    ...(input.onUnconfirmed === undefined
+                      ? {}
+                      : { onUnconfirmed: input.onUnconfirmed }),
+                  }),
               message: {
                 messageId: message.id,
                 text: steerText,
@@ -868,6 +877,7 @@ export const layer: Layer.Layer<
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
                     turnCompleted: explicitlyNotDelivered || rejectedByCompletedTurn,
+                    ...(reportsReads ? {} : { steerUnreported: true }),
                     cause,
                   });
                 }),

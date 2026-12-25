@@ -262,6 +262,12 @@ the end of the turn, because it or the server stopped, a steer it was offered is
 "Steer delivery not confirmed" notice instead of returning to the queue. A failed turn
 counts as reported only when its saved error came from Codex.
 
+An offer that may have been taken is saved as unconfirmed and gets the same notice: the provider
+answered with an error that does not reject it, never answered, or its turn failed or was stopped
+before Claude read it. A later read or refusal still wins until the run ends. **Steer all** follows
+its first message, so every member shares one outcome. A provider that never reports reads gets the
+notice only after its last failed attempt.
+
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching
 provider interrupts and stopping owned descendants. Manual restarts, newer

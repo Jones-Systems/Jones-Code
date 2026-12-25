@@ -982,6 +982,12 @@ export interface ProviderAdapterSteerInput {
    * the turn restores it, unless the provider still reports that the agent read it.
    */
   readonly onRefused?: (nativeOfferId: string) => Effect.Effect<void>;
+  /**
+   * Called when nobody can tell whether the provider took this offer: it answered with an error, or
+   * its turn failed or was stopped first. True means the caller saved this, so leave the steer
+   * `pending`: a later read or refusal still counts, and the end of the turn tells the user.
+   */
+  readonly onUnconfirmed?: Effect.Effect<boolean>;
 }
 
 export interface ProviderAdapterInterruptInput {

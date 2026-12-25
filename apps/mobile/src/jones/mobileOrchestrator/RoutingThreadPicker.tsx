@@ -1,8 +1,5 @@
 import { LegendList } from "@legendapp/list/react-native";
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
@@ -16,10 +13,7 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { DispatcherFailoverHosts, type FailoverHostRow } from "./DispatcherFailoverHosts";
 import { ManualThreadButton, PhoneOnlySection } from "./DispatcherRoutingIdentity";
-import {
-  NewDispatcherProjectPicker,
-  type NewDispatcherSettings,
-} from "./NewDispatcherProjectPicker";
+import { NewDispatcherProjectPicker, type CreateDispatcher } from "./NewDispatcherProjectPicker";
 import { isOrchestratorConversation } from "./queues";
 
 export type RoutingPickerPage = "dispatcher" | "dispatcher-project" | "manual" | "manual-project";
@@ -40,7 +34,7 @@ export function RoutingThreadPicker(props: {
   readonly onNew: () => void;
   readonly onManual: () => void;
   readonly onBack: () => void;
-  readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
+  readonly onCreate: CreateDispatcher;
   readonly onRetrySelection: () => void;
   readonly failoverHosts: readonly FailoverHostRow[];
   readonly onConnectHost: (id: EnvironmentId) => void;

@@ -47,9 +47,16 @@ export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
 /** Saved instead of a native offer id when a steer was declined before any offer. */
 export const unofferedSteer = "not-offered";
 
+/** Saved instead when nobody can tell whether the provider took the steer. */
+export const unconfirmedSteer = "unconfirmed";
+
+/** The same for a provider that never reports reads, so its message already shows as read. */
+export const unreportedSteer = "unreported";
+
 /**
- * Steers the provider is known to have refused, saved before anything reacts to the refusal.
- * A refused steer is never offered again. Its first message stays `pending` unless the agent read it.
+ * Steers the provider refused or left unclear, saved before anything reacts to that. Neither is
+ * offered again. The first message stays `pending` unless the agent read it, and at the end of the
+ * run a refused steer returns to the queue and an unclear one is reported to the user.
  */
 export function makeDiscardedSteerBatchStore(
   sql: SqlClient.SqlClient,
@@ -75,7 +82,7 @@ export function makeDiscardedSteerBatchStore(
       claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id`;
   });
 
-  /** Reads the offer an earlier claim of this effect made and the provider refused. */
+  /** Reads the offer an earlier claim of this effect made and the provider refused or left unclear. */
   const refusedBefore = Effect.fnUntraced(function* (effect: OrchestrationEffectV2) {
     if (effect.attemptCount <= 1 || !(yield* available)) return undefined;
     const rows = yield* sql<{ readonly native_offer_id: string }>`
@@ -239,6 +246,19 @@ export function recoveredSteerPromotions(deliveries: ReadonlyArray<SteerRecovery
   return promotions.sort((left, right) => right.resultSequence - left.resultSequence);
 }
 
+/** Whether no read of the steer an item belongs to was reported. A batch is read with its first message. */
+export function offerUnread(
+  effect: OrchestrationEffectV2 | undefined,
+  nativeOfferId: string | undefined,
+  pending: ReadonlySet<MessageId | undefined>,
+) {
+  return (
+    effect !== undefined &&
+    "messageId" in effect.request &&
+    (nativeOfferId === unreportedSteer || pending.has(effect.request.messageId))
+  );
+}
+
 export function indexSteerEffects(effects: ReadonlyArray<OrchestrationEffectV2>) {
   const byMessageId = new Map<MessageId, SteeringEffect[]>();
   for (const effect of effects) {
@@ -292,6 +312,7 @@ export function leavesReadUnknown(
   turn: OrchestrationV2ProviderTurn | undefined,
   errors: ReadonlyArray<OrchestrationV2TurnItem>,
 ) {
+  if (nativeOfferId === unconfirmedSteer || nativeOfferId === unreportedSteer) return true;
   if (effect.attemptCount === 0 || nativeOfferId === unofferedSteer) return false;
   if (turn?.nativeTurnRef?.driver !== "codex") return false;
   if (turn.status !== "failed") return turn.status !== "completed" && turn.status !== "interrupted";

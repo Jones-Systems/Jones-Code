@@ -1203,6 +1203,36 @@ const steerInto = Effect.fn("steerInto")(function* (account: Account) {
   yield* outbox.awaitSettled(`effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn!.id}`);
   return { run, nativeTurnId };
 });
+/** Sends the first queued messages into the running turn, as "Send now" and "Steer all" do. */
+const sendNow = Effect.fn("sendNow")(function* (...markers: ReadonlyArray<string>) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+  const items = markers.map((marker) => ({
+    queuedRunId: runOf(projection, marker)!.id,
+    messageId: MessageId.make(marker),
+    messageUpdatedAt: DateTime.formatIso(
+      projection.messages.find((message) => message.id === marker)!.updatedAt,
+    ),
+  }));
+  const target = { commandId: CommandId.make("owner-send-now"), threadId, targetRunId: run.id };
+  yield* orchestrator.dispatch(
+    items.length === 1
+      ? {
+          ...target,
+          type: "queued-message.promote-to-steer",
+          queuedRunId: items[0]!.queuedRunId,
+        }
+      : { ...target, type: "queued-message.promote-batch-to-steer", items },
+  );
+  const turn = projection.providerTurns.find(
+    (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+  )!;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const effectType = items.length === 1 ? "steer" : "steer-batch";
+  yield* outbox.awaitSettled(`effect:owner-send-now:provider-turn.${effectType}:${turn.id}`);
+  return { run, nativeTurnId };
+});
+
 const countOf = (
   rows: ReadonlyArray<{
     readonly method: string;
@@ -1395,6 +1425,116 @@ describe("a steer Codex refuses without showing whether it was read", () => {
       assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
       assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
     }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer Codex never confirms", () => {
+  const fate = (projection: OrchestrationV2ThreadProjection, marker: string) => {
+    const item = projection.turnItems.find(
+      (row) => row.type === "user_message" && row.messageId === marker,
+    );
+    const warned = projection.turnItems.some(
+      (row) =>
+        row.type === "system_notice" &&
+        row.title === "Steer delivery not confirmed" &&
+        row.message.includes(marker),
+    );
+    return {
+      status: item?.status,
+      warned,
+      requeued: runOf(projection, marker)?.status === "queued",
+    };
+  };
+  const unclear = { status: "cancelled", warned: true, requeued: false } as const;
+  const moved = (projection: OrchestrationV2ThreadProjection) =>
+    isIdle(projection) && projection.runs.at(-1)?.status === "completed";
+
+  it.live("is shown as uncertain after an error that does not say if Codex took it", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("steer-error", { A: "--hold --steer error" });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* steerInto("A");
+          yield* server.release(nativeTurnId);
+          assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), unclear);
+        }),
+      );
+      assert.deepEqual(fate(yield* server.run(awaitThread(isIdle)), "SYNTHETIC_STEER"), unclear);
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("counts as read when Codex reports it after such an error", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("steer-error-read", { A: "--hold --steer error-then-read" });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* steerInto("A");
+          yield* server.release(nativeTurnId);
+          assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), {
+            status: "completed",
+            warned: false,
+            requeued: false,
+          });
+        }),
+      );
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["accept", "the turn fails"],
+    ["error", "the turn fails"],
+    ["accept", "the server restarts"],
+    ["error", "the server restarts"],
+    ["accept", "the owner stops it"],
+  ] as const)(
+    "accounts for every message of a batch (Codex answers: %s, then %s)",
+    ([answer, end]) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(`batch-unread-${answer}`, {
+          A: `--hold${answer === "error" ? " --steer error" : ""}`,
+        });
+        const members = ["SYNTHETIC_ONE", "SYNTHETIC_TWO", "SYNTHETIC_THREE"];
+        yield* server.run(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* send("SYNTHETIC_ORIGINAL");
+            yield* awaitHeldOn("A");
+            for (const marker of members) yield* send(marker, { dispatchMode: queued });
+            const { run, nativeTurnId } = yield* sendNow(...members);
+            if (end === "the server restarts") return;
+            if (end === "the turn fails") yield* server.release(nativeTurnId);
+            else
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("owner-stop"),
+                threadId,
+                runId: run.id,
+              });
+            yield* awaitThread(end === "the turn fails" ? moved : isIdle);
+          }),
+        );
+        const everyFate = (projection: OrchestrationV2ThreadProjection) =>
+          members.map((marker) => fate(projection, marker));
+        const after = yield* server.run(
+          awaitThread(
+            (current) => isIdle(current) && everyFate(current).every((row) => row.warned),
+          ),
+        );
+        assert.deepEqual(
+          everyFate(after),
+          members.map(() => unclear),
+        );
+        const notices = after.turnItems.filter(
+          (row) => row.type === "system_notice" && row.title === "Steer delivery not confirmed",
+        );
+        assert.lengthOf(notices, members.length);
+        for (const marker of members) assert.deepEqual(yield* server.startedOn(marker), []);
+      }).pipe(provideFailoverTest),
   );
 });
 
@@ -1714,39 +1854,6 @@ describe("messages waiting when Codex moves to another account", () => {
       assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), [account]);
     }).pipe(provideFailoverTest),
   );
-
-  /** The owner's "Send now" for these queued messages, once Codex on A has answered the offer. */
-  const sendNow = Effect.fn("sendNow")(function* (...markers: ReadonlyArray<string>) {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
-    const items = markers.map((marker) => ({
-      queuedRunId: runOf(projection, marker)!.id,
-      messageId: MessageId.make(marker),
-      messageUpdatedAt: DateTime.formatIso(
-        projection.messages.find((message) => message.id === marker)!.updatedAt,
-      ),
-    }));
-    const target = {
-      commandId: CommandId.make("owner-send-now"),
-      threadId,
-      targetRunId: run.id,
-    };
-    yield* orchestrator.dispatch(
-      items.length === 1
-        ? {
-            ...target,
-            type: "queued-message.promote-to-steer",
-            queuedRunId: items[0]!.queuedRunId,
-          }
-        : { ...target, type: "queued-message.promote-batch-to-steer", items },
-    );
-    const turn = projection.providerTurns.find(
-      (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
-    )!;
-    const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const effectType = items.length === 1 ? "steer" : "steer-batch";
-    yield* outbox.awaitSettled(`effect:owner-send-now:provider-turn.${effectType}:${turn.id}`);
-  });
 
   it.live.each([
     ["inherited", "picked"],
