@@ -103,13 +103,8 @@ const DESTINATION = "<destination>";
  * reference. The same name stands in for the address, and Git rewrites an address once, so no saved
  * rewrite rule applies either, not even one for the whole pinned address.
  */
-function destinationEnv(
-  remote: string,
-  { url }: PushDestination,
-  hooksPath: string | undefined,
-): NodeJS.ProcessEnv {
+function destinationEnv(remote: string, { url }: PushDestination): NodeJS.ProcessEnv {
   const entries: ReadonlyArray<readonly [string, string]> = [
-    ...(hooksPath === undefined ? [] : [["core.hooksPath", hooksPath] as const]),
     [`remote.${remote}.url`, remote],
     [`url.${url}.insteadOf`, remote],
     [`url.${url}.pushInsteadOf`, remote],
@@ -153,7 +148,7 @@ function runNetworkGit(
     const env: NodeJS.ProcessEnv = {
       ...(options.destination === undefined
         ? process.env
-        : destinationEnv(remote, options.destination, options.hooksPath)),
+        : destinationEnv(remote, options.destination)),
       LC_ALL: "C",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_TERMINAL_PROMPT: "0",
@@ -169,6 +164,8 @@ function runNetworkGit(
         "--no-optional-locks",
         "-C",
         cwd,
+        // On the command line, because that wins over every setting this server was started with.
+        ...(options.hooksPath === undefined ? [] : ["-c", `core.hooksPath=${options.hooksPath}`]),
         ...args.map((arg) => (arg === DESTINATION ? remote : arg)),
       ],
       {
@@ -208,39 +205,50 @@ async function withNamedPushHook<A>(
   push: (hooksPath: string | undefined) => Promise<A>,
 ): Promise<A> {
   const { stdout } = await runNetworkGit(root, ["rev-parse", "--git-path", "hooks/pre-push"]);
-  const hook = NodePath.resolve(root, stdout.replace(/\r?\n$/, ""));
-  const runnable = await NodeFSP.access(hook, NodeFSP.constants.X_OK).then(
+  // Used as Git gives it, relative to the checkout: tidying the path could lead past a link.
+  const hook = stdout.replace(/\r?\n$/, "");
+  const runnable = await NodeFSP.access(
+    NodePath.isAbsolute(hook) ? hook : `${root}/${hook}`,
+    NodeFSP.constants.X_OK,
+  ).then(
     () => true,
     () => false,
   );
   if (!runnable) return push(undefined);
-  const count = process.env.GIT_CONFIG_COUNT;
-  const folder = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-publish-hook-"));
+  const restored = ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"].map((name) => {
+    const value = process.env[name];
+    return value === undefined ? `unset ${name}` : `export ${name}=${shellQuote(value)}`;
+  });
+  let folder: string | undefined;
   try {
-    const wrapper = NodePath.join(folder, "pre-push");
-    await NodeFSP.writeFile(
-      wrapper,
-      [
-        "#!/bin/sh",
-        "shift",
-        count === undefined
-          ? "unset GIT_CONFIG_COUNT"
-          : `export GIT_CONFIG_COUNT=${shellQuote(count)}`,
-        `exec ${shellQuote(hook)} ${shellQuote(remoteName)} "$@"`,
-        "",
-      ].join("\n"),
-      { mode: 0o700 },
-    );
-    // Git skips a hook it cannot run, for example in a temporary folder that forbids programs.
-    await NodeFSP.access(wrapper, NodeFSP.constants.X_OK).catch(() => {
+    try {
+      folder = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-publish-hook-"));
+      const wrapper = NodePath.join(folder, "pre-push");
+      await NodeFSP.writeFile(
+        wrapper,
+        [
+          "#!/bin/sh",
+          "shift",
+          ...restored,
+          // Standard output carries Git's report, which a hook's own words would hide.
+          `exec ${shellQuote(hook)} ${shellQuote(remoteName)} "$@" >&2`,
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+      // Git skips a hook it cannot run, for example in a temporary folder that forbids programs.
+      await NodeFSP.access(wrapper, NodeFSP.constants.X_OK);
+    } catch {
       throw new WorktreePublishGitError(
         "git_command_failed",
         "This checkout's pre-push hook could not be prepared, so nothing was sent.",
       );
-    });
+    }
     return await push(folder);
   } finally {
-    await NodeFSP.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    if (folder !== undefined) {
+      await NodeFSP.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
 

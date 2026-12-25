@@ -1863,8 +1863,8 @@ describe.concurrent("WorktreePublishService push destination", () => {
   it.effect.each([
     { refuses: false, hooks: ".git/hooks" },
     { refuses: true, hooks: ".git/hooks" },
-    { refuses: false, hooks: "owner's hooks" },
-    { refuses: true, hooks: "owner's hooks" },
+    { refuses: false, hooks: "owner's base/../check" },
+    { refuses: true, hooks: "owner's base/../check" },
   ])(
     "gives the owner's pre-push hook in $hooks the configured remote (refuses: $refuses)",
     ({ refuses, hooks }) => {
@@ -1872,11 +1872,17 @@ describe.concurrent("WorktreePublishService push destination", () => {
       const fx = setupRepoFixture(branch);
       // Git looks for a relative hook folder in the checkout that is being published.
       const own = hooks !== ".git/hooks";
-      const folder = NodePath.join(own ? fx.worktreeDir : fx.repoDir, hooks);
+      const folder = own
+        ? NodePath.join(fx.tmpDir, "shared", "check")
+        : NodePath.join(fx.repoDir, hooks);
       NodeFS.mkdirSync(folder, { recursive: true });
       if (own) {
+        // The path goes through a link, so its ".." leads to the shared folder.
+        const leaf = NodePath.join(fx.tmpDir, "shared", "leaf");
+        NodeFS.mkdirSync(leaf);
+        NodeFS.symlinkSync(leaf, NodePath.join(fx.worktreeDir, "owner's base"));
         runGit(fx.repoDir, ["config", "core.hooksPath", hooks]);
-        NodeFS.appendFileSync(NodePath.join(fx.repoDir, ".git/info/exclude"), `/${hooks}/\n`);
+        NodeFS.appendFileSync(NodePath.join(fx.repoDir, ".git/info/exclude"), "/owner's base\n");
       }
       const seen = NodePath.join(fx.tmpDir, "hook-saw");
       const url = runGit(fx.repoDir, ["remote", "get-url", "--push", "origin"]).trim();
@@ -1884,6 +1890,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
         NodePath.join(folder, "pre-push"),
         `#!/bin/sh
 { printf '%s\\n' "$#" "$1" "$2"; git remote; git config core.hooksPath; cut -d' ' -f3; } >> '${seen}'
+echo "words from the hook"
 [ "$1" ${refuses ? "!=" : "="} origin ]
 `,
         { mode: 0o755 },
@@ -2650,4 +2657,43 @@ describe("WorktreePublishService remote chosen outside the repository", () => {
       }).pipe(Effect.provide(fx.layer));
     },
   );
+
+  it.effect.each([
+    { situation: "the server's own settings choose the hook folder", prepared: true },
+    { situation: "the hook cannot be prepared", prepared: false },
+  ])("refuses a push that the owner's hook refuses when $situation", ({ prepared }) => {
+    const branch = "feat/refused-elsewhere";
+    const fx = setupRepoFixture(branch);
+    const hooks = prepared
+      ? NodePath.join(fx.tmpDir, "hooks")
+      : NodePath.join(fx.repoDir, ".git", "hooks");
+    NodeFS.mkdirSync(hooks, { recursive: true });
+    const ran = NodePath.join(fx.tmpDir, "hook-ran");
+    NodeFS.writeFileSync(
+      NodePath.join(hooks, "pre-push"),
+      `#!/bin/sh\ngit config core.hooksPath >> '${ran}'\n[ "$1" != origin ]\n`,
+      { mode: 0o755 },
+    );
+    testFixture.getStore()!.cleanups.push(() => vi.unstubAllEnvs());
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const { failure, status } = yield* attemptBranchPublish(
+        fx,
+        "hand_over",
+        "req-refused-elsewhere",
+        Effect.sync(() =>
+          prepared
+            ? vi.stubEnv("GIT_CONFIG_PARAMETERS", `'core.hooksPath=${hooks}'`)
+            : vi.stubEnv("TMPDIR", NodePath.join(fx.tmpDir, "missing")),
+        ),
+      );
+      expect(failure).not.toBeNull();
+      expect(status).toBe("failed");
+      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(NodeFS.existsSync(ran) && NodeFS.readFileSync(ran, "utf8")).toBe(
+        prepared && `${hooks}\n`,
+      );
+    }).pipe(Effect.provide(fx.layer));
+  });
 });
