@@ -281,7 +281,9 @@ transcribe it again; the second transcript is sent, or the first if none comes.
 If a second one was expected, a warning then says that only the first was used.
 A recording has no length limit. If it is cancelled in Superwhisper, or paused for
 over two minutes, the capture ends with a notice and the next recording goes to the
-next waiting thread. A capture started during a recording takes that one, even while
+next waiting thread, which is told how to move the recording over. If a recording
+fails, its thread waits 30 seconds for another and a notice says so.
+A capture started during a recording takes that one, even while
 an earlier recording is still being transcribed.
 After a cancelled or expired capture, starting another one takes the same recording
 again until it has words.
@@ -294,8 +296,8 @@ text was left in the draft or may not have been sent. The
 no transcript text, and they stop a window reload from adding a transcript twice.
 A reload during a send repeats only the transcript and leaves newer text in the draft.
 If you had sent or deleted the transcript yourself, nothing is sent and a notice says so.
-A transcript for an archived thread stays in that thread's draft. One for a deleted
-thread stays in Superwhisper only. A notice says so in both cases.
+A transcript for an archived thread, or for a question in it, stays in that thread's
+draft. One for a deleted thread stays in Superwhisper only. A notice says so in both cases.
 
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
@@ -318,7 +320,10 @@ If Enter cannot attach a running recording, it does nothing else and one
 [notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
 an approval is pending, the thread already has a recording, focus is on a button
 that no key moved it to, a menu or dialog is open, the question is minimized, or
-the message box is not empty. If the check fails or takes over a second, the
+the message box is not empty. In a mode with AI formatting, the desktop reports that
+the recording has stopped once its raw words are there. For the few seconds until the
+formatted text, Enter on a clicked button attaches the recording, or presses the button
+if another capture has it. If the check fails or takes over a second, the
 notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
 including **Resume thread**, and shows nothing. Typed text, dictation and controls
 that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts

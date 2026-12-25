@@ -1,6 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import {
-  getSuperwhisperTargetKey,
+  isSuperwhisperKeyInThread,
   type DesktopSuperwhisperBridge,
   type SuperwhisperTarget,
 } from "@t3tools/contracts/jones/superwhisper";
@@ -132,16 +132,8 @@ function isThreadCaptureActive(target: SuperwhisperTarget, threadKey: string): b
   if (isCaptureActive(threadKey)) return true;
   if (target.kind !== "thread") return false;
   const { armIdByTargetKey, pendingByTarget } = useSuperwhisperStore.getState();
-  const { environmentId, threadId } = target;
-  const requests = getSuperwhisperTargetKey({
-    kind: "question",
-    environmentId,
-    threadId,
-    requestId: "",
-    questionId: "",
-  }).slice(0, -'""]'.length);
   return [...Object.keys(armIdByTargetKey), ...Object.keys(pendingByTarget)].some((key) =>
-    key.startsWith(requests),
+    isSuperwhisperKeyInThread(key, target),
   );
 }
 
@@ -170,17 +162,28 @@ function isCaptureRecording(): boolean {
   return state === undefined || state === "armed";
 }
 
-async function checkRecording(detect: Detect): Promise<"running" | "none" | "unknown"> {
-  if (isCaptureRecording()) return "running";
+/**
+ * On a clicked button it also matters that the recording has `stopped`, and whether an earlier
+ * capture has `taken` it. Older desktops can tell neither, so theirs keeps `running`.
+ */
+async function checkRecording(
+  detect: Detect,
+  onControl: boolean,
+): Promise<"running" | "stopped" | "taken" | "none" | "unknown"> {
+  const isLive = isCaptureRecording();
+  if (isLive && !onControl) return "running";
   const timeout = Promise.withResolvers<"unknown">();
   const timer = window.setTimeout(() => timeout.resolve("unknown"), CHECK_TIMEOUT_MS);
   try {
     return await Promise.race([
-      detect().then(({ available }) => (available ? "running" : "none")),
-      timeout.promise,
+      detect().then(({ available, stopped, taken }) => {
+        if (onControl && available && stopped) return taken ? "taken" : "stopped";
+        return available || isLive ? "running" : "none";
+      }),
+      timeout.promise.then((unknown) => (isLive ? "running" : unknown)),
     ]);
   } catch {
-    return "unknown";
+    return isLive ? "running" : "unknown";
   } finally {
     window.clearTimeout(timer);
   }
@@ -317,13 +320,23 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       action: EnterAction,
       read: () => EnterAction | null,
       onNoRecording?: () => void,
+      /** For a clicked button: what Enter does beside it, on the page. */
+      readBeside?: () => EnterAction | null,
     ) => {
+      const isSame = (left: EnterAction, right: EnterAction | null | undefined) =>
+        left.kind === right?.kind && left.id === right.id;
+      const beside = readBeside?.();
       checking = true;
-      const recording = await checkRecording(detect);
+      const recording = await checkRecording(detect, readBeside !== undefined);
       checking = false;
-      const current = signal.aborted ? null : read();
-      if (!current || current.kind !== action.kind || current.id !== action.id) return;
-      if (recording === "none") onNoRecording?.();
+      let current = signal.aborted ? null : read();
+      if (!current || !isSame(current, action)) return;
+      if (recording === "stopped") {
+        // Too little time is left to click the messages first, so Enter counts as pressed there.
+        const now = readBeside?.();
+        if (now && isSame(now, beside)) current = now;
+      }
+      if (recording === "none" || recording === "taken") onNoRecording?.();
       else if (recording === "unknown") showCue("unknown");
       else if (current.kind === "blocked") showCue(current.block);
       else if (current.kind === "attached") showCue("attached");
@@ -396,7 +409,9 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       event.stopImmediatePropagation();
       if (checking || event.repeat) return;
       if (action.kind !== "attached") {
-        void settle(detect, action, read, () => replayEnter(target, event, isControl));
+        const press = () => replayEnter(target, event, isControl);
+        const readBeside = () => (target.closest(DOCK_SELECTOR) ? null : readEnter("page"));
+        void settle(detect, action, read, press, place === "control" ? readBeside : undefined);
       } else if (action.taken) void settle(detect, action, read);
     };
 

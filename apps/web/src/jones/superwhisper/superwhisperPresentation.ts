@@ -112,6 +112,22 @@ export function notifyLostSuperwhisperCaptures(armIds: ReadonlyArray<string>, ro
   }
 }
 
+/** A capture that still waits can have something to say, such as that its recording failed. */
+export function notifySuperwhisperArmWaiting(arm: SuperwhisperArmStatus, router: AnyRouter) {
+  if (arm.state !== "armed" || arm.reason === null) return;
+  toastManager.add({
+    ...superwhisperTargetToast({
+      type: "warning",
+      title: m(msg("Waiting for Superwhisper")),
+      description: arm.reason,
+      router,
+      target: resolveLiveComposerDraftTarget(composerTargetForSuperwhisper(arm.target)),
+      fallbackLabel: arm.target.label,
+    }),
+    id: `superwhisper-waiting-${arm.armId}`,
+  });
+}
+
 const notifiedArms = new Set<string>();
 
 export function notifySuperwhisperArmEnded(arm: SuperwhisperArmStatus, router?: AnyRouter) {

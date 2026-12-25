@@ -64,6 +64,14 @@ export function getSuperwhisperTargetKey(target: SuperwhisperTarget): string {
   }
 }
 
+/** Whether a key from `getSuperwhisperTargetKey` is for the message box or a question of its thread. */
+export function isSuperwhisperKeyInThread(key: string, target: SuperwhisperTarget): boolean {
+  if (target.kind === "draft") return key === getSuperwhisperTargetKey(target);
+  const { environmentId, threadId } = target;
+  const questions = `question:${JSON.stringify([environmentId, threadId]).slice(0, -1)},`;
+  return key === `thread:${environmentId}:${threadId}` || key.startsWith(questions);
+}
+
 export const SuperwhisperArmStateSchema = Schema.Literals([
   "armed",
   "bound",
@@ -104,6 +112,7 @@ export const SuperwhisperArmStatusSchema = Schema.Struct({
   modeName: Schema.NullOr(Schema.String),
   languageModelName: Schema.NullOr(Schema.String),
   deliveryId: Schema.NullOr(SuperwhisperDeliveryIdSchema),
+  /** Why it ended, or on an `armed` update what the owner should know while it waits. */
   reason: Schema.NullOr(Schema.String),
 });
 export type SuperwhisperArmStatus = typeof SuperwhisperArmStatusSchema.Type;
@@ -157,6 +166,14 @@ export const SuperwhisperRecordingCheckSchema = Schema.Struct({
    * it; a new capture then gets the next recording.
    */
   available: Schema.Boolean,
+  /**
+   * It has stopped, and only its formatted text is missing. Superwhisper shows that 2 to 5 s after
+   * the stop, so false can also mean that it is not known yet. Without AI formatting it is never
+   * true: the recording is then finished. Absent on older desktops.
+   */
+  stopped: Schema.optional(Schema.Boolean),
+  /** An earlier capture has it or gets it first. Absent on older desktops. */
+  taken: Schema.optional(Schema.Boolean),
 });
 export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;
 

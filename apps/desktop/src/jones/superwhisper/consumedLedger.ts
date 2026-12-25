@@ -2,6 +2,11 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import {
+  isSuperwhisperKeyInThread,
+  type SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
+
 type ConsumedSuperwhisperOutcome = "delivered" | "cancelled" | "held" | "expired";
 
 interface ConsumedSuperwhisperRecording {
@@ -176,10 +181,17 @@ export async function loadConsumedLedger(stateFilePath?: string) {
     isConsumed(rootDir: string, folderId: string, key: string): boolean {
       return find(rootDir, folderId, key) !== undefined;
     },
-    /** Whether it expired while something other than `targetKey` was capturing it. */
-    isExpiredForOther(rootDir: string, folderId: string, key: string, targetKey: string): boolean {
+    /** Whether it expired while another thread than that of `target` was capturing it. */
+    isExpiredForOther(
+      rootDir: string,
+      folderId: string,
+      key: string,
+      target: SuperwhisperTarget,
+    ): boolean {
       const entry = find(rootDir, folderId, key);
-      return entry?.outcome === "expired" && entry.targetKey !== targetKey;
+      return (
+        entry?.outcome === "expired" && !isSuperwhisperKeyInThread(entry.targetKey ?? "", target)
+      );
     },
     record(entry: ConsumedSuperwhisperRecording): void {
       upsert(entry);
