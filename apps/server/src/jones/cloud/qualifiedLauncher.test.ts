@@ -3716,6 +3716,73 @@ it("a strict clone lost after preflight never copies state and preserves the pre
   assert.isTrue(flags.every((flag) => !!(flag & NodeFS.constants.COPYFILE_FICLONE_FORCE)));
 });
 
+it.each(["once", "during every copy"] as const)(
+  "never keeps a torn paired snapshot when a CLI command writes %s",
+  async (writes) => {
+    let copies = 0;
+    const readSessions = (base: string) => {
+      const database = new NodeSqlite.DatabaseSync(NodePath.join(base, "userdata/statev2.sqlite"));
+      try {
+        assert.equal(database.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+        return database.prepare("SELECT count(*) AS count FROM sessions").get()?.count;
+      } finally {
+        database.close();
+      }
+    };
+    await runScenario(
+      "rollback",
+      async (base, failure) => {
+        const { update } = await readServiceState(
+          NodePath.join(base, "runtime", "service-state.json"),
+        );
+        if (writes === "once") {
+          assert.equal(update?.status, "rolled-back", String(failure));
+          assert.equal(readSessions(base), 1);
+          assert.equal(copies, 2);
+          return;
+        }
+        // The previous server returns on restart, as after any failed snapshot.
+        assert.match(String(failure), /recovery-state-changed/);
+        assert.equal(readSessions(base), copies);
+        assert.equal(update?.status === "pending" ? update.phase : undefined, "accepted");
+        assert.deepEqual(await NodeFSP.readdir(NodePath.join(base, "runtime", "db-backup")), []);
+      },
+      undefined,
+      {
+        advanceHandoff: true,
+        beforeLaunch: async (base) => {
+          const database = new NodeSqlite.DatabaseSync(
+            NodePath.join(base, "userdata", "statev2.sqlite"),
+          );
+          database.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY)");
+          database.close();
+        },
+        backupAdapter: {
+          availableBytes: async () => 100 * 1024 * 1024,
+          copyFile: async (source, target) => {
+            const main = NodePath.basename(source) === "statev2.sqlite";
+            if (main) copies += 1;
+            if (!main || (writes === "once" && copies > 1))
+              return NodeFSP.copyFile(source, target, NodeFS.constants.COPYFILE_EXCL);
+            // The table page precedes its index page, so this copy splits the commit between them.
+            const before = await NodeFSP.readFile(source);
+            const database = new NodeSqlite.DatabaseSync(source);
+            database.prepare("INSERT INTO sessions VALUES (?)").run(`cli-${copies}`);
+            database.close();
+            const after = await NodeFSP.readFile(source);
+            const split = before.length - 4096;
+            await NodeFSP.writeFile(
+              target,
+              Buffer.concat([before.subarray(0, split), after.subarray(split)]),
+              { flag: "wx" },
+            );
+          },
+        },
+      },
+    );
+  },
+);
+
 it("hands off a committed qualified child only after actual-ready IPC and defers manager descendants", async () => {
   for (const mode of ["accept", "defer", "corrupt"] as const) {
     let observed: Launcher | undefined;

@@ -1144,6 +1144,14 @@ async function openDatabaseSnapshot(
   }
 }
 
+const QUALIFIED_DATABASE_COPY_ATTEMPTS = 3;
+
+// Only a checkpoint writes the main file; a reader that adds or removes -wal and -shm does not.
+const databaseFileStamp = async (dbPath: string) => {
+  const { ino, size, mtimeNs } = await NodeFSP.stat(dbPath, { bigint: true });
+  return `${ino}:${size}:${mtimeNs}`;
+};
+
 /**
  * A completed backup is never overwritten because a restarted launcher may be looking at
  * database writes from an earlier attempt by the same trial.
@@ -1187,21 +1195,35 @@ async function backupDatabaseOnce(
     let copyMs = 0;
     let syncMs = 0;
     if (pending.qualified !== undefined) {
-      for (const suffix of DB_FILE_SUFFIXES) {
-        signal?.throwIfAborted();
-        const source = `${dbPath}${suffix}`;
-        if (suffix !== "" && !(await pathExists(source))) continue;
-        const destination = databaseBackupFile(stagingDir, suffix);
-        const copyStarted = performance.now();
-        const copied = await copyQualifiedBackupFile(source, destination, adapter, {
-          cloneRequired: pending.stateRecovery === "clone-required",
-        });
-        copyMs += performance.now() - copyStarted;
-        bytes += copied.bytes;
-        if (copied.method === "copy") method = "copy";
-        const syncStarted = performance.now();
-        await syncFile(destination);
-        syncMs += performance.now() - syncStarted;
+      // Stopped-server ownership does not hold back a `t3` CLI command, and its close checkpoints
+      // into the main file. A copy that overlapped one can be torn, so it is taken again.
+      for (let attempt = 1; ; attempt++) {
+        const before = await databaseFileStamp(dbPath);
+        method = "clone";
+        bytes = 0;
+        for (const suffix of DB_FILE_SUFFIXES) {
+          signal?.throwIfAborted();
+          const source = `${dbPath}${suffix}`;
+          if (suffix !== "" && !(await pathExists(source))) continue;
+          const destination = databaseBackupFile(stagingDir, suffix);
+          const copyStarted = performance.now();
+          const copied = await copyQualifiedBackupFile(source, destination, adapter, {
+            cloneRequired: pending.stateRecovery === "clone-required",
+          });
+          copyMs += performance.now() - copyStarted;
+          bytes += copied.bytes;
+          if (copied.method === "copy") method = "copy";
+          const syncStarted = performance.now();
+          await syncFile(destination);
+          syncMs += performance.now() - syncStarted;
+        }
+        if ((await databaseFileStamp(dbPath)) === before) break;
+        if (attempt === QUALIFIED_DATABASE_COPY_ATTEMPTS)
+          throw new Error(
+            "recovery-state-changed: The database kept changing while it was copied.",
+          );
+        for (const suffix of DB_FILE_SUFFIXES)
+          await NodeFSP.rm(databaseBackupFile(stagingDir, suffix), { force: true });
       }
       const settingsTiming = await backupPairedSettings(
         baseDir,
