@@ -1227,26 +1227,31 @@ test("a server that starts while an interrupted restore is finished keeps all it
   assert.ok(tried > 100, `${tried} tried`);
 });
 
-test("a finished restore typed again never moves what a server has written since", async (t) => {
-  for (const options of Object.values(LAYOUTS)) {
-    const { f } = await restorable(t, options);
-    const { replaced } = await f.engine.restore(f.planPath);
-    STARTS["stays up"](f);
-    const worker = f.running;
-    f.crash();
-    const before = live(f);
-    await assert.rejects(f.engine.restore(f.planPath), (error) => {
-      assert.match(error.message, /Nothing was moved, because these files have been used since/);
-      for (const named of [f.userdata, replaced[0], f.plan.transactionDir])
-        assert.ok(error.message.includes(named), named);
-      return true;
-    });
-    assert.deepEqual(live(f), before);
-    await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
-    assert.equal(f.running, worker);
-    assertNothingLost(f);
-  }
-});
+for (const journal of ["kept", "lost"])
+  test(`a finished restore typed again never moves what a server has written since, journal ${journal}`, async (t) => {
+    for (const options of Object.values(LAYOUTS)) {
+      const { f } = await restorable(t, options);
+      const { replaced } = await f.engine.restore(f.planPath);
+      STARTS["stays up"](f);
+      const worker = f.running;
+      f.crash();
+      const before = live(f);
+      if (journal === "lost") fs.rmSync(path.join(f.plan.transactionDir, "journal.json"));
+      await assert.rejects(f.engine.restore(f.planPath), (error) => {
+        assert.match(
+          error.message,
+          /Nothing was moved, because .*these files have been used since/,
+        );
+        for (const named of [f.userdata, replaced[0], f.plan.transactionDir])
+          assert.ok(error.message.includes(named), named);
+        return true;
+      });
+      assert.deepEqual(live(f), before);
+      await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
+      assert.equal(f.running, worker);
+      assertNothingLost(f);
+    }
+  });
 
 test("a restore whose journal is lost partway still has to be finished", async (t) => {
   const steps = await stepsOf(t, LAYOUTS.launcher, "restore");
