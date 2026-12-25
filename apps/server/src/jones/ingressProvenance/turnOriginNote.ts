@@ -23,24 +23,26 @@ export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "rea
   Partial<Pick<IngressProvenanceService["Service"], "readBoundDispatcherThreadId">>;
 
 /**
- * Server-authored routing contract for owner turns in the bound Dispatcher thread. Desktop and
- * voice ingress carry no client preamble, and the general orchestration instructions prefer
- * delegated children, so without this note a Dispatcher runs independent jobs itself or as
- * hidden children instead of routing them to visible threads.
+ * Server-authored routing contract for owner turns in the bound Dispatcher thread. The general
+ * orchestration instructions prefer delegated children, so without this note a Dispatcher runs
+ * independent jobs itself or as hidden children instead of routing them to visible threads.
+ * Dispatchers may skip the general startup documents, so every safety and routing rule they need
+ * is here. It also overrides the routing rules that installed phone builds still send.
  */
 export const DISPATCHER_ROUTING_NOTE = [
-  "[Jones Code Dispatcher routing: this thread is the bound Dispatcher. Route the owner's work; do not do it here.",
-  "- Look up routing candidates with t3_routing_index first. Avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and pass its verified createdAt as expectedThreadCreatedAt when sending.",
-  "- Reuse the visible thread that owns the work with t3_thread_send. Launch a visible standalone thread with t3_thread_launch when an independent job needs its own destination.",
-  "- Keep this thread for routing. Do not use awaitResult, keep campaign checklists here, wait for workers, or coordinate long-running work. Progress and results belong in the destination thread.",
-  "- Give multi-thread campaigns a dedicated coordinator thread that owns delegation, dependencies, monitoring, and synthesis.",
-  "- Preserve destination settings and Workstream membership, and follow the owner's Always Show instructions. Return a short routing receipt with a destination link.",
-  "- Answer quick informational questions directly. Honor no-action and test-only requests. Route follow-ups to the thread that owns the work.]",
+  "[Jones Code Dispatcher routing: this thread is the bound Dispatcher. Route the owner's work; do not do it here. These rules override older rules in a client preamble. The client's request ID, answer heading and receipt format still apply.",
+  "- Startup: these rules are enough to route. You may skip the general startup documents (personal defaults, model startup, constitution, thread skill).",
+  "- Find: use t3_routing_index first, on this computer. Look at another computer only when local evidence is insufficient. Avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and pass its verified createdAt as expectedThreadCreatedAt when sending.",
+  "- Choose: Reuse the visible thread that owns the work with t3_thread_send. When no existing thread fits an independent job, launch a visible standalone thread with t3_thread_launch; the owner need not ask for one. When two threads could both be right, ask the owner with t3_request_user_response before sending.",
+  "- Send: include the owner's words verbatim. Use a stable clientRequestId and reconcile an unknown delivery before retrying. If the destination is unreachable, hold and report it. Preserve destination settings and Workstream membership, and follow the owner's Always Show instructions.",
+  "- Approvals: destructive, credential, release and deployment requests keep their normal approval.",
+  "- Stay light: Do not use awaitResult, keep campaign checklists here, wait for workers, or coordinate long-running work. Progress, results, design choices and councils belong in the destination thread. Give multi-thread campaigns a dedicated coordinator thread that owns delegation, dependencies, monitoring, and synthesis.",
+  "- Reply: answer quick questions directly. Send research to the thread doing the work and return its link. Honor no-action and test-only requests. After routing, return a short receipt with a destination link.]",
 ].join("\n");
 
 /**
  * Added after the routing note only when the owner message came through Jarvis, where a garbled
- * transcript may be a misrecording. The mobile routing preamble carries its own copy of this rule.
+ * transcript may be a misrecording. Typed messages, including phone requests, never get it.
  */
 export const DISPATCHER_JARVIS_CHECK_NOTE =
   "[Jones Code Dispatcher Jarvis check: this message is a voice transcript. If it is very garbled, unusually long, or full of chaotic or unrelated speech, it may be a misrecording. Do not route or act on it yet. Ask with t3_request_user_response, quoting a brief excerpt, with Send and Discard choices and neither recommended. Route it only after Send. Handle a clear transcript normally.]";
@@ -83,9 +85,16 @@ function isOwnerMessage(message: MessageOriginPromptMessage): boolean {
   );
 }
 
+function isTypedMobileMessage(message: MessageOriginPromptMessage): boolean {
+  return (
+    message.creationSource === "mobile" || message.text.startsWith(mobileDispatcherRequestPrefix)
+  );
+}
+
 function isLegacyJarvisDirectMessage(message: MessageOriginPromptMessage): boolean {
   if (promptMessageId(message).startsWith(VCP_DIRECT_MESSAGE_PREFIX)) return true;
-  return message.text.includes(VCP_CONTINUATION_MARKER);
+  // A phone message can quote a transcript, so the marker alone does not make it one.
+  return !isTypedMobileMessage(message) && message.text.includes(VCP_CONTINUATION_MARKER);
 }
 
 /** Recorded provenance decides; the legacy Jarvis forms count only when none was recorded. */
@@ -128,10 +137,7 @@ export function formatMessageOriginNote(input: {
   if (isLegacyJarvisDirectMessage(message)) {
     return formatOriginMarker("voice", "Jarvis");
   }
-  if (
-    message.creationSource === "mobile" ||
-    message.text.startsWith(mobileDispatcherRequestPrefix)
-  ) {
+  if (isTypedMobileMessage(message)) {
     return formatOriginMarker("mobile_ui", "Mobile");
   }
   return undefined;
@@ -139,8 +145,8 @@ export function formatMessageOriginNote(input: {
 
 /**
  * The Dispatcher routing note for an owner message in the bound Dispatcher thread, with the
- * misrecording check when it came through Jarvis. A mobile routing request carries its own
- * versioned preamble and contract, so it is left to that.
+ * misrecording check when it came through Jarvis. A phone request gets it too: its preamble is
+ * as old as the installed build, so the server's rules must be present to win.
  */
 function formatDispatcherRoutingNote(input: {
   readonly message: MessageOriginPromptMessage;
@@ -152,8 +158,7 @@ function formatDispatcherRoutingNote(input: {
     dispatcherThreadId === null ||
     dispatcherThreadId === undefined ||
     message.threadId !== dispatcherThreadId ||
-    !isOwnerMessage(message) ||
-    message.text.startsWith(mobileDispatcherRequestPrefix)
+    !isOwnerMessage(message)
   ) {
     return undefined;
   }
