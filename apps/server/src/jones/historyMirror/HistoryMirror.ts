@@ -256,6 +256,14 @@ export const make = Effect.gen(function* () {
   /** Held across one sync write or one whole purge; taken before `lock`, never inside it. */
   const writes = yield* Semaphore.make(1);
   const purges = new Map<string, number>();
+  /** Held for one source's whole sync; taken before `writes`. A purge never waits for it. */
+  const syncs = new Map<string, Semaphore.Semaphore>();
+  const oneSyncAtATime = <A, E>(source: EnvironmentId, sync: Effect.Effect<A, E>) =>
+    Effect.suspend(() => {
+      let running = syncs.get(source);
+      if (running === undefined) syncs.set(source, (running = Semaphore.makeUnsafe(1)));
+      return running.withPermits(1)(sync);
+    });
   /** Finished syncs by source, newest last. */
   const recentSyncs = new Map<string, ReadonlyArray<HistoryMirrorSyncReport>>();
 
@@ -750,6 +758,9 @@ export const make = Effect.gen(function* () {
       yield* recordSyncLine(config.serverTracePath, { role: "mirror", source, ...report });
       return outcome;
     },
+    // "Sync now" and the worker can meet. Interleaved, the older answer could land last and move
+    // the cursor back.
+    (effect, source) => oneSyncAtATime(source, effect),
   );
 
   /** Fetches the given threads whole, a batch at a time, and applies them. */

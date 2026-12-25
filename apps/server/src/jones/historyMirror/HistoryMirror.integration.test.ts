@@ -1220,6 +1220,47 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  it.effect("runs one sync of a source at a time, so an older answer never lands last", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const rewrite = (text: string) =>
+        Effect.gen(function* () {
+          const at = (yield* Clock.currentTimeMillis) - 1000;
+          yield* sourceSql(
+            laptop,
+            (sql) => sql`UPDATE orchestration_v2_projection_messages
+              SET payload_json = ${json({ text, attachments: [] })}, updated_at = ${iso(at)}
+              WHERE message_id = 'm-beta-1'`,
+          );
+          yield* touchThread(laptop, "t-beta", at, "touch");
+        });
+
+      yield* TestClock.adjust("5 minutes");
+      yield* rewrite("Older wording");
+      // The worker's sync has its answer on the way when "Sync now" starts another.
+      const held = holdAnswer(network, laptop, HISTORY_MIRROR_SYNC_ROUTE);
+      const worker = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => held.held, "held answer");
+      const asked = syncHits(network);
+      yield* TestClock.adjust("10 seconds");
+      yield* rewrite("Newer wording");
+      yield* touchThread(laptop, "t-alpha", yield* Clock.currentTimeMillis, "deleted");
+      const now = yield* Effect.forkChild(mirror.mirror.syncNow(laptop.id));
+      for (let turn = 0; turn < 200; turn++) yield* settle;
+      expect(syncHits(network)).toBe(asked);
+      held.release();
+      expect(yield* Fiber.join(worker)).toBe("fresh");
+      expect((yield* Fiber.join(now)).syncState).toBe("fresh");
+
+      const beta = yield* readLocal(mirror, laptop, { threadId: "t-beta" });
+      expect(beta.items.map((entry) => entry.text)).toEqual(["Newer wording"]);
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual(["t-beta", "t-private"]);
+    }),
+  );
+
   it.effect("deletes a copy that was turned off but left on disk", () =>
     Effect.gen(function* () {
       const { laptop, mirror, mirrorSession, subscribe } = yield* world();

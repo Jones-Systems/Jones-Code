@@ -1118,6 +1118,36 @@ it.layer(SourceDb)("history mirror thread deltas", (it) => {
     }),
   );
 
+  it.effect.each([{ column: "archived_at" }, { column: "settledAt" }])(
+    "brings evicted text back when a thread is active again without a new message ($column)",
+    ({ column }) =>
+      Effect.gen(function* () {
+        const world = yield* seeded;
+        const put = (at: string | null) =>
+          column === "archived_at"
+            ? world.sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
+                WHERE thread_id = 't-1'`
+            : world.sql`UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.settledAt', ${at})
+                WHERE thread_id = 't-1'`;
+        yield* put(iso(START));
+        for (let index = 0; index < 3; index++)
+          yield* world.addMessage("t-1", `alpha ${index} ${"x".repeat(60 * KIB)}`);
+        yield* world.sync;
+        expect(world.replica.evict(Math.floor(world.replica.liveBytes() / 1.1)).bodiesEvicted).toBe(
+          1,
+        );
+        expect(world.replica.search({ query: "alpha", excluded: [], limit: 9 })).toEqual([]);
+
+        yield* put(null);
+        expect((yield* world.sync).refetch).toEqual(["body_evicted"]);
+        yield* world.expectWhole;
+        expect(world.replica.search({ query: "alpha", excluded: [], limit: 9 })).toHaveLength(1);
+        // Active threads keep their text, so this happens once.
+        expect((yield* world.sync).refetch).toEqual([]);
+      }),
+  );
+
   it.effect("text SQLite or the wire would change still matches", () =>
     Effect.gen(function* () {
       const world = yield* seeded;

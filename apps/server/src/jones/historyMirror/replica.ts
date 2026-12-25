@@ -602,9 +602,14 @@ export class Replica {
         ORDER BY id LIMIT ${SEARCH_MAP_BATCH}`,
     ).all(state.after) as Array<{ id: number; thread_id: string; position: number }>;
     const insert = this.#statement(
-      "INSERT OR REPLACE INTO mirror_search_rows (thread_id, position, search_rowid) VALUES (?, ?, ?)",
+      "INSERT INTO mirror_search_rows (thread_id, position, search_rowid) VALUES (?, ?, ?)",
     );
-    for (const row of rows) insert.run(row.thread_id, row.position, row.id);
+    for (const row of rows) {
+      // Rows come oldest first, so one already mapped was left behind when its text was replaced.
+      const older = this.#searchRowId(row.thread_id, row.position);
+      if (older !== undefined) this.#deleteSearchRow(row.thread_id, row.position, older);
+      insert.run(row.thread_id, row.position, row.id);
+    }
     return rows.length < SEARCH_MAP_BATCH
       ? { ...state, phase: "ready" }
       : { ...state, after: rows.at(-1)!.id };
@@ -617,11 +622,25 @@ export class Replica {
     for (const [key, value] of Object.entries(entries)) statement.run(key, value);
   }
 
+  #searchRowId(threadId: string, position: number) {
+    const row = this.#statement(
+      "SELECT search_rowid FROM mirror_search_rows WHERE thread_id = ? AND position = ?",
+    ).get(threadId, position) as { search_rowid: number } | undefined;
+    return row?.search_rowid;
+  }
+
+  /** A thread's search rows by position. The title and every stored text must have one. */
   #searchRows(threadId: string) {
     const rows = this.#statement(
       "SELECT position, search_rowid FROM mirror_search_rows WHERE thread_id = ?",
     ).all(threadId) as Array<{ position: number; search_rowid: number }>;
-    return new Map(rows.map((row) => [row.position, row.search_rowid]));
+    const mapped = new Map(rows.map((row) => [row.position, row.search_rowid]));
+    const indexed = this.#statement(
+      `SELECT -1 AS position FROM mirror_threads WHERE thread_id = ? UNION ALL
+        SELECT position FROM mirror_timeline_items WHERE thread_id = ? AND text IS NOT NULL`,
+    ).all(threadId, threadId) as Array<{ position: number }>;
+    if (indexed.some((row) => !mapped.has(row.position))) throw new SearchMapError();
+    return mapped;
   }
 
   /** The thread and position must match too, so a wrong map can never delete another message. */
@@ -701,6 +720,8 @@ export class Replica {
     meter.messagesReceived += delta.items.length;
     const stored = this.#threadRow(delta.threadId);
     if (stored?.body_evicted === 1) {
+      // Only archived and settled threads may go without their bodies.
+      if (delta.archivedAt === null && delta.settledAt === null) return "body_evicted";
       // Only what the digest said when the bodies went can vouch for them now.
       const kept = this.#statement(
         "SELECT window_digest FROM mirror_evictions WHERE thread_id = ?",
@@ -746,7 +767,7 @@ export class Replica {
   ) {
     const threadId: string = thread.threadId;
     const title = storedText(thread.title);
-    const { titleDiffers, runs, goneRuns } = meter.step("compare", () => {
+    const { storedTitle, runs, goneRuns } = meter.step("compare", () => {
       const storedRuns = new Map(
         (
           this.#statement("SELECT * FROM mirror_runs WHERE thread_id = ?").all(
@@ -770,7 +791,7 @@ export class Replica {
         }));
       const kept = new Set(desired.map((run) => run.run_id));
       return {
-        titleDiffers: this.#threadRow(threadId)?.title !== title,
+        storedTitle: this.#threadRow(threadId)?.title,
         runs: desired.filter((run) => {
           const before = storedRuns.get(run.run_id);
           return before === undefined || !sameRow(before, run, RUN_COLUMNS);
@@ -833,23 +854,32 @@ export class Replica {
       for (const entry of runs)
         run.run(entry.run_id, threadId, ...RUN_COLUMNS.map((column) => entry[column]));
     });
-    if (titleDiffers) this.#replaceSearchRow(threadId, -1, { kind: "title", text: title }, meter);
+    const titleDiffers = storedTitle !== title;
+    if (titleDiffers)
+      this.#replaceSearchRow(
+        threadId,
+        -1,
+        storedTitle !== undefined,
+        { kind: "title", text: title },
+        meter,
+      );
     const itemsChanged = rows !== null && this.#writeItems(threadId, rows, meter);
     if (!titleDiffers && !itemsChanged && runs.length === 0 && goneRuns.length === 0)
       meter.unchanged++;
   }
 
+  /** `indexed` says the copy held a text there, so its search row must be found and removed. */
   #replaceSearchRow(
     threadId: string,
     position: number,
+    indexed: boolean,
     next: { readonly kind: string; readonly text: string } | null,
     meter: SyncMeter,
   ) {
     meter.step("searchDeletes", () => {
-      const row = this.#statement(
-        "SELECT search_rowid FROM mirror_search_rows WHERE thread_id = ? AND position = ?",
-      ).get(threadId, position) as { search_rowid: number } | undefined;
-      if (row !== undefined) this.#deleteSearchRow(threadId, position, row.search_rowid);
+      const rowid = this.#searchRowId(threadId, position);
+      if (rowid !== undefined) this.#deleteSearchRow(threadId, position, rowid);
+      else if (indexed) throw new SearchMapError();
     });
     if (next !== null)
       meter.step("searchInserts", () =>
@@ -864,21 +894,22 @@ export class Replica {
       const writes = rows.flatMap((row) => {
         const before = stored.get(row.position);
         stored.delete(row.position);
-        if (before === undefined) return [{ row, searchDiffers: true }];
+        if (before === undefined) return [{ row, indexed: false, searchDiffers: true }];
         if (sameRow(before, row, ITEM_COLUMNS)) return [];
-        return [{ row, searchDiffers: before.text !== row.text || before.role !== row.role }];
+        const searchDiffers = before.text !== row.text || before.role !== row.role;
+        return [{ row, indexed: before.text !== null, searchDiffers }];
       });
-      return { gone: [...stored.keys()], writes };
+      return { gone: [...stored.values()], writes };
     });
-    for (const position of gone) {
-      this.#replaceSearchRow(threadId, position, null, meter);
+    for (const { position, text } of gone) {
+      this.#replaceSearchRow(threadId, position, text !== null, null, meter);
       meter.step("itemWrites", () =>
         this.#statement(
           "DELETE FROM mirror_timeline_items WHERE thread_id = ? AND position = ?",
         ).run(threadId, position),
       );
     }
-    for (const { row, searchDiffers } of writes) {
+    for (const { row, indexed, searchDiffers } of writes) {
       meter.step("itemWrites", () =>
         this.#statement(
           `INSERT OR REPLACE INTO mirror_timeline_items (thread_id, position, ${ITEM_COLUMNS.join(", ")})
@@ -886,7 +917,13 @@ export class Replica {
         ).run(threadId, row.position, ...ITEM_COLUMNS.map((column) => row[column])),
       );
       if (searchDiffers)
-        this.#replaceSearchRow(threadId, row.position, { kind: row.role, text: row.text! }, meter);
+        this.#replaceSearchRow(
+          threadId,
+          row.position,
+          indexed,
+          { kind: row.role, text: row.text! },
+          meter,
+        );
     }
     // Whole again: whatever eviction took from this thread is back.
     this.#statement("DELETE FROM mirror_evictions WHERE thread_id = ?").run(threadId);
@@ -1141,6 +1178,7 @@ export class Replica {
 
   #evictBodies(threadId: string) {
     const rows = this.#threadItems(threadId);
+    const searchRows = this.#searchRows(threadId);
     const first = rows.find((row) => row.role === "user")?.position ?? null;
     this.#recordEviction(
       threadId,
@@ -1151,7 +1189,7 @@ export class Replica {
     this.#statement(
       "UPDATE mirror_timeline_items SET text = NULL WHERE thread_id = ? AND position IS NOT ?",
     ).run(threadId, first);
-    for (const [position, rowid] of this.#searchRows(threadId))
+    for (const [position, rowid] of searchRows)
       if (position >= 0 && position !== first) this.#deleteSearchRow(threadId, position, rowid);
     this.#statement("UPDATE mirror_threads SET body_evicted = 1 WHERE thread_id = ?").run(threadId);
   }

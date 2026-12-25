@@ -376,6 +376,77 @@ describe("history mirror replica slices", () => {
     replica.close();
   });
 
+  it.each([
+    {
+      change: "rewriting a message",
+      position: 1,
+      apply: (replica: Replica) =>
+        void replica.applyPage(
+          page([own("t1", [item(0, "needle prompt", "user"), item(1, "alpha")])]),
+          date,
+        ),
+    },
+    {
+      change: "removing a message",
+      position: 1,
+      apply: (replica: Replica) =>
+        void replica.applyPage(page([own("t1", [item(0, "needle prompt", "user")])]), date),
+    },
+    {
+      change: "renaming the thread",
+      position: -1,
+      apply: (replica: Replica) =>
+        void replica.applyPage(page([chat("t1", "needle", { title: "alpha" })]), date),
+    },
+    {
+      change: "deleting the thread",
+      position: 1,
+      apply: (replica: Replica) => replica.deleteThreads(["t1"]),
+    },
+    {
+      change: "evicting its text",
+      position: 1,
+      apply: (replica: Replica) => void replica.evict(1),
+    },
+  ])("never orphans a search row the map lost: $change", ({ position, apply }) => {
+    const { replica } = Replica.open(stateDir(), source);
+    replica.applyPage(
+      page([chat("t1", "needle", { archivedAt: date }), chat("t2", "needle")]),
+      date,
+    );
+    const before = contents(replica);
+    withFile(replica.path, (db) =>
+      db
+        .prepare("DELETE FROM mirror_search_rows WHERE thread_id = 't1' AND position = ?")
+        .run(position),
+    );
+    expect(() => apply(replica)).toThrow("search map is stale");
+    // The next writer maps again, nothing was lost, and the change then goes through.
+    replica.deleteThreads(["missing"]);
+    expect(contents(replica)).toEqual(before);
+    apply(replica);
+    contents(replica);
+    replica.close();
+  });
+
+  it("keeps only the newest search row of a message when it maps again", () => {
+    const { replica } = Replica.open(stateDir(), source);
+    replica.applyPage(page([chat("t1", "needle"), chat("t2", "needle")]), date);
+    const before = contents(replica);
+    // A message whose old search row was left behind when its text was replaced.
+    withFile(replica.path, (db) => {
+      db.exec(`DELETE FROM mirror_messages_fts WHERE thread_id = 't1' AND position = 1;
+        INSERT INTO mirror_messages_fts (thread_id, position, kind, text)
+          VALUES ('t1', 1, 'assistant', 'outdated words'), ('t1', 1, 'assistant', 'needle reply');
+        DELETE FROM mirror_meta WHERE key = 'search_map'`);
+    });
+    expect(matches(replica, "outdated")).toEqual(["t1"]);
+    replica.deleteThreads(["missing"]);
+    expect(matches(replica, "outdated")).toEqual([]);
+    expect(contents(replica)).toEqual(before);
+    replica.close();
+  });
+
   it("ends the same when it stops after any slice and the page is applied again", () => {
     const first = page([
       ...["keep", "change", "remove"].map((id) => chat(id, "needle")),
