@@ -6,6 +6,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
+import { noEffectFailures } from "../threadResultDependencies/AdmissionObservation.ts";
 import type { OriginWakeCommit } from "../threadResultDependencies/DependencyCommit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
@@ -24,6 +25,14 @@ const DefiniteRefusalCode = Schema.Literals([
   "remote_admission_denied",
 ]);
 export const isDefiniteLaunchRefusal = Schema.is(DefiniteRefusalCode);
+
+export function launchRefusalCode(error: OrchestratorMcpFailure) {
+  if (isDefiniteLaunchRefusal(error.code)) return error.code;
+  // Keep saved inline replies readable by builds that only know the original codes.
+  if (error.remoteAdmission === undefined && noEffectFailures.has(error.code))
+    return "invalid_request";
+  return undefined;
+}
 const InlineReply = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
