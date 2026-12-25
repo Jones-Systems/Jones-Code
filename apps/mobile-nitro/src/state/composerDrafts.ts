@@ -121,7 +121,7 @@ const unsentMessages = new Set<{
 
 // Drafts no composer can show. They are written back as they were read.
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
-let loading: Promise<void> | undefined;
+let loading: Promise<boolean> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -137,10 +137,10 @@ function mergeNewChatPicks(
   };
 }
 
-function load() {
+/** Resolves false when the file could not be read; the next call reads it again. */
+function load(): Promise<boolean> {
   loading ??= t3Platform()
     .readCacheFile(DRAFTS_FILE)
-    .catch(() => undefined)
     .then((raw) => {
       const document = raw === undefined ? undefined : decodeDocument(raw);
       const saved: Record<string, ComposerDraft> = {};
@@ -180,6 +180,11 @@ function load() {
         if (isEmptyComposerDraft(drafts[threadKey])) drafts[threadKey] = { ...draft, text };
       }
       appAtomRegistry.set(state, { drafts, ready: true });
+      return true;
+    })
+    .catch(() => {
+      loading = undefined;
+      return false;
     });
   return loading;
 }
@@ -188,7 +193,8 @@ function save() {
   // After the read, so a save never drops drafts the file holds.
   writes = writes
     .then(load)
-    .then(() => {
+    .then((read) => {
+      if (!read) return;
       const current = { ...appAtomRegistry.get(state).drafts };
       // Newest first, because each goes on top of the one before.
       for (const { key, text, records } of [...unsentMessages].reverse()) {
@@ -264,8 +270,8 @@ export function readComposerDraft(key: string): ComposerDraft {
   return appAtomRegistry.get(state).drafts[key] ?? EMPTY_DRAFT;
 }
 
-/** Resolves once the saved drafts file has been read into memory. */
-export function waitForComposerDraftsLoaded(): Promise<void> {
+/** Resolves once the saved drafts file has been read into memory, or false when it could not be. */
+export function waitForComposerDraftsLoaded(): Promise<boolean> {
   return load();
 }
 
