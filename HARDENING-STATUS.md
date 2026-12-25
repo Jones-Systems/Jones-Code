@@ -1,5 +1,20 @@
 # Hardening group jones-code-browser: paused
 
+## Second pause, 2026-12-25 about 08:40 UTC
+
+Work was resumed at 08:32 UTC and stopped again a few minutes later on M Jones's order. **No code changed, no check finished and no pull request was opened in between.** All four sub-agents are stopped.
+The findings below are unchanged. New since the first pause:
+
+- `main` had not moved (8f3a892bc). The head of #2105 at that time fixed none of these findings.
+- C1 must not be fixed in `ChatView.tsx`, because #1978 changes that file. Put the guard in `shouldRefocusComposerOnWindowFocus` in `apps/web/src/components/ChatView.logic.ts` instead, and test it in `ChatView.logic.browser.test.ts`. Not tried yet.
+- Leave alone every file changed by #1949, #1958, #1978, #1969, #2074, #1989, #2011, #1993, #1980, #2051, #2057, #1986, #1950, #1981, #2089 and #2101. For this group that means `ChatView.tsx`, `ChatView.browser.test.tsx`, and the boundary files `checks.json`, `features.json` and `inventory.json`. This replaces the hint about `features.json` and `checks.json` in the next steps: put tests in files that need no new entry there. `fragments/preview-private-sign-in.json` is free.
+- #1786 also changes `ServerBrowser.ts`. It dates from 15 December, conflicts with `main` and was replaced by #2002, so it was treated as inactive.
+- `main` fails the web test-file limit until #2107 merges. That failure is not ours.
+- Sub-agents must make no GitHub requests about other people's projects and send no code or project details to outside sites.
+- What each sub-agent had just been told to do: A, the checks on C12, B4, D9 and B5; B, fix A1, B2 with D9, A7 and then B4; C, fix C1, C5, C6, C7, C8 and then C12; D, the checks on B2 with a recording, A5/B3, B1 and A10, then fix D2, D3, D5 and D6 on `...-device-streams`.
+
+## State at the first pause
+
 Paused on 2026-12-25 on M Jones's order, before any fix was written. Task cloud-21f08538.
 This branch, `cloud/harden-20261225-jones-code-browser-paused`, holds **unfinished work**. It is not for merging and has no pull request.
 It starts from `main` at 8f3a892bc. The findings were made on 5470b56eb. None of the reproductions has been run on this branch.
