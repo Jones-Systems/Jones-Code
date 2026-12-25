@@ -677,8 +677,9 @@ the advisory `Server Cache (main R2 publisher)` job checks that the receipts
 agree on the commit, run, attempt and test environment. It stores one compact
 manifest in the `jones-task-cache` Worker. Each reusable file has an input
 digest, a case digest and its passed, skipped and failed counts. Inputs include
-the test, its transitive runtime imports and package manifests, named fixtures,
-merged Vitest setup, TypeScript configuration, test environment, shard planner,
+the test, its transitive runtime imports, the package manifests they resolve
+through (of `exports`, only the entries used), named fixtures, merged Vitest
+setup, TypeScript configuration, test environment, shard planner,
 lock files and toolchain versions. Unresolved inputs, unbounded directory
 scans, fixture trees over 400 entries or 8 MiB and designated always-fresh
 tests require fresh execution. The manifest must fit the Worker's 4 MiB
@@ -699,7 +700,8 @@ it uses the newest marker attempt on which `Test Server 1` through `Test Server 
 `Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
 incomplete extra or duplicate server shard disqualifies that attempt. A successful
 workflow needs only the marker and skips job lookups. An ancestor wins a tie,
-and descendants may be at most 20 commits ahead. It makes one `/fetch`, requires the bytes to hash
+and descendants may be at most 20 commits ahead. It makes one `/fetch`,
+repeated once after a 5xx reply, requires the bytes to hash
 to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,

@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
  */
 const SECRET_REF = /secret-ref(?::|%3a)[0-9a-f]{32}(?![0-9a-f])/i;
 
-// Preview inputs are decoded JSON tool parameters. JSON leaves the handle's characters
+// Preview and device inputs are JSON tool parameters. JSON leaves the handle's characters
 // unescaped, so one scan of the encoding finds it in any field, at any depth.
 const containsSecretRef = (input: unknown) => {
   try {
@@ -30,3 +30,15 @@ export const refuseSecretRefInput = (input: unknown) =>
         new OrchestratorMcpFailure({ code: "invalid_request", message: SECRET_REF_MESSAGE }),
       )
     : Effect.void;
+
+const DEVICE_SECRET_REF_MESSAGE =
+  "The input contains a secretRef, not the secret's value. Device tools send their input to the device as written and cannot use a secretRef, so nothing was sent. Ask the user to enter the secret on the device in the Device panel.";
+
+/**
+ * Why a device tool's raw arguments are refused, or undefined. The MCP server asks before it
+ * decodes them, because a decode error can quote a field or an argument name.
+ */
+export const deviceSecretRefRefusal = (toolName: string, input: unknown) =>
+  toolName.startsWith("device_") && containsSecretRef(input)
+    ? DEVICE_SECRET_REF_MESSAGE
+    : undefined;

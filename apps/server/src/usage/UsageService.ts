@@ -1168,6 +1168,8 @@ export const make = Effect.gen(function* () {
       input.sinceDay,
       input.untilDay,
       input.resolution ?? "day",
+      input.sinceTime ?? null,
+      input.untilTime ?? null,
       input.modelFilter ?? null,
       persistedSummarySettings(settings),
     ]);
@@ -2400,6 +2402,10 @@ export const make = Effect.gen(function* () {
           isDaily &&
           cached !== undefined &&
           isIsolatedCachedFile(cached) &&
+          // A rollup holds whole days, so a file crossing an exact bound is counted by record.
+          (exactWindow === null ||
+            (getFileMeta(cached).minTimestampMs >= exactWindow.sinceTimeMs &&
+              getFileMeta(cached).maxTimestampMs < exactWindow.untilTimeMs)) &&
           !duplicateCachedFiles.has(cached) &&
           (externalCollisions.size === 0 ||
             !getFileMeta(cached).uniqueDedupeKeys.some((key) => externalCollisions.has(key))) &&

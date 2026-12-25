@@ -27,6 +27,7 @@ import { isNavigationEntryShown, navigationEntryForPath } from "./navigationEntr
 
 import { RemoteAdmissionCount } from "../remoteAdmission/RemoteAdmissionAttention";
 import { SidebarUiVariationsButton } from "../uiVariations/SidebarUiVariationsButton";
+import { SidebarDatabaseLogWarning } from "../hostStatus/SidebarDatabaseLogWarning";
 import { SidebarSlowRequestWarning } from "../hostStatus/SidebarSlowRequestWarning";
 
 const destinations = [
@@ -137,6 +138,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
         <SidebarMenu className="w-auto max-w-full flex-auto flex-row flex-wrap items-center justify-end empty:hidden [&>li]:min-w-8">
           <SidebarThreadUndoNotice />
           <SidebarUpdatePill />
+          <SidebarDatabaseLogWarning />
           <SidebarSlowRequestWarning />
           {account ? (
             <SidebarMenuItem className="shrink-0 empty:hidden">{account}</SidebarMenuItem>
