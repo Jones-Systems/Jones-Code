@@ -199,11 +199,11 @@ export function buildMains(
     return { ...row, name: branches.length === 1 ? repository : `${repository} · ${branch}` };
   });
 
-  const red = rows.filter((row) => row.state === "red").toSorted(byUrgency);
-  const unknown = rows.filter((row) => row.state === "unknown").toSorted(byUrgency);
-  const green = rows.filter((row) => row.state === "green").toSorted(byName);
+  const red = rows.filter((row) => row.state === "red").sort(byUrgency);
+  const unknown = rows.filter((row) => row.state === "unknown").sort(byUrgency);
+  const green = rows.filter((row) => row.state === "green").sort(byName);
   const earliest = (times: ReadonlyArray<string>) =>
-    times.toSorted((a, b) => Date.parse(a) - Date.parse(b));
+    [...times].sort((a, b) => Date.parse(a) - Date.parse(b));
   return {
     tone: red.length > 0 ? "red" : unknown.length > 0 ? "unknown" : "green",
     red,

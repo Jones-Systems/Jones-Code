@@ -16,13 +16,13 @@ import {
   CircleHelpIcon,
   CircleXIcon,
   GitBranchIcon,
-  GitPullRequestIcon,
   SearchIcon,
   TriangleAlertIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type RefObject } from "react";
 
+import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { Button } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
@@ -39,7 +39,7 @@ const stateIcons = {
 const actionIcons = {
   needs_you: { icon: TriangleAlertIcon, className: "text-warning-foreground" },
   diagnosing: { icon: SearchIcon, className: "text-foreground" },
-  fix_open: { icon: GitPullRequestIcon, className: "text-info-foreground" },
+  fix_open: { icon: PullRequestGlyph.pullRequest, className: "text-info-foreground" },
   reported: { icon: CheckCheckIcon, className: "text-muted-foreground" },
 } satisfies Record<MainAction, { icon: LucideIcon; className: string }>;
 

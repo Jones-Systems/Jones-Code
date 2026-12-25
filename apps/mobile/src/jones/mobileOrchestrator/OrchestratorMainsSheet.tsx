@@ -14,6 +14,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { FitSheet } from "../../components/ui/FitSheet";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs";
 import { cn } from "../../lib/cn";
 import { useNowMinuteMs } from "../../lib/clock";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
@@ -34,7 +35,7 @@ const actionIcons = {
   },
   diagnosing: { name: "magnifyingglass", tint: "accent-icon", text: "text-foreground" },
   fix_open: {
-    name: "arrow.triangle.pull",
+    name: PullRequestGlyph.pullRequest,
     tint: "accent-adaptive-sky-600-400",
     text: "text-adaptive-sky-600-400",
   },

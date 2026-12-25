@@ -630,7 +630,8 @@ it("shows active and standby backing thread names on hover and in the failover m
   await expect.element(page.getByText("Dispatcher-12/10", { exact: true })).toBeVisible();
 });
 
-const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const now = Date.parse("2026-12-06T12:00:00Z");
+const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 const mainRow = (name: string, fields: Partial<MainRow> = {}): MainRow => ({
   key: name,
   name,
@@ -667,6 +668,7 @@ const brokenMains = (count: number): Mains => ({
 
 it("lists every watched main and opens the thread watching it", async () => {
   using _fixture = useFixture();
+  using _clock = fakeTimers({ toFake: ["Date"], now });
   await using screen = await render(card());
   await expect.element(screen.getByRole("button", { name: /^Mains/ })).not.toBeInTheDocument();
 
