@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   nativeServerTab: false,
   streamedServerTab: false,
   privateSignIn: false,
+  tabId: "tab-1",
   setPrivateSignIn: vi.fn(),
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
@@ -145,9 +146,9 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
             },
           }
         : {
-            "tab-1": {
+            [mocks.tabId]: {
               threadId: "thread-1",
-              tabId: "tab-1",
+              tabId: mocks.tabId,
               runtime: mocks.nativeServerTab || mocks.streamedServerTab ? "server" : "desktop",
               navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
               canGoBack: false,
@@ -261,7 +262,7 @@ function view(onSendAnnotation?: ComponentProps<typeof PreviewView>["onSendAnnot
   return (
     <PreviewView
       threadRef={TEST_THREAD_REF}
-      tabId="tab-1"
+      tabId={mocks.tabId}
       visible
       {...(onSendAnnotation ? { onSendAnnotation } : {})}
     />
@@ -284,6 +285,7 @@ function setup() {
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
   mocks.privateSignIn = false;
+  mocks.tabId = "tab-1";
   mocks.serverEpoch = null;
   mocks.servers = [];
   mocks.recordingTabIds = new Set();
@@ -395,6 +397,34 @@ describe("PreviewView", () => {
     await userEvent.click(end);
     expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(false));
     await expect.element(page.getByText("Private sign-in is still on")).toBeVisible();
+    await expect.element(end).toBeEnabled();
+  });
+
+  it("lets a second tab end private sign-in while the first is still ending", async () => {
+    setup();
+    mocks.streamedServerTab = mocks.privateSignIn = true;
+    const first = Promise.withResolvers<{ _tag: "Success"; value: undefined }>();
+    mocks.setPrivateSignIn
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ _tag: "Success", value: undefined });
+    await using screen = await render(view());
+    const end = page.getByRole("button", { name: "End private sign-in" });
+    await userEvent.click(end);
+    await expect.element(end).toBeDisabled();
+
+    mocks.tabId = "tab-2";
+    await screen.rerender(view());
+    await expect.element(end).toBeEnabled();
+    await userEvent.click(end);
+    expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ tabId: "tab-2", private: false }),
+      }),
+    );
+    mocks.tabId = "tab-1";
+    await screen.rerender(view());
+    await expect.element(end).toBeDisabled();
+    first.resolve({ _tag: "Success", value: undefined });
     await expect.element(end).toBeEnabled();
   });
 

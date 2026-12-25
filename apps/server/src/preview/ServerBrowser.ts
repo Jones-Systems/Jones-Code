@@ -3077,6 +3077,7 @@ const make = Effect.gen(function* () {
     };
 
   const recordAction = <A>(tab: ServerTab, action: string, run: () => Promise<A>): Promise<A> => {
+    const wasPrivate = privacy.watch(tabKey(tab.threadId, tab.tabId));
     const event: {
       -readonly [K in keyof PreviewAutomationActionEvent]: PreviewAutomationActionEvent[K];
     } = {
@@ -3095,7 +3096,9 @@ const make = Effect.gen(function* () {
       (cause: unknown) => {
         event.status = "failed";
         event.completedAt = new Date().toISOString();
-        event.error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+        if (!wasPrivate()) {
+          event.error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+        }
         throw cause;
       },
     );
