@@ -144,8 +144,7 @@ it.effect("creates a gated task, then keeps, replaces and clears its gate", () =
     // One call, one save: the task is never enabled with the old gate.
     const saves: Array<unknown> = [];
     const watched = yield* Mcp.OrchestratorMcpService.pipe(
-      // A local build: the shared one keeps the scheduler it was first given.
-      Effect.provide(Mcp.layer, { local: true }),
+      Effect.provide(Mcp.layer),
       Effect.provideService(
         Schedules.ScheduledTaskService,
         Schedules.ScheduledTaskService.of({
