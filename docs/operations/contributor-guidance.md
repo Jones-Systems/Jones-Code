@@ -783,8 +783,8 @@ to keep the entry from being evicted, and on demand. It installs as a job
 without an image does, mounts the new image to prove it works on that
 kernel, saves it, and keeps the newest two on `main`. Pull requests read `main`'s
 entries through ordinary cache scoping and never save one, so a pull request that
-changes the lockfile or a manifest misses and installs the original way until
-its change lands. Same-repository pull requests that touch the SquashFS helper,
+changes the lockfile or a manifest's install fields misses and installs the
+original way until its change lands. Same-repository pull requests that touch the SquashFS helper,
 its tests, `jones-setup-vp`, the image publisher or the canary workflow itself
 also trigger [`jones-squashfs-canary.yml`](../../.github/workflows/jones-squashfs-canary.yml),
 which builds the image in runner temp space without publishing or saving any
@@ -795,7 +795,8 @@ and verifies clean unmount/teardown.
 The key in [`squashfs-node-modules.mjs`](../../scripts/jones/ci/squashfs-node-modules.mjs)
 names the runner OS, architecture and image, Node.js, pnpm and Electron download
 state, and hashes the helper, the lockfile, workspace file, pnpmfile, patches and
-every tracked `package.json`. It also hashes the contents of `file:` directory
+every tracked `package.json` without its `exports`: pnpm links these packages,
+so the map is read from the live file. It also hashes the contents of `file:` directory
 dependencies (`apps/mobile/modules/*`): pnpm copies them into `node_modules`, and
 the lockfile names only their path. A new input that changes installed contents
 belongs in `computeKey` and the builder's push `paths`.
