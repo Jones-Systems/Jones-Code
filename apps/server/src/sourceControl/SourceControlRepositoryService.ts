@@ -3,6 +3,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -36,6 +37,7 @@ import {
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { partialCloneRefusal } from "../jones/git/fullClone.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import { UpdateAdmissionFence } from "../jones/updates/UpdateAdmissionFence.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -267,6 +269,21 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
   const providers = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
+  const updateAdmission = yield* Effect.serviceOption(UpdateAdmissionFence);
+  // Jones: an automatic update restarts this server, so it waits until the clone has ended.
+  const holdUpdates = Option.isNone(updateAdmission)
+    ? Effect.void
+    : updateAdmission.value.cloneUse.pipe(
+        Effect.mapError(
+          (cause) =>
+            new SourceControlRepositoryError({
+              operation: "cloneRepository",
+              provider: SourceControlProviderKind.make("unknown"),
+              detail: cause.message,
+              cause,
+            }),
+        ),
+      );
 
   const ensureConcreteProvider = (input: {
     readonly operation: string;
@@ -722,7 +739,9 @@ export const make = Effect.gen(function* () {
       );
     }),
     cloneRepository: Effect.fnUntraced(function* (input, options) {
-      return yield* cloneRepository(input, options).pipe(
+      return yield* holdUpdates.pipe(
+        Effect.andThen(cloneRepository(input, options)),
+        Effect.scoped,
         mapRepositoryError(
           "cloneRepository",
           input.provider ?? SourceControlProviderKind.make("unknown"),
