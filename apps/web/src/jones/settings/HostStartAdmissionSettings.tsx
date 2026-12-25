@@ -86,7 +86,8 @@ function describeSnapshot(
   }
   if (snapshot.state === "held" && snapshot.holdReason !== null) {
     // Load holds carry `batch_cooldown` for clients that predate `hostLoad`.
-    const reason = snapshot.hostLoad?.held ? "host_load_hold" : snapshot.holdReason;
+    const loadReason = snapshot.hostLoad?.memoryHeld ? "memory_pressure_hold" : "host_load_hold";
+    const reason = snapshot.hostLoad?.held ? loadReason : snapshot.holdReason;
     parts.push(gt`held (${{ reason }})`);
   }
   return parts.join(" · ");

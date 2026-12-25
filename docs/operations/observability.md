@@ -957,9 +957,18 @@ load, the congestion evidence and the hold mode:
   load had not shown yet.
 
 Load alone overstates demand, so below 250% a hold also needs congestion: CPU or
-disk pressure on Linux, busy CPUs on a Mac. A null reading is missing evidence
-and counts as congestion, so a host without pressure data is judged by load
-alone. Nothing is sampled in the background. A reading is taken when an agent
+disk pressure on Linux, busy CPUs on a Mac. Where the `hostdev.slice` cgroup
+exists, only that slice's own CPU pressure counts, so a CI burst on the same
+machine does not hold agents by itself. A null reading is missing evidence and
+counts as congestion, so a host without pressure data is judged by load alone.
+
+On a Mac, `memoryHeld` marks a hold for memory pressure at warning or critical.
+It ends once the pressure has been normal for 60 seconds. The level comes from
+the resource monitor; while that is not running it is null, and this hold cannot
+start.
+
+After a hold, waiting agents start one every 15 seconds, with a new reading each
+time. Nothing is sampled in the background. A reading is taken when an agent
 wants to start or someone looks at the hold, at most every five seconds, so
 quiet logs do not prove a quiet host.
 

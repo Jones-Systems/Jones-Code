@@ -432,13 +432,16 @@ function formatHoldDetail(input: {
           : `1-minute load is ${Math.round(HostLoad.loadPercent(sample))}% of ${sample.logicalCpus} CPUs`;
       const { loadSlowPercent, loadHoldPercent } = input.policy;
       const next = `Running work continues. Next check at ${input.nextEligibleAt}.`;
+      if (input.load?.memoryHeld) {
+        return `macOS memory pressure is or was just high (${reading}). New agents wait in order until it has been normal for ${HostLoad.MEMORY_RECOVERY_MS / 1000}s. ${next}`;
+      }
       switch (input.load?.band) {
         case "held":
           return `Host is overloaded: ${reading}. New agents wait in order until it falls to ${loadSlowPercent}%. ${next}`;
         case "slow":
           return `Host is busy: ${reading}. From ${loadSlowPercent}%, new agents start in order, at most one every ${HostLoad.SLOW_START_INTERVAL_MS / 1000}s. ${next}`;
         default:
-          return `Agents that just started or are ahead in line could push the host past ${loadHoldPercent}% (${reading}). New agents wait in order for that load to show. ${next}`;
+          return `Agents that just started could push the host past ${loadHoldPercent}% (${reading}). Waiting agents start in order, at most one every ${HostLoad.SLOW_START_INTERVAL_MS / 1000}s. ${next}`;
       }
     }
     case "reserved_capacity":
@@ -458,7 +461,10 @@ function hostLoadReading(sample: HostLoad.HostLoadSample | null) {
           cpuPressurePercent: round(congestion.cpuPercent),
           ioPressurePercent: round(congestion.ioPercent),
         }
-      : { cpuBusyPercent: round(congestion.cpuPercent) }),
+      : congestion.kind === "agents_pressure"
+        ? { agentsCpuPressurePercent: round(congestion.cpuPercent) }
+        : { cpuBusyPercent: round(congestion.cpuPercent) }),
+    ...(sample.memoryLevel === undefined ? {} : { memoryPressureLevel: sample.memoryLevel }),
   };
 }
 
@@ -535,6 +541,8 @@ interface LoadReading {
   readonly sample: HostLoad.HostLoadSample | null;
   readonly atMs: number;
   readonly band: HostLoad.LoadBand;
+  /** Memory pressure was high within the recovery time, whatever the load is. */
+  readonly memoryHeld: boolean;
 }
 
 interface SwapSample {
@@ -628,6 +636,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   let swapHoldUntilMs: number | null = null;
   const swapSamples: Array<SwapSample> = [];
   let load: LoadReading | null = null;
+  let memoryPressureSeenAtMs: number | null = null;
   let recentWorkerStarts: ReadonlyArray<number> = [];
   const admittedKeys = new Map<string, number>();
   const inFlightKeys = new Set<string>();
@@ -736,12 +745,19 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     const wasBand = previous !== null && ageMs <= HostLoad.LOAD_LAG_MS ? previous.band : "open";
     const band =
       reading.sample === null ? "open" : HostLoad.loadBand(reading.sample, wasBand, policy);
-    load = { ...reading, band };
-    if ((band === "held") !== (previous?.band === "held")) {
+    // A failed read neither starts nor extends a memory hold.
+    if (HostLoad.hasMemoryPressure(reading.sample)) memoryPressureSeenAtMs = reading.atMs;
+    const memoryHeld =
+      memoryPressureSeenAtMs !== null &&
+      nowMs - memoryPressureSeenAtMs < HostLoad.MEMORY_RECOVERY_MS;
+    load = { ...reading, band, memoryHeld };
+    const isHeld = band === "held" || memoryHeld;
+    if (isHeld !== (previous?.band === "held" || previous?.memoryHeld === true)) {
       yield* Effect.logInfo(
-        band === "held" ? "host-start-admission.load-held" : "host-start-admission.load-resumed",
+        isHeld ? "host-start-admission.load-held" : "host-start-admission.load-resumed",
         {
           mode: policy.loadHoldMode,
+          memoryHeld,
           ...hostLoadReading(reading.sample),
           queueDepth: heldQueue.size,
         },
@@ -760,14 +776,15 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   };
 
   /** When to check again if load holds back a new agent behind `ahead` others, else null. */
-  const loadRecheckAt = (nowMs: number, ahead: number): number | null => {
+  const loadRecheckAt = (nowMs: number, ahead: number, waiting: boolean): number | null => {
     if (load === null || load.sample === null) return null;
     const room = HostLoad.hasRoomForStart({
       sample: load.sample,
-      band: load.band,
+      band: load.memoryHeld ? "held" : load.band,
       limits: policy,
       recentStartAgesMs: recentWorkerStarts.map((startedAtMs) => nowMs - startedAtMs),
       ahead,
+      waiting,
     });
     return room ? null : nowMs + Math.min(LOAD_RECHECK_MAX_MS, LOAD_RECHECK_STEP_MS * (ahead + 1));
   };
@@ -781,6 +798,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
             held,
             slowPercent: policy.loadSlowPercent,
             holdPercent: policy.loadHoldPercent,
+            ...(load?.memoryHeld ? { memoryHeld: true } : {}),
             ...hostLoadReading(load?.sample ?? null),
           },
         };
@@ -984,7 +1002,11 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         let recordedLoadHold = false;
         if (newWorker) {
           yield* refreshLoad(nowMs);
-          const recheckAtMs = loadRecheckAt(nowMs, loadHeldBefore(request.key));
+          const recheckAtMs = loadRecheckAt(
+            nowMs,
+            loadHeldBefore(request.key),
+            heldQueue.get(request.key)?.reason === "host_load_hold",
+          );
           if (recheckAtMs !== null && policy.loadHoldMode === "enforce") {
             return recordHeld(request, "host_load_hold", recheckAtMs, nowMs);
           }
@@ -1011,6 +1033,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
             key: request.key,
             threadId: request.threadId,
             band: load?.band,
+            memoryHeld: load?.memoryHeld,
             ...hostLoadReading(load?.sample ?? null),
           });
         }
@@ -1140,7 +1163,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     const swapAvg = policy.swapHoldEnabled ? currentSwapAverage(nowMs) : null;
     yield* refreshLoad(nowMs);
     const loadHeldUntilMs =
-      policy.loadHoldMode === "enforce" ? loadRecheckAt(nowMs, loadHeldBefore()) : null;
+      policy.loadHoldMode === "enforce" ? loadRecheckAt(nowMs, loadHeldBefore(), false) : null;
     let holdReason: HoldReason | null = null;
     let nextEligibleAtMs: number | null = null;
 

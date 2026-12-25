@@ -112,7 +112,7 @@ export const HostStartAdmissionHoldReason = Schema.Literals([
 export type HostStartAdmissionHoldReason = typeof HostStartAdmissionHoldReason.Type;
 
 /**
- * Load hold state. While `held` is true the hold comes from host load, and the accompanying
+ * Load hold state. While `held` is true the hold comes from host load or memory, and the accompanying
  * `batch_cooldown` reason is only there for clients that predate this field.
  */
 export const HostStartLoad = Schema.Struct({
@@ -123,6 +123,12 @@ export const HostStartLoad = Schema.Struct({
   /** 100 x 1-minute load / logical CPUs. Null when it was not read. */
   loadPercent: Schema.NullOr(Schema.Number),
   logicalCpus: Schema.NullOr(PositiveInt),
+  /** macOS memory pressure holds new agents, whatever the load is. */
+  memoryHeld: Schema.optional(Schema.Boolean),
+  /** macOS `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. */
+  memoryPressureLevel: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** CPU pressure of the agents' own cgroup, on a machine they share with CI. */
+  agentsCpuPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
   /** Congestion evidence, null when missing: Linux pressure averages, or CPU use on a Mac. */
   cpuPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
   ioPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),

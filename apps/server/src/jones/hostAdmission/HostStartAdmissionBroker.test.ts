@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -17,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
@@ -30,6 +32,7 @@ import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { HostSystemProbes } from "../../resourceTelemetry/HostResources.ts";
+import * as NativeTelemetryClient from "../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as HostLoad from "./HostLoad.ts";
 import {
   HOST_ADMISSION_BATCH_COOLDOWN_MS,
@@ -1067,7 +1070,7 @@ describe("HostStartAdmissionBroker load hold", () => {
         const waiter = yield* broker
           .awaitAdmit(makeRunRequest(1))
           .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("15 seconds");
         yield* yield* Fiber.join(waiter);
         assert.equal((yield* broker.snapshot)?.queueDepth, 0);
       }),
@@ -1102,7 +1105,7 @@ describe("HostStartAdmissionBroker load hold", () => {
     );
   });
 
-  it.effect("starts one agent every 10 seconds between the slow and hold lines, in order", () =>
+  it.effect("starts one agent every 15 seconds between the slow and hold lines, in order", () =>
     withLoad(loadSample(25), (broker) =>
       Effect.gen(function* () {
         const order: Array<number> = [];
@@ -1116,12 +1119,14 @@ describe("HostStartAdmissionBroker load hold", () => {
           );
         }
         assert.deepEqual(order, [1]);
-        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("14 seconds");
+        assert.deepEqual(order, [1]);
+        yield* TestClock.adjust("1 second");
         assert.deepEqual(order, [1, 2]);
         // A newcomer cannot take the turn of an agent that waited longer.
         const newcomer = yield* broker.tryAdmit(makeRunRequest(9));
         assert.isFalse(newcomer.admitted);
-        if (!newcomer.admitted) assert.include(newcomer.status.detail, "at most one every 10s");
+        if (!newcomer.admitted) assert.include(newcomer.status.detail, "at most one every 15s");
         yield* TestClock.adjust("60 seconds");
         assert.deepEqual(order, [1, 2, 3, 4]);
         yield* Effect.forEach(waiters, Fiber.join, { discard: true });
@@ -1129,7 +1134,7 @@ describe("HostStartAdmissionBroker load hold", () => {
     ),
   );
 
-  it.effect("releases a queue gradually and keeps room for the agents that waited longest", () =>
+  it.effect("releases a queue one agent every 15 seconds, and stops when the load returns", () =>
     withLoad(loadSample(32), (broker, setLoad) =>
       Effect.gen(function* () {
         const attempt = Effect.fnUntraced(function* (ids: ReadonlyArray<number>) {
@@ -1143,16 +1148,18 @@ describe("HostStartAdmissionBroker load hold", () => {
         const all = Array.from({ length: 30 }, (_, index) => index + 1);
         assert.deepEqual(yield* attempt(all), []);
 
-        // 23 busy of the 32 allowed leaves room for nine. Asking last first changes nothing.
-        yield* setLoad(loadSample(23));
+        // Even a quiet host releases one at a time, longest wait first. Asking last first changes nothing.
+        yield* setLoad(loadSample(2));
         yield* TestClock.adjust("30 seconds");
-        assert.deepEqual(yield* attempt([99, ...all.toReversed()]), [9, 8, 7, 6, 5, 4, 3, 2, 1]);
+        assert.deepEqual(yield* attempt([99, ...all.toReversed()]), [1]);
         const held = yield* broker.tryAdmit(makeRunRequest(30));
-        if (!held.admitted) assert.include(held.status.detail, "just started");
-        yield* TestClock.adjust("5 seconds");
+        if (!held.admitted) assert.include(held.status.detail, "at most one every 15s");
+        yield* TestClock.adjust("10 seconds");
         assert.deepEqual(yield* attempt(all), []);
+        yield* TestClock.adjust("5 seconds");
+        assert.deepEqual(yield* attempt(all), [2]);
 
-        // Those nine turned out heavy: the full hold returns instead of releasing more.
+        // Those two turned out heavy: the full hold returns instead of releasing more.
         yield* setLoad(loadSample(34));
         yield* TestClock.adjust("30 seconds");
         assert.deepEqual(yield* attempt(all), []);
@@ -1160,6 +1167,42 @@ describe("HostStartAdmissionBroker load hold", () => {
       }),
     ),
   );
+
+  it.effect("holds on a Mac until memory pressure has been normal for 60 seconds", () => {
+    const mac = (memoryLevel: number | null) => ({
+      logicalCpus: 10,
+      load1: 2,
+      congestion: { kind: "cpu_busy" as const, cpuPercent: 20 },
+      memoryLevel,
+    });
+    return withLoad(
+      mac(2),
+      (broker, setLoad) =>
+        Effect.gen(function* () {
+          const held = yield* broker.tryAdmit(makeRunRequest(1));
+          assert.isFalse(held.admitted);
+          if (!held.admitted) {
+            assert.isTrue(held.status.hostLoad?.memoryHeld);
+            assert.equal(held.status.hostLoad?.memoryPressureLevel, 2);
+            assert.include(held.status.detail, "memory pressure");
+          }
+
+          // Normal, then critical again: the 60 seconds start over. A failed read ends nothing early.
+          yield* setLoad(mac(1));
+          yield* TestClock.adjust("50 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+          yield* setLoad(mac(4));
+          yield* TestClock.adjust("5 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+          yield* setLoad(mac(null));
+          yield* TestClock.adjust("55 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+          yield* TestClock.adjust("5 seconds");
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+        }),
+      resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }),
+    );
+  });
 
   it.effect("starts work when load is unreadable", () =>
     withLoad(null, (broker) =>
@@ -1408,6 +1451,13 @@ describe("HostLoad", () => {
       assert.equal(band(250, { kind: "cpu_busy", cpuPercent: 0 }), "held");
     });
 
+    it("does not hold agents for a CI burst until 250%", () => {
+      const agents = (cpuPercent: number) => ({ kind: "agents_pressure" as const, cpuPercent });
+      assert.equal(band(249, agents(5)), "open");
+      assert.equal(band(200, agents(40)), "held");
+      assert.equal(band(250, agents(0)), "held");
+    });
+
     it("does not read missing evidence as calm", () => {
       assert.equal(band(200, pressure(null, null)), "held");
       assert.equal(band(200, pressure(5, null)), "held");
@@ -1426,6 +1476,7 @@ describe("HostLoad", () => {
           limits: { loadSlowPercent: 80, loadHoldPercent: 100 },
           recentStartAgesMs,
           ahead: 0,
+          waiting: false,
         });
       assert.isTrue(room([]));
       assert.isFalse(room([0]));
@@ -1440,6 +1491,7 @@ describe("HostLoad", () => {
           limits: shared,
           recentStartAgesMs: [0],
           ahead: 0,
+          waiting: false,
         });
       assert.isTrue(room(230));
       assert.isFalse(room(245));
@@ -1467,6 +1519,7 @@ describe("HostLoad", () => {
           logicalCpus: 2,
           load1: 9.6,
           congestion: { kind: "cpu_busy", cpuPercent: 25 },
+          memoryLevel: 2,
         });
         assert.equal(cpuReads, 2);
 
@@ -1476,6 +1529,7 @@ describe("HostLoad", () => {
         assert.deepEqual(second?.congestion, { kind: "cpu_busy", cpuPercent: 90 });
         assert.equal(cpuReads, 3);
       }).pipe(
+        Effect.provide(NativeTelemetryClient.layerTest({ memoryPressureLevel: Effect.succeed(2) })),
         Effect.provideService(HostSystemProbes, {
           ...HostSystemProbes.defaultValue(),
           loadavg: () => [9.6, 0, 0],
@@ -1486,6 +1540,20 @@ describe("HostLoad", () => {
         }),
       );
     });
+
+    it.effect("reads the agents' own pressure where that cgroup exists, else the host's", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = `${yield* fs.makeTempDirectoryScoped()}/cpu.pressure`;
+        const read = yield* HostLoad.makeSampler("linux", path);
+        assert.equal((yield* read!)?.congestion.kind, "pressure");
+        yield* fs.writeFileString(path, "some avg10=9.00 avg60=31.50 avg300=2.00 total=1\n");
+        assert.deepEqual((yield* read!)?.congestion, {
+          kind: "agents_pressure",
+          cpuPercent: 31.5,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
 
     it.effect("has no reading on Windows, which reports a zero load average", () =>
       Effect.gen(function* () {
