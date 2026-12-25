@@ -20,6 +20,7 @@ for (let i = 0; i < args.length; i++) {
     [
       "--hold",
       "--goal",
+      "--goal-unread",
       "--version",
       "--defer-close",
       "--shared-producer",
@@ -37,6 +38,7 @@ for (let i = 0; i < args.length; i++) {
       "--hold-marker",
       "--steer",
       "--limit",
+      "--goal-change",
     ].includes(arg) &&
     args[i + 1]
   )
@@ -101,7 +103,9 @@ const currentInputMarker = (text) => {
       ? value
       : value === "Continue where you left off."
         ? "SYNTHETIC_CONTINUATION"
-        : null;
+        : value.includes("Delegated task finished.")
+          ? "SYNTHETIC_DELEGATED_RESULT"
+          : null;
   if (mode === "auto-keyed") {
     const prefix =
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n";
@@ -247,22 +251,28 @@ const threadResult = () => ({
 // Codex 0.180 goal rules: a failed turn stops an active goal, as usageLimited at the account
 // limit and as blocked otherwise. Only an active goal starts another turn, and an ordinary turn
 // never reactivates a stopped one.
-const setGoal = (status) => {
+const setGoal = (status, changes) => {
   thread.syntheticGoal = {
     threadId: thread.id,
     objective: "SYNTHETIC_GOAL",
-    status,
     tokensUsed: 0,
     tokenBudget: null,
     timeUsedSeconds: 0,
     createdAt: 1,
-    updatedAt: 1,
+    ...thread.syntheticGoal,
+    status,
+    updatedAt: (thread.syntheticGoal?.updatedAt ?? 0) + 1,
+    ...changes,
   };
   persist();
   trace("synthetic/goal", { status });
 };
+// With --goal-unread, Codex does not report the goal or answer a read of it until the file exists.
+const goalUnread = () =>
+  options["--goal-unread"] && !NodeFS.existsSync(NodePath.join(root, "release-goal"));
 const reportGoal = () =>
   thread?.syntheticGoal &&
+  !goalUnread() &&
   notify("thread/goal/updated", { threadId: thread.id, turnId: null, goal: thread.syntheticGoal });
 const continueGoal = () => {
   if (active || thread?.syntheticGoal?.status !== "active") return;
@@ -500,7 +510,12 @@ const handle = ({ id, method, params = {} }) => {
   if (method === "account/rateLimits/read")
     return write({ id, error: { code: -32000, message: "Synthetic usage unavailable" } });
   if (method === "skills/list") return respond({ data: [] });
-  if (method === "thread/goal/get") return respond({ goal: thread?.syntheticGoal ?? null });
+  if (method === "thread/goal/get") {
+    trace("synthetic/goal-read", { status: goalUnread() ? "unavailable" : "answered" });
+    return goalUnread()
+      ? write({ id, error: { code: -32000, message: "Synthetic goal unavailable" } })
+      : respond({ goal: thread?.syntheticGoal ?? null });
+  }
   if (method === "thread/goal/set" && thread?.syntheticGoal) {
     setGoal(params.status);
     respond({ goal: thread.syntheticGoal });
@@ -643,8 +658,19 @@ const handle = ({ id, method, params = {} }) => {
     if (mode === "auto-lost") process.exit(1);
     if (mode === "auto-post")
       return write({ id, error: { code: -32001, message: "synthetic-private-post-send" } });
+    // Someone else changes the stopped goal just as the continued turn starts, and Codex has not
+    // reported it yet.
+    const change = options["--goal-change"];
+    if (change && thread.syntheticGoal) {
+      if (change === "replaced")
+        setGoal("usageLimited", { createdAt: 2, objective: "SYNTHETIC_OTHER_GOAL" });
+      else if (change === "edited") setGoal("usageLimited");
+      else setGoal(change);
+    }
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
+    // Like a real model request, a goal thread's turn outlasts the recording of its start.
+    const turnMs = thread.syntheticGoal ? 500 : 0;
     if (options["--hold"] || currentInputMarker(input[0].text) === options["--hold-marker"]) {
       trace("synthetic/held");
       timer = setTimeout(fail, 30000);
@@ -656,7 +682,7 @@ const handle = ({ id, method, params = {} }) => {
         } catch {
           fail();
         }
-      }, 0);
+      }, turnMs);
     return;
   }
   if (method === "thread/loaded/list")
