@@ -772,7 +772,6 @@
         "apps/server/src/jones/workspaceRetirement/ProjectScriptObservation.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/Retirement.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/SettlementLifecycle.test.ts",
-        "apps/server/src/jones/workspaceRetirement/SharedParentWorktree.test.ts",
         "apps/server/src/jones/workspaceRetirement/TargetPresence.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"

@@ -3299,7 +3299,6 @@
     "apps/server/src/jones/workspaceRetirement/AgentRetirement.test.ts": "jones-owned",
     "apps/server/src/jones/workspaceRetirement/ClaimReconciliation.ts": "jones-owned",
     "apps/server/src/jones/workspaceRetirement/SharedParentWorktree.ts": "jones-owned",
-    "apps/server/src/jones/workspaceRetirement/SharedParentWorktree.test.ts": "jones-owned",
     "apps/server/src/jones/workspaceRetirement/Disposal.ts": "jones-owned",
     "apps/server/src/jones/workspaceRetirement/Duty.ts": "jones-owned",
     "apps/server/src/jones/workspaceRetirement/EffectSeam.node-test-support.mjs": "jones-owned",
