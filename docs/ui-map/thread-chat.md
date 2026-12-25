@@ -161,6 +161,12 @@ card to dismiss a delivery alert, then verify a different capture can show a
 new alert. Right-click the pill or press Shift+F10 for desktop Jarvis controls.
 Exercise ready, muted, recording, off, and offline with a synthetic bridge.
 
+**Missed Me** comes first in that menu when the connected Jarvis reports
+`missed_report_available`. It is disabled while that is false and absent on
+older versions. One click sends one `report_missed` request and never retries;
+a toast shows the outcome. The heard phrases are private speech: they appear
+only in that toast and must not be logged, stored or sent elsewhere.
+
 A Dispatcher-stage alert, such as an unknown dispatch outcome, shows
 **Open Dispatcher** beside **Dismiss** when Jarvis recorded the Dispatcher
 thread that received the original delivery. It opens that thread in the main
