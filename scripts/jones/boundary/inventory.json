@@ -669,6 +669,7 @@
     "packages/shared/src/jones/repoFreshnessCadence.test.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/savedComputers.test.ts": "jones-owned",
     "apps/mobile-nitro/src/state/newChat.test.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/state/reviewComments.test.ts": "jones-tests-in-upstream",
     "apps/mobile-nitro/src/state/threadOutbox.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/composerAttachments.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/composerDrafts.ts": "accepted-shared",
