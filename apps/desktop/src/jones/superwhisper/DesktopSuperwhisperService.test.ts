@@ -22,6 +22,7 @@ import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import { makeDesktopSuperwhisperService } from "./DesktopSuperwhisperService.ts";
 import * as MetaParser from "./metaParser.ts";
+import { wav } from "./superwhisperTestFiles.ts";
 
 const thread = (threadId: string): SuperwhisperTarget => ({
   kind: "thread",
@@ -33,20 +34,6 @@ const draft = (draftId: string): SuperwhisperTarget => ({ kind: "draft", draftId
 async function folderTime(path: string) {
   const stats = await NodeFSP.stat(path);
   return stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
-}
-
-/** A WAV of the given length at 100 bytes a second, which keeps long recordings small. */
-function wav(seconds: number): Buffer {
-  const audio = Math.round(seconds * 100);
-  const bytes = Buffer.alloc(44 + audio);
-  bytes.write("RIFF", 0, "latin1");
-  bytes.writeUInt32LE(36 + audio, 4);
-  bytes.write("WAVEfmt ", 8, "latin1");
-  bytes.writeUInt32LE(16, 16);
-  bytes.writeUInt32LE(100, 28);
-  bytes.write("data", 36, "latin1");
-  bytes.writeUInt32LE(audio, 40);
-  return bytes;
 }
 
 const fixture = Effect.fnUntraced(function* (
@@ -120,7 +107,7 @@ const fixture = Effect.fnUntraced(function* (
       if (metadata !== undefined) yield* replaceMeta(id, metadata);
     });
 
-  const writeAudio = (id: string, seconds: number, writtenAfterMs: number) =>
+  const writeAudio = (id: string, seconds: number, writtenAfterMs: number, live = false) =>
     Effect.promise(async () => {
       const folder = NodePath.join(dir, id);
       await NodeFSP.mkdir(folder, { recursive: true });
@@ -128,7 +115,7 @@ const fixture = Effect.fnUntraced(function* (
       wallBase = birth;
       // Date the file before a scan can see it.
       const temporary = NodePath.join(dir, `.${id}.wav`);
-      await NodeFSP.writeFile(temporary, wav(seconds));
+      await NodeFSP.writeFile(temporary, wav(seconds, live));
       const written = (birth + writtenAfterMs) / 1_000;
       await NodeFSP.utimes(temporary, written, written);
       await NodeFSP.rename(temporary, NodePath.join(folder, "output.wav"));
@@ -150,7 +137,9 @@ const fixture = Effect.fnUntraced(function* (
   return {
     service,
     changes,
-    /** A dictation: its audio takes as long to write as it took to say. */
+    /** A dictation that is still being recorded. */
+    record: (id: string, seconds: number) => writeAudio(id, seconds, seconds * 1_000 + 300, true),
+    /** A dictation that has stopped: its audio takes as long to write as it took to say. */
     speak: finishWith((id, seconds) => writeAudio(id, seconds, seconds * 1_000 + 300)),
     /** A finished file given to Superwhisper, which copies all of it at once. */
     importAudio: finishWith((id, seconds) => writeAudio(id, seconds, 500)),
@@ -167,9 +156,20 @@ const fixture = Effect.fnUntraced(function* (
     },
     grow: (id: string) =>
       Effect.promise(() => NodeFSP.appendFile(NodePath.join(dir, id, "output.wav"), "more")),
-    tick: (ms = 0) =>
+    /** Lets time pass while the app keeps scanning. */
+    tick: Effect.fnUntraced(function* (ms = 0) {
+      for (let left = ms; left > 5_000; left -= 5_000) {
+        time += 5_000;
+        yield* service.scanNow;
+      }
+      time += ms > 5_000 ? ms % 5_000 || 5_000 : ms;
+      yield* service.scanNow;
+    }),
+    /** Lets time pass without any scan until the computer wakes. */
+    sleep: (ms: number) =>
       Effect.sync(() => {
         time += ms;
+        wallOffset += ms;
       }).pipe(Effect.andThen(service.scanNow)),
     /** Binds new recordings, sees their finished files, then sees them unchanged. */
     settle: service.scanNow.pipe(
@@ -347,7 +347,11 @@ describe("DesktopSuperwhisperService", () => {
         const folderStats = stats.mock.calls
           .map(([path]) => path)
           .filter((path) => NodePath.dirname(path) === dir);
-        assert.deepEqual(folderStats, [NodePath.join(dir, "archive")]);
+        // Arming looks for a running recording, then notes what is already there.
+        assert.deepEqual(folderStats, [
+          NodePath.join(dir, "archive"),
+          NodePath.join(dir, "archive"),
+        ]);
         assert.equal(reads.mock.calls.length, 0);
       }),
     ),
@@ -358,7 +362,6 @@ describe("DesktopSuperwhisperService", () => {
       Effect.gen(function* () {
         const { service, dir, writeFolder, jumpWall } = yield* fixture({
           baselineLookbackMs: 10_000,
-          recentIncompleteWindowMs: 60_000,
         });
         const birth = yield* Effect.promise(() => folderTime(dir));
         const id = String(Math.floor((birth - 120_000) / 1_000));
@@ -471,18 +474,26 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
-  it.effect.each(["appears", "changes"] as const)(
-    "binds a finalized WAV when only metadata %s",
-    (action) =>
+  it.effect.each([
+    { action: "appears", ageMs: 30_000, atOnce: true },
+    { action: "changes", ageMs: 30_000, atOnce: true },
+    { action: "appears", ageMs: 700_000, atOnce: false },
+    { action: "changes", ageMs: 700_000, atOnce: false },
+  ])(
+    "binds a WAV written $ageMs ms ago at once ($atOnce) or when only its metadata $action",
+    ({ action, ageMs, atOnce }) =>
       withFs(
         Effect.gen(function* () {
           const { service, writeFolder, jumpWall, tick, replaceMeta } = yield* fixture();
           yield* writeFolder("audio", action === "appears" ? undefined : { rawResult: "" });
-          jumpWall(30_000);
+          jumpWall(ageMs);
           const arm = yield* service.arm({ target: draft(action), modeProfile: "raw" });
-          assert.equal(arm.state, "armed");
+          const expected = atOnce
+            ? ({ state: "bound", boundFolderId: "audio" } as const)
+            : ({ state: "armed", boundFolderId: null } as const);
+          assert.include(arm, expected);
           yield* tick(250);
-          assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+          assert.include((yield* service.listActiveArms)[0], expected);
           yield* replaceMeta("audio", { rawResult: "cloud result", duration: 81_399.8 });
           yield* tick(250);
           assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "audio");
@@ -574,7 +585,7 @@ describe("DesktopSuperwhisperService", () => {
             yield* fixture();
           if (source === "progressed") {
             yield* writeFolder("real");
-            jumpWall(30_000);
+            jumpWall(700_000);
           }
           const arm = yield* service.arm({ target: draft(source), modeProfile: "raw" });
           yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "ghost")));
@@ -756,7 +767,6 @@ describe("DesktopSuperwhisperService", () => {
         Effect.gen(function* () {
           const { service, dir, writeFolder, tick, events } = yield* fixture({
             armStartTimeoutMs: 5_000,
-            boundStallTimeoutMs: 120_000,
           });
           yield* service.arm({ target: draft("deadline"), modeProfile: "raw" });
           const emptyDir = NodePath.join(dir, "empty");
@@ -805,7 +815,6 @@ describe("DesktopSuperwhisperService", () => {
           const { service, dir, writeFolder, events } = yield* fixture({
             nowMonotonicMs: () => now,
             armStartTimeoutMs: 5_000,
-            boundStallTimeoutMs: 120_000,
           });
           yield* service.arm({ target: draft("late-rm"), modeProfile: "raw" });
           const emptyDir = NodePath.join(dir, "empty");
@@ -1364,68 +1373,87 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
-  it.effect.each(["symlink", "missing after WAV"] as const)(
-    "holds an initially empty folder on %s even when another recording is available",
-    (change) =>
-      withFs(
-        Effect.gen(function* () {
-          const { service, dir, writeFolder, tick, events } = yield* fixture();
-          yield* service.arm({ target: draft("lost"), modeProfile: "raw" });
-          const folder = NodePath.join(dir, "initial");
-          yield* Effect.promise(() => NodeFSP.mkdir(folder));
-          yield* tick();
-          const [bound] = yield* service.listActiveArms;
-          if (!bound) return yield* Effect.die("Expected bound arm");
-          assert.include(bound, { state: "bound", boundFolderId: "initial" });
-          if (change === "missing after WAV") {
-            const wav = NodePath.join(folder, "output.wav");
-            yield* Effect.promise(() => NodeFSP.writeFile(wav, "wave"));
-            yield* tick();
-            yield* Effect.promise(() => NodeFSP.rm(wav));
-            yield* tick();
-          }
-          yield* writeFolder("other", { rawResult: "unrelated" });
-          yield* Effect.promise(async () => {
-            await NodeFSP.rm(folder, { recursive: true });
-            if (change === "symlink") await NodeFSP.symlink(NodePath.join(dir, "other"), folder);
-          });
-          yield* tick();
-          assert.deepEqual(events.at(-1), {
-            type: "arm-ended",
-            arm: {
-              ...bound,
-              state: "held",
-              reason: "The bound Superwhisper recording folder disappeared or changed.",
-            },
-          });
-          assert.deepEqual(yield* service.listActiveArms, []);
-          assert.deepEqual(yield* service.listPendingDeliveries, []);
-        }),
-      ),
-  );
-
-  it.effect("holds the original binding when a folder disappears", () =>
+  it.effect("holds an initially empty folder on symlink even when another one is available", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, tick, events, closed } = yield* fixture();
-        yield* writeFolder("lost");
-        const arm = yield* service.arm({ target: draft("lost") });
-        yield* Effect.promise(() => NodeFSP.rm(NodePath.join(dir, "lost"), { recursive: true }));
-        yield* writeFolder("unrelated", { rawResult: "unrelated" });
-        yield* tick(250);
-        assert.deepEqual(yield* service.listActiveArms, []);
-        assert.deepEqual(yield* service.listPendingDeliveries, []);
-        assert.deepEqual(closed, [dir]);
-        assert.deepInclude(events, {
+        const { service, dir, writeFolder, tick, events } = yield* fixture();
+        yield* service.arm({ target: draft("lost"), modeProfile: "raw" });
+        const folder = NodePath.join(dir, "initial");
+        yield* Effect.promise(() => NodeFSP.mkdir(folder));
+        yield* tick();
+        const [bound] = yield* service.listActiveArms;
+        if (!bound) return yield* Effect.die("Expected bound arm");
+        assert.include(bound, { state: "bound", boundFolderId: "initial" });
+        yield* writeFolder("other", { rawResult: "unrelated" });
+        yield* Effect.promise(async () => {
+          await NodeFSP.rm(folder, { recursive: true });
+          await NodeFSP.symlink(NodePath.join(dir, "other"), folder);
+        });
+        yield* tick();
+        assert.deepEqual(events.at(-1), {
           type: "arm-ended",
           arm: {
-            ...arm,
+            ...bound,
             state: "held",
             reason: "The bound Superwhisper recording folder disappeared or changed.",
           },
         });
+        assert.deepEqual(yield* service.listActiveArms, []);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
       }),
     ),
+  );
+
+  it.effect.each(["before", "after"] as const)(
+    "keeps its turn when its recording is deleted %s being transcribed, and reports a lost folder",
+    (when) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, homeDir, record, speak, tick, settle, deliveries, events } =
+            yield* fixture();
+          const a = thread("a");
+          const b = thread("b");
+          const first = yield* service.arm({ target: a });
+          yield* service.arm({ target: b });
+          yield* tick(110_000);
+          if (when === "before") yield* record("cancelled", 20);
+          else yield* speak("cancelled", 20);
+          yield* tick(30_000);
+          yield* Effect.promise(() =>
+            NodeFSP.rm(NodePath.join(dir, "cancelled"), { recursive: true }),
+          );
+          yield* tick();
+          assert.deepEqual(events.at(-1), { type: "arm-updated", arm: first });
+          // It has as long to start again as a new capture.
+          yield* tick(119_999);
+          assert.deepEqual(yield* armStates(service), [
+            ["armed", null],
+            ["armed", null],
+          ]);
+          yield* speak("redo", 20, "redo");
+          yield* settle;
+          yield* speak("two", 20, "two");
+          yield* settle;
+          assert.deepEqual(deliveries(), [
+            [a, "redo"],
+            [b, "two"],
+          ]);
+
+          const lost = yield* service.arm({ target: thread("lost") });
+          yield* record("lost", 20);
+          yield* tick();
+          yield* Effect.promise(() =>
+            NodeFSP.rename(NodePath.join(homeDir, "superwhisper"), NodePath.join(homeDir, "gone")),
+          );
+          yield* tick();
+          const ended = events.at(-1);
+          assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
+            armId: lost.armId,
+            state: "held",
+            reason: "The bound Superwhisper recording folder disappeared or changed.",
+          });
+        }),
+      ),
   );
 
   it.effect("holds a bound folder replaced by a symlink before reading its contents", () =>
@@ -1465,18 +1493,24 @@ describe("DesktopSuperwhisperService", () => {
       ),
   );
 
-  it.effect("moves the stall deadline when new partial metadata bytes are observed", () =>
+  it.effect.each([
+    { doing: "being recorded", seconds: 20, live: true, limitMs: 600_000 },
+    { doing: "being transcribed", seconds: 20, live: false, limitMs: 120_000 },
+    { doing: "being transcribed after 20 min", seconds: 1_200, live: false, limitMs: 240_000 },
+  ])("expires a recording $doing after $limitMs ms without a write", ({ seconds, live, limitMs }) =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, tick, events } = yield* fixture();
-        yield* writeFolder("stalled");
-        yield* service.arm({ target: draft("stalled") });
-        yield* tick(119_999);
+        const { service, dir, record, speak, jumpWall, tick, events } = yield* fixture();
+        yield* live ? record("stalled", seconds) : speak("stalled", seconds);
+        jumpWall(seconds * 1_000);
+        const arm = yield* service.arm({ target: draft("stalled") });
+        assert.equal(arm.boundFolderId, "stalled");
+        yield* tick(limitMs - 1);
         yield* Effect.promise(() =>
           NodeFSP.writeFile(NodePath.join(dir, "stalled", "meta.json"), '{"rawResult":'),
         );
         yield* tick();
-        yield* tick(119_999);
+        yield* tick(limitMs - 1);
         assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
         yield* tick(1);
         const ended = events.at(-1);
@@ -1488,23 +1522,27 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
-  it.effect("enforces the default hard timeout even while the WAV keeps growing", () =>
+  it.effect("keeps a recording for as long as it grows and expires it once it hangs", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, writeFolder, grow, tick, events } = yield* fixture();
-        yield* writeFolder("long");
+        const { service, record, tick, events } = yield* fixture();
+        yield* record("long", 1);
         yield* service.arm({ target: draft("long") });
-        for (let elapsed = 100_000; elapsed < 600_000; elapsed += 100_000) {
-          yield* grow("long");
+        for (let seconds = 100; seconds <= 1_500; seconds += 100) {
+          yield* record("long", seconds);
           yield* tick(100_000);
           assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
         }
-        yield* tick(100_000);
+        // The last write was seen 5 s into the last 100 s.
+        yield* tick(504_999);
+        assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
+        yield* tick(1);
         const ended = events.at(-1);
         assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
           state: "expired",
-          reason: "The Superwhisper recording reached the maximum capture time.",
+          reason: "The bound Superwhisper recording stopped making progress.",
         });
+        assert.deepEqual(yield* service.listActiveArms, []);
       }),
     ),
   );
@@ -1851,24 +1889,38 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
-  it.effect("leaves out recordings another capture is waiting for, holds or consumed", () =>
+  it.effect("offers a running recording that another capture awaits or holds, until it ends", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder } = yield* fixture();
-        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "next")));
-        assert.isTrue(yield* detects(service));
-        const waiting = yield* service.arm({ target: draft("waiting") });
-        assert.equal(waiting.state, "armed");
+        const { service, dir, record, speak, replaceMeta, importAudio, tick, settle } =
+          yield* fixture(ready);
+        yield* service.arm({ target: thread("a") });
         assert.isFalse(yield* detects(service));
-        yield* service.cancel({ armId: waiting.armId });
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "one")));
+        assert.isTrue(yield* detects(service));
+        yield* tick();
+        assert.deepEqual(yield* armStates(service), [["bound", "one"]]);
+        assert.isTrue(yield* detects(service));
+        yield* record("one", 300);
+        yield* tick();
+        assert.isTrue(yield* detects(service));
+        yield* speak("one", 300);
+        yield* tick();
         assert.isTrue(yield* detects(service));
 
-        yield* Effect.promise(() => NodeFSP.rmdir(NodePath.join(dir, "next")));
-        yield* writeFolder("held");
-        assert.isTrue(yield* detects(service));
-        const bound = yield* service.arm({ target: draft("bound") });
-        assert.equal(bound.boundFolderId, "held");
+        yield* replaceMeta("one", { rawResult: "first pass", modeName: "Voice" });
+        yield* settle;
+        assert.deepEqual(yield* armStates(service), [["stabilizing", "one"]]);
         assert.isFalse(yield* detects(service));
+        yield* importAudio("again", 300);
+        yield* tick();
+        assert.isFalse(yield* detects(service));
+
+        yield* record("two", 20);
+        const bound = yield* service.arm({ target: thread("b") });
+        assert.equal(bound.boundFolderId, "two");
+        assert.isTrue(yield* detects(service));
+        // The owner cancelled this capture, so the recording belongs to nobody.
         yield* service.cancel({ armId: bound.armId });
         assert.isFalse(yield* detects(service));
       }),
@@ -1886,7 +1938,7 @@ describe("DesktopSuperwhisperService", () => {
     (order) =>
       withFs(
         Effect.gen(function* () {
-          const { service, speak, importAudio, replaceMeta, tick, settle, deliveries } =
+          const { service, record, speak, importAudio, replaceMeta, tick, settle, deliveries } =
             yield* fixture(ready);
           const a = thread("a");
           const b = thread("b");
@@ -1914,7 +1966,7 @@ describe("DesktopSuperwhisperService", () => {
               [b, "two"],
             ]);
           } else {
-            yield* speak("two", 15);
+            yield* record("two", 15);
             yield* tick(30_000);
             assert.deepEqual((yield* armStates(service))[1], ["bound", "two"]);
             // Superwhisper is busy, so the retry is still to come after far more than its grace.
@@ -2299,6 +2351,254 @@ describe("DesktopSuperwhisperService", () => {
           }),
         );
         assert.deepEqual(fixtureAfterClose.closed, [fixtureAfterClose.dir]);
+      }),
+    ),
+  );
+
+  it.effect("gives a recording being transcribed to the thread armed then, not the next one", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, speak, replaceMeta, jumpWall, tick, settle, deliveries } =
+          yield* fixture(ready);
+        yield* speak("one", 100);
+        jumpWall(105_000);
+        assert.isTrue(yield* detects(service));
+        yield* service.arm({ target: thread("a") });
+        yield* service.arm({ target: thread("b") });
+        // The next recording's first file arrives before this transcript does.
+        yield* speak("two", 15);
+        yield* tick();
+        yield* replaceMeta("one", { rawResult: "one", modeName: "Voice" });
+        yield* settle;
+        yield* speak("two", 30, "two");
+        yield* settle;
+        assert.sameDeepMembers(deliveries(), [
+          [thread("a"), "one"],
+          [thread("b"), "two"],
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("never gives a longer import to a second recording of the import's length", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, speak, importAudio, tick, settle, deliveries } = yield* fixture(ready);
+        yield* service.arm({ target: thread("a") });
+        yield* speak("one", 286);
+        yield* tick();
+        yield* service.arm({ target: thread("b") });
+        yield* speak("one", 286, "one, first pass");
+        yield* speak("two", 300, "two, first pass");
+        yield* settle;
+        yield* importAudio("one-again", 300, "one, final");
+        yield* settle;
+        yield* tick(60_000);
+        assert.sameDeepMembers(deliveries(), [
+          [thread("a"), "one, first pass"],
+          [thread("b"), "two, first pass"],
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps a live recording bound when the wall clock steps back during it", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, speak, settle, deliveries } = yield* fixture(ready);
+        yield* service.arm({ target: thread("a") });
+        yield* service.arm({ target: thread("b") });
+        yield* speak("one", 60, "one");
+        yield* Effect.promise(async () => {
+          const written = ((await folderTime(NodePath.join(dir, "one"))) + 57_300) / 1_000;
+          await NodeFSP.utimes(NodePath.join(dir, "one", "output.wav"), written, written);
+        });
+        yield* settle;
+        yield* speak("two", 30, "two");
+        yield* settle;
+        assert.deepEqual(deliveries(), [
+          [thread("a"), "one"],
+          [thread("b"), "two"],
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps a short recording it watched when the clock steps back during it", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, record, speak, tick, settle, deliveries } = yield* fixture(ready);
+        yield* service.arm({ target: thread("a") });
+        yield* record("one", 1);
+        yield* tick();
+        yield* tick(4_000);
+        yield* speak("one", 5, "one");
+        yield* Effect.promise(async () => {
+          const written = ((await folderTime(NodePath.join(dir, "one"))) + 2_000) / 1_000;
+          await NodeFSP.utimes(NodePath.join(dir, "one", "output.wav"), written, written);
+        });
+        yield* settle;
+        assert.deepEqual(deliveries(), [[thread("a"), "one"]]);
+      }),
+    ),
+  );
+
+  it.effect("delivers an 11 minute recording that never stopped growing", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, speak, tick, settle, deliveries } = yield* fixture();
+        yield* service.arm({ target: thread("a") });
+        for (let seconds = 60; seconds <= 660; seconds += 60) {
+          yield* speak("one", seconds);
+          yield* tick(60_000);
+        }
+        yield* speak("one", 660, "one");
+        yield* settle;
+        yield* tick(2_000);
+        assert.deepEqual(deliveries(), [[thread("a"), "one"]]);
+      }),
+    ),
+  );
+
+  it.effect("does not count sleep as a stalled recording", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, speak, tick, sleep, settle, deliveries } = yield* fixture();
+        yield* service.arm({ target: thread("a") });
+        yield* speak("one", 30);
+        yield* tick();
+        // The first scan after waking runs before Superwhisper writes again.
+        yield* sleep(3_600_000);
+        yield* speak("one", 60, "one");
+        yield* settle;
+        assert.deepEqual(deliveries(), [[thread("a"), "one"]]);
+      }),
+    ),
+  );
+
+  it.effect("gives two unfinished recordings to two late threads in the order they were made", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, record, speak, settle, deliveries } = yield* fixture();
+        yield* speak("one", 40);
+        yield* record("two", 15);
+        const a = yield* service.arm({ target: thread("a") });
+        const b = yield* service.arm({ target: thread("b") });
+        assert.deepEqual([a.boundFolderId, b.boundFolderId], ["one", "two"]);
+        yield* speak("two", 30, "two");
+        yield* settle;
+        yield* speak("one", 40, "one");
+        yield* settle;
+        assert.deepEqual(deliveries(), [
+          [b.target, "two"],
+          [a.target, "one"],
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("takes the older of two recordings whose first files arrive in one scan", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, speak, settle, deliveries } = yield* fixture();
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "one")));
+        const a = yield* service.arm({ target: thread("a") });
+        const b = yield* service.arm({ target: thread("b") });
+        yield* speak("one", 10, "one");
+        yield* speak("two", 10, "two");
+        yield* settle;
+        yield* settle;
+        assert.deepEqual(deliveries(), [
+          [a.target, "one"],
+          [b.target, "two"],
+        ]);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "cancelled while recording", stopped: false },
+    { name: "stopped and still being transcribed", stopped: true },
+  ])("gives the next recording to the right thread when the first was $name", ({ stopped }) =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, record, speak, tick, settle, deliveries } = yield* fixture();
+        const a = thread("a");
+        const b = thread("b");
+        yield* service.arm({ target: a });
+        yield* service.arm({ target: b });
+        yield* stopped ? speak("one", 1) : record("one", 1);
+        yield* tick(10_000);
+        const next = NodePath.join(dir, "next");
+        yield* Effect.promise(() => NodeFSP.mkdir(next));
+        // The file system dates this folder now, so the first recording must have been written before.
+        yield* Effect.promise(async () => {
+          const written = ((await folderTime(next)) - 1) / 1_000;
+          await NodeFSP.utimes(NodePath.join(dir, "one", "output.wav"), written, written);
+        });
+        yield* tick(1_000);
+        assert.deepEqual(yield* armStates(service), [
+          ["bound", "one"],
+          stopped ? ["bound", "next"] : ["armed", null],
+        ]);
+        yield* record("next", 15);
+        yield* tick(6_000);
+        assert.deepEqual(yield* armStates(service), [
+          ["bound", stopped ? "one" : "next"],
+          stopped ? ["bound", "next"] : ["armed", null],
+        ]);
+        yield* speak("next", 30, "next");
+        yield* settle;
+        assert.deepEqual(deliveries(), [[stopped ? b : a, "next"]]);
+        if (stopped) yield* speak("one", 1, "one");
+        else yield* speak("two", 20, "two");
+        yield* settle;
+        assert.deepEqual(deliveries()[1], stopped ? [a, "one"] : [b, "two"]);
+      }),
+    ),
+  );
+
+  it.effect.each(["is transcribed", "waits for its retry"] as const)(
+    "survives half an hour of sleep while a recording %s",
+    (stage) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, speak, importAudio, tick, sleep, settle, deliveries } =
+            yield* fixture(ready);
+          yield* service.arm({ target: thread("a") });
+          const waits = stage === "waits for its retry";
+          yield* speak("one", 300, waits ? "first pass" : undefined);
+          yield* settle;
+          yield* sleep(1_800_000);
+          yield* tick(30_000);
+          assert.deepEqual(deliveries(), []);
+          yield* speak("one", 300, "first pass");
+          yield* settle;
+          yield* importAudio("again", 300, "final");
+          yield* settle;
+          assert.deepEqual(deliveries(), [[thread("a"), "final"]]);
+        }),
+      ),
+  );
+
+  it.effect("waits as long as Jarvis does after an empty recording", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, speak, jumpWall, tick, settle, importAudio, deliveries } =
+          yield* fixture(ready);
+        yield* service.arm({ target: thread("a") });
+        yield* speak("one", 300, "first pass");
+        yield* settle;
+        yield* speak("tapped", 1, { rawResult: "", duration: 1_000, processingTime: 500 });
+        yield* tick(100_000);
+        assert.deepEqual(deliveries(), []);
+        jumpWall(121_300);
+        // Jarvis is free now, and usually needs up to 42 s to start.
+        yield* tick(59_999);
+        assert.deepEqual(deliveries(), []);
+        yield* importAudio("again", 300, "final");
+        yield* settle;
+        assert.deepEqual(deliveries(), [[thread("a"), "final"]]);
       }),
     ),
   );

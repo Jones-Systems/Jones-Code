@@ -276,14 +276,18 @@ should restore the waveform without sending, even after a delayed setup reply.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
 A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
 transcribe it again; the second transcript is sent, or the first if none comes.
+A recording has no length limit. If it is cancelled in Superwhisper before it has a
+transcript, the button keeps its turn for the recording that follows, for two
+minutes if the cancelled one was removed.
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
 While Superwhisper is recording or transcribing, plain Enter does the same as the
 idle button when the composer is empty, or when focus is on the page rather than
-a control. It never cancels a capture. Without a recording, Enter keeps its usual
-action, including **Resume thread**. With a question card open, Enter in its empty
+a control. This also works while another thread waits for or holds that recording;
+the second thread then gets the next one. It never cancels a capture. Without a
+recording, Enter keeps its usual action, including **Resume thread**. With a question card open, Enter in its empty
 answer box or on the page records for the open question instead; the composer
 still records for the thread. The same fixture file covers side-by-side threads, and the
 [full-app question tests](../../apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx)

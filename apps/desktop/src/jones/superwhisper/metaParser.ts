@@ -115,10 +115,18 @@ function finiteNumber(value: unknown): number | null {
 // macOS can pad a WAV header to 4 KiB; the audio starts well inside this.
 const WAV_HEADER_BYTES = 8_192;
 
-/** The length of the audio written so far, from the header's byte rate. */
-function wavAudioMs(header: Buffer, fileSize: number): number | null {
+export interface WavAudio {
+  /** Length of the audio written so far, or null while it cannot be read. */
+  readonly audioMs: number | null;
+  /** Superwhisper fills in the header's sizes when the recording stops. */
+  readonly audioState: "open" | "closed" | "unknown";
+}
+const UNKNOWN_AUDIO: WavAudio = { audioMs: null, audioState: "unknown" };
+
+/** Reads the header's byte rate and sizes. */
+function wavAudio(header: Buffer, fileSize: number): WavAudio {
   if (header.toString("latin1", 0, 4) !== "RIFF" || header.toString("latin1", 8, 12) !== "WAVE") {
-    return null;
+    return UNKNOWN_AUDIO;
   }
   let byteRate = 0;
   for (let offset = 12; offset + 8 <= header.length;) {
@@ -127,17 +135,20 @@ function wavAudioMs(header: Buffer, fileSize: number): number | null {
     const body = offset + 8;
     if (kind === "fmt " && body + 12 <= header.length) byteRate = header.readUInt32LE(body + 8);
     if (kind === "data") {
-      if (byteRate === 0) return null;
-      // The declared length stays provisional until the recording ends.
+      if (byteRate === 0) return UNKNOWN_AUDIO;
       const written = Math.max(0, fileSize - body);
-      return ((length > 0 && length < written ? length : written) / byteRate) * 1_000;
+      const closed = header.readUInt32LE(4) + 8 === fileSize && length > 0 && length <= written;
+      return {
+        audioMs: ((length > 0 && length < written ? length : written) / byteRate) * 1_000,
+        audioState: closed ? "closed" : "open",
+      };
     }
     offset = body + length + (length % 2);
   }
-  return null;
+  return UNKNOWN_AUDIO;
 }
 
-async function readWavAudioMs(filePath: string, fileSize: number): Promise<number | null> {
+async function readWavAudio(filePath: string, fileSize: number): Promise<WavAudio> {
   let handle: NodeFSP.FileHandle | undefined;
   try {
     handle = await NodeFSP.open(filePath, SAFE_READ_FLAGS);
@@ -147,9 +158,9 @@ async function readWavAudioMs(filePath: string, fileSize: number): Promise<numbe
       WAV_HEADER_BYTES,
       0,
     );
-    return wavAudioMs(buffer.subarray(0, bytesRead), fileSize);
+    return wavAudio(buffer.subarray(0, bytesRead), fileSize);
   } catch {
-    return null;
+    return UNKNOWN_AUDIO;
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -167,6 +178,8 @@ interface RecordingMetadata {
   readonly llmResult: string | null;
   readonly hasExplicitEmptyTranscript: boolean;
   readonly languageModelName: string | null;
+  /** Whether a language model is named, so its text replaces the transcript. */
+  readonly formatted: boolean;
   readonly modeName: string | null;
   readonly modelName: string | null;
   // Superwhisper 2.18.5 stores duration in milliseconds (6420 for 6.42 seconds).
@@ -177,13 +190,11 @@ interface RecordingMetadata {
   readonly segments: unknown;
 }
 
-interface RecordingFiles {
+interface RecordingFiles extends WavAudio {
   readonly hasRecordingFiles: boolean;
   readonly hasInvalidRecordingFile: boolean;
   readonly bothMissing: boolean;
   readonly wavStats: WavStats | null;
-  /** Length of the audio in the WAV, or null while it cannot be read. */
-  readonly audioMs: number | null;
   readonly metaSha256: string | null;
   readonly metaMtimeMs: number | null;
   readonly wavObserved: boolean;
@@ -215,7 +226,7 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       (wav.kind === "ready" && !wav.stats.isFile()),
     bothMissing: wav.kind === "missing" && meta.kind === "missing",
     wavStats,
-    audioMs: wavStats === null ? null : await readWavAudioMs(wavPath, wavStats.size),
+    ...(wavStats === null ? UNKNOWN_AUDIO : await readWavAudio(wavPath, wavStats.size)),
     wavObserved: wav.kind === "ready" || wav.kind === "missing",
     metaObserved: meta.kind === "ready" || meta.kind === "missing",
     metaMtimeMs: meta.kind === "ready" ? meta.mtimeMs : null,
@@ -240,6 +251,7 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
   const rawResult = trimmedString(data.rawResult);
   const result = trimmedString(data.result);
   const llmResult = trimmedString(data.llmResult);
+  const languageModelName = trimmedString(data.languageModelName);
   const duration = finiteNumber(data.duration);
   const processingTime = finiteNumber(data.processingTime);
   const hasExplicitEmptyTranscript =
@@ -262,7 +274,8 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       result,
       llmResult,
       hasExplicitEmptyTranscript,
-      languageModelName: trimmedString(data.languageModelName),
+      languageModelName,
+      formatted: (trimmedString(data.languageModelKey) ?? languageModelName) !== null,
       modeName: trimmedString(data.modeName),
       modelName: trimmedString(data.modelName),
       duration,
