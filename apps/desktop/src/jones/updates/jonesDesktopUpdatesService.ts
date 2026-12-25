@@ -126,8 +126,11 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     ...(input.client === undefined ? {} : { client: input.client }),
     ...input.native,
   });
-  const background = preparation.attach(controller, (source) =>
-    coordinator === undefined ? Promise.resolve(true) : coordinator.backgroundSuppressed(source),
+  const background = preparation.attach(
+    controller,
+    (source) =>
+      coordinator === undefined ? Promise.resolve(true) : coordinator.backgroundSuppressed(source),
+    () => coordinator?.laptopWorkActive() === true,
   );
   coordinator = createInstallPlanCoordinator({
     store: planStore,

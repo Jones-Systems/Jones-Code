@@ -18,6 +18,10 @@ import {
   QualifiedRuntimeBlockedError,
 } from "./qualifiedRuntime.ts";
 
+/** The runtime's `t3`. It opens the app in its own folder, so a copy needs the app beside it. */
+export const darwinRuntimeWrapper = (executable: string): string =>
+  `#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nexport ELECTRON_RUN_AS_NODE=1\nexec "$root/Jones Code.app/Contents/MacOS/${executable}" "$root/Jones Code.app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" "$@"\n`;
+
 export interface DarwinStageCommand {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -498,7 +502,7 @@ export async function extractQualifiedDarwinRuntime(input: {
       NodePath.join(destination, "Contents", "Resources", "app.asar"),
       { version, source: input.artifact.candidate.source, tree: input.artifact.candidate.tree },
     );
-    const wrapper = `#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nexport ELECTRON_RUN_AS_NODE=1\nexec "$root/Jones Code.app/Contents/MacOS/${executable}" "$root/Jones Code.app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" "$@"\n`;
+    const wrapper = darwinRuntimeWrapper(executable);
     await NodeFSP.writeFile(NodePath.join(input.destination, "t3"), wrapper, {
       flag: "wx",
       mode: 0o700,

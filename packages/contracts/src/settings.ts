@@ -8,6 +8,7 @@ import {
   threadActivitySettingsPatchFields,
 } from "./jones/threadActivitySettings.ts";
 import { AgentDecisionSnapshotAccessEnabled } from "./jones/decisionSnapshotAccess.ts";
+import { DispatcherDefaultModelSelection } from "./jones/dispatcherSettings.ts";
 import { AutoUpdateProviders } from "./jones/providerAutoUpdate.ts";
 import { ServerBrowserUseInstalledChrome } from "./jones/browserEngine.ts";
 import { WorkModeEnabled } from "./jones/workMode.ts";
@@ -1705,6 +1706,7 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  dispatcherDefaultModelSelection: DispatcherDefaultModelSelection,
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
@@ -2532,6 +2534,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  dispatcherDefaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

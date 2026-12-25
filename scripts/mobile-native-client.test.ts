@@ -7,8 +7,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as NodeOS from "node:os";
 
-import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-native-client.ts";
+import { nativeBuildInvocation, nativeBuildJobs } from "./jones/nativeBuildLimits.ts";
+import {
+  NativeClientError,
+  nativeBuildMode,
+  resolveArtifact,
+  runBuildTool,
+} from "./mobile-native-client.ts";
 
 const fingerprint = "b".repeat(40);
 // No PATH and no shared cache: a build or Blacksmith dispatch that slips through fails fast.
@@ -87,3 +94,78 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.la
     );
   },
 );
+
+it("build jobs default to a third of the CPUs and never exceed six", () => {
+  assert.deepStrictEqual(
+    [1, 2, 8, 12, 18, 64].map((cpus) => nativeBuildJobs(undefined, cpus)),
+    [1, 1, 2, 4, 6, 6],
+  );
+  assert.strictEqual(nativeBuildJobs("2", 12), 2);
+  assert.strictEqual(nativeBuildJobs("64", 12), 6);
+  for (const invalid of ["", "0", "-1", "all", "1.5"])
+    assert.strictEqual(nativeBuildJobs(invalid, 12), 4);
+});
+
+it("xcodebuild tells the build nested in expo-modules-jsi to stay at two jobs", () => {
+  const { args } = nativeBuildInvocation("xcodebuild", ["build"], {
+    jobs: 6,
+    platform: "darwin",
+    gradlew: "gradlew",
+  });
+  assert.include(args, "JONES_NESTED_XCODE_JOBS=2");
+});
+
+it("gradle gets bounded workers and a low-priority daemon, without stacking nice", () => {
+  const gradle = (platform: NodeJS.Platform) =>
+    nativeBuildInvocation("gradle", ["app:assembleDebug"], {
+      jobs: 4,
+      platform,
+      gradlew: "gradlew",
+    });
+  assert.deepStrictEqual(gradle("linux"), {
+    program: "gradlew",
+    args: ["app:assembleDebug", "--max-workers=4", "--priority=low"],
+    nice: false,
+  });
+  assert.deepStrictEqual(gradle("win32").args, ["app:assembleDebug", "--max-workers=4"]);
+});
+
+it.layer(NodeServices.layer)("heavy build commands", (it) => {
+  it.effect("run at low priority with children, and xcodebuild gets the job cap", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "native-build-tools-" });
+      // Each fake tool records its arguments and the priority a child process sees.
+      for (const tool of ["pod", "xcrun"]) {
+        const file = path.join(directory, tool);
+        yield* fs.writeFileString(
+          file,
+          `#!/bin/sh\necho "$@" > ${tool}.args\nsh -c 'nice; :' > ${tool}.nice\n`,
+        );
+        yield* fs.chmod(file, 0o755);
+      }
+      const environment = yield* HostProcess.Environment;
+      const run = (tool: "pod" | "xcodebuild", args: string[]) =>
+        runBuildTool(tool, args, directory).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...environment,
+            PATH: `${directory}:${environment.PATH}`,
+            T3_NATIVE_CLIENT_JOBS: "1",
+          }),
+        );
+      yield* run("pod", ["install"]);
+      yield* run("xcodebuild", ["-scheme", "App", "build"]);
+      const read = (name: string) =>
+        fs.readFileString(path.join(directory, name)).pipe(Effect.map((text) => text.trim()));
+      const expected = String(Math.min(19, NodeOS.getPriority() + 10));
+      assert.strictEqual(yield* read("pod.nice"), expected);
+      assert.strictEqual(yield* read("xcrun.nice"), expected);
+      assert.strictEqual(yield* read("pod.args"), "install");
+      assert.strictEqual(
+        yield* read("xcrun.args"),
+        "xcodebuild -jobs 1 -scheme App build SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO JONES_NESTED_XCODE_JOBS=1",
+      );
+    }),
+  );
+});
