@@ -1,3 +1,4 @@
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -16,7 +17,7 @@ vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ goBack: () => {} }),
+  useNavigation: () => ({ goBack: () => {}, navigate: () => {} }),
 }));
 vi.mock("../../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("../../../components/ui/FitSheet", () => ({
@@ -66,6 +67,23 @@ vi.mock("./gitSheetComponents", () => ({
   },
 }));
 
+// The thread's Git menu, which sends its quick action without this sheet.
+vi.mock("../../../components/ui/Dialog", () => ({ alert: () => {} }));
+vi.mock("../../../native/useOpenPullRequest", () => ({
+  useOpenPullRequest: () => async () => true,
+}));
+vi.mock("../../../state/entities", () => ({ useThreadShell: () => null }));
+vi.mock("../../../state/pull-request-observations", () => ({
+  useReconciledThreadPullRequests: () => [],
+}));
+vi.mock("../../../state/session", () => ({ useEnvironmentScope: () => true }));
+vi.mock("../../../state/use-remote-environment-registry", () => ({
+  useRemoteEnvironmentRuntime: () => null,
+}));
+vi.mock("../../pull-requests/pullRequestGlyphs", () => ({ PullRequestGlyph: {} }));
+vi.mock("../../terminal/terminalMenu", () => ({ buildThreadTerminalMenu: () => null }));
+
+import { type ThreadGitMenuProps, useThreadGitMenuDefinition } from "../ThreadGitControls";
 import { GitConfirmSheet } from "./GitConfirmSheet";
 
 function setup(refName: string | null, params: Record<string, string>) {
@@ -123,4 +141,46 @@ it("pushes only the feature branch it just created", async () => {
   const [created, pushed] = state.ran as [{ create: string }, object];
   expect(created.create).toBeTruthy();
   expect(pushed).toEqual({ action: "push", expectedBranch: created.create });
+});
+
+it("sends the branch the Git menu shows with its quick action", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const ran: object[] = [];
+  let menu: ReturnType<typeof useThreadGitMenuDefinition> = null;
+  const gitStatus = {
+    isRepo: true,
+    refName: "topic",
+    isDefaultRef: false,
+    hasPrimaryRemote: true,
+    hasUpstream: true,
+    hasWorkingTreeChanges: true,
+    workingTree: { files: [], insertions: 1, deletions: 0 },
+    aheadCount: 0,
+    behindCount: 0,
+    pr: null,
+  } as unknown as VcsStatusResult;
+  const props: ThreadGitMenuProps = {
+    environmentId: "environment",
+    threadId: "thread",
+    currentBranch: "topic",
+    gitStatus,
+    gitOperationLabel: null,
+    onPull: async () => {},
+    onRunAction: async (input) => {
+      ran.push(input);
+      return null;
+    },
+  };
+  function Menu() {
+    menu = useThreadGitMenuDefinition(props);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Menu />));
+
+  const quickAction = menu!.items.find((item) => item.id === "git-quick-action")!;
+  await act(async () => (quickAction as { onPress: () => void }).onPress());
+  await act(async () => root.unmount());
+
+  expect(ran).toEqual([{ action: expect.stringContaining("commit"), expectedBranch: "topic" }]);
 });
