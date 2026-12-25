@@ -51,6 +51,7 @@ const UsageResponse = Schema.Struct({
   cedar_ember: Schema.optional(Schema.NullOr(Schema.Unknown)),
 });
 const decodeCedarEmber = Schema.decodeUnknownOption(CedarEmber);
+const decodeCedarEmberEffect = Schema.decodeUnknownEffect(CedarEmber);
 const ClaimResponse = Schema.Struct({
   result: Schema.Literals([
     "reset",
@@ -72,9 +73,11 @@ const RESET_CREDIT_FAILURES = {
   unconfirmed:
     "Claude could not confirm the reset. If you are still limited in a moment, try again.",
   requestFailed: "Claude could not redeem the reset.",
+  grantsUnreadable:
+    "Claude did not say which resets you have left, so nothing was used now. Try again soon.",
 } as const;
 
-class ClaudeResetCreditError extends Schema.TaggedError<ClaudeResetCreditError>()(
+export class ClaudeResetCreditError extends Schema.TaggedError<ClaudeResetCreditError>()(
   "ClaudeResetCreditError",
   {
     reason: Schema.Literals(
@@ -129,20 +132,25 @@ const grantKind = (grant: typeof Grant.Type): ResetKind => {
   return session && !other ? "session" : other && !session ? "weekly" : "full";
 };
 
+const usableGrants = (cedarEmber: typeof CedarEmber.Type, nowMs: number) =>
+  cedarEmber.eligible
+    ? (cedarEmber.grants ?? [])
+        .flatMap((raw) => Option.toArray(decodeGrant(raw)))
+        .filter(
+          (grant) =>
+            !grant.paused &&
+            grant.usable_now &&
+            (grant.ends_at == null || isFutureTimestamp(grant.ends_at, nowMs)),
+        )
+    : [];
+
 export function claudeResetCreditsToContract(
   block: unknown,
   nowMs: number,
 ): ServerProviderResetCredits | undefined {
   const parsed = decodeCedarEmber(block);
   if (Option.isNone(parsed) || !parsed.value.eligible) return undefined;
-  const live = (parsed.value.grants ?? [])
-    .flatMap((raw) => Option.toArray(decodeGrant(raw)))
-    .filter(
-      (grant) =>
-        !grant.paused &&
-        grant.usable_now &&
-        (grant.ends_at == null || isFutureTimestamp(grant.ends_at, nowMs)),
-    );
+  const live = usableGrants(parsed.value, nowMs);
   const next = live.find((grant) => grant.id === parsed.value.next_grant_id);
   const expiresAt = (grant: typeof Grant.Type | undefined) => {
     const at = grant?.ends_at ? DateTime.make(grant.ends_at) : Option.none();
@@ -209,26 +217,45 @@ const withClaudeHeaders = (token: string, version: string) =>
     "user-agent": `claude-cli/${version} (external, cli)`,
   });
 
+const readCedarEmber = Effect.fn("claudeResetCredits.readCedarEmber")(function* (
+  token: string,
+  version: string,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const response = yield* client.execute(
+    HttpClientRequest.get(`${API_BASE}/api/oauth/usage`, {
+      urlParams: { cedar_ember: "1", skip_spend: "1" },
+    }).pipe(withClaudeHeaders(token, version)),
+  );
+  const body = yield* HttpClientResponse.schemaBodyJson(UsageResponse)(
+    yield* HttpClientResponse.filterStatusOk(response),
+  );
+  return body.cedar_ember;
+});
+
 export const readClaudeResetCredits = Effect.fn("readClaudeResetCredits")(
   function* (configDir: string, version: string) {
     const token = yield* readAccessToken(configDir);
     if (!token) return undefined;
-    const client = yield* HttpClient.HttpClient;
-    const response = yield* client.execute(
-      HttpClientRequest.get(`${API_BASE}/api/oauth/usage`, {
-        urlParams: { cedar_ember: "1", skip_spend: "1" },
-      }).pipe(withClaudeHeaders(token, version)),
-    );
-    const body = yield* HttpClientResponse.schemaBodyJson(UsageResponse)(
-      yield* HttpClientResponse.filterStatusOk(response),
-    );
     return claudeResetCreditsToContract(
-      body.cedar_ember,
+      yield* readCedarEmber(token, version),
       DateTime.toEpochMillis(yield* DateTime.now),
     );
   },
   Effect.timeout("10 seconds"),
   Effect.orElseSucceed(() => undefined),
+);
+
+/** Every reset that can be used now. `claudeResetCreditsToContract` groups them for display. */
+export const readClaudeResetGrants = Effect.fn("readClaudeResetGrants")(
+  function* (token: string, version: string) {
+    const cedarEmber = yield* decodeCedarEmberEffect(yield* readCedarEmber(token, version));
+    return usableGrants(cedarEmber, DateTime.toEpochMillis(yield* DateTime.now))
+      .filter((grant) => grant.resets_left > 0)
+      .map((grant) => ({ id: grant.id, label: RESET_KINDS[grantKind(grant)].label }));
+  },
+  Effect.timeout("10 seconds"),
+  Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "grantsUnreadable", cause })),
 );
 
 export const readClaudeOauthAccount = (accountConfigPath: string) =>
@@ -258,17 +285,11 @@ const CLAIM_OUTCOMES = {
   ineligible: "noCredit",
 } as const satisfies Record<string, ProviderConsumeResetCreditOutcome>;
 
-/** requestId is the claim's idempotency key. */
-export const consumeClaudeResetCredit = Effect.fn("consumeClaudeResetCredit")(function* (input: {
+/** Read once per redemption, so its record and its claim name the same account. */
+export const readClaudeResetAccount = Effect.fn("readClaudeResetAccount")(function* (input: {
   readonly configDir: string;
   readonly accountConfigPath: string;
-  readonly version: string;
-  readonly grantId: string;
-  readonly requestId: string;
 }) {
-  if (!GRANT_ID.test(input.grantId) || !REQUEST_ID.test(input.requestId)) {
-    return yield* new ClaudeResetCreditError({ reason: "malformedCredit" });
-  }
   const token = yield* readAccessToken(input.configDir).pipe(
     Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "loginUnreadable", cause })),
   );
@@ -279,6 +300,26 @@ export const consumeClaudeResetCredit = Effect.fn("consumeClaudeResetCredit")(fu
   if (!token || !organization) {
     return yield* new ClaudeResetCreditError({ reason: "signedOut" });
   }
+  const { accountUuid } = config.oauthAccount ?? {};
+  return {
+    token,
+    organization,
+    // One organization can hold several people's accounts, each with its own resets.
+    member: typeof accountUuid === "string" ? accountUuid.trim() : "",
+  };
+});
+
+/** requestId is the claim's idempotency key. */
+export const consumeClaudeResetCredit = Effect.fn("consumeClaudeResetCredit")(function* (input: {
+  readonly account: { readonly token: string; readonly organization: string };
+  readonly version: string;
+  readonly grantId: string;
+  readonly requestId: string;
+}) {
+  if (!GRANT_ID.test(input.grantId) || !REQUEST_ID.test(input.requestId)) {
+    return yield* new ClaudeResetCreditError({ reason: "malformedCredit" });
+  }
+  const { token, organization } = input.account;
   const client = yield* HttpClient.HttpClient;
   const response = yield* client
     .execute(

@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "claude-reset-claims",
+  "jonesOwnedPaths": ["apps/server/src/jones/provider/claudeResetClaims.ts"],
+  "hookPaths": [
+    "apps/server/src/provider/claudeResetCredits.ts",
+    "apps/server/src/provider/claudeResetCredits.test.ts",
+    "apps/server/src/provider/resetCreditCoordinator.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/provider/resetCreditCoordinator.ts",
+      "to": "apps/server/src/jones/provider/claudeResetClaims.ts"
+    }
+  ]
+}
