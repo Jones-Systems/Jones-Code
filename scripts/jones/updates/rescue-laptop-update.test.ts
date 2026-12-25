@@ -564,6 +564,7 @@ async function idleRescueHome() {
 
 it.each([
   "ready",
+  "ready-framework",
   "completion",
   "plan",
   "selection",
@@ -574,6 +575,7 @@ it.each([
   "recent",
   "mounted",
   "symlink",
+  "symlinked-handle",
   "wrong-owner",
   "wrong-device",
   "unknown-worker",
@@ -582,6 +584,13 @@ it.each([
   const handle = "f".repeat(64);
   const attempt = NodePath.join(root, "apps", "attempts", "stage-Ab12cd");
   const copy = NodePath.join(attempt, handle);
+  const framework = NodePath.join(
+    "Jones Code.app",
+    "Contents",
+    "Frameworks",
+    "Electron Framework.framework",
+    "Versions",
+  );
   for (const folder of [
     "apps",
     "apps/attempts",
@@ -623,6 +632,16 @@ it.each([
   if (condition === "completion")
     await NodeFSP.writeFile(NodePath.join(attempt, "completion.json"), "");
   if (condition === "symlink") await NodeFSP.symlink("partial", NodePath.join(copy, "link"));
+  if (condition === "symlinked-handle") {
+    const elsewhere = NodePath.join(home, "external-copy");
+    await NodeFSP.rename(copy, elsewhere);
+    await NodeFSP.symlink(elsewhere, copy);
+  }
+  if (condition === "ready-framework") {
+    const versions = NodePath.join(copy, framework);
+    await NodeFSP.mkdir(NodePath.join(versions, "A"), { recursive: true });
+    await NodeFSP.symlink("A", NodePath.join(versions, "Current"));
+  }
   const shim = `
 import os, pathlib, runpy, sys, time
 state, tool, *args = sys.argv[1:]
@@ -653,12 +672,13 @@ except scope['Stop'] as problem:
 `;
   const args = ["--home", home, "--move-aside-copy", "stage-Ab12cd"];
   const before = await files(home);
-  if (condition === "ready") {
+  const ready = condition === "ready" || condition === "ready-framework";
+  if (ready) {
     expect(python(shim, condition, rescueTool, ...args).status).toBe(0);
     expect(await files(home)).toEqual(before);
   }
   const result = python(shim, condition, rescueTool, ...args, "--apply");
-  if (condition !== "ready") {
+  if (!ready) {
     expect(result.status, result.stderr).toBe(1);
     expect(await files(home)).toEqual(before);
     return;
@@ -666,12 +686,12 @@ except scope['Stop'] as problem:
   expect(result.status, result.stderr).toBe(0);
   await expect(NodeFSP.lstat(attempt)).rejects.toMatchObject({ code: "ENOENT" });
   const [saved] = await NodeFSP.readdir(NodePath.join(root, "rescue-kept"));
-  expect(
-    await NodeFSP.readFile(
-      NodePath.join(root, "rescue-kept", saved!, "stage-Ab12cd", handle, "partial"),
-      "utf8",
-    ),
-  ).toBe("preserve these bytes");
+  const movedCopy = NodePath.join(root, "rescue-kept", saved!, "stage-Ab12cd", handle);
+  expect(await NodeFSP.readFile(NodePath.join(movedCopy, "partial"), "utf8")).toBe(
+    "preserve these bytes",
+  );
+  if (condition === "ready-framework")
+    expect(await NodeFSP.readlink(NodePath.join(movedCopy, framework, "Current"))).toBe("A");
 });
 
 it.each([

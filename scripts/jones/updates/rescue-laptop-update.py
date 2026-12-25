@@ -80,7 +80,8 @@ def exists(path):
 
 def owned(path, device, kind, mode=0o022):
     info = path.lstat()
-    if not kind(info.st_mode) or info.st_dev != device or info.st_uid != os.getuid() or info.st_mode & mode:
+    if (not kind(info.st_mode) or info.st_dev != device or info.st_uid != os.getuid() or
+            (not stat.S_ISLNK(info.st_mode) and info.st_mode & mode)):
         raise Stop('An update path has unexpected type, ownership or permissions: ' + path.name)
     return info
 
@@ -174,7 +175,12 @@ def old_copy(root, active, device, name):
     pending = [copy]
     while pending:
         path = pending.pop()
-        info = owned(path, device, lambda mode: stat.S_ISDIR(mode) or stat.S_ISREG(mode))
+        parts = path.relative_to(copy).parts
+        in_bundle = len(parts) > 1 and parts[0].endswith('.app')
+        # Electron frameworks contain symlinks. Their own identity matters, and
+        # the tree walk and rename never follow their targets.
+        info = owned(path, device, lambda mode: stat.S_ISDIR(mode) or stat.S_ISREG(mode) or
+                     (in_bundle and stat.S_ISLNK(mode)))
         if stat.S_ISDIR(info.st_mode): pending.extend(path.iterdir())
     return attempt
 
