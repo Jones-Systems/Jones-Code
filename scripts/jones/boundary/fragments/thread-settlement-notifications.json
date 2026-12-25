@@ -21,6 +21,7 @@
     "packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.test.ts",
     "packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.ts",
     "apps/server/src/jones/settlementOrigins/projectRemaining.ts",
+    "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.ts",
     "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.ts",
     "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.test.ts"
   ],
@@ -83,6 +84,30 @@
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/settlementOrigins.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/tools.ts",
+      "to": "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/tools.ts",
+      "to": "apps/server/src/jones/settlementOrigins/SettlementOrigins.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "to": "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/settlementOrigins/SettlementOrigins.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.ts",
+      "to": "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
+      "to": "apps/server/src/jones/settlementOrigins/SettlementOrigins.ts"
     }
   ]
 }

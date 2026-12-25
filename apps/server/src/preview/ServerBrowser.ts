@@ -131,6 +131,8 @@ type ServerBrowserContextsLike = Pick<
     cdp: CDPSession,
     refresh: () => void,
   ) => Promise<void>;
+  /** Whether a resized page is drawn at its window's size until its own size is sent again. */
+  readonly drawsWindowAfterResize?: (context: BrowserContext) => boolean;
 };
 
 interface ServerBrowserContextsFactory {
@@ -1123,7 +1125,7 @@ const make = Effect.gen(function* () {
     if (!size) return;
     if (tab.zoomFactor === 1) {
       await tab.page.setViewportSize(size);
-      return;
+      if (!contexts.drawsWindowAfterResize?.(tab.page.context())) return;
     }
     const layout = (await layoutSize(tab))!;
     await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -1503,6 +1505,7 @@ const make = Effect.gen(function* () {
         void setRecordingScreencast(tab, tab.recording, false);
       });
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
+      if (contexts.drawsWindowAfterResize?.(context)) await applyZoom(tab);
     }
     await applyRendering(tab, snapshot);
     if (desktop) {

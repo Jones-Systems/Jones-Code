@@ -7,7 +7,7 @@
 // rest of it being loadable.
 import * as NodeChildProcess from "node:child_process";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "./jones/cloud/shutdownBudget.ts";
-import { proposeRuntimeStagingRetention } from "./jones/cloud/runtimeStagingRetention.ts";
+import { runRuntimeRetention } from "./jones/cloud/runtimeStagingRetention.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -24,6 +24,8 @@ import {
   readLauncherHandoff,
   requestLauncherHandoff,
   settleLauncherHandoff,
+  linkLauncherApp,
+  runtimeOpensMacApp,
 } from "./jones/cloud/launcherPointer.ts";
 import { launcherHandoffProcessesQuiet } from "./jones/cloud/launcherHandoffProcesses.ts";
 import {
@@ -1983,6 +1985,8 @@ export async function publishServiceLauncher(
   version: string,
 ): Promise<void> {
   await NodeFSP.mkdir(launcherDir, { recursive: true });
+  // Jones: a Mac app runtime's entry is a script that needs its app beside the copy.
+  await linkLauncherApp(launcherDir, NodePath.dirname(entryPath));
   const staging = await NodeFSP.mkdtemp(NodePath.join(launcherDir, ".staging-"));
   try {
     const entry = NodePath.join(staging, NodePath.basename(entryPath));
@@ -2007,8 +2011,15 @@ async function refreshServiceLauncher(baseDir: string, version: string): Promise
   const current = (
     await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
   ).trim();
-  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) return;
-  await publishServiceLauncher(launcherDir, runtimePaths(baseDir, version).entryPath, version);
+  const { entryPath, versionDir } = runtimePaths(baseDir, version);
+  // Jones: the copy of a Mac app runtime opens that runtime's app, so it follows the active version.
+  if (
+    !runtimeOpensMacApp(versionDir) &&
+    isExactServiceVersion(current) &&
+    compareExactServiceVersions(current, version) >= 0
+  )
+    return;
+  await publishServiceLauncher(launcherDir, entryPath, version);
 }
 
 // An exclusive SQLite transaction, like the server's owner lock: the OS drops it when the holder dies.
@@ -2256,7 +2267,7 @@ export class Launcher {
       await ownership.promise;
       if (this.#stopRequested) return;
       await this.#recover();
-      await this.#proposeRuntimeRetention();
+      await this.#reviewRuntimeBuilds();
     });
     const onSigterm = () => void this.stop("SIGTERM");
     const onSigint = () => void this.stop("SIGINT");
@@ -2347,12 +2358,13 @@ export class Launcher {
     } catch {}
   };
 
-  async #proposeRuntimeRetention(): Promise<void> {
-    try {
-      await proposeRuntimeStagingRetention(this.#baseDir);
-    } catch {
-      this.#log("[service-launcher] Runtime retention proposal held; generations preserved.\n");
-    }
+  async #reviewRuntimeBuilds(): Promise<void> {
+    await runRuntimeRetention({
+      baseDir: this.#baseDir,
+      launcherVersion: this.#launcherVersion,
+      log: this.#log,
+      shouldStop: () => this.#stopRequested,
+    });
   }
 
   #digestOptions(
@@ -3923,7 +3935,7 @@ export class Launcher {
         if (pending.qualified !== undefined) throw cause;
       });
       await cleanupTerminalDatabaseBackup(this.#baseDir, pending, "committed", false, this.#log);
-      await this.#proposeRuntimeRetention();
+      await this.#reviewRuntimeBuilds();
     } catch (cause) {
       const attempt = this.#qualifiedCommitAttempt;
       if (pending.qualified === undefined || attempt?.updateId !== pending.id) throw cause;

@@ -245,6 +245,10 @@ import { usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { PreviewView } from "./PreviewView";
 import { ToastProvider } from "~/components/ui/toast";
 import { ComposerHandleContext } from "~/composerHandleContext";
+import {
+  shouldPasteToFocusComposer,
+  shouldTypeToFocusComposer,
+} from "../chat/composerFocusRedirect";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 
 const TEST_THREAD_REF = {
@@ -392,5 +396,52 @@ describe("PreviewView", () => {
     expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(false));
     await expect.element(page.getByText("Private sign-in is still on")).toBeVisible();
     await expect.element(end).toBeEnabled();
+  });
+
+  it("keeps stray typing and pastes out of the composer while a private sign-in shows", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    const taken: string[] = [];
+    using cleanup = new DisposableStack();
+    const stop = cleanup.adopt(new AbortController(), (controller) => controller.abort());
+    const options = { capture: true, signal: stop.signal };
+    window.addEventListener(
+      "keydown",
+      (event) => shouldTypeToFocusComposer(event) && taken.push(`key ${event.key}`),
+      options,
+    );
+    window.addEventListener(
+      "paste",
+      (event) => shouldPasteToFocusComposer(event) && taken.push("paste"),
+      options,
+    );
+    /** Presses a key and pastes with nothing focused, and returns what the composer would take. */
+    const takenByComposer = async () => {
+      taken.length = 0;
+      expect(document.activeElement).toBe(document.body);
+      await userEvent.keyboard("p");
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "made-up-password");
+      document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true }));
+      return [...taken];
+    };
+    const thread = (hidden = false) => (
+      <div style={hidden ? { display: "none" } : undefined}>{view()}</div>
+    );
+    const end = page.getByRole("button", { name: "End private sign-in" });
+
+    await using screen = await render(thread());
+    expect(await takenByComposer()).toEqual(["key p", "paste"]);
+
+    mocks.privateSignIn = true;
+    await screen.rerender(thread());
+    await expect.element(end).toBeVisible();
+    expect(await takenByComposer()).toEqual([]);
+
+    // A thread kept in the background must not stop typing in the one on screen.
+    await screen.rerender(thread(true));
+    await expect.element(end).not.toBeInTheDocument();
+    expect(document.querySelector("[data-private-sign-in]")).not.toBeNull();
+    expect(await takenByComposer()).toEqual(["key p", "paste"]);
   });
 });
