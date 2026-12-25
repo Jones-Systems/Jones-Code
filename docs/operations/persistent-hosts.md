@@ -644,6 +644,44 @@ until it can account for earlier ones. Shared versions remain available to
 other installers, launchers, and rollback. The staging cleanup only removes
 private update allocations.
 
+### Old installed builds
+
+Every update leaves its build in `runtime/versions`. The launcher checks these
+builds when it starts and after each committed update, then writes
+`runtime/jones-runtime-retention-plan.json` with the builds nothing uses, their
+size, and why every other build stays. Under the default **Install retention**
+setting, Propose, it stops there. Review the plan, then set **Settings →
+Maintenance → Install retention** to Retire for that computer. The next launcher start or
+committed update removes the builds the check lists at that time. Set it back to
+Propose to stop. A server update alone does not refresh the launcher, so a host
+whose launcher predates this check removes nothing under either setting.
+
+A build stays while it is any of these:
+
+- the running build, the one it replaced, or part of an unsettled update;
+- downloaded, reserved or selected for an install by the running or rollback
+  build;
+- the launcher, its handoff or saved definition, or named by an unfinished host
+  setup;
+- named by a systemd unit, LaunchAgent, LaunchDaemon, command link or wrapper;
+- the program of a running process;
+- installed less than a day ago, or not a complete build this user owns.
+
+If any of those cannot be read, every build stays and `unknown` in the plan says
+why. The same applies while an update is installing and in a folder the desktop
+app manages. The check does not read shell aliases, cron jobs or scripts outside
+the usual command folders. Run `t3` through its command link instead of naming a
+version there.
+
+Removal moves a build to `runtime/jones-retired-builds`, checks running
+processes again, and only then deletes it. A build moved by an interrupted check
+goes back at the next check. An interrupted deletion finishes at a later check,
+under Retire only. If the plan cannot be saved, for example on a full disk, no
+build is moved. Removed builds are not kept elsewhere; downloading the
+version again is the way back.
+
+### Publication and Install recovery
+
 Publication waits up to 5 seconds for another updater's runtime lock. If it
 still cannot publish, the launcher records the cause and exits. The service
 manager restarts it, and restart recovery records the Install as failed with no
