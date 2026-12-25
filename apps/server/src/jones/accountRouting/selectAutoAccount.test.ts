@@ -48,6 +48,8 @@ import {
   registerFamilyAdapter,
   type AccountObservation,
   type FamilyAdapter,
+  noAccountMessage,
+  type AccountDropReason,
 } from "./accountObservation.ts";
 import { observeAntigravityAccount } from "./antigravityEvidence.ts";
 import {
@@ -1590,11 +1592,11 @@ it.effect(
       // Older clients offer to attest any row that allows it, so no row does.
       assert.isFalse(initial.billingSafety?.some((row) => row.attestationAllowed));
       assert.sameDeepMembers(initial.candidateDrops ?? [], [
-        { instanceId: "claude_missing", reason: "identityMissing" },
-        { instanceId: "claude_settings", reason: "settingsOverride" },
-        { instanceId: "claude_probe", reason: "probeError" },
-        { instanceId: "claude_model", reason: "modelUnsupported" },
-        { instanceId: "claude_paid", reason: "paidUsageEnabled" },
+        { instanceId: ProviderInstanceId.make("claude_missing"), reason: "identityMissing" },
+        { instanceId: ProviderInstanceId.make("claude_settings"), reason: "settingsOverride" },
+        { instanceId: ProviderInstanceId.make("claude_probe"), reason: "probeError" },
+        { instanceId: ProviderInstanceId.make("claude_model"), reason: "modelUnsupported" },
+        { instanceId: ProviderInstanceId.make("claude_paid"), reason: "paidUsageEnabled" },
       ]);
       const accountKey = accountIdentityDigest(family, "claude_fleet");
       const change = {
@@ -1637,6 +1639,30 @@ it.effect(
   },
 );
 
+it("says why each account was dropped and what to try before anyone signs in", () => {
+  const drop = (id: string, reason: AccountDropReason) => ({
+    instanceId: ProviderInstanceId.make(id),
+    reason,
+  });
+  const intro = "Auto account routing could not use any account for this model and launch mode.";
+  assert.equal(
+    noAccountMessage([
+      drop("claude_a", "probeError"),
+      drop("claude_b", "modelUnsupported"),
+      drop("claude_c", "identityMissing"),
+    ]),
+    `${intro} claude_a: its provider did not answer the check; claude_b: it cannot run this model with these options; claude_c: no saved sign-in was found. Retry the launch, or choose a model and options an account supports, or select a specific account. Sign in only if that also fails.`,
+  );
+  assert.equal(
+    noAccountMessage([drop("claude_a", "usageAccessOff")]),
+    `${intro} claude_a: Usage access is off. Select a specific account. Auto needs Usage access, which the owner turns on in Settings → Providers.`,
+  );
+  assert.equal(
+    noAccountMessage([]),
+    `${intro} No enabled account remains after project settings and exclusions. Select a specific account.`,
+  );
+});
+
 it.effect("reports a timed-out candidate without previewing an unverified launch", () =>
   Effect.gen(function* () {
     const control = yield* RoutingControl.AccountRoutingControlService;
@@ -1647,7 +1673,7 @@ it.effect("reports a timed-out candidate without previewing an unverified launch
     const preview = yield* Fiber.join(checking);
     assert.isFalse(preview.eligible);
     assert.deepEqual(preview.candidateDrops, [
-      { instanceId: "codex_late", reason: "probeTimeout" },
+      { instanceId: ProviderInstanceId.make("codex_late"), reason: "probeTimeout" },
     ]);
   }).pipe(
     Effect.provide(
