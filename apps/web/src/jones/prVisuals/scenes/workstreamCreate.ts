@@ -15,6 +15,7 @@ import { selectSidebarProfile } from "../../sidebarProfiles/state";
 import type { VisualScene } from "../kit/sdk";
 
 const LONG = fakeProfile("volunteering", "Volunteering and neighborhood events", "a2");
+const LONG_PROJECT = "neighborhood-volunteering-events-and-newsletter-archive";
 const PROFILES = [fakeProfile("work", "Work", "a0"), fakeProfile("personal", "Personal", "a1")];
 
 const profilePicker = () => page.getByRole("button", { name: /^Profile for new Workstream/ });
@@ -51,7 +52,7 @@ export const workstreamCreate: VisualScene = {
     );
     selectSidebarProfile("work");
     await ctx.mountApp({
-      projects: ["garden-planner", "recipe-box", "trail-maps"].map((title) => ({
+      projects: ["garden-planner", "recipe-box", LONG_PROJECT].map((title) => ({
         key: title,
         title,
       })),
@@ -80,12 +81,12 @@ export const workstreamCreate: VisualScene = {
     await userEvent.click(iconPicker());
     await ctx.waitForVisible(page.getByRole("option").first(), { label: "the icon list" });
     await ctx.settle();
-    await ctx.capture("icon-list", { title: "Icon picker open" });
+    await ctx.capture("icon-list", { title: "Icon picker open, 300 px sidebar" });
     await userEvent.click(page.getByRole("option", { name: "recipe-box" }));
     await userEvent.fill(name, "Holiday menus");
 
     await ctx.captureWhenPresent("profile-list", {
-      title: "Profile picker open",
+      title: "Profile picker open, 300 px sidebar",
       target: profilePicker(),
       absentOnBaseReason,
       actAndCapture: async () => {
@@ -106,6 +107,24 @@ export const workstreamCreate: VisualScene = {
       target: profilePicker(),
       absentOnBaseReason,
     });
+
+    await ctx.captureWhenPresent("profile-list-narrow", {
+      title: "Profile picker open, 240 px sidebar",
+      target: profilePicker(),
+      absentOnBaseReason,
+      actAndCapture: async () => {
+        await userEvent.click(profilePicker());
+        const choice = page.getByRole("menuitemradio", { name: LONG.name });
+        await ctx.waitForVisible(choice, { label: "the profile list" });
+        await ctx.settle();
+      },
+    });
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(iconPicker());
+    await ctx.waitForVisible(page.getByRole("option").first(), { label: "the icon list" });
+    await ctx.settle();
+    await ctx.capture("icon-list-narrow", { title: "Icon picker open, 240 px sidebar" });
+    await userEvent.keyboard("{Escape}");
 
     await Effect.runPromise(
       server.put({
