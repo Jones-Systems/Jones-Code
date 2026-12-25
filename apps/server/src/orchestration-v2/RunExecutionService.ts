@@ -1,5 +1,8 @@
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
-import { isConfirmedSilence, silenceEffect } from "../jones/provider/silenceContinuation/policy.ts";
+import {
+  isRecoverableTerminal,
+  silenceEffect,
+} from "../jones/provider/silenceContinuation/policy.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import {
@@ -1159,6 +1162,13 @@ export const layer: Layer.Layer<
           input.providerThread.driver === "cursor"
             ? { keepCursorBackgroundRoster: true as const }
             : {};
+        const failedTurnContinuation =
+          input.writeIfRunCurrent !== undefined &&
+          input.terminal.status === "failed" &&
+          !childTurnsContinue(input.terminal) &&
+          isRecoverableTerminal(input.terminal)
+            ? yield* admitSilence(finalizedRun, "enqueue")
+            : undefined;
         const finalization = {
           ...keepCursorBackgroundRoster,
           ...(runtimeEvidence === undefined ? {} : { runtimeEvidence }),
@@ -1176,16 +1186,15 @@ export const layer: Layer.Layer<
                 scopeId: input.checkpointScope.id,
               },
             },
-            // Jones: a confirmed silent local failure also queues its bounded wake recovery.
-            ...(input.writeIfRunCurrent !== undefined &&
-            input.terminal.status === "failed" &&
-            input.terminal.evidenceKind === "local_failure" &&
-            input.terminal.promptDropped !== true &&
-            !childTurnsContinue(input.terminal) &&
-            isConfirmedSilence(input.terminal.failure.code) &&
-            (yield* admitSilence(finalizedRun, "enqueue"))
-              ? [silenceEffect(finalizedRun)]
-              : []),
+            // Jones: a confirmed silence or a provider outage also queues its bounded continuation.
+            ...(failedTurnContinuation === undefined
+              ? []
+              : [
+                  silenceEffect(
+                    finalizedRun,
+                    DateTime.add(completedAt, { milliseconds: failedTurnContinuation.delayMs }),
+                  ),
+                ]),
           ],
           events: [
             ...cascadedSubagentEvents,

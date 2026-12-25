@@ -595,7 +595,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
                 AND NOT (active.effect_type = 'provider-runtime.continue'
-                  AND COALESCE(json_extract(active.payload_json, '$.preparedForRestart'), 0) = 1)
+                  AND (COALESCE(json_extract(active.payload_json, '$.preparedForRestart'), 0) = 1
+                    -- Jones: a continuation waiting out its delay must not hold up a new message.
+                    OR active.available_at > candidate.available_at))
                 AND NOT (active.effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
                   AND active.command_id GLOB 'command:queue-tool-boundary:*')
                 AND ${
