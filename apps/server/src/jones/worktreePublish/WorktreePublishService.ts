@@ -61,7 +61,11 @@ const CHANGED_SINCE_REVIEW = new Set([
   "stale_preflight",
   "remote_default_changed",
   "remote_tip_changed",
+  "unpushed_commits_changed",
 ]);
+
+/** What a card showed at most before it could open the whole list. */
+const OLDER_CARD = { commits: 8, files: 12 };
 
 export class WorktreePublishError extends Schema.TaggedError<WorktreePublishError>()(
   "WorktreePublishError",
@@ -505,6 +509,7 @@ const make = Effect.gen(function* () {
       readonly decidedBy: "owner" | "policy";
       /** What was approved; undefined when an older client did not say. */
       readonly expectedBindingDigest: string | undefined;
+      readonly fullListAvailable: boolean;
       readonly approvedUntrackedPaths: readonly string[];
     }): Effect.fn.Return<WorktreePublishOwnerDecideResult, WorktreePublishError> {
       return yield* executeGate.withPermits(1)(
@@ -544,6 +549,19 @@ const make = Effect.gen(function* () {
           // Every approval names the review it is for. Anything else gets the current one back.
           if (preflight.bindingDigest !== input.expectedBindingDigest) {
             return yield* askAgain(preflight);
+          }
+          const { stagedFiles, stagedCount, unstagedFiles, unstagedCount } = preflight;
+          if (
+            !input.fullListAvailable &&
+            (preflight.unpushedCount > OLDER_CARD.commits ||
+              (input.decision === "push_wip_snapshot" &&
+                Math.max(stagedCount ?? 0, unstagedCount ?? 0) > OLDER_CARD.files))
+          ) {
+            return yield* new WorktreePublishError({
+              code: "precondition_failed",
+              reason:
+                "This version of the app does not show everything that would be sent. Nothing was published. Update the app, then review the request again.",
+            });
           }
 
           // Validate preconditions
@@ -619,7 +637,6 @@ const make = Effect.gen(function* () {
             }
           }
 
-          const { stagedFiles, stagedCount, unstagedFiles, unstagedCount } = preflight;
           if (
             input.decision === "push_wip_snapshot" &&
             (stagedFiles.length !== stagedCount || unstagedFiles.length !== unstagedCount)
@@ -698,6 +715,7 @@ const make = Effect.gen(function* () {
           const fence = claim.fence;
 
           const publishedAt = DateTime.formatIso(yield* DateTime.now);
+          const review = { defaultBranch: inspection.defaultBranch, commits: inspection.commits };
           const pushAttempt = yield* Effect.result(
             Effect.tryPromise({
               try: async (): Promise<WorktreePublishResult> => {
@@ -707,7 +725,7 @@ const make = Effect.gen(function* () {
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
                     destination,
-                    defaultBranch: inspection.defaultBranch,
+                    review,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
                     content: inspection.content,
@@ -730,12 +748,13 @@ const make = Effect.gen(function* () {
                     publishedAt,
                     fenceId: null,
                     fenceGeneration: null,
+                    ...(wip.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
                   };
                 }
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
                   destination,
-                  defaultBranch: inspection.defaultBranch,
+                  review,
                   branch: preflight.branch!,
                   pinnedHeadSha: preflight.headSha!,
                   expectedRemoteTipSha: preflight.remoteTipSha,
@@ -759,6 +778,7 @@ const make = Effect.gen(function* () {
                   publishedAt,
                   fenceId: null,
                   fenceGeneration: null,
+                  ...(pushed.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
                 };
               },
               // An unexpected failure cannot say whether the push was sent.
@@ -777,7 +797,7 @@ const make = Effect.gen(function* () {
             const gitErr = pushAttempt.failure;
             // A branch push that may have reached the remote stays executing with its fence,
             // so recovery can read the remote and settle it. A WIP transfer ref has no
-            // such recovery; its failure is settled now.
+            // such recovery and is settled now.
             if (publishesBranch && gitErr.remoteOutcome === "unknown") {
               yield* Effect.logWarning("WorktreePublish push outcome is unknown", {
                 requestId: latest.item.requestId,
@@ -802,7 +822,10 @@ const make = Effect.gen(function* () {
             yield* store
               .finalizeFailedExecution({
                 requestId: latest.item.requestId,
-                failureCode: gitErr.code,
+                failureCode:
+                  gitErr.remoteOutcome === "unknown"
+                    ? WORKTREE_PUBLISH_OUTCOME_UNKNOWN
+                    : gitErr.code,
                 fenceId: fence?.fenceId ?? null,
               })
               .pipe(
@@ -1001,6 +1024,8 @@ const make = Effect.gen(function* () {
               decision: autoDecision,
               decidedBy: "policy",
               expectedBindingDigest: preflight.bindingDigest,
+              // The policy decides without a card.
+              fullListAvailable: true,
               approvedUntrackedPaths: [],
             }),
           );
@@ -1204,6 +1229,7 @@ const make = Effect.gen(function* () {
       decision: input.decision,
       decidedBy: "owner",
       expectedBindingDigest: input.expectedBindingDigest,
+      fullListAvailable: input.fullListAvailable === true,
       approvedUntrackedPaths: input.approvedUntrackedPaths ?? [],
     });
   });

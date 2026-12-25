@@ -162,6 +162,7 @@ vi.mock(import("./api"), () => ({
                 publishedAt: "2026-12-06T00:00:00.000Z",
                 fenceId: null,
                 fenceGeneration: null,
+                mayHoldUnreviewedCommits: true,
               },
       };
       mockState.listResult = {
@@ -365,7 +366,13 @@ describe("WorktreePublish UI", () => {
     await expect.element(lastCommit).toBeVisible();
     await screen.getByRole("button", { name: "Show all" }).click();
     await expect.element(lastFile).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Push WIP snapshot" })).toBeEnabled();
+    mockState.decisions.length = 0;
+    await screen.getByRole("button", { name: "Push WIP snapshot" }).click();
+    await expect.poll(() => mockState.decisions).toHaveLength(1);
+    expect(mockState.decisions[0]!.input).toMatchObject({
+      decision: "push_wip_snapshot",
+      fullListAvailable: true,
+    });
   });
 
   it.each([
@@ -444,12 +451,14 @@ describe("WorktreePublish UI", () => {
       input: {
         decision: "push_wip_snapshot",
         expectedBindingDigest: digest,
+        fullListAvailable: true,
         approvedUntrackedPaths: ["notes.md"],
       },
     });
     await expect
       .element(screen.getByText(/refs\/heads\/jones-transfer\/feat-demo-wtp1/))
       .toBeVisible();
+    await expect.element(screen.getByText(/commits that the review did not show/)).toBeVisible();
 
     // Click Reclaim & fast-forward on the active handover row
     await screen.getByRole("button", { name: "Reclaim & fast-forward" }).click();
