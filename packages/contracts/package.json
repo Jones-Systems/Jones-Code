@@ -87,6 +87,7 @@
     "./jones/remoteAdmissionHttp": "./src/jones/remoteAdmissionHttp.ts",
     "./jones/remoteAdmissionReview": "./src/jones/remoteAdmissionReview.ts",
     "./jones/remoteTaskObservation": "./src/jones/remoteTaskObservation.ts",
+    "./jones/rendererProfile": "./src/jones/rendererProfile.ts",
     "./jones/repoFreshness": "./src/jones/repoFreshness.ts",
     "./jones/requestManagement": "./src/jones/requestManagement.ts",
     "./jones/routingIndex": "./src/jones/routingIndex.ts",

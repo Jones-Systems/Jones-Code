@@ -1,0 +1,32 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "renderer-profile",
+  "jonesOwnedPaths": [
+    "apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts",
+    "apps/desktop/src/jones/rendererProfile/RendererProfiler.ts",
+    "apps/server/src/jones/performance/appProfileCli.test.ts",
+    "apps/server/src/jones/performance/appProfileCli.ts",
+    "apps/server/src/jones/performance/cpuProfileSummary.test.ts",
+    "apps/server/src/jones/performance/cpuProfileSummary.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/app/DesktopAppActivation.ts",
+      "to": "apps/desktop/src/jones/rendererProfile/RendererProfiler.ts"
+    },
+    {
+      "from": "apps/desktop/src/app/DesktopAppActivation.ts",
+      "to": "packages/contracts/src/jones/rendererProfile.ts"
+    },
+    {
+      "from": "apps/server/src/binCli.ts",
+      "to": "apps/server/src/jones/performance/appProfileCli.ts"
+    },
+    {
+      "from": "apps/web/vite.config.ts",
+      "to": "scripts/jones/readable-function-names.ts"
+    }
+  ]
+}
