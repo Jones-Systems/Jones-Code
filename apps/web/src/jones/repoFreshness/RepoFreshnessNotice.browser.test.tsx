@@ -182,3 +182,52 @@ it("stacks qualifying projects by staleness duration, excludes non-default branc
     localStorage.removeItem(storageKey);
   }
 });
+
+it("only runs the 60s minute clock while at least one freshness notice is visible", async () => {
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(FIXED_NOW_MS);
+  const storageKey = "t3code:repo-freshness-dismissals:v1";
+  localStorage.removeItem(storageKey);
+  const registry = AtomRegistry.make();
+  const replay = Atom.make<
+    LiveSubscriptionState<ReadonlyArray<RepoFreshnessProjectHealth>, unknown>
+  >({ status: "live", value: [] });
+  fixture.health.mockReturnValue(replay);
+  fixture.environments = [
+    {
+      environmentId: host,
+      displayLabel: "Test host",
+      serverConfig: { environment: { capabilities: { repoFreshnessHealth: true } } },
+    } as EnvironmentPresentation,
+  ];
+  const intervalSpy = vi.spyOn(window, "setInterval");
+  const clearSpy = vi.spyOn(window, "clearInterval");
+  try {
+    await using _screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastProvider>
+          <RepoFreshnessNotice />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+    const minuteIntervals = () =>
+      intervalSpy.mock.calls.filter(([, delay]) => delay === 60_000).length;
+    expect(minuteIntervals()).toBe(0);
+
+    await act(() =>
+      registry.set(replay, {
+        status: "live",
+        value: [project("Stale repo", 50, { behindSinceMs: FIXED_NOW_MS - 12 * HOUR_MS })],
+      }),
+    );
+    expect(minuteIntervals()).toBe(1);
+
+    const clearsBefore = clearSpy.mock.calls.length;
+    await act(() => registry.set(replay, { status: "live", value: [] }));
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBefore);
+  } finally {
+    intervalSpy.mockRestore();
+    clearSpy.mockRestore();
+    nowSpy.mockRestore();
+    localStorage.removeItem(storageKey);
+  }
+});

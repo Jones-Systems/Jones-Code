@@ -396,4 +396,31 @@ describe("shared Workstreams status choice", () => {
     await setShared(null);
     expect(visible(screen.container)).toEqual(ids(f.unassigned, f.alphaDone));
   });
+
+  it("returns the globalVisibleThreads reference directly when no personal filter is active and shares one window storage listener", async () => {
+    using f = fixture();
+    function IdentityProbe({
+      state,
+      threads,
+    }: {
+      state: PersonalWorkstreamsState;
+      threads: readonly SidebarThreadSummary[];
+    }) {
+      const global = useThreadStatusSelection(threads, "done", "current", now);
+      const selected = usePersonalStatusSelection(threads, state, global.threads, now);
+      return (
+        <output data-same={String(Object.is(selected, global.threads))}>{selected.length}</output>
+      );
+    }
+    const addSpy = vi.spyOn(window, "addEventListener");
+    try {
+      await using screen = await render(<IdentityProbe {...f} />, { router: false });
+      expect(screen.container.querySelector("output")?.dataset.same).toBe("true");
+      const storageAdds = addSpy.mock.calls.filter(([event]) => event === "storage");
+      // Shared registry attaches at most one window storage listener across all subscribed keys.
+      expect(storageAdds.length).toBeLessThanOrEqual(1);
+    } finally {
+      addSpy.mockRestore();
+    }
+  });
 });

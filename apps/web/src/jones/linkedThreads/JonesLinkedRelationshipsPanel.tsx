@@ -79,8 +79,12 @@ import {
   useQuietThreadProjection,
   useThreadRelationshipShells,
 } from "../../components/../state/entities";
-import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
-import { environmentThreadShells, threadEnvironment } from "../../components/../state/threads";
+import {
+  useEnvironment,
+  useEnvironmentProvidersIgnoringCheckedAt,
+} from "../../components/../state/environments";
+import { threadEnvironment } from "../../components/../state/threads";
+import { quietAllThreadShellsAtom } from "../attentionNotifications/useAttentionStack";
 import { orchestrationEnvironment } from "../../components/../state/orchestration";
 import { useAtomCommand } from "../../components/../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
@@ -279,13 +283,13 @@ export function JonesLinkedRelationshipsPanel(props: {
   const gt = useGT();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
-  const providersByEnvironment = useEnvironmentProviders();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const environment = useEnvironment(props.environmentId);
   const machine = useMachineLocation(props.environmentId);
   const relationshipShells = useThreadRelationshipShells(ref);
   const hiddenKeys = useHiddenThreadKeys();
-  // Every shell, including tag-hidden ones (upstream removed useThreadShells).
-  const allThreadShells = useAtomValue(environmentThreadShells.threadShellsAtom);
+  // Every shell, including tag-hidden ones, held quiet across streaming-only fields.
+  const allThreadShells = useAtomValue(quietAllThreadShellsAtom);
   const allProjects = useProjects();
   const archived = useArchivedThreadSnapshots([props.environmentId]);
   const archivedShells = archived.snapshots.find(

@@ -1,6 +1,7 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -19,7 +20,7 @@ import {
   RecentWorkstreamHoverLine,
   RecentWorkstreamLabel,
 } from "../../jones/workstreams/RecentWorkstreamLabel";
-import { useEnvironment } from "../../state/environments";
+import { environmentPresentations } from "../../state/presentation";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton, ThreadWorktreeIndicator } from "../ThreadStatusIndicators";
@@ -180,6 +181,40 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+
+interface SidebarRowDeviceSummary {
+  readonly displayLabel: string;
+  readonly label: string;
+  readonly hasCustomIcon: boolean;
+}
+
+const sidebarRowDeviceAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): SidebarRowDeviceSummary | null => {
+    const presentation = get(environmentPresentations.presentationAtom(environmentId));
+    if (presentation === null) return null;
+    return {
+      displayLabel: deviceDisplayLabel(
+        presentation.entry.target.label,
+        presentation.serverConfig?.environment.platform.machine,
+        presentation.serverConfig?.settings.deviceDisplayName,
+      ),
+      label: presentation.entry.target.label,
+      hasCustomIcon: presentation.serverConfig?.settings.environmentIcon != null,
+    };
+  }).pipe(
+    Atom.withEquality(
+      (previous: SidebarRowDeviceSummary | null, next: SidebarRowDeviceSummary | null) =>
+        previous === next ||
+        (previous !== null &&
+          next !== null &&
+          previous.displayLabel === next.displayLabel &&
+          previous.label === next.label &&
+          previous.hasCustomIcon === next.hasCustomIcon),
+    ),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`sidebar-row-device:${environmentId}`),
+  ),
+);
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -1184,12 +1219,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
     : formatModelSlugName(thread.modelSelection.model);
 
-  const device = useEnvironment(thread.environmentId);
+  const device = useAtomValue(sidebarRowDeviceAtom(thread.environmentId));
   const showDevice = device !== null || props.environmentLabel !== null;
   const deviceLabel =
     device?.displayLabel ??
     deviceDisplayLabel(props.environmentLabel ?? "Unknown environment", props.environmentMachine);
-  const iconOverridden = device?.serverConfig?.settings.environmentIcon != null;
+  const iconOverridden = device?.hasCustomIcon ?? false;
   const devicePresentation = useSidebarDevicePresentation({
     environmentId: thread.environmentId,
     label: device?.label ?? props.environmentLabel,

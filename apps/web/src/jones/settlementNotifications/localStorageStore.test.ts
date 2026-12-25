@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   createSettlementNotificationController,
@@ -225,5 +225,39 @@ describe("settlement localStorage persistence", () => {
     });
     await reopened.hydrate();
     expect(reopened.getSnapshot().visible).toEqual([]);
+  });
+
+  it("parses baseline JSON once on steady-state advances while guarding against cross-tab sequence regressions", async () => {
+    const storage = new MemoryStorage();
+    const store = createLocalStorageSettlementStore(() => storage, events);
+    const otherTab = createLocalStorageSettlementStore(() => storage, events);
+    const envId = EnvironmentId.make("env");
+    const makeBaseline = (snapshotSequence: number, confirmedAtMs = 1_000) =>
+      JSON.stringify({ version: 1, snapshotSequence, confirmedAtMs, threads: {} });
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      await store.saveBaseline(envId, makeBaseline(1));
+      // First save against empty storage needs zero JSON.parse calls.
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Identical payload short-circuits without parsing.
+      await store.saveBaseline(envId, makeBaseline(1));
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Second save warms the cache; subsequent steady-state advances parse only `next` (once).
+      await store.saveBaseline(envId, makeBaseline(2));
+      parseSpy.mockClear();
+      await store.saveBaseline(envId, makeBaseline(3));
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse((await store.loadBaseline(envId))!).snapshotSequence).toBe(3);
+
+      // Another tab advances storage; a stale write from `store` must still be rejected.
+      await otherTab.saveBaseline(envId, makeBaseline(5, 2_000));
+      await store.saveBaseline(envId, makeBaseline(4, 2_500));
+      expect(JSON.parse((await store.loadBaseline(envId))!).snapshotSequence).toBe(5);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

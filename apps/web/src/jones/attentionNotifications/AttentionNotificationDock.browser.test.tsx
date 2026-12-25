@@ -9,6 +9,7 @@ import {
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -95,6 +96,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { makeThreadFixture } from "../../test-fixtures";
 import { AttentionRequestHeader } from "./AttentionCardChrome";
 import { AttentionNotificationCoordinator } from "./AttentionNotificationCoordinator";
+import { quietAllThreadShellsAtom } from "./useAttentionStack";
 import { AttentionNotificationDock, type AttentionTombstone } from "./AttentionNotificationDock";
 import type { AttentionEntry } from "./attentionStack";
 import { getAnswerDraftStore } from "./attentionStores";
@@ -720,4 +722,95 @@ it("changes from the time to the date when midnight passes, and gives the full d
 
   await page.elementLocator(time).hover();
   await expect.element(page.getByText("Asked at 15:42, 11th December 2026")).toBeVisible();
+});
+
+it("keeps quietAllThreadShellsAtom stable on streaming-only ticks, retains tag-hidden threads, and skips minuteTick when unsnoozed", async () => {
+  const env = EnvironmentId.make("env-quiet-all");
+  const visible = makeThreadFixture({
+    environmentId: env,
+    id: ThreadId.make("visible"),
+    title: "Visible",
+  });
+  const tagHidden = makeThreadFixture({
+    environmentId: env,
+    id: ThreadId.make("tag-hidden"),
+    title: "Hidden by tag",
+  });
+  const hiddenSource = { ...tagHidden.source, tags: ["hidden"] };
+  let currentShells = [
+    { ...visible, source: { ...visible.source, itemCount: 1, visibleItemCount: 1 } },
+    { ...tagHidden, source: hiddenSource },
+  ];
+  const readSpy = vi
+    .spyOn(environmentThreadShells.threadShellsAtom, "read")
+    .mockImplementation(() => currentShells);
+  const seeded = { skipInitialRun: true };
+  const registry = AtomRegistry.make({
+    initialValues: [
+      [connectionAtomRuntime.layer, Layer.effectContext(Effect.never), seeded],
+      [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }, seeded],
+      [environmentCatalog.networkStatusValueAtom, "online", seeded],
+      [environmentPresentations.presentationsAtom, new Map(), seeded],
+    ],
+  });
+  const minuteSpy = vi.spyOn(minuteTick, "subscribe");
+  try {
+    registry.mount(connectionAtomRuntime);
+    registry.mount(environmentCatalog.catalogValueAtom);
+    registry.mount(environmentCatalog.networkStatusValueAtom);
+    registry.mount(environmentPresentations.presentationsAtom);
+    registry.mount(environmentThreadShells.threadShellsAtom);
+
+    const emissions = vi.fn();
+    const stop = registry.subscribe(quietAllThreadShellsAtom, emissions);
+    try {
+      const before = registry.get(quietAllThreadShellsAtom);
+      expect(before.map((shell) => shell.id)).toEqual([visible.id, tagHidden.id]);
+
+      // Streaming-only changes must not invalidate quietAllThreadShellsAtom.
+      currentShells = [
+        {
+          ...visible,
+          source: {
+            ...visible.source,
+            itemCount: 4,
+            visibleItemCount: 4,
+            updatedAt: DateTime.makeUnsafe("2026-12-25T12:00:00Z"),
+          },
+        },
+        { ...tagHidden, source: hiddenSource },
+      ];
+      registry.refresh(environmentThreadShells.threadShellsAtom);
+      expect(registry.get(quietAllThreadShellsAtom)).toBe(before);
+      expect(emissions).not.toHaveBeenCalled();
+
+      // Non-streaming changes (e.g. title rename) still propagate through quietAllThreadShellsAtom.
+      currentShells = [
+        {
+          ...visible,
+          title: "Renamed",
+          source: { ...visible.source, title: "Renamed" },
+        },
+        { ...tagHidden, source: hiddenSource },
+      ];
+      registry.refresh(environmentThreadShells.threadShellsAtom);
+      expect(emissions).toHaveBeenCalledTimes(1);
+      expect(registry.get(quietAllThreadShellsAtom)[0]?.title).toBe("Renamed");
+
+      // Mounting coordinator with no snoozed shells must not subscribe to minuteTick.
+      minuteSpy.mockClear();
+      await using _screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <AttentionNotificationCoordinator />
+        </RegistryContext.Provider>,
+      );
+      expect(minuteSpy).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  } finally {
+    readSpy.mockRestore();
+    minuteSpy.mockRestore();
+    registry.dispose();
+  }
 });

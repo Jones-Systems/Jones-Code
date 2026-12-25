@@ -42,6 +42,7 @@ const dismissalsSchema = Schema.Array(
 );
 
 const MINUTE_MS = 60_000;
+const noopSubscribe = () => () => {};
 const subscribeMinuteClock = (onChange: () => void) => {
   const timer = setInterval(onChange, MINUTE_MS);
   return () => clearInterval(timer);
@@ -192,7 +193,12 @@ export function RepoFreshnessNotice() {
     [],
     dismissalsSchema,
   );
-  const nowMs = useSyncExternalStore(subscribeMinuteClock, getMinuteSnapshot, getMinuteSnapshot);
+  const [clockActive, setClockActive] = useState(false);
+  const nowMs = useSyncExternalStore(
+    clockActive ? subscribeMinuteClock : noopSubscribe,
+    getMinuteSnapshot,
+    getMinuteSnapshot,
+  );
   const { visible, resolvedKeys } = repoFreshnessIncidents(
     targets.flatMap((environment, index) => {
       const result = health[index];
@@ -207,6 +213,8 @@ export function RepoFreshnessNotice() {
     dismissed,
     nowMs,
   );
+  const shouldTick = visible.length > 0;
+  if (clockActive !== shouldTick) setClockActive(shouldTick);
   const active = useRef<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the imperative toast when the app notice unmounts.
