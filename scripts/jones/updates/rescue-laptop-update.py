@@ -23,12 +23,18 @@ BEFORE_FIRST_LAUNCH = ('quiescent', 'paired', 'swap-intent', 'swapped')
 NEEDED = ('acquire_writer_exclusion', 'app_digest', 'bounded_native_json', 'durable', 'native_authority_transition',
           'pre_effect_unchanged', 'preparation_command', 'previous_bundle_paths', 'prove_quiescence',
           'release_writer_exclusion', 'remove_rollback_wrapper', 'require_unretired_pair', 'restore_bundle',
-          'restore_pair', 'rollback_wrapper_identity', 'same_binding', 'sync_parent', 'sync_tree',
+          'restore_pair', 'rollback_wrapper_identity', 'same_binding', 'settle_interrupted_activation', 'sync_parent', 'sync_tree',
           'verify_rollback_signature', 'warm_intent_shape', 'withdrawal_command')
 
 
 class Stop(Exception):
     """The disk does not match any state this file knows. Nothing more is changed."""
+    advice = 'No further changes were made. Keep the ~/.t3 folder as it is and ask for help.'
+
+
+class NotYet(Stop):
+    """Something else is still using the files. Nothing was changed."""
+    advice = 'Nothing was changed.'
 
 
 class Helper:
@@ -111,10 +117,16 @@ class Rescue:
         pair, aside = self.folder / 'previous-pair', self.folder / 'advanced-state'
         if not present(pair / 'pair.json'):
             if self.steps or not self.helper.pre_effect_unchanged(self.old, self.folder, dict(self.journal, phase=self.phase)): raise Stop('There is no complete recovery copy, but the update went further than that.')
+            # The app settles such an update itself when it starts, so it is recorded the same way.
+            if self.journal.get('phase') != 'blocked': return self.steps.append(('mark the update undone', self.settle))
         elif self.phase not in BEFORE_FIRST_LAUNCH and not present(aside / 'retained.json'):
             self.helper.require_unretired_pair(pair)
             self.steps.append(('put the recovery copy of the database and settings back', self.resume_restore if present(aside) else self.restore))
         self.steps.append(('mark the update undone', lambda: self.close('rolled-back', 'The update was cut off; the earlier version was put back.')))
+
+    def settle(self):
+        answer = self.helper.settle_interrupted_activation(self.folder.name)
+        if answer['status'] != 'settled': raise Stop('The update could not be marked undone: ' + str(answer.get('reason', answer['status'])))
 
     def retire_preparation(self):
         claim, raw, _ = self.helper.bounded_native_json(self.folder / 'prepare-intent.json')
@@ -179,8 +191,12 @@ class Rescue:
 
     def quiet(self):
         """Nothing may have the database or profile open, and nothing may open them meanwhile."""
-        if present(self.active['databasePath']): self.helper.prove_quiescence(self.active)
-        return self.helper.acquire_writer_exclusion(self.active)
+        try:
+            if present(self.active['databasePath']): self.helper.prove_quiescence(self.active)
+            return self.helper.acquire_writer_exclusion(self.active)
+        except Exception as problem:
+            if not any(text in str(problem) for text in ('still has open writers', 'database is locked')): raise
+            raise NotYet('Jones Code is still open, even if only its error window shows. Quit it, wait a few seconds, then run this again.') from problem
 
 
 def main():
@@ -193,7 +209,7 @@ def main():
     if not manifest.is_file(): raise Stop('No desktop install record was found in ' + str(home) + '.')
     lock = os.open(manifest.with_name('jones-activation.lock'), os.O_RDWR | os.O_NOFOLLOW)
     try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError: raise Stop('The update is still running. Leave it alone and try again later.') from None
+    except BlockingIOError: raise NotYet('The update is still running. Leave it alone and try again later.') from None
     helper = Helper(manifest)
     folders = unfinished(helper, manifest)
     if not folders:
@@ -217,5 +233,5 @@ def main():
 if __name__ == '__main__':
     try: sys.exit(main())
     except Exception as problem:
-        print('Stopped: ' + (str(problem) or type(problem).__name__) + '\nNo further changes were made. Keep the ~/.t3 folder as it is and ask for help.', file=sys.stderr)
+        print('Stopped: ' + (str(problem) or type(problem).__name__) + '\n' + getattr(problem, 'advice', Stop.advice), file=sys.stderr)
         sys.exit(1)

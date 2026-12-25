@@ -747,13 +747,13 @@ it.each(["prepare-intent.json", "prepare-dispatched.json", "another Jones Code i
       };
       await write(NodePath.join(directory, "prepare-intent.json"), claim);
       if (last === "prepare-dispatched.json") await write(NodePath.join(directory, last), claim);
+      const lease = NodePath.join(home, "runtime", "jones-desktop-owner.sqlite");
+      const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+      const owner = new DatabaseSync(lease);
+      owner.exec("CREATE TABLE owner (id)");
       if (last === "another Jones Code is open") {
-        const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-        const owner = new DatabaseSync(
-          NodePath.join(home, "runtime", "jones-desktop-owner.sqlite"),
-        );
         try {
-          owner.exec("CREATE TABLE owner (id); BEGIN EXCLUSIVE");
+          owner.exec("BEGIN EXCLUSIVE");
           const result = run(startApp);
           expect(result.stderr).toContain("Unknown native transaction requires reconciliation.");
           expect(result.status).toBe(1);
@@ -763,7 +763,24 @@ it.each(["prepare-intent.json", "prepare-dispatched.json", "another Jones Code i
         }
         return;
       }
-      const result = run(startApp);
+      owner.close();
+      // Each time the helper runs, another Jones Code tries to become the one that is open.
+      const result = run(`
+        const childProcesses = process.getBuiltinModule('node:child_process');
+        const canOpenAnother = () => childProcesses.execFileSync(process.execPath, ['-e', \`
+          const { DatabaseSync } = require('node:sqlite');
+          const other = new DatabaseSync(process.argv[1]);
+          try { other.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE'); console.log('yes'); }
+          catch { console.log('no'); }
+        \`, ${JSON.stringify(lease)}], { encoding: 'utf8' }).trim();
+        const answers = [];
+        const runHelper = childProcesses.spawnSync;
+        childProcesses.spawnSync = (...args) => { answers.push(canOpenAnother()); return runHelper(...args); };
+        process.getBuiltinModule('node:module').syncBuiltinESMExports();
+        ${startApp}
+        assert.deepEqual(answers, ['no', 'no', 'no']);
+        assert.equal(canOpenAnother(), 'yes');
+      `);
       expect(result.status, result.stderr).toBe(0);
       await expect(NodeFSP.lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
       expect(

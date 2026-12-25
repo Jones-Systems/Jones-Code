@@ -620,8 +620,8 @@ An update that is cut off can leave Jones Code refusing to start, or missing fro
 database before it changes anything. Do not install another copy of the app, and do not
 delete or move anything in `~/.t3`.
 
-Free some disk space if the disk was full, quit Jones Code, then run this in
-**Terminal**. It only shows what it would do:
+Free some disk space if the disk was full. Quit Jones Code, and its error window too if
+that is open, then run this in **Terminal**. It only shows what it would do:
 
 ```bash
 curl -fsSLo ~/rescue-laptop-update.py https://raw.githubusercontent.com/Jones-Systems/Jones-Code/main/scripts/jones/updates/rescue-laptop-update.py
@@ -641,8 +641,13 @@ To do it, add `--apply`, then open Jones Code:
 The [rescue tool](../../scripts/jones/updates/rescue-laptop-update.py) deletes nothing and
 can be run again if it is cut off too. A database that the new version had started to
 change is kept in the update's folder, so the disk stays fuller until it is cleaned up.
-If the tool says **The update is still running**, leave it alone. If it says **Stopped**,
-keep everything as it is and ask for help.
+If the tool says **The update is still running**, leave it alone and try again later. If it
+says **Jones Code is still open**, quit the app or close its error window, then run it again.
+If it stops for any other reason, keep everything as it is and ask for help.
+
+The tool may have to move the app in **Applications**. If macOS asks whether **Terminal** may
+manage other apps, allow it. If the tool stops with **Operation not permitted**, turn on
+**Terminal** in **System Settings → Privacy & Security → App Management**, then run it again.
 
 ### Other server update failures
 
@@ -668,10 +673,12 @@ Two cases need you:
 
 - **It still does not start, and its log says `Unexpected end of JSON input` or
   `Unterminated string in JSON`.** The cut left one of the update's own notes unfinished.
-  Remove only the unfinished notes, then start the service as above. This does not touch
-  any copy of your database:
+  Stop the service first, so that it is not writing one of them at that moment. Then remove
+  only the unfinished ones, and start the service as above. This does not touch any copy of
+  your database:
 
   ```bash
+  systemctl --user stop jones-code.service
   find ~/.t3/runtime/db-backup -type f \( -name rename-journal.json -o -name advanced-state-retained.json -o -name '.*-restore.json' -o -name '.*-restore.json.complete' \) ! -exec grep -q '[]}]$' {} \; -print -delete
   ```
 

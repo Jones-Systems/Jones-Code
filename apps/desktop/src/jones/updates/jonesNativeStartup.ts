@@ -151,19 +151,25 @@ export function settleInterruptedJonesActivation(
     );
 }
 
-/** The primary desktop holds this lease while it runs, so a busy lease means it is still open. */
-function desktopIsRunning(home: string): boolean {
+/**
+ * The primary desktop holds this lease while it runs, so a busy lease means it is still open.
+ * Keeping it until `act` is done stops another Jones Code from preparing the same update meanwhile.
+ */
+function whileNoDesktopRuns(home: string, act: () => void): void {
   const path = NodePath.join(home, "runtime", "jones-desktop-owner.sqlite");
-  if (!NodeFS.existsSync(path)) return false;
+  if (!NodeFS.existsSync(path)) return act();
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-  const database = new DatabaseSync(path);
+  const lease = new DatabaseSync(path);
   try {
-    database.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE; ROLLBACK;");
-    return false;
-  } catch {
-    return true;
+    try {
+      lease.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;");
+    } catch (cause) {
+      throw new Error("Another Jones Code is preparing this update.", { cause });
+    }
+    act();
   } finally {
-    database.close();
+    // Also ends the transaction, so this app can take the lease itself once it is admitted.
+    lease.close();
   }
 }
 
@@ -172,7 +178,6 @@ function desktopIsRunning(home: string): boolean {
  * nothing was replaced. The helper withdraws the claim first: no late reply can then use it.
  */
 function retireInterruptedPreparation(input: InterruptedUpdate, claimPath: string): void {
-  if (desktopIsRunning(input.home)) throw new Error("Another Jones Code is preparing this update.");
   const raw = NodeFS.readFileSync(claimPath, "utf8");
   const claim = JSON.parse(raw) as Record<string, unknown>;
   const step = (operation: string, args: readonly string[], ...accepted: readonly string[]) => {
@@ -215,7 +220,10 @@ function settleInterruptedJonesUpdate(input: InterruptedUpdate): void {
   const names = NodeFS.readdirSync(directory);
   if (names.includes("intent.json") || names.includes("journal.json"))
     settleInterruptedJonesActivation(input);
-  else retireInterruptedPreparation(input, NodePath.join(directory, "prepare-intent.json"));
+  else
+    whileNoDesktopRuns(input.home, () =>
+      retireInterruptedPreparation(input, NodePath.join(directory, "prepare-intent.json")),
+    );
 }
 
 /** Any of these can name an update that was cut off before it changed anything. */

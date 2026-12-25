@@ -174,6 +174,60 @@ runpy.run_path(sys.argv[0], run_name='__main__')
   },
 );
 
+it.each(["quiescent", "blocked"])(
+  "marks an update that had changed nothing as undone when its record says %s",
+  async (phase) => {
+    const home = await cutOff("quiescent", false);
+    const journal = NodePath.join(
+      home,
+      "runtime/jones-updates/transactions",
+      "e".repeat(64),
+      "journal.json",
+    );
+    const record = JSON.parse(await NodeFSP.readFile(journal, "utf8"));
+    if (phase === "blocked")
+      await NodeFSP.writeFile(
+        journal,
+        JSON.stringify({ ...record, phase, phaseBeforeBlock: record.phase }),
+      );
+    const applied = rescue(home, "--apply");
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(await state(home)).toEqual(before);
+    const settled = JSON.parse(await NodeFSP.readFile(journal, "utf8"));
+    expect(settled.phase).toBe("rolled-back");
+    // What the app writes when it settles such an update itself.
+    expect(settled.legacySettlement?.basis).toBe(
+      phase === "blocked" ? undefined : "interrupted-preparation",
+    );
+  },
+);
+
+it.each(["database", "lease"])("asks to quit an app that still holds its %s", async (held) => {
+  const home = await cutOff("half upgraded", false);
+  if (held === "database") await NodeFSP.writeFile(NodePath.join(home, "open"), "");
+  const untouched = await files(home);
+  const open = python(
+    `import sqlite3, subprocess, sys
+lease = sqlite3.connect(sys.argv[1], isolation_level=None)
+if sys.argv[2] == 'lease': lease.execute('BEGIN IMMEDIATE')
+sys.exit(subprocess.run(sys.argv[3:]).returncode)`,
+    NodePath.join(home, "runtime", "jones-native-writer.sqlite"),
+    held,
+    "/usr/bin/python3",
+    rescueTool,
+    "--home",
+    home,
+    "--apply",
+  );
+  expect(open.status).toBe(1);
+  expect(open.stderr).toContain("Quit it, wait a few seconds, then run this again.");
+  expect(open.stderr).not.toContain("ask for help");
+  expect(await files(home)).toEqual(untouched);
+  await NodeFSP.rm(NodePath.join(home, "open"), { force: true });
+  expect(rescue(home, "--apply").status).toBe(0);
+  expect(await state(home)).toEqual(before);
+});
+
 it("changes nothing when the update still runs or the files are not what it expects", async () => {
   const home = await cutOff("half upgraded", false);
   const lock = NodePath.join(home, "runtime", "jones-activation.lock");
@@ -188,11 +242,13 @@ it("changes nothing when the update still runs or the files are not what it expe
   );
   expect(busy.status).toBe(1);
   expect(busy.stderr).toContain("The update is still running.");
+  expect(busy.stderr).not.toContain("ask for help");
   const kept = NodePath.join(home, "runtime", "jones-rollbacks", "previous", "Jones Code.app");
   await NodeFSP.appendFile(NodePath.join(kept, "Contents", "Info.plist"), " ");
   const untouched = await files(home);
   const damaged = rescue(home, "--apply");
   expect(damaged.status).toBe(1);
   expect(damaged.stderr).toContain("The kept copy of the earlier app is not intact.");
+  expect(damaged.stderr).toContain("ask for help");
   expect(await files(home)).toEqual(untouched);
 });
