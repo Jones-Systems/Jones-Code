@@ -12151,6 +12151,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) {
             return;
           }
+          // Jones: the closing items can hold the only record that Codex read a steer.
+          for (const item of payload.turn.items) {
+            if (item.type === "userMessage") yield* markSteerRecorded(context, item.clientId);
+          }
           const producer = (yield* CodexProducerContext) ?? currentProducer;
           const nativeStatus = mapCodexTurnStatus(payload.turn.status);
           if (nativeStatus === "interrupted" && silenceStops.has(context)) {

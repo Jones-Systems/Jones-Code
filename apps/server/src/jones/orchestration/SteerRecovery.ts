@@ -87,9 +87,9 @@ export function makeDiscardedSteerBatchStore(
   });
 
   const list = Effect.fnUntraced(function* (threadId: SteeringEffect["threadId"]) {
-    if (!(yield* available)) return new Set<string>();
-    const rows = yield* sql<{ readonly effect_id: string }>`
-    SELECT effect.effect_id
+    if (!(yield* available)) return new Map<string, string>();
+    const rows = yield* sql<{ readonly effect_id: string; readonly native_offer_id: string }>`
+    SELECT effect.effect_id, discard.native_offer_id
     FROM jones_discarded_steer_batches AS discard
     CROSS JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
       AND effect.attempt_count = discard.claim_attempt
@@ -97,7 +97,7 @@ export function makeDiscardedSteerBatchStore(
       AND effect.effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')`.pipe(
       NodeSqliteClient.readOnly,
     );
-    return new Set(rows.map((row) => row.effect_id));
+    return new Map(rows.map((row) => [row.effect_id, row.native_offer_id]));
   });
 
   const recoveryUnion = available.pipe(
@@ -268,6 +268,32 @@ export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
     effect.leaseOwner === null &&
     effect.completedAt !== null &&
     effect.nativeCreationExecutionReference === undefined
+  );
+}
+
+const codexLostCodes = new Set<string | null>(["codexProcessExited", "codexAppServerUnresponsive"]);
+
+/**
+ * Codex can record a steer, even one it refuses, and say so only at the end of the turn. When the
+ * server or Codex stopped before that, nobody knows whether the agent read it. Such a turn never
+ * got an end from Codex: it still shows as running, or recovery marked it `cancelled`.
+ */
+export function leavesReadUnknown(
+  effect: OrchestrationEffectV2,
+  nativeOfferId: string | undefined,
+  turn: OrchestrationV2ProviderTurn | undefined,
+  errors: ReadonlyArray<OrchestrationV2TurnItem>,
+) {
+  if (effect.attemptCount === 0 || nativeOfferId === unofferedSteer) return false;
+  if (turn?.nativeTurnRef?.driver !== "codex") return false;
+  return (
+    !["completed", "failed", "interrupted"].includes(turn.status) ||
+    errors.some(
+      (item) =>
+        item.type === "error" &&
+        item.providerTurnId === turn.id &&
+        codexLostCodes.has(item.failure.code),
+    )
   );
 }
 
