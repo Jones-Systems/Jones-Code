@@ -2144,6 +2144,31 @@ describe("Server-Side Slot Pool", () => {
         expect(wakes.at(-1)?.kind).toBe("slot_quarantined");
       }).pipe(Effect.provide(serviceLayer));
     });
+
+    it.effect("doesn't hand over a leaf at once that was found in between and lost again", () => {
+      let lost = true;
+      const { serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) => (lost ? unconfirmed(slot) : confirmedLive(slot)),
+      });
+      return Effect.gen(function* () {
+        const poolId = "unsaved-then-found" as SlotPoolId;
+        const { pools, status } = yield* open(poolId);
+        const lose = pools.onSlotUnknown({ poolId, slotIndex: 0, generation: 1, error: "Lost." });
+        yield* lose;
+        yield* failSaves("QUARANTINED");
+        yield* TestClock.adjust("30 minutes");
+        lost = false;
+        yield* pools.recoverPools();
+        expect((yield* status).counts).toMatchObject({ live: 1 });
+        lost = true;
+        yield* lose;
+        yield* savesWork;
+        yield* TestClock.adjust("28 minutes");
+        expect((yield* status).counts).toMatchObject({ unknown: 1, quarantined: 0 });
+        yield* TestClock.adjust("1 minute");
+        expect((yield* status).counts).toMatchObject({ unknown: 0, quarantined: 1 });
+      }).pipe(Effect.provide(serviceLayer));
+    });
   });
 
   describe("when the store fails for a moment", () => {
