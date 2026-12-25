@@ -96,7 +96,7 @@ export const workstreamCreate: VisualScene = {
         await ctx.settle();
       },
     });
-    if (ctx.side === "after")
+    if (profilePicker().query())
       await userEvent.click(page.getByRole("menuitemradio", { name: LONG.name }));
 
     setSidebarWidth(240);
