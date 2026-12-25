@@ -23,6 +23,7 @@ import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import { makeDesktopSuperwhisperService } from "./DesktopSuperwhisperService.ts";
 import * as MetaParser from "./metaParser.ts";
+import * as RootResolver from "./rootResolver.ts";
 import { EARLY_META, wav } from "./superwhisperFixtures.ts";
 
 const thread = (threadId: string): SuperwhisperTarget => ({
@@ -31,6 +32,8 @@ const thread = (threadId: string): SuperwhisperTarget => ({
   threadId,
 });
 const draft = (draftId: string): SuperwhisperTarget => ({ kind: "draft", draftId });
+const SETTLED_FS_NOW_MS = 4_000_000_000_000;
+const settledFsNow = () => SETTLED_FS_NOW_MS;
 
 async function folderTime(path: string) {
   const stats = await NodeFSP.stat(path);
@@ -1759,6 +1762,15 @@ describe("DesktopSuperwhisperService", () => {
             await NodeFSP.rename(NodePath.join(dir, `.${id}`), NodePath.join(dir, id));
           }
         });
+        const olderBirth = yield* Effect.promise(() => folderTime(NodePath.join(dir, older)));
+        const realStats = MetaParser.readPathStats;
+        using _order = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+          const result = await realStats(path);
+          if (path === NodePath.join(dir, newer) && result.kind === "ready") {
+            result.stats.birthtimeMs = Math.max(result.stats.birthtimeMs, olderBirth + 10);
+          }
+          return result;
+        });
         yield* settle;
         yield* settle;
         assert.deepEqual(deliveries(), [
@@ -1766,5 +1778,719 @@ describe("DesktopSuperwhisperService", () => {
           [b.target, "newer"],
         ]);
       }),
+  );
+
+  check(
+    "early-exits newest-first in detectRecording across 55 historical folders and reuses stat-validated caches into arm",
+    function* () {
+      const baseMs = 1_800_000_000_000;
+      let wallMs = baseMs + 25_000;
+      const { service, dir } = yield* fixture({
+        nowWallIso: () => DateTime.formatIso(DateTime.makeUnsafe(wallMs)),
+        nowFsMs: settledFsNow,
+      });
+      const modesDir = NodePath.resolve(dir, "..", "modes");
+      const births = new Map<string, { readonly birthMs: number; readonly mtimeMs: number }>();
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(modesDir, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(modesDir, "voice.json"),
+          JSON.stringify({ name: "Voice", key: "voice", languageModelID: "" }),
+        );
+        await NodeFSP.writeFile(
+          NodePath.join(modesDir, "custom.json"),
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "claude" }),
+        );
+        const audio = wav(15);
+        for (let i = 55; i >= 1; i -= 1) {
+          const tsMs = baseMs - i * 170_000;
+          const id = String(Math.floor(tsMs / 1_000));
+          const folder = NodePath.join(dir, id);
+          await NodeFSP.mkdir(folder);
+          await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), audio);
+          const wavTime = (tsMs + 15_300) / 1_000;
+          await NodeFSP.utimes(NodePath.join(folder, "output.wav"), wavTime, wavTime);
+          await NodeFSP.writeFile(
+            NodePath.join(folder, "meta.json"),
+            JSON.stringify({
+              rawResult: `history-${i}`,
+              result: `history-${i}`,
+              modeName: "Voice",
+              duration: 15_000,
+              processingTime: 500,
+            }),
+          );
+          const metaTime = (tsMs + 16_000) / 1_000;
+          await NodeFSP.utimes(NodePath.join(folder, "meta.json"), metaTime, metaTime);
+          births.set(folder, { birthMs: tsMs, mtimeMs: tsMs + 16_000 });
+        }
+      });
+
+      const realReadPathStats = MetaParser.readPathStats;
+      using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+        const result = await realReadPathStats(path);
+        const simulated = births.get(path);
+        if (simulated !== undefined && result.kind === "ready") {
+          result.stats.birthtimeMs = simulated.birthMs;
+          result.stats.mtimeMs = simulated.mtimeMs;
+        }
+        return result;
+      });
+      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+      using modeReads = vi.spyOn(RootResolver, "readSuperwhisperModeHintsWithStats");
+
+      // Cold detectRecording inspects only 1 newest finished folder out of 55.
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 1);
+      assert.equal(modeReads.mock.calls.length, 1);
+
+      // Warm detectRecording reuses both finished-folder and mode-hints caches (0 file reads).
+      reads.mockClear();
+      modeReads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 0);
+      assert.equal(modeReads.mock.calls.length, 0);
+
+      // Arming right after detectRecording reuses the cached newest finished folder and mode hints.
+      const waitingArm = yield* service.arm({ target: draft("after-finished") });
+      assert.equal(waitingArm.state, "armed");
+      assert.equal(reads.mock.calls.length, 0);
+      assert.equal(modeReads.mock.calls.length, 0);
+      yield* service.cancel({ armId: waitingArm.armId });
+
+      // Add a live recording plus a newer stray empty folder; detectRecording only reads those 2.
+      const activeId = String(Math.floor(baseMs / 1_000));
+      const strayId = String(Math.floor((baseMs + 2_000) / 1_000));
+      yield* Effect.promise(async () => {
+        const activeFolder = NodePath.join(dir, activeId);
+        await NodeFSP.mkdir(activeFolder);
+        await NodeFSP.writeFile(NodePath.join(activeFolder, "output.wav"), wav(15));
+        const activeWrite = (baseMs + 15_300) / 1_000;
+        await NodeFSP.utimes(NodePath.join(activeFolder, "output.wav"), activeWrite, activeWrite);
+        await NodeFSP.writeFile(
+          NodePath.join(activeFolder, "meta.json"),
+          JSON.stringify(EARLY_META),
+        );
+        await NodeFSP.utimes(NodePath.join(activeFolder, "meta.json"), activeWrite, activeWrite);
+        births.set(activeFolder, { birthMs: baseMs, mtimeMs: baseMs + 15_300 });
+
+        const strayFolder = NodePath.join(dir, strayId);
+        await NodeFSP.mkdir(strayFolder);
+        births.set(strayFolder, { birthMs: baseMs + 2_000, mtimeMs: baseMs + 2_000 });
+      });
+
+      reads.mockClear();
+      modeReads.mockClear();
+      assert.deepEqual(yield* service.detectRecording, found({}));
+      assert.equal(reads.mock.calls.length, 2);
+      assert.equal(modeReads.mock.calls.length, 0);
+
+      // Immediately arming after Enter binds activeId without re-reading the 55 historical folders.
+      reads.mockClear();
+      modeReads.mockClear();
+      const boundArm = yield* service.arm({ target: draft("enter-bound") });
+      assert.include(boundArm, { state: "bound", boundFolderId: activeId });
+      assert.isAtMost(reads.mock.calls.length, 2);
+      assert.equal(modeReads.mock.calls.length, 0);
+      yield* service.cancel({ armId: boundArm.armId });
+
+      // Clock-skew safety: a folder whose numeric ID is 60 s earlier (inside FOLDER_CLOCK_SKEW_MS)
+      // but whose filesystem birthtime is strictly newer is still discovered and wins.
+      const skewedId = String(Math.floor((baseMs - 60_000) / 1_000));
+      yield* Effect.promise(async () => {
+        const skewedFolder = NodePath.join(dir, skewedId);
+        await NodeFSP.mkdir(skewedFolder);
+        await NodeFSP.writeFile(NodePath.join(skewedFolder, "output.wav"), wav(10));
+        const skewedWrite = (baseMs + 20_300) / 1_000;
+        await NodeFSP.utimes(NodePath.join(skewedFolder, "output.wav"), skewedWrite, skewedWrite);
+        await NodeFSP.writeFile(
+          NodePath.join(skewedFolder, "meta.json"),
+          JSON.stringify({
+            rawResult: "awaiting llm",
+            modeName: "Custom",
+            languageModelName: "Model",
+          }),
+        );
+        await NodeFSP.utimes(NodePath.join(skewedFolder, "meta.json"), skewedWrite, skewedWrite);
+        births.set(skewedFolder, { birthMs: baseMs + 10_000, mtimeMs: baseMs + 20_300 });
+      });
+      wallMs = baseMs + 25_000;
+      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+    },
+  );
+
+  check(
+    "invalidates finished-folder and mode-hints caches on mutation or symlink swap and fails closed",
+    function* () {
+      const { service, dir, writeFolder, replaceMeta } = yield* fixture({
+        nowFsMs: settledFsNow,
+      });
+      const modesDir = NodePath.resolve(dir, "..", "modes");
+      const modePath = NodePath.join(modesDir, "custom.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(modesDir, { recursive: true });
+        await NodeFSP.writeFile(
+          modePath,
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "" }),
+        );
+      });
+      yield* writeFolder("cached", {
+        rawResult: "raw speech",
+        result: "raw speech",
+        modeName: "Custom",
+        duration: 5_000,
+        processingTime: 400,
+      });
+
+      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+      using modeReads = vi.spyOn(RootResolver, "readSuperwhisperModeHintsWithStats");
+
+      // Initial detectRecording caches both the finished folder and mode hints.
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 1);
+      assert.equal(modeReads.mock.calls.length, 1);
+
+      // Re-reading unchanged state hits both caches.
+      reads.mockClear();
+      modeReads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 0);
+      assert.equal(modeReads.mock.calls.length, 0);
+
+      // Changing modeProfile to "formatted" re-assesses the cached folder in memory without disk I/O.
+      const formattedArm = yield* service.arm({
+        target: draft("formatted-from-cache"),
+        modeProfile: "formatted",
+      });
+      assert.include(formattedArm, { state: "bound", boundFolderId: "cached" });
+      assert.equal(reads.mock.calls.length, 0);
+      assert.equal(modeReads.mock.calls.length, 0);
+      yield* service.cancel({ armId: formattedArm.armId });
+
+      // Mutating mode JSON invalidates modeHintsCache so auto mode now expects an LLM result.
+      yield* Effect.promise(async () => {
+        const tmp = `${modePath}.tmp`;
+        await NodeFSP.writeFile(
+          tmp,
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "claude-sonnet" }),
+        );
+        await NodeFSP.rename(tmp, modePath);
+      });
+      assert.isFalse(yield* detects(service)); // Consumed with rawResult after cancelled arm
+      assert.equal(modeReads.mock.calls.length, 1);
+
+      // Write a fresh finished recording and populate cache.
+      yield* writeFolder("mutate-me", { rawResult: "done", modeName: "Voice" });
+      const birth = yield* Effect.promise(() => folderTime(NodePath.join(dir, "cached")));
+      const realStats = MetaParser.readPathStats;
+      using _order = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+        const result = await realStats(path);
+        if (path === NodePath.join(dir, "mutate-me") && result.kind === "ready") {
+          result.stats.birthtimeMs = birth + 5_000;
+          result.stats.mtimeMs = birth + 5_000;
+        }
+        return result;
+      });
+
+      reads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 1);
+
+      // Unchanged re-check hits cache.
+      reads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 0);
+
+      // Mutating meta.json immediately invalidates cache and detects the in-progress recording.
+      yield* replaceMeta("mutate-me", {
+        rawResult: "formatting now",
+        modeName: "Voice",
+        languageModelName: "Synthetic model",
+      });
+      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+      assert.equal(reads.mock.calls.length, 1);
+
+      // Finish again, re-populate cache, then swap meta.json for a symlink -> must fail closed.
+      yield* replaceMeta("mutate-me", { rawResult: "done again", modeName: "Voice" });
+      assert.isFalse(yield* detects(service));
+      reads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 0);
+
+      const externalMeta = NodePath.join(dir, ".external-meta.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(
+          externalMeta,
+          JSON.stringify({
+            rawResult: "secret symlink payload",
+            modeName: "Custom",
+            languageModelName: "Model",
+          }),
+        );
+        await NodeFSP.rm(NodePath.join(dir, "mutate-me", "meta.json"));
+        await NodeFSP.symlink(externalMeta, NodePath.join(dir, "mutate-me", "meta.json"));
+      });
+      assert.isFalse(yield* detects(service));
+      assert.isAtLeast(reads.mock.calls.length, 1);
+
+      // Swapping mode JSON for a symlink invalidates modeHintsCache and fails closed:
+      // even though the symlink target tries to mark Voice as formatted, it is ignored.
+      yield* replaceMeta("mutate-me", { rawResult: "done again", modeName: "Voice" });
+      assert.isFalse(yield* detects(service));
+      const externalMode = NodePath.join(dir, ".external-mode.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(
+          externalMode,
+          JSON.stringify({ name: "Voice", key: "voice", languageModelID: "hijacked" }),
+        );
+        await NodeFSP.rm(modePath);
+        await NodeFSP.symlink(externalMode, modePath);
+      });
+      modeReads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(modeReads.mock.calls.length, 1);
+    },
+  );
+
+  check(
+    "skips re-hashing unchanged files in scanBound while bound and performs fresh reads during stabilization and mutations",
+    function* () {
+      const { service, writeFolder, replaceMeta, tick, deliveries } = yield* fixture({
+        nowFsMs: settledFsNow,
+      });
+      yield* writeFolder("active", EARLY_META);
+      const arm = yield* service.arm({ target: draft("fast-bound"), modeProfile: "auto" });
+      assert.include(arm, {
+        state: "bound",
+        boundFolderId: "active",
+      });
+
+      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+
+      // 8 unchanged 250 ms polls (2 s at 4 Hz) skip readRecordingFiles completely while bound.
+      for (let i = 0; i < 8; i += 1) {
+        yield* tick(250);
+      }
+      assert.equal(reads.mock.calls.length, 0);
+      assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
+
+      // Finishing meta.json invalidates the bound snapshot, re-reads once, and enters stabilizing.
+      const finalBytes = yield* replaceMeta("active", {
+        rawResult: "stabilized speech",
+        modeName: "Voice",
+        duration: 5_000,
+      });
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 1);
+      assert.equal((yield* service.listActiveArms)[0]?.state, "stabilizing");
+
+      // While stabilizing, every poll bypasses binding.lastSnapshot and performs a fresh read before deliver().
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 2);
+      assert.deepEqual(deliveries(), []);
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 3);
+      const [delivery] = yield* service.listPendingDeliveries;
+      const expectedSha = NodeCrypto.createHash("sha256").update(finalBytes).digest("hex");
+      const expectedDeliveryId = NodeCrypto.createHash("sha256")
+        .update(`${arm.armId}:active:${expectedSha}`)
+        .digest("hex")
+        .slice(0, 24);
+      assert.include(delivery, {
+        armId: arm.armId,
+        deliveryId: expectedDeliveryId,
+        text: "stabilized speech",
+      });
+      yield* service.acknowledgeDelivery({ armId: arm.armId, deliveryId: expectedDeliveryId });
+
+      // WAV growth or symlink swap during stabilizing resets stability and fails closed.
+      const guard = yield* fixture({ nowFsMs: settledFsNow });
+      yield* guard.writeFolder("guarded", EARLY_META);
+      const second = yield* guard.service.arm({ target: draft("fast-guard"), modeProfile: "raw" });
+      assert.include(second, { state: "bound", boundFolderId: "guarded" });
+      yield* guard.replaceMeta("guarded", { rawResult: "initial" });
+      yield* guard.tick();
+      assert.equal((yield* guard.service.listActiveArms)[0]?.state, "stabilizing");
+
+      reads.mockClear();
+      yield* guard.tick(250);
+      assert.equal(reads.mock.calls.length, 1);
+      assert.deepEqual(yield* guard.service.listPendingDeliveries, []);
+
+      // Appending to output.wav triggers a fresh read and resets stability.
+      yield* guard.grow("guarded");
+      yield* guard.tick(250);
+      assert.equal(reads.mock.calls.length, 2);
+      assert.deepEqual(yield* guard.service.listPendingDeliveries, []);
+
+      // Replacing meta.json with a symlink breaks isFile(), falls through, and never delivers.
+      const external = NodePath.join(guard.dir, ".symlink-meta.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(external, JSON.stringify({ rawResult: "private symlink" }));
+        await NodeFSP.rm(NodePath.join(guard.dir, "guarded", "meta.json"));
+        await NodeFSP.symlink(external, NodePath.join(guard.dir, "guarded", "meta.json"));
+      });
+      yield* guard.tick(250);
+      yield* guard.tick(500);
+      // Symlinked files are never cached, so both ticks fall through to fresh safe reads.
+      assert.equal(reads.mock.calls.length, 4);
+      assert.deepEqual(yield* guard.service.listPendingDeliveries, []);
+      assert.notInclude(JSON.stringify(guard.events), "private symlink");
+      assert.equal((yield* guard.service.listActiveArms)[0]?.armId, second.armId);
+      assert.equal((yield* guard.service.listActiveArms)[0]?.state, "bound");
+    },
+  );
+
+  check(
+    "does not populate or hit caches for unsettled racy-clock or future stat tuples, including same-tick same-size rewrites",
+    function* () {
+      const maxStatMs = async (paths: ReadonlyArray<string>) => {
+        const stats = await Promise.all(paths.map((path) => NodeFSP.lstat(path)));
+        return Math.max(...stats.map((stat) => Math.max(stat.mtimeMs, stat.ctimeMs)));
+      };
+
+      let fsNowMs = 0;
+      const { service, dir, writeFolder } = yield* fixture({
+        nowFsMs: () => fsNowMs,
+      });
+      const modesDir = NodePath.resolve(dir, "..", "modes");
+      const modePath = NodePath.join(modesDir, "custom.json");
+      const folderPath = NodePath.join(dir, "racy-meta");
+      const metaPath = NodePath.join(folderPath, "meta.json");
+      const wavPath = NodePath.join(folderPath, "output.wav");
+      const finishedMetaJson = '{"rawResult":"alpha","modeName":"Voice","languageModelName":"   "}';
+      const activeMetaJson = '{"rawResult":"alpha","modeName":"Voice","languageModelName":"llm"}';
+      assert.equal(finishedMetaJson.length, activeMetaJson.length);
+
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(modesDir, { recursive: true });
+        await NodeFSP.writeFile(
+          modePath,
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "" }),
+        );
+      });
+      yield* writeFolder("racy-meta");
+      yield* Effect.promise(() => NodeFSP.writeFile(metaPath, finishedMetaJson));
+
+      const modeLatestMs = yield* Effect.promise(() => maxStatMs([modesDir, modePath]));
+      const folderLatestMs = yield* Effect.promise(() =>
+        maxStatMs([folderPath, metaPath, wavPath]),
+      );
+      const minLatestMs = Math.min(modeLatestMs, folderLatestMs);
+
+      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+      using modeReads = vi.spyOn(RootResolver, "readSuperwhisperModeHintsWithStats");
+
+      // Inside RACY_STAT_MARGIN_MS (2_000 ms), at the exact 2_000 ms boundary, and in the future:
+      // neither finishedFolderCache nor modeHintsCache may populate or hit.
+      for (const candidateNow of [minLatestMs + 1_000, minLatestMs + 2_000, minLatestMs - 5_000]) {
+        fsNowMs = candidateNow;
+        reads.mockClear();
+        modeReads.mockClear();
+        assert.isFalse(yield* detects(service));
+        assert.isFalse(yield* detects(service));
+        assert.equal(reads.mock.calls.length, 2);
+        assert.equal(modeReads.mock.calls.length, 2);
+      }
+
+      // Same-tick same-size in-place meta.json rewrite is observed immediately when stats are racy.
+      fsNowMs = minLatestMs + 1_000;
+      yield* Effect.promise(async () => {
+        const before = await NodeFSP.lstat(metaPath);
+        const handle = await NodeFSP.open(metaPath, "r+");
+        try {
+          await handle.write(Buffer.from(activeMetaJson, "utf8"), 0, activeMetaJson.length, 0);
+        } finally {
+          await handle.close();
+        }
+        await NodeFSP.utimes(metaPath, before.atime, before.mtime);
+      });
+      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+
+      // Once settled strictly past RACY_STAT_MARGIN_MS, caches populate and hit; rolling the
+      // clock backwards invalidates cached entries instead of trusting future/racy stats.
+      yield* Effect.promise(() => NodeFSP.writeFile(metaPath, finishedMetaJson));
+      const settledBaseMs = yield* Effect.promise(() =>
+        maxStatMs([modesDir, modePath, folderPath, metaPath, wavPath]),
+      );
+      fsNowMs = settledBaseMs + 5_000;
+      reads.mockClear();
+      modeReads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 1);
+      assert.equal(modeReads.mock.calls.length, 1);
+
+      fsNowMs = minLatestMs + 500;
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 2);
+      assert.equal(modeReads.mock.calls.length, 2);
+
+      // Same-tick same-size in-place RIFF header rewrite in scanBound: binding.lastSnapshot is not
+      // populated while racy, so the rewritten WAV header is read on the next poll.
+      let boundFsNowMs = 0;
+      const boundFixture = yield* fixture({ nowFsMs: () => boundFsNowMs });
+      const validWav = wav(10);
+      const boundFolder = NodePath.join(boundFixture.dir, "racy-wav");
+      const boundWavPath = NodePath.join(boundFolder, "output.wav");
+      const boundMetaPath = NodePath.join(boundFolder, "meta.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(boundFolder);
+        await NodeFSP.writeFile(boundWavPath, Buffer.alloc(validWav.length, 0));
+        await NodeFSP.writeFile(boundMetaPath, JSON.stringify(EARLY_META));
+      });
+      const boundLatestMs = yield* Effect.promise(() =>
+        maxStatMs([boundFolder, boundWavPath, boundMetaPath]),
+      );
+      boundFsNowMs = boundLatestMs + 500;
+
+      reads.mockClear();
+      const boundArm = yield* boundFixture.service.arm({
+        target: draft("racy-wav"),
+        modeProfile: "auto",
+      });
+      assert.include(boundArm, { state: "bound", boundFolderId: "racy-wav" });
+      const initialRead = yield* Effect.promise(
+        () => reads.mock.results.at(-1)?.value as ReturnType<typeof MetaParser.readRecordingFiles>,
+      );
+      assert.isNull(initialRead.audioMs);
+
+      yield* Effect.promise(async () => {
+        const before = await NodeFSP.lstat(boundWavPath);
+        const handle = await NodeFSP.open(boundWavPath, "r+");
+        try {
+          await handle.write(validWav, 0, validWav.length, 0);
+        } finally {
+          await handle.close();
+        }
+        await NodeFSP.utimes(boundWavPath, before.atime, before.mtime);
+      });
+      reads.mockClear();
+      yield* boundFixture.tick(250);
+      assert.equal(reads.mock.calls.length, 1);
+      const updatedRead = yield* Effect.promise(
+        () => reads.mock.results.at(-1)?.value as ReturnType<typeof MetaParser.readRecordingFiles>,
+      );
+      assert.equal(updatedRead.audioMs, 10_000);
+    },
+  );
+
+  check(
+    "never caches active formatted recordings with llmResult null in finishedFolderCache",
+    function* () {
+      const { service, writeFolder, replaceMeta } = yield* fixture({
+        nowFsMs: settledFsNow,
+      });
+      const awaitingLlmMeta = {
+        rawResult: "draft transcript",
+        result: "draft transcript",
+        modeName: "Voice",
+        languageModelKey: "claude-sonnet",
+        languageModelName: "Claude",
+        llmResult: null,
+        duration: 5_000,
+        processingTime: 400,
+      };
+      yield* writeFolder("awaiting-llm", awaitingLlmMeta);
+
+      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+
+      // In raw mode assessRecording treats this as finished, but formatted && llmResult === null
+      // must prevent inserting into finishedFolderCache.
+      const firstRawArm = yield* service.arm({ target: draft("raw-1"), modeProfile: "raw" });
+      assert.equal(firstRawArm.state, "armed");
+      assert.equal(reads.mock.calls.length, 1);
+      yield* service.cancel({ armId: firstRawArm.armId });
+
+      reads.mockClear();
+      const secondRawArm = yield* service.arm({ target: draft("raw-2"), modeProfile: "raw" });
+      assert.equal(secondRawArm.state, "armed");
+      assert.equal(reads.mock.calls.length, 1);
+      yield* service.cancel({ armId: secondRawArm.armId });
+
+      reads.mockClear();
+      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+      assert.equal(reads.mock.calls.length, 1);
+
+      // Once llmResult arrives, the settled finished recording is eligible for finishedFolderCache.
+      yield* replaceMeta("awaiting-llm", {
+        ...awaitingLlmMeta,
+        llmResult: "Polished transcript.",
+      });
+      reads.mockClear();
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 1);
+      assert.isFalse(yield* detects(service));
+      assert.equal(reads.mock.calls.length, 1);
+    },
+  );
+
+  check(
+    "performs fresh reads during stabilization in scanBound and scanRetry before deliver",
+    function* () {
+      const { service, dir, writeFolder, replaceMeta, tick, deliveries, acknowledge } =
+        yield* fixture({
+          nowFsMs: settledFsNow,
+        });
+      yield* writeFolder("stab-bound", EARLY_META);
+      const arm = yield* service.arm({ target: draft("fresh-stab"), modeProfile: "auto" });
+      assert.include(arm, { state: "bound", boundFolderId: "stab-bound" });
+
+      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+      for (let i = 0; i < 4; i += 1) {
+        yield* tick(250);
+      }
+      assert.equal(reads.mock.calls.length, 0);
+
+      const v1 = JSON.stringify({
+        rawResult: "first version",
+        modeName: "Voice",
+        duration: 5_000,
+      });
+      const v2 = JSON.stringify({
+        rawResult: "secondversion",
+        modeName: "Voice",
+        duration: 5_000,
+      });
+      assert.equal(v1.length, v2.length);
+      yield* replaceMeta("stab-bound", JSON.parse(v1) as Record<string, unknown>);
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 1);
+      assert.equal((yield* service.listActiveArms)[0]?.state, "stabilizing");
+
+      // Poll while stabilizing must bypass lastSnapshot even though stats are settled.
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 2);
+      assert.deepEqual(deliveries(), []);
+
+      // In-place same-size rewrite during stabilization is caught by the fresh read and resets stability.
+      const metaPath = NodePath.join(dir, "stab-bound", "meta.json");
+      yield* Effect.promise(async () => {
+        const before = await NodeFSP.lstat(metaPath);
+        const handle = await NodeFSP.open(metaPath, "r+");
+        try {
+          await handle.write(Buffer.from(v2, "utf8"), 0, v2.length, 0);
+        } finally {
+          await handle.close();
+        }
+        await NodeFSP.utimes(metaPath, before.atime, before.mtime);
+      });
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 3);
+      assert.deepEqual(deliveries(), []);
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 4);
+      assert.deepEqual(deliveries(), []);
+      yield* tick(250);
+      assert.equal(reads.mock.calls.length, 5);
+      assert.deepEqual(deliveries(), [[arm.target, "secondversion"]]);
+      yield* acknowledge;
+
+      // scanRetry also bypasses retry.lastSnapshot while stabilizing before delivering the retry.
+      const retryFx = yield* fixture({ ...ready, nowFsMs: settledFsNow });
+      const retryArm = yield* retryFx.service.arm({ target: draft("fresh-retry") });
+      yield* retryFx.speak("long-rec", 300, "rough first pass");
+      yield* retryFx.settle;
+      assert.deepEqual(retryFx.deliveries(), []);
+
+      yield* retryFx.importAudio("retry-rec", 300, "full refined transcript");
+      yield* retryFx.tick(250);
+      assert.deepEqual(retryFx.deliveries(), []);
+
+      reads.mockClear();
+      yield* retryFx.tick(250);
+      assert.deepEqual(retryFx.deliveries(), []);
+      yield* retryFx.tick(250);
+      assert.deepEqual(retryFx.deliveries(), [[retryArm.target, "full refined transcript"]]);
+      const retryReads = reads.mock.calls.filter(([path]) => path.endsWith("retry-rec"));
+      assert.equal(retryReads.length, 2);
+    },
+  );
+
+  check(
+    "does not poison modeHintsCache on transient read errors or mid-write SyntaxError and self-heals",
+    function* () {
+      // 1. Mid-write SyntaxError on a mode JSON file must not be cached and must self-heal.
+      const syntaxFx = yield* fixture({ nowFsMs: settledFsNow });
+      const syntaxModesDir = NodePath.resolve(syntaxFx.dir, "..", "modes");
+      const syntaxModePath = NodePath.join(syntaxModesDir, "custom.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(syntaxModesDir, { recursive: true });
+        await NodeFSP.writeFile(syntaxModePath, '{"name":"Custom"');
+      });
+      yield* syntaxFx.writeFolder("fmt-syntax", {
+        rawResult: "raw words",
+        result: "raw words",
+        modeName: "Custom",
+        duration: 5_000,
+        processingTime: 400,
+      });
+
+      using modeReads = vi.spyOn(RootResolver, "readSuperwhisperModeHintsWithStats");
+      assert.isFalse(yield* detects(syntaxFx.service));
+      assert.equal(modeReads.mock.calls.length, 1);
+      // Repeating without changing the file must still re-read instead of hitting a poisoned cache.
+      assert.isFalse(yield* detects(syntaxFx.service));
+      assert.equal(modeReads.mock.calls.length, 2);
+
+      // Completing the write self-heals on the next detectRecording and populates a clean cache.
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
+          syntaxModePath,
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "claude-sonnet" }),
+        ),
+      );
+      assert.deepEqual(yield* syntaxFx.service.detectRecording, found({ stopped: true }));
+      assert.equal(modeReads.mock.calls.length, 3);
+      const syntaxArm = yield* syntaxFx.service.arm({ target: draft("healed-syntax") });
+      assert.include(syntaxArm, { state: "bound", boundFolderId: "fmt-syntax" });
+      assert.equal(modeReads.mock.calls.length, 3);
+      yield* syntaxFx.service.cancel({ armId: syntaxArm.armId });
+
+      // 2. Transient readRegularFileSafe failure must not poison modeHintsCache and must self-heal
+      //    on the next detectRecording/arm without any filesystem stat change.
+      const transientFx = yield* fixture({ nowFsMs: settledFsNow });
+      const transientModesDir = NodePath.resolve(transientFx.dir, "..", "modes");
+      const transientModePath = NodePath.join(transientModesDir, "custom.json");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(transientModesDir, { recursive: true });
+        await NodeFSP.writeFile(
+          transientModePath,
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "claude-sonnet" }),
+        );
+      });
+      yield* transientFx.writeFolder("fmt-transient", {
+        rawResult: "raw words",
+        result: "raw words",
+        modeName: "Custom",
+        duration: 5_000,
+        processingTime: 400,
+      });
+
+      modeReads.mockClear();
+      const realReadRegularFileSafe = MetaParser.readRegularFileSafe;
+      let failOnce = true;
+      using _transient = vi
+        .spyOn(MetaParser, "readRegularFileSafe")
+        .mockImplementation(async (filePath, maxBytes) => {
+          if (failOnce && filePath === transientModePath) {
+            failOnce = false;
+            return { kind: "transient", confirmedFile: true };
+          }
+          return realReadRegularFileSafe(filePath, maxBytes);
+        });
+
+      assert.isFalse(yield* detects(transientFx.service));
+      assert.equal(modeReads.mock.calls.length, 1);
+
+      // Next detectRecording with identical file/dir stats self-heals and caches cleanly.
+      assert.deepEqual(yield* transientFx.service.detectRecording, found({ stopped: true }));
+      assert.equal(modeReads.mock.calls.length, 2);
+
+      // Subsequent arm() hits the healed cache and binds the active formatted recording.
+      const transientArm = yield* transientFx.service.arm({ target: draft("healed-transient") });
+      assert.include(transientArm, { state: "bound", boundFolderId: "fmt-transient" });
+      assert.equal(modeReads.mock.calls.length, 2);
+    },
   );
 });
