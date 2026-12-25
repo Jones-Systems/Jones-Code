@@ -529,6 +529,46 @@ describe("ThreadChecklist web components", () => {
     expect(onOpenInSidePanel).toHaveBeenCalledWith("qa");
   });
 
+  it.each([
+    { place: "thread-checklist-panel", input: "thread-checklist-add-input" },
+    { place: "thread-checklist-chat-card", input: "thread-checklist-chat-card-add-input" },
+  ])("keeps the next item typed in $place while one is being added", async ({ place, input }) => {
+    const answers: Array<(ok: boolean) => void> = [];
+    const onAddItem = vi.fn<ThreadChecklistCallbacks["onAddItem"]>(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const state = viewState([orderedSeed()]);
+    const callbacks = noopCallbacks({ onAddItem });
+    await using screen = await render(
+      <div>
+        <ThreadChecklistPanelView
+          state={state}
+          callbacks={callbacks}
+          selectedChecklistId={null}
+          onSelectChecklist={() => undefined}
+        />
+        <ThreadChecklistChatCardView state={state} callbacks={callbacks} checklistId="default" />
+      </div>,
+    );
+    const field = screen.getByTestId(input);
+    const add = screen.getByTestId(place).getByRole("button", { name: "Add", exact: true });
+    await userEvent.fill(field, "Echo");
+    await add.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+
+    await userEvent.fill(field, "Foxtrot");
+    answers[0]!(true);
+    await expect.element(add).toBeEnabled();
+    await expect.element(field).toHaveValue("Foxtrot");
+
+    // A field left alone still empties once its item is added.
+    await add.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!(true);
+    await expect.element(field).toHaveValue("");
+    expect(onAddItem.mock.calls.map(([item]) => item.text)).toEqual(["Echo", "Foxtrot"]);
+  });
+
   it("explains a deleted checklist in a chat card", async () => {
     await using screen = await render(
       <ThreadChecklistChatCardView
