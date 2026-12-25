@@ -1731,6 +1731,38 @@ describe("Jones desktop updates", () => {
       }
     },
   );
+  it("starts without running the helper for the updates this app came from", async () => {
+    const f = await fixture(true, "committed");
+    const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+    try {
+      const transactions = NodePath.join(f.home, "runtime", "jones-updates", "transactions");
+      const file = (id: string) => NodePath.join(transactions, id, "journal.json");
+      const { intent, phase } = JSON.parse(await NodeFSP.readFile(file(handle), "utf8"));
+      const line = [handle, "1".repeat(64), "2".repeat(64), "3".repeat(64)];
+      await NodeFSP.mkdir(NodePath.join(transactions, "3".repeat(64)));
+      for (const [index, transactionId] of line.slice(0, -1).entries()) {
+        const prior = { transactionId: line[index + 1], generation: line[index + 1] };
+        const expected = { ...intent.expected, ...prior };
+        await NodeFSP.mkdir(NodePath.dirname(file(transactionId)), { recursive: true });
+        await NodeFSP.writeFile(
+          file(transactionId),
+          JSON.stringify({ phase, intent: { ...intent, transactionId, expected } }),
+        );
+      }
+      const operations: unknown[] = [];
+      nativeCommand.mockImplementation((_command, args, _options, callback) => {
+        operations.push(args?.[3]);
+        callback?.(new Error("Unexpected helper run."), "", "");
+        return new NodeChildProcess.ChildProcess();
+      });
+      await f.controller.configure();
+      expect(operations).toEqual([]);
+      expect(f.controller.state.jones?.phase).toBe("committed");
+    } finally {
+      nativeCommand.mockReset();
+      await f.cleanup();
+    }
+  });
   it.each(["retired", "writer-busy", "uncertain", "wrong-binding"] as const)(
     "retains current and failed generations while guarded old-success retirement reports %s",
     async (outcome) => {

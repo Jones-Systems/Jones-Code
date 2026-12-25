@@ -2625,9 +2625,21 @@ export class JonesDesktopUpdateController {
     entries: ReadonlyArray<string>,
   ): Promise<boolean> {
     let complete = true;
+    const journalPath = (transactionId: string) =>
+      NodePath.join(this.updaterRoot, "transactions", transactionId, "journal.json");
+    // The first window waits here, and only before the backend starts can the helper retire. It
+    // always protects the updates this install came from, so do not start Python for each of them.
+    const lineage = new Set([active.transactionId, active.generation]);
+    for (const transactionId of lineage) {
+      const journal = await NodeFSP.readFile(journalPath(transactionId), "utf8")
+        .then((raw) => decodeActivationJournal(JSON.parse(raw)))
+        .catch(() => undefined);
+      if (journal === undefined) continue;
+      lineage.add(journal.intent.expected.transactionId).add(journal.intent.expected.generation);
+    }
     for (const transactionId of entries) {
-      if (transactionId === active.transactionId || transactionId === active.generation) continue;
-      const path = NodePath.join(this.updaterRoot, "transactions", transactionId, "journal.json");
+      if (lineage.has(transactionId)) continue;
+      const path = journalPath(transactionId);
       try {
         const info = await NodeFSP.lstat(path);
         if (!info.isFile() || info.isSymbolicLink() || info.size > 1024 * 1024) continue;
