@@ -276,8 +276,10 @@ const make = Effect.gen(function* () {
     // A caller interrupted here must not leave an observer the hold does not know about.
     (effect) => Effect.uninterruptible(effect),
   );
-  // A captured retirement can stay pending for good, and resolveAfterTeardown reports only a Stop
-  // that finishes later. So each start reads the exact proofs, whatever the hold captured.
+  // Three proofs about the held runtime free it here: a recorded Stop, its adapter's proof that the
+  // generation closed, or a retirement receipt. A closed session alone is none of them. A captured
+  // retirement can stay pending for good, and resolveAfterTeardown reports only a Stop that finishes
+  // later, so each start reads all three, whatever the hold captured.
   const clearIfRuntimeEnded = Effect.fn("RestartPreparation.clearIfRuntimeEnded")(function* (
     id: string,
     hold: Hold,
