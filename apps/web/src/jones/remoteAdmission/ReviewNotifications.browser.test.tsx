@@ -10,9 +10,9 @@ import type {
   ReviewClient,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ToastProvider } from "../../components/ui/toast";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { RemoteAdmissionNotifications } from "./RemoteAdmissionNotifications";
@@ -75,10 +75,6 @@ vi.mock("./useAdmission", () => ({
     throw new Error("A registered V2 receiver must not use the legacy client");
   },
 }));
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 function setup(id: string) {
   vi.clearAllMocks();
@@ -212,7 +208,7 @@ function sendRequest(item: Item, overrides: Partial<Item["record"]> = {}): Item 
 const buttonNamed = (root: ParentNode, name: string) =>
   [...root.querySelectorAll("button")].find((button) => button.textContent === name);
 
-/** Lets this much time pass on the notice clocks. Call after `vi.useFakeTimers()`. */
+/** Lets this much time pass on the notice clocks. Call after `fakeTimers()`. */
 const pass = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -609,7 +605,7 @@ it("closes a request resolved elsewhere by itself, even while it is hovered and 
   await userEvent.hover(title);
   await act(() => title.focus());
 
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   f.setRecords([]);
   await act(() => f.controller.load());
   expect(screen.container.textContent).toContain("Resolved · open Request for outcome");
@@ -853,7 +849,7 @@ it("replaces the controls with a short outcome and closes a decided card under t
   )!;
   await userEvent.hover(approve);
   await act(() => approve.focus());
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   await act(() => approve.click());
 
   // Approval is not delivery: nothing claims the message arrived until the receiver says so.
@@ -935,7 +931,7 @@ it("shows failed, unknown, and denied outcomes clearly without misstating multi-
   )!;
   await userEvent.hover(firstApprove);
   await act(() => firstApprove.focus());
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   const secondTop = rows()[1]!.getBoundingClientRect().top;
   await act(() => firstApprove.click());
 
@@ -983,7 +979,7 @@ it("keeps an unconfirmed lost decision marked unknown even if reload drops the r
   )!;
   await userEvent.hover(approve);
   await act(() => approve.focus());
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   await act(() => approve.click());
   await pass(60_000);
 
@@ -1089,7 +1085,7 @@ it("raises a closed card again when an approved message later fails", async () =
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(f.client.changes).toHaveBeenCalled());
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   await act(() => buttonNamed(screen.container, "Approve")!.click());
   await pass(4_000);
   expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
@@ -1128,7 +1124,7 @@ it("closes a healthy start after eight seconds and never raises it again", async
   await using root = await render(<RemoteAdmissionNotifications />);
   const created = creationResult(f.item, "created");
   await deliverResults(f, [created]);
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
   await pass(7_900);
   expect(screen.container.querySelector("article")).not.toBeNull();
@@ -1152,7 +1148,7 @@ it("holds a healthy start while it is focused", async () => {
   await f.controller.load();
   await using _root = await render(<RemoteAdmissionNotifications />);
   await deliverResults(f, [creationResult(f.item, "created")]);
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
   const title = screen.container.querySelector<HTMLAnchorElement>("article a")!;
   await act(() => title.focus());
@@ -1169,7 +1165,7 @@ it("lets healthy starts leave a mixed stack and keeps the unhealthy one until di
   await f.controller.load();
   await using _root = await render(<RemoteAdmissionNotifications />);
   await deliverResults(f, [creationResult(f.item, "created"), creationResult(f.item, "unknown")]);
-  vi.useFakeTimers();
+  using _timers = fakeTimers();
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
   expect(screen.container.querySelectorAll("article")).toHaveLength(2);
   await pass(60_000);
