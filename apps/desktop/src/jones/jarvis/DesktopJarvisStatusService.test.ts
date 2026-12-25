@@ -723,6 +723,43 @@ describe("DesktopJarvisStatusService", () => {
     }),
   );
 
+  effectIt.live("reports whether Jarvis would transcribe a long recording again", () =>
+    Effect.gen(function* () {
+      const homeDir = yield* Effect.promise(makeTempDir);
+      let status: JarvisStatusSnapshot = { availability: "connected", captureState: "ready" };
+      const service = yield* makeDesktopJarvisStatusService({
+        platform: "darwin",
+        homeDir,
+        env: { VOICE_PILOT_JARVIS_DIRECTORY: homeDir },
+        connectedPollIntervalMs: 0,
+        offlinePollIntervalMs: 0,
+        probe: async () => status,
+        onBroadcast: () => undefined,
+      });
+      const save = (text: string) =>
+        Effect.promise(() =>
+          NodeFSP.writeFile(NodePath.join(homeDir, "auto-retranscribe-settings.json"), text),
+        );
+      // Jarvis writes the file only once the owner changes the setting.
+      expect(yield* service.autoRetranscribe).toBe("ready");
+      yield* save('{"version": 1, "auto_retranscribe_enabled": false}');
+      expect(yield* service.autoRetranscribe).toBe("off");
+      yield* save("damaged");
+      expect(yield* service.autoRetranscribe).toBe("off");
+      yield* save('{"version": 1, "auto_retranscribe_enabled": true}');
+      for (const [next, expected] of [
+        [{ availability: "connected", captureState: "recording" }, "busy"],
+        [{ availability: "connected", captureState: "muted" }, "ready"],
+        [{ availability: "connected", captureState: "off" }, "off"],
+        [OFFLINE_JARVIS_STATUS, "off"],
+      ] as const) {
+        status = next;
+        yield* service.pollNow;
+        expect(yield* service.autoRetranscribe).toBe(expected);
+      }
+    }),
+  );
+
   effectIt.live("returns heard text to the caller only and broadcasts availability changes", () =>
     Effect.gen(function* () {
       const homeDir = yield* Effect.promise(makeTempDir);

@@ -16,17 +16,16 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as Queue from "effect/Queue";
 import * as RcRef from "effect/RcRef";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -35,8 +34,8 @@ import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
-import { backgroundRead } from "../serverParallelism/readClassification.ts";
 import { attentionInboxImpact } from "./changes.ts";
+import { refreshDelayMillis } from "./guardedRead.ts";
 import {
   type AttentionReads,
   type AttentionThreads,
@@ -46,6 +45,7 @@ import {
   readRunOrigins,
   withVoiceOrigin,
 } from "./threadReads.ts";
+import { makeTrackedRead } from "./trackedRead.ts";
 
 export class AttentionInbox extends Context.Service<
   AttentionInbox,
@@ -56,11 +56,9 @@ export class AttentionInbox extends Context.Service<
   }
 >()("t3/jones/attentionInbox/AttentionInboxService/AttentionInbox") {}
 
-/** Events this close together become one refresh. An answer must be gone within two seconds. */
-const EVENT_BATCH_WINDOW = Duration.millis(500);
 /** A full read this often repairs anything an event did not report. */
 const FULL_READ_INTERVAL_MILLIS = 60_000;
-/** Spacing for the inputs without an event, and for retrying a failed refresh. */
+/** Spacing for the inputs without an event, and for resuming the event stream. */
 const CHECK_INTERVAL_MILLIS = 2_000;
 /** Threads are the costly part of a full read; callers this close together share one. */
 const THREAD_READ_MIN_AGE_MILLIS = 1_500;
@@ -149,14 +147,16 @@ interface InboxList {
   readonly items: ReadonlyArray<AttentionInboxItem>;
 }
 
-/** What the list is built from, as last read. */
-interface KnownInputs {
-  /** When every thread was last read together; negative infinity when that read cannot be trusted. */
-  readonly readAt: number;
-  readonly threads: AttentionThreads;
-  readonly holds: ReadonlyArray<DestructiveGuardHold>;
-  readonly holdThreads: ReadonlyMap<ThreadId, OpenThread>;
-}
+/**
+ * A subscription that cannot open yet keeps trying for about an hour. The web client does not
+ * reopen one that failed until it reconnects.
+ */
+const OPENING_RETRY = {
+  times: 240,
+  schedule: Schedule.forever.pipe(
+    Schedule.modifyDelay(({ attempt }) => Effect.succeed(refreshDelayMillis(attempt))),
+  ),
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -175,19 +175,14 @@ const make = Effect.gen(function* () {
     itemIdOf: boundedAttentionInboxItemId,
   };
 
-  // One read at a time, so `known` and `list` always describe the newest completed read.
-  const reading = Semaphore.makeUnsafe(1);
-  let known: KnownInputs = {
-    readAt: Number.NEGATIVE_INFINITY,
-    threads: new Map(),
-    holds: [],
-    holdThreads: new Map(),
-  };
+  // What the list is built from, as last read. Each guarded read below replaces only its own part.
+  let threads: AttentionThreads = new Map();
+  let pendingHolds: ReadonlyArray<DestructiveGuardHold> = [];
+  let holdThreads: ReadonlyMap<ThreadId, OpenThread> = new Map();
   // The revision rises only when the list does; it starts at the clock so a restart never goes back.
   let list: InboxList = { revision: yield* Clock.currentTimeMillis, items: [] };
   // Only the newest list matters to a subscriber: it compares that with what it last sent.
-  const updates = yield* PubSub.sliding<Exit.Exit<InboxList, AttentionInboxError>>(1);
-  const wake = yield* Queue.sliding<void>(1);
+  const updates = yield* PubSub.sliding<InboxList>(1);
 
   const warnedItemKeys = new Set<string>();
   const warnUnencodable = (item: AttentionInboxItem, reason: string) =>
@@ -208,23 +203,11 @@ const make = Effect.gen(function* () {
       );
     });
 
-  const readHolds = Effect.gen(function* () {
-    const pending = yield* holds.list({ statuses: ["pending"] });
-    const holdThreads = yield* readOpenThreads(sql, [
-      ...new Set(pending.map((hold) => hold.threadId)),
-    ]);
-    return { holds: pending, holdThreads };
-  });
-  const readThreads = Effect.gen(function* () {
-    const threads = yield* readAttentionThreads(reads);
-    return { threads, readAt: yield* Clock.currentTimeMillis };
-  });
-
-  const settle = Effect.fnUntraced(function* (next: KnownInputs) {
-    known = next;
-    const all = [...next.threads.values()].flatMap((thread) => thread.items);
-    for (const hold of next.holds) {
-      const thread = next.holdThreads.get(hold.threadId);
+  /** Builds the list again from what was last read, and tells subscribers when it changed. */
+  const rebuild = Effect.suspend(() => {
+    const all = [...threads.values()].flatMap((thread) => thread.items);
+    for (const hold of pendingHolds) {
+      const thread = holdThreads.get(hold.threadId);
       if (thread === undefined) continue;
       all.push({
         environmentId,
@@ -238,32 +221,145 @@ const make = Effect.gen(function* () {
       });
     }
     const { encodable, rejected } = partitionEncodableAttentionInboxItems(all);
-    for (const { item, reason } of rejected) yield* warnUnencodable(item, reason);
     const items = encodable.toSorted(compareAttentionInboxItems);
     if (!sameItems(list.items, items)) {
       list = { revision: list.revision + 1, items };
-      yield* PubSub.publish(updates, Exit.succeed(list));
+      PubSub.publishUnsafe(updates, list);
     }
-    return list;
-  }, Effect.uninterruptible);
+    return Effect.forEach(rejected, ({ item, reason }) => warnUnencodable(item, reason), {
+      discard: true,
+    });
+  });
+
+  /** What the next read of the threads must cover, beside every thread once that is due. */
+  let everyThread = false;
+  const changedThreads = new Set<ThreadId>();
+  /** What the read now running covers, if one is. */
+  let readingThreads: { readonly every: boolean } | undefined;
+  let everyThreadReadAt = Number.NEGATIVE_INFINITY;
+  let everyThreadDueAt = Number.NEGATIVE_INFINITY;
+  let everyThreadFailures = 0;
+  let originsReadAt = Number.NEGATIVE_INFINITY;
+  const originsDueAt = () =>
+    provenance !== undefined &&
+    [...threads.values()].some((thread) => thread.approvalRunId !== undefined)
+      ? originsReadAt + CHECK_INTERVAL_MILLIS
+      : Number.POSITIVE_INFINITY;
+
+  /** `threads` with `ids` read again and, when asked, the origin of each approval's run. */
+  const readChangedThreads = Effect.fnUntraced(function* (
+    ids: ReadonlyArray<ThreadId>,
+    withOrigins: boolean,
+  ) {
+    const next = new Map(threads);
+    if (ids.length > 0) {
+      const read = yield* readAttentionThreads(reads, ids);
+      for (const id of ids) next.delete(id);
+      for (const [id, thread] of read) next.set(id, thread);
+    }
+    if (withOrigins) {
+      const origins = yield* readRunOrigins(
+        reads,
+        [...next.values()].flatMap(({ approvalRunId }) => approvalRunId ?? []),
+      );
+      for (const [id, thread] of next)
+        next.set(id, {
+          ...thread,
+          items: thread.items.map((item) => withVoiceOrigin(item, thread.approvalRunId, origins)),
+        });
+    }
+    return next;
+  });
+
+  const requests = yield* makeTrackedRead({
+    name: "requests",
+    read: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const every = everyThread || now >= everyThreadDueAt;
+      const origins = every || now >= originsDueAt();
+      const ids = [...changedThreads];
+      readingThreads = { every };
+      everyThread = false;
+      changedThreads.clear();
+      yield* (every ? readAttentionThreads(reads) : readChangedThreads(ids, origins)).pipe(
+        Effect.flatMap((next) =>
+          Effect.map(Clock.currentTimeMillis, (readAt) => {
+            threads = next;
+            if (every) {
+              everyThreadReadAt = readAt;
+              everyThreadDueAt = readAt + FULL_READ_INTERVAL_MILLIS;
+              everyThreadFailures = 0;
+            }
+            if (origins) originsReadAt = readAt;
+          }),
+        ),
+        Effect.onExit((exit) =>
+          Effect.map(Clock.currentTimeMillis, (endedAt) => {
+            readingThreads = undefined;
+            if (Exit.isSuccess(exit)) return;
+            for (const id of ids) changedThreads.add(id);
+            if (!every) return;
+            // Whoever joined an interrupted read starts another, which must cover as much.
+            if (Cause.hasInterruptsOnly(exit.cause)) everyThread = true;
+            // Until then a change still gets its own small read, not this large one again.
+            else everyThreadDueAt = endedAt + refreshDelayMillis((everyThreadFailures += 1));
+          }),
+        ),
+      );
+      yield* rebuild;
+    }).pipe(Effect.mapError(storageError)),
+  });
+
+  let readingHolds = false;
+  let holdsReadAt = Number.NEGATIVE_INFINITY;
+  const guardHolds = yield* makeTrackedRead({
+    name: "guard holds",
+    read: Effect.gen(function* () {
+      readingHolds = true;
+      const pending = yield* holds.list({ statuses: ["pending"] });
+      const open = yield* readOpenThreads(sql, [...new Set(pending.map((hold) => hold.threadId))]);
+      holdsReadAt = yield* Clock.currentTimeMillis;
+      pendingHolds = pending;
+      holdThreads = open;
+      yield* rebuild;
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          readingHolds = false;
+        }),
+      ),
+      Effect.mapError(storageError),
+    ),
+  });
+  /** The minute's read, or when the earliest hold ends; no event reports a hold reaching its time. */
+  const holdsDueAt = () =>
+    Math.min(
+      holdsReadAt + FULL_READ_INTERVAL_MILLIS,
+      Math.max(
+        Math.min(...pendingHolds.map((hold) => Date.parse(hold.expiresAt))),
+        holdsReadAt + CHECK_INTERVAL_MILLIS,
+      ),
+    );
+
+  /** Done once both parts have been read; until then only a request reads. */
+  const opened = yield* Deferred.make<void>();
 
   const snapshot: AttentionInbox["Service"]["snapshot"] = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const threads = now - known.readAt < THREAD_READ_MIN_AGE_MILLIS ? known : yield* readThreads;
-    const current = yield* settle({
-      readAt: threads.readAt,
-      threads: threads.threads,
-      ...(yield* readHolds),
-    });
-    // The live refresh may now have a hold's time or an approval's origin to watch.
-    yield* Queue.offer(wake, undefined);
+    if (now - everyThreadReadAt >= THREAD_READ_MIN_AGE_MILLIS) {
+      if (readingThreads?.every !== true) everyThread = true;
+      yield* requests.request;
+    }
+    yield* guardHolds.request;
+    yield* Deferred.succeed(opened, undefined);
+    const { revision, items } = list;
     return {
       environmentId,
-      revision: current.revision,
+      revision,
       generatedAt: DateTime.formatIso(yield* DateTime.now),
-      items: current.items,
+      items,
     };
-  }).pipe(reading.withPermit, Effect.mapError(storageError));
+  });
 
   /**
    * Keeps the list current while anyone is subscribed. It listens before the first read it trusts,
@@ -272,24 +368,32 @@ const make = Effect.gen(function* () {
   const live = yield* RcRef.make({
     acquire: Effect.gen(function* () {
       const holdChanges = yield* holds.subscribeChanges;
-      let cursor = yield* sink.latestSequence();
-      /** Threads to read again; `false` when that matters only to a thread already listed. */
-      const changed = new Map<ThreadId, boolean>();
-      let holdsChanged = false;
+      let cursor = yield* sink.latestSequence().pipe(
+        // The reader pool interrupts a statement that hangs.
+        Effect.catchCause(() => Effect.fail(storageError())),
+        Effect.retry(OPENING_RETRY),
+      );
       yield* Stream.suspend(() =>
         sink.stream({ afterSequence: cursor, reactor: "withTurnItems" }),
       ).pipe(
         Stream.runForEachArray((batch) =>
-          Effect.suspend(() => {
-            let relevant = false;
+          Effect.sync(() => {
             for (const { sequence, event } of batch) {
               cursor = sequence;
+              const { threadId } = event;
               const impact = attentionInboxImpact(event);
               if (impact === "none") continue;
-              relevant = true;
-              changed.set(event.threadId, impact === "any" || changed.get(event.threadId) === true);
+              // A read still running may be about to list the thread.
+              if (impact === "any" || threads.has(threadId) || readingThreads !== undefined) {
+                changedThreads.add(threadId);
+                requests.changed();
+              }
+              if (
+                impact === "any" &&
+                (readingHolds || pendingHolds.some((hold) => hold.threadId === threadId))
+              )
+                guardHolds.changed();
             }
-            return relevant ? Queue.offer(wake, undefined) : Effect.void;
           }),
         ),
         Effect.catchCause((cause) =>
@@ -300,127 +404,36 @@ const make = Effect.gen(function* () {
         Effect.forkScoped,
       );
       yield* holdChanges.pipe(
-        Stream.runForEach(() =>
-          Effect.suspend(() => {
-            holdsChanged = true;
-            return Queue.offer(wake, undefined);
-          }),
-        ),
+        Stream.runForEach(() => Effect.sync(guardHolds.changed)),
         Effect.forkScoped,
       );
       // A read that began before the lines above cannot vouch for what they now report.
-      yield* reading.withPermit(
-        Effect.sync(() => {
-          known = { ...known, readAt: Number.NEGATIVE_INFINITY };
-        }),
-      );
-
-      const startedAt = yield* Clock.currentTimeMillis;
-      let fullReadFrom = startedAt;
-      let holdsCheckedAt = startedAt;
-      let originsCheckedAt = startedAt;
-      const fullReadAt = () => Math.max(known.readAt, fullReadFrom) + FULL_READ_INTERVAL_MILLIS;
-      const holdExpiryAt = () =>
-        known.holds.length === 0
-          ? Number.POSITIVE_INFINITY
-          : Math.max(
-              Math.min(...known.holds.map((hold) => Date.parse(hold.expiresAt))),
-              holdsCheckedAt + CHECK_INTERVAL_MILLIS,
-            );
-      const originCheckAt = () =>
-        provenance !== undefined &&
-        [...known.threads.values()].some((thread) => thread.approvalRunId !== undefined)
-          ? originsCheckedAt + CHECK_INTERVAL_MILLIS
-          : Number.POSITIVE_INFINITY;
-
-      const refresh = Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const batch = [...changed];
-        const holdsReported = holdsChanged;
-        changed.clear();
-        holdsChanged = false;
-        if (known.readAt === Number.NEGATIVE_INFINITY || now >= fullReadAt()) {
-          yield* settle({ ...(yield* readThreads), ...(yield* readHolds) });
-          return;
-        }
-        let { threads } = known;
-        const threadIds = batch.flatMap(([id, unlistedToo]) =>
-          unlistedToo || threads.has(id) ? [id] : [],
-        );
-        if (threadIds.length > 0) {
-          const read = yield* readAttentionThreads(reads, threadIds);
-          const next = new Map(threads);
-          for (const id of threadIds) next.delete(id);
-          for (const [id, thread] of read) next.set(id, thread);
-          threads = next;
-        }
-        if (now >= originCheckAt()) {
-          originsCheckedAt = now;
-          const origins = yield* readRunOrigins(
-            reads,
-            [...threads.values()].flatMap(({ approvalRunId }) => approvalRunId ?? []),
-          );
-          threads = new Map(
-            [...threads].map(([id, thread]) => [
-              id,
-              {
-                ...thread,
-                items: thread.items.map((item) =>
-                  withVoiceOrigin(item, thread.approvalRunId, origins),
-                ),
-              },
-            ]),
-          );
-        }
-        const holdThreadIds = new Set(known.holds.map((hold) => hold.threadId));
-        const readHoldsAgain =
-          holdsReported ||
-          now >= holdExpiryAt() ||
-          batch.some(([id, unlistedToo]) => unlistedToo && holdThreadIds.has(id));
-        if (readHoldsAgain) holdsCheckedAt = now;
-        else if (threads === known.threads) return;
-        yield* settle({ ...known, threads, ...(readHoldsAgain ? yield* readHolds : {}) });
-      }).pipe(reading.withPermit, backgroundRead);
-
-      yield* Effect.gen(function* () {
-        const due = Math.min(fullReadAt(), holdExpiryAt(), originCheckAt());
-        const wait = Math.max(0, due - (yield* Clock.currentTimeMillis));
-        const woken = yield* Queue.take(wake).pipe(Effect.timeoutOption(Duration.millis(wait)));
-        if (Option.isSome(woken)) yield* Effect.sleep(EVENT_BATCH_WINDOW);
-        yield* refresh;
-      }).pipe(
-        // Subscribers end with the error and open again; the next read is a full one.
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            yield* Effect.logWarning("Attention inbox refresh failed", { cause });
-            known = { ...known, readAt: Number.NEGATIVE_INFINITY };
-            fullReadFrom =
-              (yield* Clock.currentTimeMillis) + CHECK_INTERVAL_MILLIS - FULL_READ_INTERVAL_MILLIS;
-            yield* PubSub.publish(updates, Exit.fail(storageError()));
-          }),
-        ),
-        Effect.forever,
-        Effect.forkScoped,
-      );
-    }).pipe(Effect.mapError(storageError)),
+      everyThread = true;
+      requests.changed();
+      guardHolds.changed();
+      // Apart, so one that is slow or failing does not hold up the other.
+      for (const follow of [
+        requests.follow(() => Math.min(everyThreadDueAt, originsDueAt())),
+        guardHolds.follow(holdsDueAt),
+      ])
+        yield* Deferred.await(opened).pipe(Effect.andThen(follow), Effect.forkScoped);
+    }),
   });
 
   const events: AttentionInbox["Service"]["events"] = Stream.unwrap(
     Effect.gen(function* () {
       yield* RcRef.get(live);
       const subscription = yield* PubSub.subscribe(updates);
-      const first = yield* snapshot;
+      const first = yield* snapshot.pipe(Effect.retry(OPENING_RETRY));
       let last: InboxList = first;
       const opening: AttentionInboxEvent = { type: "snapshot", snapshot: first };
       const deltas = Stream.fromSubscription(subscription).pipe(
-        Stream.mapEffect((update) =>
-          Effect.map(update, (next) => {
-            if (next.revision <= last.revision) return [];
-            const previous = last;
-            last = next;
-            return diffAttentionInbox(previous.items, next.items, next.revision);
-          }),
-        ),
+        Stream.map((next) => {
+          if (next.revision <= last.revision) return [];
+          const previous = last;
+          last = next;
+          return diffAttentionInbox(previous.items, next.items, next.revision);
+        }),
         Stream.flattenIterable,
       );
       return Stream.concat(Stream.make(opening), deltas);

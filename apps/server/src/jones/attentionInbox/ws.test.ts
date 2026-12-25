@@ -22,6 +22,7 @@ import {
 } from "@t3tools/contracts/jones/destructiveGuardHold";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -35,6 +36,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
+import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import { GuardHoldDelivery } from "../destructiveGuardHold/GuardHoldDelivery.ts";
 import { GuardHoldService, layerWithoutSweep } from "../destructiveGuardHold/GuardHoldService.ts";
@@ -54,7 +56,10 @@ import {
 } from "../orchestration/queuedRuns.testkit.ts";
 import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import { AttentionInbox, layer as inboxLayer } from "./AttentionInboxService.ts";
-import { PENDING_ATTENTION_AMONG_THREADS_SQL } from "./threadReads.ts";
+import {
+  PENDING_ATTENTION_AMONG_THREADS_SQL,
+  PENDING_ATTENTION_THREAD_IDS_SQL,
+} from "./threadReads.ts";
 import { attentionInboxRpcHandlers } from "./ws.ts";
 
 const resolution = {
@@ -647,21 +652,140 @@ describe("what a subscribed client receives", () => {
     }),
   );
 
-  live("a failed refresh ends the subscription, and the next one works", () =>
+  live("a failing hold read delays no question, and the subscription outlives it", () =>
     Effect.gen(function* () {
       const id = yield* openThread("t-broken");
       const client = yield* subscribe;
       const sql = yield* SqlClient.SqlClient;
       const rename = (from: string, to: string) =>
         sql.unsafe(`ALTER TABLE ${from} RENAME TO ${to}`);
-      yield* request(id, "question", "pending");
       yield* rename("jones_guard_holds", "jones_guard_holds_away");
       yield* advance("61 seconds");
-      const exit = yield* Fiber.await(client.fiber);
-      assert.isTrue(Exit.isFailure(exit));
+      yield* request(id, "question", "pending");
+      yield* advance("2 seconds");
+      assert.deepEqual(client.seen(), ["snapshot:", "upsert:question"]);
       yield* rename("jones_guard_holds_away", "jones_guard_holds");
-      const again = yield* subscribe;
-      assert.deepEqual(again.seen(), ["snapshot:question"]);
+      yield* advance("10 seconds");
+      yield* request(id, "question", "resolved");
+      yield* advance("2 seconds");
+      assert.deepEqual(client.seen().slice(2), ["remove:question"]);
+      assert.isUndefined(client.fiber.pollUnsafe());
     }),
+  );
+
+  /** An inbox whose thread reads first wait for `gate.pass`, with a client already subscribed. */
+  const gated = <E>(
+    name: string,
+    body: (
+      gate: { pass: Effect.Effect<void>; reads: number },
+      client: Effect.Success<typeof subscribe>,
+      sql: ReturnType<typeof traceSqlRouting>["queries"],
+    ) => Effect.Effect<void, E, Services>,
+  ) =>
+    it.effect(name, () => {
+      const { queries, trace } = traceSqlRouting();
+      return trace(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-25T12:00:00.000Z"));
+          const gate = { pass: Effect.void as Effect.Effect<void>, reads: 0 };
+          const projections = Layer.effect(
+            ProjectionStoreV2,
+            Effect.map(ProjectionStoreV2, (store) => ({
+              ...store,
+              readShellSnapshot: (input?: Parameters<typeof store.readShellSnapshot>[0]) =>
+                Effect.suspend(() => {
+                  gate.reads += 1;
+                  return Effect.andThen(gate.pass, store.readShellSnapshot(input));
+                }),
+            })),
+          );
+          yield* Effect.scoped(
+            Effect.flatMap(subscribe, (client) => body(gate, client, queries)),
+          ).pipe(Effect.provide(services.pipe(Layer.provide(projections))));
+        }).pipe(Effect.provide(layer)),
+      );
+    });
+
+  gated("a question asked while a read is running gets a read of its own", (gate, client) =>
+    Effect.gen(function* () {
+      const [first, second] = [yield* openThread("t-first"), yield* openThread("t-second")];
+      yield* advance("2 seconds");
+      const release = yield* Deferred.make<void>();
+      gate.pass = Effect.uninterruptible(Deferred.await(release));
+      yield* request(first, "first", "pending");
+      yield* advance("600 millis");
+      yield* request(second, "second", "pending");
+      yield* advance("300 millis");
+      assert.strictEqual(gate.reads, 1);
+      yield* Deferred.succeed(release, undefined);
+      yield* advance("1 second");
+      assert.deepEqual(client.seen(), ["snapshot:", "upsert:first", "upsert:second"]);
+      assert.strictEqual(gate.reads, 2);
+    }),
+  );
+
+  gated("a question asked during the pause after a failed read is read at once", (gate, client) =>
+    Effect.gen(function* () {
+      const [first, second] = [yield* openThread("t-first"), yield* openThread("t-second")];
+      yield* advance("2 seconds");
+      gate.pass = Effect.die("database is busy");
+      yield* request(first, "first", "pending");
+      yield* advance("2 seconds");
+      // One try for the event; the next waits out the pause, which a new event does not.
+      assert.strictEqual(gate.reads, 1);
+      gate.pass = Effect.void;
+      yield* request(second, "second", "pending");
+      yield* advance("1 second");
+      assert.deepEqual(client.seen(), ["snapshot:", "upsert:first", "upsert:second"]);
+
+      gate.pass = Effect.die("database is busy");
+      yield* request(first, "first", "resolved");
+      yield* advance("1 second");
+      gate.pass = Effect.void;
+      yield* advance("5 seconds");
+      assert.deepEqual(client.seen().slice(3), ["remove:first"]);
+    }),
+  );
+
+  gated("a question asked after the wait for a stuck read ran out is not lost", (gate, client) =>
+    Effect.gen(function* () {
+      const [first, second] = [yield* openThread("t-first"), yield* openThread("t-second")];
+      yield* advance("2 seconds");
+      const release = yield* Deferred.make<void>();
+      gate.pass = Effect.uninterruptible(Deferred.await(release));
+      yield* request(first, "first", "pending");
+      yield* advance("10 seconds");
+      yield* request(second, "second", "pending");
+      yield* advance("20 seconds");
+      assert.deepEqual(client.seen(), ["snapshot:"]);
+      assert.strictEqual(gate.reads, 1);
+      gate.pass = Effect.void;
+      yield* Deferred.succeed(release, undefined);
+      // The late result is used, and the slow read's pause does not hold back the second question.
+      yield* advance("1 second");
+      assert.deepEqual(client.seen(), ["snapshot:", "upsert:first", "upsert:second"]);
+      assert.strictEqual(gate.reads, 2);
+    }),
+  );
+
+  gated(
+    "events do not repeat a full read that fails before its pause is over",
+    (gate, client, sql) =>
+      Effect.gen(function* () {
+        const [first, second] = [yield* openThread("t-first"), yield* openThread("t-second")];
+        yield* request(first, "first", "pending");
+        yield* advance("2 seconds");
+        const inbox = yield* AttentionInbox;
+        gate.pass = Effect.die("database is busy");
+        yield* Effect.flip(inbox.snapshot);
+        gate.pass = Effect.void;
+        gate.reads = 0;
+        sql.length = 0;
+        yield* request(second, "second", "pending");
+        yield* advance("2 seconds");
+        assert.deepEqual(client.seen(), ["snapshot:", "upsert:first", "upsert:second"]);
+        assert.strictEqual(gate.reads, 1);
+        assert.isFalse(sql.some(({ query }) => query === PENDING_ATTENTION_THREAD_IDS_SQL));
+      }),
   );
 });
