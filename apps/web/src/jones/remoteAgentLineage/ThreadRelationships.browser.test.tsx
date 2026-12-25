@@ -85,7 +85,7 @@ vi.mock(import("../../state/entities"), async (original) => {
   });
   return {
     ...(await original()),
-    useThreadProjection: (() => {
+    useQuietThreadProjection: (() => {
       useSyncExternalStore(
         (listener) => {
           state.listeners.add(listener);

@@ -125,4 +125,34 @@ describe("offline Settle", () => {
       ]);
     }),
   );
+
+  it.effect("keeps the other queued changes when one cannot be read", () =>
+    Effect.gen(function* () {
+      const queued = (id: string, action: { readonly type: string }) => ({
+        environmentId,
+        threadId: id,
+        commandId: `command-${id}`,
+        action,
+        queuedAt: "2026-09-12T10:00:00.000Z",
+        seen: "[]",
+      });
+      let stored: string | null = JSON.stringify({
+        entries: [
+          queued("first", { type: "settle" }),
+          queued("newer-client", { type: "an action this client does not know" }),
+          queued("last", { type: "settle" }),
+        ],
+      });
+      const store = makeThreadTriageOutboxStore((next) =>
+        Effect.sync(() => {
+          stored = next(stored) ?? stored;
+        }),
+      );
+      const ids = (entries: ReadonlyArray<{ readonly threadId: string }>) =>
+        entries.map((entry) => entry.threadId);
+      expect(ids(yield* store.update((entries) => entries))).toEqual(["first", "last"]);
+      yield* store.update((entries) => entries.slice(1));
+      expect(ids(yield* store.update((entries) => entries))).toEqual(["last"]);
+    }),
+  );
 });

@@ -813,8 +813,76 @@ it.effect("an owner approval cannot dispatch a changed project, model, or queue 
     expect(calls).toBe(0);
     yield* intake.resumeApproved();
     expect(calls).toBe(0);
-    expect((yield* intake.snapshot()).pending[0]?.status).toBe("held");
+    // It can never run as reviewed, so it leaves the owner's list and the sender is told why.
+    expect((yield* intake.snapshot()).pending).toHaveLength(0);
+    const refusal = yield* intake
+      .invoke("t3_queue", input, invocation)
+      .pipe(Effect.asVoid, Effect.flip);
+    expect(refusal).toMatchObject({
+      code: "remote_admission_denied",
+      message: "The receiving target configuration changed. Submit a new request.",
+      remoteAdmission: { id: record.id, status: "denied" },
+    });
   }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
+);
+
+it.effect.each(["target configuration", "screening settings"] as const)(
+  "a request refused because the %s changed during screening never runs later",
+  (changed) => {
+    const original = { project: "synthetic", model: "first" };
+    let configuration = original;
+    let duringScreening: Effect.Effect<void> = Effect.void;
+    return Effect.gen(function* () {
+      const intake = yield* Intake.RemoteAdmissionIntake;
+      const admissions = yield* Admission.RemoteAdmission;
+      const sql = yield* SqlClient.SqlClient;
+      const { policy } = yield* enable(intake);
+      let calls = 0;
+      intake.register(
+        "t3_thread_send",
+        () =>
+          Effect.sync(() => {
+            calls++;
+            return {};
+          }),
+        () => Effect.succeed(configuration),
+      );
+      duringScreening =
+        changed === "target configuration"
+          ? Effect.sync(() => {
+              configuration = { ...original, model: "second" };
+            })
+          : intake
+              .updatePolicy({
+                expectedRevision: policy.revision,
+                enabled: false,
+                modelSelection: policy.modelSelection,
+              })
+              .pipe(Effect.orDie, Effect.asVoid);
+      const params = { threadId: "destination", clientRequestId: "raced", message: "Synthetic" };
+      const send = intake
+        .invoke("t3_thread_send", params, invocation)
+        .pipe(Effect.asVoid, Effect.flip);
+      const refusal = yield* send;
+      const [saved] = yield* sql<{ id: string }>`SELECT id FROM jones_remote_admissions`;
+
+      // The sender asks again under a new key, so the first request must stay closed.
+      configuration = original;
+      yield* intake.resumeApproved();
+      yield* TestClock.adjust("2 seconds");
+      expect(calls).toBe(0);
+      expect(refusal).toMatchObject({
+        code: "remote_admission_denied",
+        message: `The receiving ${changed} changed. Submit a new request.`,
+      });
+      expect(yield* send).toMatchObject({ message: refusal.message });
+      expect(yield* admissions.get(saved!.id)).toMatchObject({
+        status: "denied",
+        category: "out_of_scope",
+        reason: refusal.message,
+      });
+    }).pipe(Effect.provide(fixture(() => duringScreening.pipe(Effect.as(pass)))));
+  },
 );
 
 it.effect.each(["disconnect", "handler defect"] as const)(

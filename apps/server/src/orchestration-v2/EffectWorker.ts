@@ -1742,6 +1742,7 @@ export const layerWithOptions = (
                       threadId: effect.threadId,
                       runId: classification.runId,
                       lane: classification.lane,
+                      continuesWork: classification.continuesWork,
                       trackInFlight: true,
                       maxConcurrentWorkerStarts,
                       notifyCapacity: outbox.notifyAvailable(),

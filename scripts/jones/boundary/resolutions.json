@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "5cb1bc5703b6f107a1a481a08b91477198489093edc04945dc6367c488bf3cc2"
+          "sha256": "d4bdfcaedc3006ffc10bccdf85830448651e2c3d27f6babb57edbf4cedc46c25"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -283,47 +283,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "52d09680b2a6b5d979789bcf0893fd7ef82afa42f4764efcfce31baef33ee1c7"
+          "sha256": "14e83861e542a7f32046389096ce4c80db538c8e7acb1b9fe9e96d49f126be52"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "7c5b5fde14355f9bc9cde332899a38fe162e16b436cf3ba98f023ddd42e3dc96"
+          "sha256": "8501f3aeebb93ba9573721f0d0e47632161af080edfc145aeeddaeec3db56112"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "1c70270c93ba281990cb4d18f42d331f900b5f934bb43ac000ee27d94dc2d75c"
+          "sha256": "34d33accb3aa73ea4dc0599f015854812762e915f4cecb7759d43425122265b5"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "f3c05630819fc8db9d56d96d4d31ff7088d3c6c73ad64801e05bf3fc75ecca2f"
+          "sha256": "98041ed40c3402905f67dc573d86b5359ccad5ee7d3285440dcb75003c4d9c69"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "7e3f8cd518691cd5fbe686c7bc7a02971ed95e1eff89f37ff0c4935b53dc133c"
+          "sha256": "76de4ebaa586849a898c810fde90b8c52bd29e6773cd6c3495366fe86cc7cf53"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "f861ff52ef2e753b189c1dffb1cc4273629fc10aa4335a020af226f8cca3a6b3"
+          "sha256": "0dd1412811f536dc55745b45623cecd11637365c7c7fb9dc7c6d4c01a0e2b367"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "7f78be994d77fb0f08d3f9d40c4f6fed5f5da9fca505ad1f94d12fbf4603f2a2"
+          "sha256": "9bb293c7020f54be84cd9bded556a63ff6260668e1b05aac6ad54e058ac51438"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "e78418146c08e48aa583b99fea2abbb475120ae99c3394548775cbdd2109ad3f"
+          "sha256": "25bc00110704ae4c1900dc7b3b764ba8b52f9fc867e3483776fe06c4b742db92"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "21908f5496c9bc5d0ed88f5d1fafd478f80b49ba298a12a07b1dc691d0592ce2"
+          "sha256": "720c5231bdd3e35ccd5237e5d32b9ec117115a89ba479b0a28a5883cbce056d8"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "996153b70e33a9b3670015c0d40008a5ade45e84695dd143610e33f27cdc3992"
+          "sha256": "cd35fe74859d911ab32575032e1e536a9aed8447e76b26e1eaa990428b2de448"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "8fec30988b5b77632d9a26430219981ff8e962cc2d5ecb652624e83f7f4a657e"
+          "sha256": "cb0f1a09d2e737f3ee1d8558fcb7396b626f190a5baa403cdc9689c454a61ce0"
         }
       ],
       "targets": [
@@ -466,7 +466,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts",
-      "sourceSha256": "2491886430417ed31e55a71fe38cd603994f7b7749d3aa1fcefa181817ea940a",
+      "sourceSha256": "ff41237fb4bba53953ab4be44c1b78ae619f0c7723eff4ad69fda87c39af04d9",
       "expression": "\"#nitro/T3Platform\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],

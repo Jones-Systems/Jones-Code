@@ -24,3 +24,23 @@ export const recordLinkRenewal = (
       onSome: (expiresAt) => links.recordExpiry(link.environmentId, generation, expiresAt),
     }),
   );
+
+/** A link lasts 30 days from its last use there, and a use can be up to a day short of renewing it. */
+const KEPT_AFTER_USE = { days: 29 } as const;
+
+/**
+ * When a link ends, from what is stored here. Versions before `recordLinkRenewal` kept the end the
+ * link was made with, so their stored end can pass while the linked environment still accepts the
+ * link. The last use says it does: linking again would only cut off work in flight.
+ */
+export const linkEnd = (stored: {
+  readonly expires_at: string;
+  readonly last_reached_at: string | null;
+}): DateTime.Utc => {
+  const expiresAt = DateTime.makeUnsafe(stored.expires_at);
+  if (stored.last_reached_at === null) return expiresAt;
+  return DateTime.max(
+    expiresAt,
+    DateTime.add(DateTime.makeUnsafe(stored.last_reached_at), KEPT_AFTER_USE),
+  );
+};

@@ -9,9 +9,8 @@ import { useActiveNewTask } from "../../state/active-new-task";
 import { useMobileWorkstreams } from "../workstreams/useWorkstreams";
 import {
   projectMobileWorkstreamList,
-  mobileWorkstreamMoveDestination,
+  useMobileWorkstreamMove,
 } from "../workstreams/listProjection";
-import type { ThreadMoveDestination } from "./threadOrder";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
@@ -575,15 +574,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
     return false;
   };
-  const moveWithinWorkstream = (
-    thread: EnvironmentThreadShell,
-    direction: ThreadMoveDestination,
-  ) => {
-    const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
-      : direction;
-    if (target !== null) void moveThread(thread, target);
-  };
+  const moveWithinWorkstream = useMobileWorkstreamMove(
+    workstreams.enabled,
+    threadListItems,
+    moveThread,
+  );
   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
     if (item.type === "list-workstream") {
       return (

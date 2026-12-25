@@ -36,6 +36,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Config from "../config.ts";
 import * as PressureReading from "../jones/launchAdmission/PressureReading.ts";
 import * as CgroupMemory from "../jones/resourceTelemetry/CgroupMemory.ts";
+import * as DatabaseLog from "../jones/resourceTelemetry/DatabaseLog.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -115,7 +116,7 @@ function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
   return cpu.count > 0 ? cpu : null;
 }
 
-function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
+export function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
   const cpus = getCpus();
   const cpu = cpus.reduce(
     (sum, { times }) => ({
@@ -145,7 +146,7 @@ type CpuReading = ReturnType<typeof readCpu> &
  * Share of CPU time idle between two readings. A cgroup at its quota has none left however idle
  * the host is, so the smallest share among the host, the server's cgroup and those above it counts.
  */
-function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): number | null {
+export function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): number | null {
   if (
     before === null ||
     after === null ||
@@ -190,7 +191,11 @@ function darwinAvailableMemory(output: string): number | null {
 }
 
 /** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
-function psiAverage(text: string, kind: "some" | "full", window: "avg10" | "avg60"): number | null {
+export function psiAverage(
+  text: string,
+  kind: "some" | "full",
+  window: "avg10" | "avg60",
+): number | null {
   const value = new RegExp(`^${kind} .*\\b${window}=(\\d+(?:\\.\\d+)?)`, "m").exec(text)?.[1];
   return value === undefined ? null : Number(value);
 }
@@ -1221,14 +1226,20 @@ const make = Effect.fn("makeHostResources")(function* () {
       sample.memoryAvailableShare >= SHORT_MEMORY_SHARE &&
       (yield* agentsHaveMemoryHeadroom(`${root}${agents.slice}`));
     // A dead sidecar or a vanished mount must not leave a warning up long after it ended.
-    const next = {
+    const measured = {
       memory:
         cachePressure || unread.memory >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.memory,
       cpu: unread.cpu >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.cpu,
       io: unread.io >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.io,
       disk: unread.disk >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.disk,
     } satisfies PressureLevels;
-    yield* Ref.set(levels, next);
+    yield* Ref.set(levels, measured);
+    // Jones hook: a database log that cannot shrink needs more free space (DatabaseLog.ts).
+    const databaseLog = yield* DatabaseLog.readThreat(fs, config.dbPath, readDiskSpace);
+    const next = databaseLog === null ? measured : { ...measured, disk: "severe" as const };
+    // The free space must belong to the disk that set the level.
+    const diskFree =
+      databaseLog !== null && measured.disk !== "severe" ? databaseLog.freeBytes : disk?.free;
     const now = yield* Clock.currentTimeMillis;
     const sampledBefore = yield* Ref.getAndSet(lastSampledAt, now);
     const unwatched = sampledBefore === null || now - sampledBefore > EPISODE_GAP_MS;
@@ -1330,8 +1341,17 @@ const make = Effect.fn("makeHostResources")(function* () {
               : null,
           }
         : {}),
-      diskFreeBytes: next.disk === "none" || disk === null ? null : roundCoarsely(disk.free),
+      diskFreeBytes:
+        next.disk === "none" || diskFree === undefined ? null : roundCoarsely(diskFree),
       severeSince: since,
+      ...(databaseLog !== null
+        ? {
+            databaseLog: {
+              bytes: roundCoarsely(databaseLog.bytes),
+              freeBytes: roundCoarsely(databaseLog.freeBytes),
+            },
+          }
+        : {}),
     };
     return {
       ...pressure,

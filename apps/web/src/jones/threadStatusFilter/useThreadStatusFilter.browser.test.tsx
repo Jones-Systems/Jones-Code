@@ -1,5 +1,6 @@
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import * as DateTime from "effect/DateTime";
+import { Profiler } from "react";
 import {
   __setClientSettingsForTests,
   __resetClientSettingsPersistenceForTests,
@@ -305,6 +306,38 @@ describe.each(["current", "legacy"] as const)("%s activity window selection", (l
       expect(visible()).toEqual([key(done)]);
     },
   );
+
+  it("renders when a snooze ends, not on every second before that", async () => {
+    await using _fixture = await setupTest();
+    using _timers = fakeTimers();
+    vi.setSystemTime(new Date("2026-10-17T15:00:00.000Z"));
+    const snoozed = {
+      ...thread,
+      hasPendingUserInput: true,
+      pendingUserInputAt: visited,
+      snoozedAt: completed,
+      snoozedUntil: "2026-10-17T15:00:20.500Z",
+    };
+    const onRender = vi.fn();
+    await act(async () =>
+      root.rerender(
+        <Profiler id="selection" onRender={onRender}>
+          <Selection threads={[snoozed]} layout={layout} filter="input" selected={null} />
+        </Profiler>,
+      ),
+    );
+    expect(visible()).toEqual([]);
+
+    onRender.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(onRender, "renders while nothing changed").not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(visible()).toEqual([key(thread)]);
+  });
 
   it("updates settings, includes read Done, preserves All and Hide working, then expires the active row", async () => {
     await using _fixture = await setupTest();

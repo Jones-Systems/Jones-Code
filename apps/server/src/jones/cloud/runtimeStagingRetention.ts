@@ -15,7 +15,11 @@ import {
   type ServiceState,
 } from "../../cloud/serviceProtocol.ts";
 import { stageSelectionReferences } from "../updates/stagedSelection.ts";
-import { readStagedQualifiedReceipt, withQualifiedRuntimeLock } from "./qualifiedRuntime.ts";
+import {
+  bundleFileSystem,
+  readStagedQualifiedReceipt,
+  withQualifiedRuntimeLock,
+} from "./qualifiedRuntime.ts";
 import { hostBuildConsumers, type BuildConsumerSource } from "./runtimeBuildConsumers.ts";
 import { listStageReservations } from "./stageStorage.ts";
 
@@ -224,10 +228,11 @@ async function keepLauncher(baseDir: string, launcherVersion: string, keep: Keep
 
 /** Disk space a build uses. Refuses one that holds another user's files or another filesystem. */
 async function buildBytes(path: string, dev: number): Promise<number> {
+  const fs = bundleFileSystem().promises;
   let total = 0;
-  for (const name of await NodeFSP.readdir(path)) {
+  for (const name of await fs.readdir(path)) {
     const child = NodePath.join(path, name);
-    const info = await NodeFSP.lstat(child);
+    const info = await fs.lstat(child);
     if (info.dev !== dev || info.uid !== process.getuid?.())
       throw new Error(`${child} does not belong to this build.`);
     total += info.blocks * 512 + (info.isDirectory() ? await buildBytes(child, dev) : 0);
@@ -434,7 +439,7 @@ export async function removeRetiredBuilds(
     if (!isExactServiceVersion(name) || (await exists(NodePath.join(path, SENTINEL)))) continue;
     try {
       await ownedDirectory(path);
-      await NodeFSP.rm(path, { recursive: true });
+      await bundleFileSystem().promises.rm(path, { recursive: true });
       removed.push(name);
     } catch {
       failed.push(name);

@@ -402,6 +402,28 @@ export function createServerInputs(options) {
     return packages.get(dir);
   }
 
+  // What a resolution reads from a workspace manifest: every field except the export entries it
+  // does not use, so adding an export for one module does not invalidate the tests of the rest.
+  const bindings = new Map();
+  function manifestBindings(dir, subpath) {
+    const path = relative(NodePath.join(dir, "package.json"));
+    const key = path + "#exports:" + subpath;
+    if (!bindings.has(key)) {
+      const { exports: table, ...fields } = packageManifest(dir);
+      // An exact entry wins over every pattern. Anything else can depend on the whole table.
+      const exact =
+        table &&
+        typeof table === "object" &&
+        !Array.isArray(table) &&
+        Object.hasOwn(table, subpath);
+      bindings.set(key, [
+        [path + "#fields", sha256(JSON.stringify(fields))],
+        [key, sha256(JSON.stringify(exact ? [table[subpath]] : { table }))],
+      ]);
+    }
+    return bindings.get(key);
+  }
+
   function nearestPackage(file) {
     for (let dir = NodePath.dirname(file); inside(dir); dir = NodePath.dirname(dir)) {
       const manifest = packageManifest(dir);
@@ -451,7 +473,7 @@ export function createServerInputs(options) {
           /\.d\.[cm]?ts$/.test(file)
         )
           return null;
-        return { files: [NodePath.join(real, "package.json"), file] };
+        return { files: [file], bindings: manifestBindings(real, subpath) };
       }
       if (dir === root || dir === NodePath.dirname(dir)) return null;
     }
@@ -465,7 +487,9 @@ export function createServerInputs(options) {
     if (typeof target !== "string" || target.startsWith("#")) return null;
     const manifest = NodePath.join(entry.dir, "package.json");
     const resolved = resolveSpecifier(target, manifest, mode);
-    return resolved ? { files: [manifest, ...(resolved.files ?? [])] } : null;
+    return resolved
+      ? { files: [manifest, ...(resolved.files ?? [])], bindings: resolved.bindings }
+      : null;
   }
 
   function resolveSpecifier(specifier, from, mode) {
@@ -1236,7 +1260,7 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "e99c242778a9dbb6a3c45ca69447bc97607d7cf305071228425d46504e8fb2bb" &&
+        info.hash === "1ea44071d72b621881be08860018102c299ddfc56e0feffdb5e016370d5ce396" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
@@ -1446,6 +1470,7 @@ export function createServerInputs(options) {
       if (!resolved) {
         if (!typeOnly) info.problem ??= "unresolved-import:" + relative(file) + ":" + specifier;
       } else if (resolved.files) {
+        info.trees.push(...(resolved.bindings ?? []));
         for (const target of resolved.files) {
           // Erased imports still contribute their source bytes but cannot execute helpers.
           if (typeOnly) {
