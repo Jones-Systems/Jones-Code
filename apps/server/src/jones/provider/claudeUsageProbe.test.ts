@@ -1172,8 +1172,9 @@ describe("using a Claude reset", () => {
         yield* use("session_a");
         assert.deepEqual(requests, ["request-1", "request-1", "request-1"]);
 
+        // The count could be out of date, so the new request is for the same reset.
         yield* TestClock.adjust("11 minutes");
-        assert.equal(yield* use("session_a"), "reset");
+        assert.equal(yield* use("session_c"), "reset");
         assert.deepEqual(spent(), ["session_a"]);
         assert.deepEqual(requests.slice(3), ["request-2"]);
       }),

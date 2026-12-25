@@ -206,15 +206,16 @@ export const makeClaudeResetClaims = (
     }
 
     // Two requests got no answer, and long after the second one Claude still has as many left.
+    const open = last?.wentThroughAt === undefined ? last : undefined;
     const wasNeverUsed =
-      last !== undefined &&
-      last.askedAt > last.startedAt &&
-      !isRecent(last.askedAt) &&
-      leftOf(last) === last.left;
-    const isRetry = last !== undefined && last.wentThroughAt === undefined && !wasNeverUsed;
+      open !== undefined &&
+      open.askedAt > open.startedAt &&
+      !isRecent(open.askedAt) &&
+      leftOf(open) === open.left;
+    const isRetry = open !== undefined && !wasNeverUsed;
     let reset: SavedReset;
     if (isRetry) {
-      reset = { ...last, askedAt: now };
+      reset = { ...open, askedAt: now };
     } else {
       const other = unanswered.find(
         (one) => one.kind !== kind && isRecent(one.askedAt) && leftOf(one) >= one.left,
@@ -224,13 +225,15 @@ export const makeClaudeResetClaims = (
           `${other.label}: Claude has not confirmed the one you used first. Try it again before using another.`,
         );
       }
-      if (!grant) return undefined;
+      // That count could be out of date, so the new request is for the same reset.
+      const chosen = wasNeverUsed ? offered.find(({ id }) => id === open.grantId) : grant;
+      if (!chosen) return undefined;
       reset = {
-        kind: grant.kind,
+        kind: chosen.kind,
         requestId: yield* newRequestId,
-        grantId: grant.id,
-        label: grant.label,
-        left: grant.left,
+        grantId: chosen.id,
+        label: chosen.label,
+        left: chosen.left,
         startedAt: now,
         askedAt: now,
       };
