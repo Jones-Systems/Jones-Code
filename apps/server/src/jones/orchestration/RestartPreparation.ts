@@ -35,6 +35,7 @@ import type {
 } from "../../orchestration-v2/ProviderTurnStartService.ts";
 import type { ProviderSessionManagerV2Error } from "../../orchestration-v2/ProviderSessionManager.ts";
 import { findSteerFailure } from "./LateSteer.ts";
+import * as RestartHoldStore from "./RestartHoldStore.ts";
 
 type RestartStartError = ProviderTurnStartError | ProviderTurnStartRunStateMissingError;
 
@@ -69,6 +70,8 @@ const isRestartPreparationError = Schema.is(RestartPreparationError);
 const isRestartThreadHeld = Schema.is(RestartThreadHeld);
 const sameBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 const sameNativeRef = Schema.toEquivalence(OrchestrationV2ProviderRef);
+/** The signals on which `runMain` shuts the server down. */
+const STOP_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 export function findRestartPreparationFailure(
   value: unknown,
@@ -212,6 +215,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sink = yield* EventSink.EventSinkV2;
   const events = yield* EventStore.EventStoreV2;
+  const store = yield* RestartHoldStore.make;
   const scope = yield* Effect.scope;
   type Hold = {
     readonly target: OldTarget;
@@ -220,6 +224,8 @@ const make = Effect.gen(function* () {
     readonly stage: "interrupt" | "detach";
     readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
     readonly writerEnded: Effect.Effect<boolean>;
+    /** Taken over from a previous server process, so nothing here can observe its runtime. */
+    readonly restored?: true;
     /** Set before the observer starts, so concurrent callers share one. */
     observed?: true;
     observer?: Fiber.Fiber<unknown>;
@@ -227,10 +233,23 @@ const make = Effect.gen(function* () {
   const holds = new Map<string, Hold>();
   const isCurrent = (id: string, hold: Hold) => holds.get(id) === hold;
   // The only way a hold leaves the map, so its observer cannot outlive it.
-  const release = (id: string, hold: Hold) => {
-    if (isCurrent(id, hold)) holds.delete(id);
-    hold.observer?.interruptUnsafe();
-  };
+  const release = Effect.fn("RestartPreparation.release")(
+    function* (id: string, hold: Hold) {
+      const current = isCurrent(id, hold);
+      if (current) holds.delete(id);
+      hold.observer?.interruptUnsafe();
+      // A row left behind holds the thread again after a restart; it never opens one.
+      if (current)
+        yield* store
+          .remove(id)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not remove a cleared restart hold", { id, cause }),
+            ),
+          );
+    },
+    (effect) => Effect.uninterruptible(effect),
+  );
   // Outlives the caller but not the hold. Only an exact receipt clears the hold, whenever it arrives.
   const observeRetirement = Effect.fn("RestartPreparation.observeRetirement")(
     function* (id: string, hold: Hold, retirement: CapturedRuntimeRetirement) {
@@ -244,10 +263,9 @@ const make = Effect.gen(function* () {
         // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by the hold's lifetime
         Effect.retry({ schedule: Schedule.spaced("1 second") }),
         Effect.tap((receipt) =>
-          Effect.sync(() => {
-            if (hold.binding !== undefined && sameBinding(hold.binding, receipt.binding))
-              release(id, hold);
-          }),
+          hold.binding !== undefined && sameBinding(hold.binding, receipt.binding)
+            ? release(id, hold)
+            : Effect.void,
         ),
         Effect.ignoreCause,
         Effect.forkIn(scope, { uninterruptible: false }),
@@ -271,7 +289,7 @@ const make = Effect.gen(function* () {
     const stopped =
       hold.binding !== undefined &&
       (yield* sink.hasStoppedRuntime(hold.binding).pipe(Effect.orElseSucceed(() => false)));
-    if (stopped || (yield* hold.writerEnded)) return release(id, hold);
+    if (stopped || (yield* hold.writerEnded)) return yield* release(id, hold);
     if (hold.observed) return;
     const retirement = yield* hold.readRetirement;
     if (retirement === null) return;
@@ -279,23 +297,75 @@ const make = Effect.gen(function* () {
     if (observer !== undefined)
       yield* Fiber.await(observer).pipe(Effect.timeoutOption(LATE_RECEIPT_WAIT));
   });
+  const readTurnStatus = Effect.fn("RestartPreparation.readTurnStatus")(function* (
+    target: RestartHoldStore.SavedRestartHold["target"],
+  ) {
+    const { providerTurn } = yield* projections.getProviderControlContext(target.threadId, {
+      providerThreadId: target.providerThreadId,
+      providerTurnId: target.providerTurnId,
+      attemptId: target.interruptedAttemptId,
+    });
+    return providerTurn?.id === target.providerTurnId &&
+      providerTurn.runAttemptId === target.interruptedAttemptId
+      ? providerTurn.status
+      : undefined;
+  });
+  // This service is built before recovery and every start, so a saved hold is back before either.
+  yield* Effect.gen(function* () {
+    for (const { restoredBefore, effectId, target, binding, stage } of yield* store.list()) {
+      if (stage === "interrupt" && !restoredBefore) {
+        // The process that set the hold may have recorded the turn's own ending after the last
+        // start it refused. "cancelled" is what its shutdown writes without hearing from the turn.
+        const status = yield* readTurnStatus(target).pipe(Effect.orElseSucceed(() => undefined));
+        if (status === "completed" || status === "interrupted" || status === "failed") {
+          yield* store.remove(effectId);
+          continue;
+        }
+      }
+      yield* store.markRestored(effectId);
+      holds.set(effectId, {
+        target,
+        binding,
+        capture: null,
+        stage,
+        readRetirement: Effect.succeed(null),
+        writerEnded: Effect.succeed(false),
+        restored: true,
+      });
+    }
+  }).pipe(Effect.orDie);
+  // Prepended, so it is set before the shutdown interrupts any restart.
+  let stopping = false;
+  const onStop = () => {
+    stopping = true;
+  };
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      for (const signal of STOP_SIGNALS) process.prependListener(signal, onStop);
+    }),
+    () =>
+      Effect.sync(() => {
+        for (const signal of STOP_SIGNALS) process.off(signal, onStop);
+      }),
+  );
+  // Proof that a runtime ended lives in this process only, so read it before the rows outlive it.
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(
+      Array.from(holds),
+      ([id, hold]) => Effect.when(release(id, hold), hold.writerEnded),
+      { discard: true },
+    ),
+  );
   const assertThreadOpen = Effect.fn("RestartPreparation.assertThreadOpen")(function* (
     threadId: ThreadId,
   ) {
     for (const [id, hold] of holds) {
       if (hold.target.threadId !== threadId) continue;
-      if (hold.stage === "interrupt") {
-        const current = yield* projections.getProviderControlContext(threadId, {
-          providerThreadId: hold.target.providerThreadId,
-          providerTurnId: hold.target.providerTurnId,
-          attemptId: hold.target.interruptedAttemptId,
-        });
-        if (
-          current.providerTurn?.id === hold.target.providerTurnId &&
-          current.providerTurn.runAttemptId === hold.target.interruptedAttemptId &&
-          current.providerTurn.status !== "running"
-        ) {
-          release(id, hold);
+      // After a server restart, recovery closes leftover turns itself, so their status proves nothing.
+      if (hold.stage === "interrupt" && hold.restored === undefined) {
+        const status = yield* readTurnStatus(hold.target);
+        if (status !== undefined && status !== "running") {
+          yield* release(id, hold);
           continue;
         }
       }
@@ -317,19 +387,17 @@ const make = Effect.gen(function* () {
       if (capture.retirement !== undefined && (yield* capture.retirement.started)) return capture;
       return (yield* capture.isCurrent) ? capture : null;
     }),
-    resolveAfterTeardown: Effect.fn("RestartPreparation.resolveAfterTeardown")((binding) =>
-      Effect.sync(() => {
-        for (const [id, hold] of holds) {
-          if (
-            hold.binding !== undefined &&
-            Object.entries(hold.binding).every(
-              ([key, value]) => binding[key as keyof ProviderRuntimeBinding] === value,
-            )
+    resolveAfterTeardown: Effect.fn("RestartPreparation.resolveAfterTeardown")(function* (binding) {
+      for (const [id, hold] of holds) {
+        if (
+          hold.binding !== undefined &&
+          Object.entries(hold.binding).every(
+            ([key, value]) => binding[key as keyof ProviderRuntimeBinding] === value,
           )
-            release(id, hold);
-        }
-      }),
-    ),
+        )
+          yield* release(id, hold);
+      }
+    }),
     run: Effect.fn("RestartPreparation.run")(function* ({
       effect,
       interrupt,
@@ -640,8 +708,24 @@ const make = Effect.gen(function* () {
               writerEnded: proveWriterEnded?.(binding?.runtimeGeneration) ?? Effect.succeed(false),
             };
             const replaced = holds.get(effect.id);
-            if (replaced !== undefined) release(effect.id, replaced);
+            if (replaced !== undefined) yield* release(effect.id, replaced);
             holds.set(effect.id, hold);
+            // Nothing failed when only a shutdown cut the restart short. The old turn then ends like
+            // every other turn this server was running, and none of those holds its thread.
+            const onlyShutDown =
+              stopping && replaced === undefined && Cause.hasInterruptsOnly(result.cause);
+            // Saved before the failure is published, so no restart can fall between the two.
+            if (!onlyShutDown)
+              yield* store
+                .save({ effectId: effect.id, target: hold.target, binding, stage })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError(
+                      "Could not save a restart hold; a server restart will forget it",
+                      { threadId, cause },
+                    ),
+                  ),
+                );
             // Keep the original observer after detach returns; missing manager state is never retirement proof.
             if (stage === "detach" && retirement !== null)
               yield* observeRetirement(effect.id, hold, retirement);
