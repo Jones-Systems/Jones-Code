@@ -14106,5 +14106,13 @@
   "bd119eaca90fe559": ["Abgemeldet werden: ", ["clients"], "."],
   "33a463528e3f883a": "Auch unbenutzte Kopplungslinks funktionieren dann nicht mehr.",
   "bac62ec12d456c64": "Mit jeder Sitzung starten",
-  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen."
+  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen.",
+  "ede309812c77ee93": "Private Anmeldung",
+  "7161a46b6daaf497": "Private Anmeldung.",
+  "70052ca63e9b6ede": "Agenten können diesen Tab weder sehen noch verwenden, bis du sie beendest.",
+  "3664bd52595b1d37": "Private Anmeldung beenden",
+  "d48551c7dd3c2aa9": "Private Anmeldung wurde nicht gestartet",
+  "85efa03825ad3baa": "Private Anmeldung ist noch aktiv",
+  "afc61de5b5c8e66b": "Private Anmeldung beenden",
+  "ed86925f236035c3": "Privat anmelden"
 }

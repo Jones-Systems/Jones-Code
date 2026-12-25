@@ -409,6 +409,7 @@ function ThreadBoardPreview({
             </span>
             <ThreadStatusFilterPill
               counts={{ working: 15, input: 9, done: 43 }}
+              total={128}
               filter={previewPillFilter}
               boardAppearance={board}
               onCycle={() =>

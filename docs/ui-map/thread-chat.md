@@ -60,7 +60,9 @@ Known shared consumers:
   delegated tasks even when their parent is unavailable. The optional activity window
   in Settings → Jones Code limits status counts and positive selections to real
   message/run activity and includes read successful completions with reliable
-  completion times. All preserves the scoped roster; Hide working still removes
+  completion times. The first number in the pill is the total: every unsettled thread
+  in the current sidebar scope at any age, including idle and snoozed ones and forks, without
+  delegated work. The activity window never changes it. All preserves the scoped roster; Hide working still removes
   every working row. Current and legacy views expire rows within a minute. Existing user-input cards render the
   instruction, optional choices and open response for `t3_request_user_response`.
 - [RightPanelTabs](../../apps/web/src/components/RightPanelTabs.tsx) also serves
@@ -160,6 +162,12 @@ in the sidebar header to see machine counts and Jarvis status. Move into the
 card to dismiss a delivery alert, then verify a different capture can show a
 new alert. Right-click the pill or press Shift+F10 for desktop Jarvis controls.
 Exercise ready, muted, recording, off, and offline with a synthetic bridge.
+
+**Missed Me** comes first in that menu when the connected Jarvis reports
+`missed_report_available`. It is disabled while that is false and absent on
+older versions. One click sends one `report_missed` request and never retries;
+a toast shows the outcome. The heard phrases are private speech: they appear
+only in that toast and must not be logged, stored or sent elsewhere.
 
 A Dispatcher-stage alert, such as an unknown dispatch outcome, shows
 **Open Dispatcher** beside **Dismiss** when Jarvis recorded the Dispatcher

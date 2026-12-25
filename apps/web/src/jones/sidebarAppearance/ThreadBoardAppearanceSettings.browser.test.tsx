@@ -231,7 +231,7 @@ it("exposes full-range 0.5-increment status pill sliders, P1/P2 pinned style, an
     expect(scope.dataset.jonesBoardStatusPillPinnedStyle).toBe("counts");
     expect(topPill().querySelector("[data-status-pill-pinned-prefix]")).not.toBeNull();
     expect(wsPill().querySelector("[data-status-pill-pinned-prefix]")).not.toBeNull();
-    expect(topPill().textContent).toBe("15943");
+    expect(topPill().textContent).toBe("12815943");
     expect(wsPill().textContent).toBe("9942");
 
     // Persist across remount.
