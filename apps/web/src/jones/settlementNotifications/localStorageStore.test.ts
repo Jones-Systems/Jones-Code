@@ -69,6 +69,27 @@ describe("settlement localStorage persistence", () => {
     expect(afterDismissal.getSnapshot().visible).toEqual([]);
   });
 
+  it("retains an answer after an old tab overwrites the entry, and frees it once dismissed", async () => {
+    const storage = new MemoryStorage();
+    const answered = { ...entry("a"), answer: "Yes.\n\nBoth hosts are covered." };
+    const store = createLocalStorageSettlementStore(() => storage, events);
+    await store.saveInbox(inbox([answered]));
+    storage.setItem(
+      `${SETTLEMENT_STORAGE_PREFIX}entry.${encodeURIComponent(answered.id)}`,
+      JSON.stringify({ version: 1, entry: entry("a") }),
+    );
+    const reopened = createSettlementNotificationController({ store });
+    await reopened.hydrate();
+    expect(reopened.getSnapshot().visible).toEqual([answered]);
+    reopened.dismiss([answered.id]);
+    await reopened.flush();
+    const stored = Array.from({ length: storage.length }, (_, index) =>
+      storage.getItem(storage.key(index)!),
+    ).join();
+    expect(stored).not.toContain("Both hosts");
+    expect(JSON.parse((await store.loadInbox())!).acknowledged).toEqual([answered.id]);
+  });
+
   it("ignores orphaned, mismatched, invalid, and future project records", async () => {
     const storage = new MemoryStorage();
     const store = createLocalStorageSettlementStore(() => storage, events);

@@ -1,5 +1,6 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  SettlementAnswer,
   SettlementProjectRemaining,
   SettlementOrigin as SettlementOriginSchema,
 } from "@t3tools/contracts/jones/settlementOrigins";
@@ -19,6 +20,7 @@ export const SettlementEntry = Schema.Struct({
   detectedAtMs: FiniteNumber,
   threadGone: Schema.Boolean,
   projectRemaining: Schema.optional(SettlementProjectRemaining),
+  answer: Schema.optional(SettlementAnswer),
 });
 export type SettlementEntry = typeof SettlementEntry.Type;
 
@@ -45,6 +47,7 @@ export type SettlementOrigin = "client" | "other" | "unknown";
 export const SettlementOriginDetails = Schema.Struct({
   origin: SettlementOriginSchema,
   projectRemaining: Schema.optional(SettlementProjectRemaining),
+  answer: Schema.optional(SettlementAnswer),
 });
 export type SettlementOriginDetails = typeof SettlementOriginDetails.Type;
 export type SettlementOriginResolver = (

@@ -403,7 +403,7 @@ const ThreadForceStopTool = Tool.make("t3_thread_force_stop", {
 
 const ThreadSettleTool = Tool.make("t3_thread_settle", {
   description:
-    "Request settlement of THIS calling thread after this turn succeeds and its checkpoint completes. Returns an accepted deferred request; keep writing the current reply normally. This does not interrupt the turn. User follow-up work, interruption, failure, reverse state actions, or server restart cancel the request. Reuse the same clientRequestId when retrying; the receipt remains bound to the original run.",
+    "Request settlement of THIS calling thread after this turn succeeds and its checkpoint completes. Returns an accepted deferred request; keep writing the current reply normally. This does not interrupt the turn. User follow-up work, interruption, failure, reverse state actions, or server restart cancel the request. Reuse the same clientRequestId when retrying; the receipt remains bound to the original run. Pass answer only when the owner asked a question and wants this thread closed once answered; it stays in the owner's notice until dismissed. Never pass status updates or completion reports.",
   parameters: OrchestratorMcpThreadSettleInput,
   success: OrchestratorMcpThreadSettleResult,
   failure: OrchestratorMcpFailure,

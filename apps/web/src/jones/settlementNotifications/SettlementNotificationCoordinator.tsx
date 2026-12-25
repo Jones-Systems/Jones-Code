@@ -1,8 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { msg, part, plural, useMessages } from "gt-react";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { SettlementOriginResolver } from "@t3tools/client-runtime/jones/settlement-notifications";
+import type {
+  SettlementEntry,
+  SettlementOriginResolver,
+} from "@t3tools/client-runtime/jones/settlement-notifications";
 import { resolveSettlementOrigins } from "./resolveOrigins";
 import { toastManager } from "../../components/ui/toast";
 import { useEnvironmentIds } from "../../state/environments";
@@ -13,60 +17,111 @@ import * as Atom from "effect/reactivity/Atom";
 import { getSettlementNotificationController } from "./controller";
 import { isRenderedToastLimited } from "./renderedToastLimit";
 import {
+  hasSettlementDetails,
   SettlementNotificationToastContent,
   SingleSettlementToastBody,
 } from "./SettlementNotificationToastContent";
 
 type Controller = ReturnType<typeof getSettlementNotificationController>;
 
+interface NoticeState {
+  toastId: string | null;
+  readonly collapsedIds: Set<string>;
+  /** Entries the current toast already lists; a new one is an arrival the user has not been shown. */
+  listedIds: ReadonlySet<string>;
+}
+
+const makeNotice = (): NoticeState => ({
+  toastId: null,
+  collapsedIds: new Set(),
+  listedIds: new Set(),
+});
+
+const NOTICE_COPY = {
+  settled: {
+    single: msg("Thread settled"),
+    many: (count: number) =>
+      msg`${plural({ count }, { one: part`${{ count }} thread settled`, other: part`${{ count }} threads settled` })}`,
+    description: msg("Settled threads"),
+    expand: msg("Show settled threads"),
+    collapse: msg("Hide settled threads"),
+  },
+  answers: {
+    single: msg("Thread answer"),
+    many: (count: number) =>
+      msg`${plural({ count }, { one: part`${{ count }} thread answer`, other: part`${{ count }} thread answers` })}`,
+    description: msg("Thread answers"),
+    expand: msg("Show thread answers"),
+    collapse: msg("Hide thread answers"),
+  },
+};
+type NoticeKind = keyof typeof NOTICE_COPY;
+
 export function SettlementNotificationCoordinator() {
   const controller = getSettlementNotificationController();
   const environmentIds = useEnvironmentIds();
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed navigation to notification callbacks retained by the toast manager.
+  const messages = useMessages();
+  const messagesRef = useRef(messages);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed navigation and translations to notification callbacks retained by the toast manager.
   useEffect(() => {
     navigateRef.current = navigate;
-  }, [navigate]);
-  const toastId = useRef<string | null>(null);
+    messagesRef.current = messages;
+  }, [navigate, messages]);
   const generation = useRef(0);
-  const collapsedIds = useRef(new Set<string>());
-  // Entries the current toast already lists; a new one is an arrival the user has not been shown.
-  const listedIds = useRef<ReadonlySet<string>>(new Set());
+  // Answers get their own notice, so clearing settled threads never clears an unread answer.
+  const notices = useRef<Record<NoticeKind, NoticeState>>({
+    settled: makeNotice(),
+    answers: makeNotice(),
+  });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the settlement controller subscription and close its toast when the mounted coordinator retires.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the settlement controller subscription and close its toasts when the mounted coordinator retires.
   useEffect(() => {
     const currentGeneration = ++generation.current;
     let active = true;
     const reconcile = () => {
       if (!active) return;
       const { visible } = controller.getSnapshot();
+      reconcileNotice(
+        "settled",
+        visible.filter((entry) => entry.answer === undefined),
+      );
+      reconcileNotice(
+        "answers",
+        visible.filter((entry) => entry.answer !== undefined),
+      );
+    };
+    const reconcileNotice = (kind: NoticeKind, visible: readonly SettlementEntry[]) => {
+      const notice = notices.current[kind];
+      const copy = NOTICE_COPY[kind];
+      const m = messagesRef.current;
       const visibleIds = new Set(visible.map((entry) => entry.id));
-      for (const id of collapsedIds.current) {
-        if (!visibleIds.has(id)) collapsedIds.current.delete(id);
+      for (const id of notice.collapsedIds) {
+        if (!visibleIds.has(id)) notice.collapsedIds.delete(id);
       }
       if (visible.length === 0) {
-        const id = toastId.current;
-        toastId.current = null;
-        listedIds.current = new Set();
+        const id = notice.toastId;
+        notice.toastId = null;
+        notice.listedIds = new Set();
         if (id !== null) toastManager.close(id);
         return;
       }
       const shownIds = visible.map((entry) => entry.id);
-      const arrived = shownIds.some((id) => !listedIds.current.has(id));
-      listedIds.current = new Set(shownIds);
-      const buried = toastId.current;
+      const arrived = shownIds.some((id) => !notice.listedIds.has(id));
+      notice.listedIds = new Set(shownIds);
+      const buried = notice.toastId;
       if (buried !== null && arrived && isRenderedToastLimited(buried)) {
         // An update keeps the toast behind the newer ones hiding it, so a new settlement would
         // wait there until they close. Raise it as a new toast; a programmatic close is not a
         // dismissal and acknowledges nothing.
-        toastId.current = null;
+        notice.toastId = null;
         toastManager.close(buried);
       }
       const onCollapsedChange = (ids: Set<string>) => {
         // Retained toast content seeds from this same Set when its panel remounts.
-        collapsedIds.current.clear();
-        for (const id of ids) collapsedIds.current.add(id);
+        notice.collapsedIds.clear();
+        for (const id of ids) notice.collapsedIds.add(id);
       };
       const onOpen = (entry: (typeof visible)[number]) => {
         void navigateRef.current({
@@ -79,7 +134,7 @@ export function SettlementNotificationCoordinator() {
         singleEntry === undefined ? (
           <SettlementNotificationToastContent
             entries={visible}
-            collapsedIds={collapsedIds.current}
+            collapsedIds={notice.collapsedIds}
             onCollapsedChange={onCollapsedChange}
             onOpen={onOpen}
             onDismiss={(entry) => controller.dismiss([entry.id])}
@@ -89,14 +144,14 @@ export function SettlementNotificationCoordinator() {
         singleEntry !== undefined ? (
           <SingleSettlementToastBody
             entry={singleEntry}
-            collapsedIds={collapsedIds.current}
+            collapsedIds={notice.collapsedIds}
             onCollapsedChange={onCollapsedChange}
             onOpen={onOpen}
           />
         ) : undefined;
       const options = {
-        title: singleEntry !== undefined ? "Thread settled" : `${visible.length} threads settled`,
-        description: singleEntry !== undefined ? null : "Settled threads",
+        title: singleEntry !== undefined ? m(copy.single) : m(copy.many(visible.length)),
+        description: singleEntry !== undefined ? null : m(copy.description),
         timeout: 0,
         data: {
           explicitDismissOnly: true,
@@ -106,19 +161,18 @@ export function SettlementNotificationCoordinator() {
           expandableContent: content,
           expandableDescriptionTrigger: true,
           expandableCollapseOnOutsidePress: true,
-          expandableFitWidth:
-            singleEntry === undefined || Boolean(singleEntry.projectRemaining?.length),
+          expandableFitWidth: singleEntry === undefined || hasSettlementDetails(singleEntry),
           expandableSize: "large" as const,
-          expandableLabels: { expand: "Show settled threads", collapse: "Hide settled threads" },
+          expandableLabels: { expand: m(copy.expand), collapse: m(copy.collapse) },
         },
       };
-      if (toastId.current !== null) {
-        const id = toastId.current;
+      if (notice.toastId !== null) {
+        const id = notice.toastId;
         toastManager.update(id, {
           ...options,
           onRemove: () => {
-            if (toastId.current !== id) return;
-            toastId.current = null;
+            if (notice.toastId !== id) return;
+            notice.toastId = null;
             queueMicrotask(reconcile);
           },
         });
@@ -126,12 +180,12 @@ export function SettlementNotificationCoordinator() {
         const id = toastManager.add({
           ...options,
           onRemove: () => {
-            if (toastId.current !== id) return;
-            toastId.current = null;
+            if (notice.toastId !== id) return;
+            notice.toastId = null;
             queueMicrotask(reconcile);
           },
         });
-        toastId.current = id;
+        notice.toastId = id;
       }
     };
     const unsubscribe = controller.subscribe(reconcile);
@@ -149,9 +203,11 @@ export function SettlementNotificationCoordinator() {
       // StrictMode's immediate re-subscription retains the same toast and expansion.
       queueMicrotask(() => {
         if (generation.current !== currentGeneration) return;
-        const id = toastId.current;
-        toastId.current = null;
-        if (id !== null) toastManager.close(id);
+        for (const notice of Object.values(notices.current)) {
+          const id = notice.toastId;
+          notice.toastId = null;
+          if (id !== null) toastManager.close(id);
+        }
       });
     };
   }, [controller]);

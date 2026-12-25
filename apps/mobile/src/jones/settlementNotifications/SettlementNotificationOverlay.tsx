@@ -16,7 +16,7 @@ import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { LegendList } from "@legendapp/list/react-native";
 import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -83,11 +83,13 @@ function SettlementRow({
   workstream,
   collapsed,
   onToggle,
+  onDismiss,
 }: {
   readonly entry: SettlementEntry;
   readonly workstream: PersonalWorkstreamView | undefined;
   readonly collapsed: boolean;
   readonly onToggle: () => void;
+  readonly onDismiss: (() => void) | undefined;
 }) {
   const gt = useGT();
   const linkTo = useLinkTo();
@@ -97,6 +99,7 @@ function SettlementRow({
   const textStyle = { ...nativeTextStyle, ...MOBILE_TYPOGRAPHY.footnote };
   const title = entry.title || "Untitled thread";
   const hasNotes = Boolean(entry.projectRemaining?.length);
+  const hasDetails = hasNotes || entry.answer !== undefined;
 
   function openLink(href: string) {
     const link = parseThreadLinkHref(href);
@@ -112,7 +115,7 @@ function SettlementRow({
 
   return (
     <View className="relative rounded-md px-1 pb-1">
-      {hasNotes ? (
+      {hasDetails ? (
         <Pressable
           accessible={false}
           importantForAccessibility="no"
@@ -156,13 +159,17 @@ function SettlementRow({
             </AppText>
           </View>
         ) : null}
-        {hasNotes ? (
+        {hasDetails ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
-              collapsed
-                ? gt`Show remaining work for ${{ title }}`
-                : gt`Hide remaining work for ${{ title }}`
+              entry.answer !== undefined
+                ? collapsed
+                  ? gt`Show answer from ${{ title }}`
+                  : gt`Hide answer from ${{ title }}`
+                : collapsed
+                  ? gt`Show remaining work for ${{ title }}`
+                  : gt`Hide remaining work for ${{ title }}`
             }
             accessibilityState={{ expanded: !collapsed }}
             className={`min-h-11 min-w-11 shrink-0 items-center justify-center ${workstream ? "" : "ml-auto"}`}
@@ -175,7 +182,24 @@ function SettlementRow({
             />
           </Pressable>
         ) : null}
+        {onDismiss ? (
+          <IconButton
+            accessibilityLabel={gt`Dismiss answer from ${{ title }}`}
+            icon="xmark"
+            onPress={onDismiss}
+          />
+        ) : null}
       </View>
+      {entry.answer !== undefined && !collapsed ? (
+        <View pointerEvents="box-none" className="py-1 pl-1">
+          <SelectableMarkdownText
+            markdown={entry.answer}
+            textStyle={textStyle}
+            preserveSoftBreaks
+            onLinkPress={openLink}
+          />
+        </View>
+      ) : null}
       {hasNotes && !collapsed ? (
         <View pointerEvents="box-none" className="gap-1 py-1">
           {settlementRemainingRows(entry.projectRemaining).map((item) => (
@@ -204,16 +228,26 @@ function SettlementRow({
   );
 }
 
-function SettlementBanner(props: { readonly entries: readonly SettlementEntry[] }) {
+function SettlementBanner(props: {
+  readonly entries: readonly SettlementEntry[];
+  readonly answers: boolean;
+  readonly maxListHeight: number;
+}) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(new Set());
   const { environments } = useEnvironments();
   const { state } = usePersonalMobileBinding(environments.map((entry) => entry.environmentId));
-  const insets = useSafeAreaInsets();
-  const { height } = useWindowDimensions();
   const single = props.entries.length === 1 ? props.entries[0] : undefined;
   const shownIds = props.entries.map((entry) => entry.id);
-  const title = single ? "Thread settled" : `${props.entries.length} threads settled`;
+  const count = props.entries.length;
+  const title = props.answers
+    ? single
+      ? gt`Thread answer`
+      : gt`${plural({ count }, { one: part`${{ count }} thread answer`, other: part`${{ count }} thread answers` })}`
+    : single
+      ? "Thread settled"
+      : `${count} threads settled`;
 
   function toggle(id: string) {
     setCollapsedIds((previous) => {
@@ -225,74 +259,83 @@ function SettlementBanner(props: { readonly entries: readonly SettlementEntry[] 
   }
 
   return (
-    <View
-      className="absolute inset-x-3 z-[100]"
-      style={{ top: insets.top + APP_BAR_HEIGHT + 8 }}
-      pointerEvents="box-none"
-    >
-      <GlassSurface className="p-3" style={{ borderRadius: MOBILE_SHAPE.toast }}>
-        <View className="flex-row items-center gap-3">
-          <SymbolView name="checkmark.circle" size={20} tintColorClassName="accent-icon" />
-          <View className="min-w-0 flex-1" accessibilityLiveRegion="polite">
-            {single ? (
-              <AppText textRole="footnote" className="font-t3-semibold">
+    <GlassSurface className="p-3" style={{ borderRadius: MOBILE_SHAPE.toast }}>
+      <View className="flex-row items-center gap-3">
+        <SymbolView
+          name={props.answers ? "text.bubble" : "checkmark.circle"}
+          size={20}
+          tintColorClassName="accent-icon"
+        />
+        <View className="min-w-0 flex-1" accessibilityLiveRegion="polite">
+          {single ? (
+            <AppText textRole="footnote" className="font-t3-semibold">
+              {title}
+            </AppText>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={title}
+              accessibilityState={{ expanded }}
+              onPress={() => setExpanded((value) => !value)}
+              className="min-h-11 flex-row items-center justify-between gap-2"
+            >
+              <AppText textRole="footnote" className="font-t3-semibold flex-1">
                 {title}
               </AppText>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={title}
-                accessibilityState={{ expanded }}
-                onPress={() => setExpanded((value) => !value)}
-                className="min-h-11 flex-row items-center justify-between gap-2"
-              >
-                <AppText textRole="footnote" className="font-t3-semibold flex-1">
-                  {title}
-                </AppText>
-                <SymbolView
-                  name={expanded ? "chevron.up" : "chevron.down"}
-                  size={16}
-                  tintColorClassName="accent-icon"
-                />
-              </Pressable>
-            )}
-          </View>
-          <IconButton
-            accessibilityLabel="Dismiss settlement notification"
-            icon="xmark"
-            onPress={() => controller.dismiss(shownIds)}
-          />
+              <SymbolView
+                name={expanded ? "chevron.up" : "chevron.down"}
+                size={16}
+                tintColorClassName="accent-icon"
+              />
+            </Pressable>
+          )}
         </View>
-        {single || expanded ? (
-          // oxlint-disable-next-line t3code/require-registered-list-scroll -- The notification overlay sits above navigation and scrolls independently of the screen header.
-          <LegendList
-            data={props.entries}
-            keyExtractor={(entry) => entry.id}
-            renderItem={({ item }) => {
-              const workstreamId = state.assignmentsByThreadKey.get(
-                personalThreadKey({ environmentId: item.environmentId, id: item.threadId }),
-              )?.workstreamId;
-              return (
-                <SettlementRow
-                  entry={item}
-                  workstream={state.workstreams.find(({ id }) => id === workstreamId)}
-                  collapsed={collapsedIds.has(item.id)}
-                  onToggle={() => toggle(item.id)}
-                />
-              );
-            }}
-            style={{ maxHeight: Math.min(560, height * 0.65), flexGrow: 0 }}
-            keyboardShouldPersistTaps="handled"
-          />
-        ) : null}
-      </GlassSurface>
-    </View>
+        <IconButton
+          accessibilityLabel={
+            !props.answers
+              ? gt`Dismiss settlement notification`
+              : single
+                ? gt`Dismiss answer`
+                : gt`Dismiss all answers`
+          }
+          icon="xmark"
+          onPress={() => controller.dismiss(shownIds)}
+        />
+      </View>
+      {single || expanded ? (
+        // oxlint-disable-next-line t3code/require-registered-list-scroll -- The notification overlay sits above navigation and scrolls independently of the screen header.
+        <LegendList
+          data={props.entries}
+          keyExtractor={(entry) => entry.id}
+          renderItem={({ item }) => {
+            const workstreamId = state.assignmentsByThreadKey.get(
+              personalThreadKey({ environmentId: item.environmentId, id: item.threadId }),
+            )?.workstreamId;
+            return (
+              <SettlementRow
+                entry={item}
+                workstream={state.workstreams.find(({ id }) => id === workstreamId)}
+                collapsed={collapsedIds.has(item.id)}
+                onToggle={() => toggle(item.id)}
+                onDismiss={
+                  props.answers && !single ? () => controller.dismiss([item.id]) : undefined
+                }
+              />
+            );
+          }}
+          style={{ maxHeight: props.maxListHeight, flexGrow: 0 }}
+          keyboardShouldPersistTaps="handled"
+        />
+      ) : null}
+    </GlassSurface>
   );
 }
 
 export function SettlementNotificationOverlay() {
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the persisted notification catalog only after both catalog and persistence are ready.
   useEffect(() => {
     if (catalog.isReady && snapshot.persistence !== "loading") {
@@ -301,6 +344,10 @@ export function SettlementNotificationOverlay() {
   }, [catalog, snapshot.persistence]);
 
   if (snapshot.persistence === "loading") return null;
+  const answers = snapshot.visible.filter((entry) => entry.answer !== undefined);
+  const settled = snapshot.visible.filter((entry) => entry.answer === undefined);
+  const share = answers.length > 0 && settled.length > 0 ? 0.3 : 0.65;
+  const maxListHeight = Math.min(560, height * share);
 
   return (
     <>
@@ -311,7 +358,30 @@ export function SettlementNotificationOverlay() {
           entries={snapshot.visible}
         />
       ))}
-      {snapshot.visible.length > 0 ? <SettlementBanner entries={snapshot.visible} /> : null}
+      {snapshot.visible.length > 0 ? (
+        <View
+          className="absolute inset-x-3 z-[100] gap-2"
+          style={{ top: insets.top + APP_BAR_HEIGHT + 8 }}
+          pointerEvents="box-none"
+        >
+          {answers.length > 0 ? (
+            <SettlementBanner
+              key="answers"
+              entries={answers}
+              answers
+              maxListHeight={maxListHeight}
+            />
+          ) : null}
+          {settled.length > 0 ? (
+            <SettlementBanner
+              key="settled"
+              entries={settled}
+              answers={false}
+              maxListHeight={maxListHeight}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </>
   );
 }

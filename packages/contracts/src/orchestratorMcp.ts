@@ -19,7 +19,7 @@ import {
   RemoteTaskSendProof,
 } from "./jones/remoteTaskObservation.ts";
 import { RemoteAdmissionDigest, RemoteAdmissionStatus } from "./jones/remoteAdmission.ts";
-import { SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
+import { SettlementAnswer, SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -1615,6 +1615,7 @@ export const OrchestratorMcpThreadSettleInput = Schema.Struct({
         "Known remaining project work to show as notification bullets after this thread settles. Up to 64 nonempty printable single-line items, each at most 2048 UTF-8 bytes. Retries preserve the originally accepted items.",
     }),
   ),
+  answer: Schema.optional(SettlementAnswer),
   clientRequestId: OrchestratorMcpClientRequestId,
 });
 export type OrchestratorMcpThreadSettleInput = typeof OrchestratorMcpThreadSettleInput.Type;

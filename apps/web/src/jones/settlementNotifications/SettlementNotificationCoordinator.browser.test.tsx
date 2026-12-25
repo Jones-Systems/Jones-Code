@@ -1054,6 +1054,65 @@ describe("persistent settlement notification", () => {
     ).toBeNull();
   });
 
+  it("keeps answers in their own notice through a reload until each is dismissed", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    await publish([
+      entry("a"),
+      { ...entry("b"), answer: "Yes, **both** hosts.\n\n- Mini\n- Laptop" },
+      { ...entry("c"), answer: "No, only the phone." },
+    ]);
+    await render();
+    expect(toastTitles("Thread settled")).toHaveLength(1);
+    expect(toastTitles("2 thread answers")).toHaveLength(1);
+    await act(async () => button("Show thread answers").click());
+    const answers = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-slot="settlement-answer"]')].map(
+        (node) => node.textContent,
+      );
+    expect(answers()).toHaveLength(2);
+    expect(document.querySelector('[data-slot="settlement-answer"] strong')?.textContent).toBe(
+      "both",
+    );
+    await act(async () => button("Hide answer from Thread b").click());
+    expect(answers()).toHaveLength(1);
+    await act(async () => button("Show answer from Thread b").click());
+    await act(async () => button("Thread b").click());
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "env-a", threadId: "b" },
+    });
+    expect(toastTitles("2 thread answers"), "opening a thread dismisses nothing").toHaveLength(1);
+    const dismissC = button("Dismiss answer from Thread c");
+    expect(getComputedStyle(dismissC).opacity, "an answer's X needs no hover").toBe("1");
+    await act(async () => dismissC.click());
+    expect(toastTitles("Thread answer")).toHaveLength(1);
+
+    // Clearing settled threads leaves the answer alone.
+    const settledTitle = toastTitles("Thread settled")[0]!;
+    const settledClose = [...notices()].find((close) =>
+      close.closest(".dropdown-glass")!.contains(settledTitle),
+    ) as HTMLElement;
+    await act(async () => settledClose.click());
+    await expect.poll(() => toastTitles("Thread settled")).toHaveLength(0);
+    await act(async () => {
+      await state.controller!.flush();
+      await root.unmount();
+    });
+    mounted = false;
+    state.controller = createSettlementNotificationController({
+      store: createLocalStorageSettlementStore(() => storage, events as unknown as Window),
+    });
+    root = await renderTest(null, { container });
+    await render();
+    await expect.poll(() => toastTitles("Thread answer")).toHaveLength(1);
+    expect(answers()).toHaveLength(1);
+    expect(answers()[0]).toContain("Laptop");
+    expect(document.body.textContent).not.toContain("only the phone");
+    await act(async () => button("Dismiss notification").click());
+    await expect.poll(() => notices().length).toBe(0);
+  });
+
   it("recreates externally removed toasts without acknowledging entries", async () => {
     await using _fixture = await setupTest();
     const add = vi.spyOn(toastManager, "add");

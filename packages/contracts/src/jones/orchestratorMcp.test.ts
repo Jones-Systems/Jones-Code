@@ -219,6 +219,14 @@ describe("self settlement contracts", () => {
         .projectRemaining,
     ).toHaveLength(64);
   });
+  it("accepts a multi-line answer within its byte limit", () => {
+    const decode = Schema.decodeUnknownSync(OrchestratorMcpThreadSettleInput);
+    const request = { clientRequestId: "finish-answer", answer: "Yes.\n\n-\t**Both** hosts" };
+    expect(decode(request)).toEqual(request);
+    expect(decode({ ...request, answer: "é".repeat(4096) }).answer).toHaveLength(4096);
+    for (const answer of ["", " \n ", "nul\0byte", "é".repeat(4097)])
+      expect(() => decode({ ...request, answer })).toThrow();
+  });
   it("reports accepted intent bound to the original run rather than completed settlement", () => {
     const decode = Schema.decodeUnknownSync(OrchestratorMcpThreadSettleResult);
     const receipt = {

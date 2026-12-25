@@ -495,6 +495,7 @@ it.effect(
         [201, "ReactiveAccountLimits"],
         [202, "SidebarProfiles"],
         [205, "RemoteDelegationKeyIndexes"],
+        [206, "SelfSettlementAnswers"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

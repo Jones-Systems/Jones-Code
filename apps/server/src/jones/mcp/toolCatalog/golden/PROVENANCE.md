@@ -38,6 +38,8 @@ schemas of 16 tools: `ci_logs`, `ci_rerun`, the six `pull_request_*` tools,
 dropped, and every Jones schema field from `main` is kept.
 
 On 2026-12-24 EST, `schedule_task` gained `gateScript`. Only its line changed.
+
+On 2026-12-24 EST, `t3_thread_settle` gained `answer`. Only its line changed.
 Its digest was computed from the tool's advertised schema by a standalone
 script that first reproduced the previous digest, because tests do not run on
 the authoring laptop. The catalog test confirms the result in CI.

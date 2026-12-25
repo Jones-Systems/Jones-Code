@@ -1,5 +1,8 @@
 import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { SettlementProjectRemaining } from "@t3tools/contracts/jones/settlementOrigins";
+import {
+  SettlementAnswer,
+  SettlementProjectRemaining,
+} from "@t3tools/contracts/jones/settlementOrigins";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -17,9 +20,11 @@ export interface SelfSettlementProjectRemaining {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly items: readonly string[];
+  readonly answer?: string;
 }
 
 const decodeItems = Schema.decodeEffect(SettlementProjectRemaining);
+const decodeAnswer = Schema.decodeEffect(SettlementAnswer);
 const encodeItems = Schema.encodeSync(Schema.fromJsonString(SettlementProjectRemaining));
 
 // EventSink calls this inside its acceptance transaction, before publishing committed events.
@@ -43,9 +48,17 @@ export const recordSelfSettlementProjectRemaining = Effect.fn(
   )
     return yield* new SelfSettlementProjectItemsError({ reason: "acceptance_mismatch" });
   const items = yield* decodeItems(context.items);
+  const recordedAt = DateTime.formatIso(input.acceptedAt);
+  if (context.answer !== undefined) {
+    const answer = yield* decodeAnswer(context.answer);
+    if (!(yield* tablePresent("jones_self_settlement_answers")))
+      return yield* new SelfSettlementProjectItemsError({ reason: "storage_unavailable" });
+    yield* sql`INSERT INTO jones_self_settlement_answers (command_id, thread_id, answer, recorded_at)
+      VALUES (${context.commandId}, ${context.threadId}, ${answer}, ${recordedAt})`;
+  }
   if (items.length === 0) return;
   if (!(yield* tablePresent("jones_self_settlement_project_items")))
     return yield* new SelfSettlementProjectItemsError({ reason: "storage_unavailable" });
   yield* sql`INSERT INTO jones_self_settlement_project_items (command_id, thread_id, items_json, recorded_at)
-    VALUES (${context.commandId}, ${context.threadId}, ${encodeItems(items)}, ${DateTime.formatIso(input.acceptedAt)})`;
+    VALUES (${context.commandId}, ${context.threadId}, ${encodeItems(items)}, ${recordedAt})`;
 });

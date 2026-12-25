@@ -5522,6 +5522,7 @@ const make = Effect.gen(function* () {
         ...(input.projectRemaining === undefined
           ? {}
           : { projectRemaining: input.projectRemaining }),
+        ...(input.answer === undefined ? {} : { answer: input.answer }),
       }).pipe(Effect.mapError(threadManagementFailure));
       return {
         status: "accepted" as const,

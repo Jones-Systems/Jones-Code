@@ -16,6 +16,7 @@ export interface Request extends CapturedCaller {
   readonly threadId: ThreadId;
   readonly commandId: CommandId;
   readonly projectRemaining?: ReadonlyArray<string>;
+  readonly answer?: string;
 }
 export interface Ports {
   readonly requestSelfSettlement?: (

@@ -2539,11 +2539,13 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
         const accepted = yield* orchestrator.requestSelfSettlement({
           ...request,
           projectRemaining,
+          answer: "Yes, both hosts are covered.",
         });
         assert.deepEqual(
           yield* orchestrator.requestSelfSettlement({
             ...request,
             projectRemaining: ["replacement"],
+            answer: "replacement",
           }),
           accepted,
         );
@@ -2626,12 +2628,11 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
         const origins = yield* SettlementOrigins.SettlementOrigins.pipe(
           Effect.provide(SettlementOrigins.layer),
         );
-        assert.deepEqual(
-          (yield* origins.resolve({
-            items: [{ threadId, settledAtMs: DateTime.toEpochMillis(settled.thread.settledAt!) }],
-          })).items[0]?.projectRemaining,
-          projectRemaining,
-        );
+        const [origin] = (yield* origins.resolve({
+          items: [{ threadId, settledAtMs: DateTime.toEpochMillis(settled.thread.settledAt!) }],
+        })).items;
+        assert.deepEqual(origin?.projectRemaining, projectRemaining);
+        assert.equal(origin?.answer, "Yes, both hosts are covered.");
         assert.isFalse(
           settled.providerSessions.some((session) => session.id === provider.providerSessionId),
         );
