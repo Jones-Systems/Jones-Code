@@ -1,3 +1,4 @@
+import { useRouter, type AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 import { useEffect } from "react";
 import type {
@@ -60,6 +61,11 @@ export function personalFailureMessage(failure: PersonalWorkstreamsFailure, envi
 const toasts = new Map<string, string>();
 const dismissed = new Set<string>();
 const labels = new Map<string, string>();
+// Notices are shown from outside React, so the mounted notifications lend them the app's router.
+let router: AnyRouter | null = null;
+function openSettings(to: "/settings/connections" | "/settings/jones-code") {
+  void router?.navigate({ to });
+}
 function close(key: string) {
   const id = toasts.get(key);
   toasts.delete(key);
@@ -133,12 +139,12 @@ export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
               failure.reason === "update_required"
                 ? "Open Workstreams settings"
                 : "Open Connections",
-            onClick: () => {
-              window.location.href =
+            onClick: () =>
+              openSettings(
                 failure.reason === "update_required"
                   ? "/settings/jones-code"
-                  : "/settings/connections";
-            },
+                  : "/settings/connections",
+              ),
           },
         }
       : {}),
@@ -165,9 +171,7 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
       timeout: 0,
       actionProps: {
         children: "Open Workstreams settings",
-        onClick: () => {
-          window.location.href = "/settings/jones-code";
-        },
+        onClick: () => openSettings("/settings/jones-code"),
       },
       data: {
         explicitDismissOnly: true,
@@ -191,8 +195,13 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
   }
 }
 export function PersonalWorkstreamsNotifications() {
+  const appRouter = useRouter();
   const { state } = usePersonalWorkstreams();
   const { environments } = useEnvironments();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lend the router to notices shown from outside React.
+  useEffect(() => {
+    router = appRouter;
+  }, [appRouter]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile owned notification conditions after authoritative connection changes.
   useEffect(() => {
     for (const environment of environments)

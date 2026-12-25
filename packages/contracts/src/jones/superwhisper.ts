@@ -152,7 +152,10 @@ export type SuperwhisperSetRootOverrideRequest =
   typeof SuperwhisperSetRootOverrideRequestSchema.Type;
 
 export const SuperwhisperRecordingCheckSchema = Schema.Struct({
-  /** A recording is running or being transcribed, and no capture owns it yet. */
+  /**
+   * A recording is running or being transcribed. Another capture may already hold it or wait for
+   * it; a new capture then gets the next recording.
+   */
   available: Schema.Boolean,
 });
 export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;

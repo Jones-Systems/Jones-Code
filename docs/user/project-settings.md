@@ -94,6 +94,10 @@ to send it again.
 A replaced Dispatcher stops taking messages from other threads. You can still write to it, and it
 still receives results it asked for.
 
+Jones Code saves one record of each finished Dispatcher run for up to 90 days: how the request
+arrived, the account and model, the outcome, and how much it looked up and sent. Records never
+contain message text. Ask an agent for a Dispatcher's recent runs to see them.
+
 ## Worktree location
 
 Your project folder is the persistent checkout Jones Code uses to create new
@@ -253,6 +257,7 @@ Create and manage scheduled tasks in **Settings → Scheduled tasks** (web, desk
 - **Delivery** applies when runs continue a conversation in one thread. **Queue** waits for the current turn to finish. This is the default. Choose **Steer or start** to reach an agent that stays in one long turn. It sends the prompt to the active turn if the agent can accept it without interrupting work. It queues the prompt during approvals, questions, compaction, or a queue pause. Both modes start a turn if the thread is idle. Web and desktop show **Queued** while the prompt waits.
 - **Quiet runs**: A successful run with no reply (for example, a check that found nothing) moves its thread to Settled without a completion alert, even if the thread was active. The thread stays if, for example, it is pinned, snoozed, has auto-settle turned off for that thread, watches a pull request, or waits on you or on work. If that changes later, the earlier check does not settle it. A reply, a failure, or a question works as usual.
 - **Gate script**: An optional shell command the environment runs before each timed run. The agent starts only if the command exits 0, so a check that finds nothing uses no model. **Run now** skips it, and webhook tasks don't use one. Set it here, or ask an agent with full access to set it.
+- **Watched mains**: A gate script that [reports its repository's main branch](../orchestration-v2/orchestrator-mcp-server.md#main-branch-status) adds that repository to the branch icon in the sidebar's Dispatcher card, and on mobile beside the Dispatcher in the Orchestrator's Composer. The icon is green when every watched main is green, red with a count when any are broken, and gray with **?** when one can't be checked. Select it for the list, which covers every connected environment, and select a repository to open the thread that watches it. A result counts as current for three intervals of its task. After that, or while its environment is disconnected, it shows **Can't check**.
 - **Controls**: Edit, pause, resume, run now (except webhook tasks), or delete from the list.
 
 ### Webhook automations

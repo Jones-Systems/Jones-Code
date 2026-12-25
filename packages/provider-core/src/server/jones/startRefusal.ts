@@ -74,8 +74,63 @@ export function claudeAutoAllowanceMessage(reason: unknown): string {
       return "The selected Claude subscription has reached a usage limit for this model. The prompt was not sent. Retry after the limit resets or start a new Auto session.";
     case "limits_unavailable":
       return "Claude Auto could not verify the current subscription limits. The prompt was not sent. Try again later.";
+    case "paid_on":
+      return "Claude reports paid extra usage on for this subscription, so Claude Auto held this turn. The prompt was not sent. Start a new thread on a specific Claude account.";
     default:
-      return "Claude Auto paused this turn because it could not confirm that extra usage is disabled. Check the subscription's extra usage setting, then retry.";
+      return "Claude Auto could not read whether paid extra usage is off for this subscription. The prompt was not sent. Retry the turn, or start a new thread on a specific Claude account.";
+  }
+}
+
+const ACCOUNT_CHECK_LATE =
+  "This environment's computer was too busy to confirm this thread's Claude subscription in time.";
+const RETRY_WITHOUT_SIGN_IN = "Retry the turn; nobody needs to sign in.";
+
+/**
+ * Why an Auto thread's account check stopped a turn. Only closed reasons are named: anything else
+ * can hold provider text.
+ */
+export function claudeAccountCheckFailure(reason: unknown): {
+  readonly message: string;
+  readonly retryable: boolean | null;
+} {
+  const retry = (why: string, advice = RETRY_WITHOUT_SIGN_IN) => ({
+    message: `${why} The prompt was not sent. ${advice}`,
+    retryable: true,
+  });
+  switch (reason) {
+    case "timeout":
+      return retry(ACCOUNT_CHECK_LATE);
+    case "unanswered":
+      return retry(
+        "Claude did not say which subscription it is using.",
+        "Retry the turn; if it keeps failing, check that this account still works.",
+      );
+    case "busy":
+      return retry(
+        "Claude is still finishing earlier work in this thread, so its subscription could not be checked.",
+        "Retry the turn once that work finishes; nobody needs to sign in.",
+      );
+    case CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL:
+      return retry("Claude's process ended while its subscription was being checked.");
+    case "usage_access":
+      return { message: claudeAutoAllowanceMessage(reason), retryable: null };
+    case "record_unreadable":
+      return retry(
+        "This computer's record of the Claude account could not be read.",
+        "Retry the turn; if it keeps failing, start a new thread on a specific Claude account.",
+      );
+    case "record_changed":
+      return {
+        message:
+          "This computer's record of the Claude account is gone, or no longer names this thread's subscription. The prompt was not sent. Start a new thread; nobody needs to sign in.",
+        retryable: false,
+      };
+    default:
+      return {
+        message:
+          "T3 Code could not verify this thread's Claude subscription. Check the selected login and try again.",
+        retryable: null,
+      };
   }
 }
 
@@ -90,6 +145,7 @@ const CLAUDE_DRIVER = "claudeAgent";
 const RETRY_ADVICE = "Retry the turn; if it keeps failing, check the server logs.";
 
 export type StartRefusalKind =
+  | "account_check_timeout"
   | "busy_session"
   | "output_before_init"
   | "session_mismatch"
@@ -206,6 +262,19 @@ function classify(node: object): Classified | undefined {
     }
     case "ClaudeAgentSdkQueryRunnerError": {
       const method = field(node, "method");
+      if (
+        method === "verifyAutoAccount" &&
+        field(node, "cause") === "timeout" &&
+        field(node, "nativeOutcome") !== "unknown"
+      )
+        return {
+          kind: "account_check_timeout",
+          needsNewProcess: true,
+          transient: true,
+          retryable: true,
+          text: ACCOUNT_CHECK_LATE,
+          advice: RETRY_WITHOUT_SIGN_IN,
+        };
       const setting = typeof method === "string" ? LIVE_SETTINGS[method] : undefined;
       if (setting === undefined || field(node, "nativeOutcome") === "unknown") return undefined;
       return {
