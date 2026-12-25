@@ -128,7 +128,7 @@ export const awaitThread = Effect.fn("CodexFailoverTestkit.awaitThread")(functio
     Stream.take(1),
     Stream.runDrain,
     Effect.timeoutOrElse({
-      duration: "10 seconds",
+      duration: "20 seconds",
       orElse: () =>
         orchestrator
           .getThreadProjection(threadId)

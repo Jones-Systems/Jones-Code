@@ -75,6 +75,7 @@ import {
   describeRuns,
   isIdle,
   makeServer,
+  selectionOn,
   provideFailoverTest,
   send,
   threadId,
@@ -1262,6 +1263,9 @@ describe("a steer Codex refuses because its turn just ended", () => {
             yield* send("SYNTHETIC_STEER", {
               dispatchMode: { type: "steer_active", targetRunId: run.id },
             });
+            yield* awaitThread(
+              (current) => runOf(current, "SYNTHETIC_BEHIND")?.status === "completed",
+            );
             yield* awaitThread(settledAfterSteer);
           }),
         );
@@ -1271,6 +1275,26 @@ describe("a steer Codex refuses because its turn just ended", () => {
         assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
         assert.deepEqual(yield* server.startedOn("SYNTHETIC_BEHIND"), ["C"]);
       }).pipe(provideFailoverTest),
+  );
+
+  it.live("is not offered to the running turn when it names another account", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("steer-other-account", { A: `${holdFirst} refuse` });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run, nativeTurnId } = yield* awaitHeldOn("A");
+          yield* send("SYNTHETIC_STEER", {
+            modelSelection: selectionOn("C"),
+            dispatchMode: { type: "steer_active", targetRunId: run.id },
+          });
+          yield* server.release(nativeTurnId);
+          yield* awaitThread(finished("SYNTHETIC_STEER"));
+        }),
+      );
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 0);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+    }).pipe(provideFailoverTest),
   );
 
   it.live("is not delivered after the owner stops the turn, even across a restart", () =>
@@ -1330,6 +1354,9 @@ describe("a steer Codex refuses because its turn just ended", () => {
             const save = sql`DROP TRIGGER synthetic_refusal_block`.pipe(Effect.andThen(settled));
             if (saved === "before") yield* save;
             yield* server.release(nativeTurnId);
+            yield* awaitThread(
+              (current) => runOf(current, "SYNTHETIC_BEHIND")?.status === "completed",
+            );
             yield* awaitThread(settledAfterSteer);
             if (saved === "after") yield* save;
           }),
