@@ -39,6 +39,7 @@ import {
   type RunAttemptId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -365,6 +366,7 @@ const decodeEffectFromJsonStringUnknown = Schema.decodeEffect(
 
 export const decodeOrchestrationEffectPayloadV2 = Effect.fn(
   "EffectOutbox.decodeOrchestrationEffectPayloadV2",
+  { attributes: routineSpan },
 )(function* (payload: string) {
   const raw = yield* decodeEffectFromJsonStringUnknown(payload);
   if (

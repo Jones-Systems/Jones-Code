@@ -7,6 +7,7 @@ import {
   type DispatcherRotateInput,
   DispatcherSlotState,
 } from "@t3tools/contracts/jones/dispatcher";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import * as Clock from "effect/Clock";
@@ -42,6 +43,7 @@ import {
 } from "./DispatcherRunTelemetry.ts";
 import { ROTATION_COOLDOWN_MS } from "./rotationPolicy.ts";
 import { readRotationTarget, type RotationTarget } from "./rotationSafety.ts";
+import { catalogModels, chooseDispatcherModel, providerReady } from "./dispatcherModel.ts";
 import { dispatcherModelSummary } from "./modelSummary.ts";
 import { readFailoverOrder, writeFailoverOrder } from "./failoverOrderStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
@@ -54,6 +56,13 @@ import {
   RotationCommit,
   writeSlot,
 } from "./slotStore.ts";
+
+/** The bound thread being replaced, and the model its replacement will use. */
+type AutomaticTarget = RotationTarget & { readonly replacementModel: ModelSelection };
+
+const logDefaultUnavailable = Effect.logWarning(
+  "The default Dispatcher model's provider is unavailable; the new Dispatcher uses a fallback model",
+);
 
 type BeginTool = ReturnType<typeof makeDispatcherRunTelemetry>["beginTool"];
 type ToolTicket = NonNullable<ReturnType<BeginTool>>;
@@ -287,32 +296,29 @@ const make = Effect.gen(function* () {
       expected,
     );
     if (!target) return null;
-    const [project, shell, catalog] = yield* Effect.all([
+    const [project, shell, catalog, serverSettings] = yield* Effect.all([
       projects.get(target.projectId),
       projections.getThreadShell(target.threadId),
       providers.getProviders,
+      settings.getSettings,
     ]);
-    if (
-      !shell ||
-      Option.isNone(project) ||
-      !catalog.some(
-        (provider) =>
-          provider.instanceId === target.modelSelection.instanceId &&
-          provider.enabled &&
-          provider.installed &&
-          (provider.status === "ready" || provider.status === "warning") &&
-          provider.auth?.status !== "unauthenticated",
-      )
-    )
+    const { selection: replacementModel = target.modelSelection, defaultUnavailable } =
+      chooseDispatcherModel({
+        settings: serverSettings,
+        projectId: target.projectId,
+        catalog,
+        fallbacks: [target.modelSelection],
+      });
+    if (!shell || Option.isNone(project) || !providerReady(catalog, replacementModel.instanceId))
       return null;
     if (!(yield* directoryAvailable(project.value.workspaceRoot))) return null;
     if (shell.worktreePath !== null && !(yield* directoryAvailable(shell.worktreePath)))
       return null;
-    return target;
+    return { ...target, replacementModel, defaultUnavailable };
   });
 
   const rotateInternal = Effect.fn("DispatcherSlotService.rotate")(
-    function* (input: DispatcherRotateInput, automatic?: RotationTarget) {
+    function* (input: DispatcherRotateInput, automatic?: AutomaticTarget) {
       const request = {
         clientRequestId: input.clientRequestId,
         digest: dispatcherDigest({ operation: "rotate", input }),
@@ -348,8 +354,9 @@ const make = Effect.gen(function* () {
         ? preferredProject.value.projectId
         : (yield* folders.ensureScratchProject).projectId;
 
+      const serverSettings = yield* settings.getSettings;
       const defaults = resolveProjectSettings(
-        yield* settings.getSettings,
+        serverSettings,
         projectId,
         Option.getOrUndefined(preferredProject),
       ).settings;
@@ -358,15 +365,21 @@ const make = Effect.gen(function* () {
         catalog.find(
           (provider) => provider.enabled && provider.installed && provider.models.length > 0,
         ) ?? catalog.find((provider) => provider.enabled && provider.models.length > 0);
-      const firstModel = first?.models[0];
-      const selection =
-        input.modelSelection ??
-        backing?.modelSelection ??
-        defaults.defaultModelSelection ??
-        defaults.fallbackModelSelection ??
-        (first && firstModel
-          ? { instanceId: first.instanceId, model: firstModel.slug }
-          : undefined);
+      const choice = input.modelSelection
+        ? { selection: input.modelSelection, defaultUnavailable: false }
+        : chooseDispatcherModel({
+            settings: serverSettings,
+            projectId,
+            catalog,
+            fallbacks: [
+              backing?.modelSelection,
+              defaults.defaultModelSelection,
+              defaults.fallbackModelSelection,
+              ...catalogModels(first ? [first, ...catalog] : catalog),
+            ],
+          });
+      if (choice.defaultUnavailable) yield* logDefaultUnavailable;
+      const { selection } = choice;
       if (
         selection === undefined ||
         !catalog.some(
@@ -402,14 +415,14 @@ const make = Effect.gen(function* () {
             ...(automatic && {
               automaticPrecondition: Effect.fn("DispatcherSlotService.revalidateRotation")(
                 function* (created) {
-                  if (
-                    created.projectId !== automatic.projectId ||
-                    dispatcherDigest(created.modelSelection) !==
-                      dispatcherDigest(automatic.modelSelection)
-                  )
-                    return false;
+                  if (created.projectId !== automatic.projectId) return false;
                   // EventSink runs this on its accepting writer, after thread creation and before binding.
-                  return (yield* readAutomaticTarget(automatic).pipe(withSql)) !== null;
+                  const current = yield* readAutomaticTarget(automatic).pipe(withSql);
+                  return (
+                    current !== null &&
+                    dispatcherDigest(created.modelSelection) ===
+                      dispatcherDigest(current.replacementModel)
+                  );
                 },
                 Effect.mapError(storageError),
               ),
@@ -446,7 +459,8 @@ const make = Effect.gen(function* () {
         return yield* readAutomaticTarget();
       }).pipe(sql.withTransaction, readOnly);
       if (!target) return;
-      const { threadId, threadCreatedAt, revision, projectId, modelSelection } = target;
+      const { threadId, threadCreatedAt, revision, projectId, replacementModel } = target;
+      if (target.defaultUnavailable) yield* logDefaultUnavailable;
       lastAttempt = { revision, at: now };
       yield* rotateInternal(
         {
@@ -454,7 +468,7 @@ const make = Effect.gen(function* () {
             "dispatcher-auto-v1:" + dispatcherDigest({ threadId, threadCreatedAt, revision }),
           expectedRevision: revision,
           projectId,
-          modelSelection,
+          modelSelection: replacementModel,
         },
         target,
       );

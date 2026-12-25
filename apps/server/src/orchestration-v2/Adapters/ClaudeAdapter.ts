@@ -8445,6 +8445,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const emitProviderEvent = Effect.fn("ClaudeAdapter.emitProviderEvent")(function* (
           event: ProviderAdapter.ProviderAdapterEvent,
         ) {
+          yield* Effect.annotateCurrentSpan(routineSpan);
           const producer = yield* ClaudeProducerContext;
           if (producer !== undefined && !producer.acceptingEvidence) return;
           const eventProducer =
@@ -15914,6 +15915,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const handleSdkMessageFrame = Effect.fn("ClaudeAdapter.handleSdkMessageFrame")(function* (
           frame: Parameters<typeof handleSdkMessageFrameWithSource>[0],
         ) {
+          yield* Effect.annotateCurrentSpan(routineSpan);
           const acceptedProducer =
             frame.acceptedWakeReplay === true
               ? acceptedWakeProducers.get(frame.message)
