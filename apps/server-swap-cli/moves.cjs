@@ -14,9 +14,15 @@ const sameFile = (a, b) => inode(a) !== undefined && inode(a) === inode(b);
 const privateParent = (file) => fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 
 // Unlike a rename, a link refuses to replace a file that a server has made there meanwhile.
-function putInPlace(copy, live) {
+function putInPlace(copy, live, database = live) {
   privateParent(live);
   fs.linkSync(copy, live);
+  // A -wal comes before its database. If a server has just made a new one, SQLite would read this
+  // -wal as part of that.
+  if (live !== database && fs.existsSync(database)) {
+    dropSecondName(live, copy);
+    throw new Error("The server was started meanwhile");
+  }
   F.syncDirectory(path.dirname(live));
   fs.unlinkSync(copy);
 }

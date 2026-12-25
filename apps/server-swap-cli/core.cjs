@@ -961,7 +961,8 @@ function createEngine(adapters = {}) {
         // The database after its -wal, so no server ever opens one without the other.
         for (const { name } of incoming.toSorted((a, b) => (a.name < b.name ? 1 : -1))) {
           await proveStopped(service);
-          Moves.putInPlace(copies.get(name), path.join(p.home, name));
+          const live = (each) => path.join(p.home, each);
+          Moves.putInPlace(copies.get(name), live(name), live(database));
         }
       }
     });
