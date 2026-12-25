@@ -962,6 +962,8 @@ vi.mock("./clarificationReplyStore", () => ({
   dismissClarificationReply: async () => {},
 }));
 vi.mock("./dispatcherRecoveryStore", () => ({
+  // The dispatcherFailure tests cover how saved requests follow a replacement.
+  useFollowRecoveredRequests: () => {},
   updateDispatcherRecoveries: async (
     update: (records: readonly DispatcherRecovery[]) => readonly DispatcherRecovery[],
   ) => {
