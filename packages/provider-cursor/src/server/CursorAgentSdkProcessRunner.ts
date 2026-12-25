@@ -37,6 +37,8 @@ import {
 } from "./CursorAgentSdkWorkerProtocol.ts";
 
 const WORKER_CLOSE_TIMEOUT = Duration.seconds(3);
+// Allow the worker's three-second close grace plus time to deliver the reply.
+const SILENT_SESSION_CLOSE_TIMEOUT = Duration.seconds(5);
 const WORKER_EXIT_TIMEOUT = Duration.seconds(2);
 const RUN_CALLBACK_DRAIN_TIMEOUT = Duration.seconds(1);
 const MAX_STDERR_CHARS = 8_192;
@@ -939,25 +941,55 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           }
         });
         const sessionClosedDone = yield* Deferred.make<void>();
-        const closeWorkerSession = yield* Effect.cached(
-          Effect.suspend(() => {
-            sessionClosed = true;
-            return worker.drainBackgroundShellStops(sessionId).pipe(
-              Effect.andThen(
-                worker.request((id) => ({ id, type: "closeSession", sessionId }), "agent.close"),
-              ),
-              Effect.timeout(WORKER_CLOSE_TIMEOUT),
-              Effect.asVoid,
-              // A failed or missing acknowledgement leaves the old writer unconfirmed.
-              Effect.catch(() => worker.close(false)),
-            );
-          }).pipe(
-            Effect.ensuring(worker.settleSessionRuns(sessionId)),
-            Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)),
-          ),
+        const sessionCloseAcknowledged = yield* Deferred.make<boolean>();
+        const settleClosedSession = worker
+          .settleSessionRuns(sessionId)
+          .pipe(Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)));
+        const requestWorkerSessionClose = (timeout: Duration.Duration) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              // Only the first request can prove closure: a second would find the session removed.
+              if (sessionClosed) {
+                const reply = yield* restore(
+                  Deferred.await(sessionCloseAcknowledged).pipe(Effect.timeoutOption(timeout)),
+                );
+                return Option.getOrElse(reply, () => false);
+              }
+              sessionClosed = true;
+              return yield* restore(
+                worker.drainBackgroundShellStops(sessionId).pipe(
+                  Effect.andThen(
+                    worker.request(
+                      (id) => ({ id, type: "closeSession", sessionId }),
+                      "agent.close",
+                    ),
+                  ),
+                  Effect.timeoutOption(timeout),
+                  Effect.map(Option.isSome),
+                  Effect.orElseSucceed(() => false),
+                ),
+              ).pipe(
+                Effect.onExit((exit) =>
+                  Deferred.succeed(sessionCloseAcknowledged, Exit.isSuccess(exit) && exit.value),
+                ),
+              );
+            }),
+          );
+        const closeWorkerSession = requestWorkerSessionClose(WORKER_CLOSE_TIMEOUT).pipe(
+          Effect.asVoid,
+          Effect.ensuring(settleClosedSession),
         );
         const retireSilentSession = yield* Effect.cached(
-          Effect.suspend(() => (lease.users > 1 ? closeWorkerSession : worker.close(false))),
+          Effect.suspend(() =>
+            lease.users > 1
+              ? requestWorkerSessionClose(SILENT_SESSION_CLOSE_TIMEOUT).pipe(
+                  Effect.flatMap((acknowledged) =>
+                    acknowledged ? Effect.void : worker.close(false),
+                  ),
+                  Effect.ensuring(settleClosedSession),
+                )
+              : worker.close(false),
+          ),
         );
         const release = (closeInWorker: boolean) =>
           (closeInWorker ? closeWorkerSession : Effect.void).pipe(
