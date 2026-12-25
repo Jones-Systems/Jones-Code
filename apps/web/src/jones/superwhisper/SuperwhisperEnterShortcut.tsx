@@ -97,8 +97,11 @@ type EnterAction =
       readonly captureKey: string;
       readonly attach: () => void;
     }
-  /** The recording already goes where this Enter would send it. */
-  | { readonly kind: "attached"; readonly id: string }
+  /**
+   * The recording already goes where this Enter would send it. Once the capture has `taken` one,
+   * the one running now can also be the next, which goes nowhere.
+   */
+  | { readonly kind: "attached"; readonly id: string; readonly taken: boolean }
   | { readonly kind: "blocked"; readonly id: string; readonly block: SuperwhisperEnterBlock };
 
 function isPlainEnter(event: KeyboardEvent): boolean {
@@ -116,6 +119,12 @@ function isPlainEnter(event: KeyboardEvent): boolean {
 function isCaptureActive(key: string): boolean {
   const state = useSuperwhisperStore.getState();
   return state.pendingByTarget[key] !== undefined || state.armIdByTargetKey[key] !== undefined;
+}
+
+function hasTakenRecording(key: string): boolean {
+  const { armsById, armIdByTargetKey } = useSuperwhisperStore.getState();
+  const state = armsById[armIdByTargetKey[key] ?? ""]?.state;
+  return state === "bound" || state === "stabilizing" || state === "delivering";
 }
 
 /** A capture for the thread's composer or for any of its questions. */
@@ -262,7 +271,9 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       id: `${threadKey} ${block}`,
       block,
     });
-    if (place !== "control" && isCaptureActive(key)) return { kind: "attached", id: key };
+    if (place !== "control" && isCaptureActive(key)) {
+      return { kind: "attached", id: key, taken: hasTakenRecording(key) };
+    }
     if (isCaptureActive(key) || isThreadCaptureActive(target, threadKey)) {
       return blocked("attached");
     }
@@ -303,7 +314,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
 
     const settle = async (
       detect: Detect,
-      action: Exclude<EnterAction, { kind: "attached" }>,
+      action: EnterAction,
       read: () => EnterAction | null,
       onNoRecording?: () => void,
     ) => {
@@ -315,7 +326,8 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       if (recording === "none") onNoRecording?.();
       else if (recording === "unknown") showCue("unknown");
       else if (current.kind === "blocked") showCue(current.block);
-      else if (current.kind === "attach") {
+      else if (current.kind === "attached") showCue("attached");
+      else {
         const takesRecording = !isCaptureInLine();
         current.attach();
         if (takesRecording) firstInLine = current.captureKey;
@@ -382,8 +394,10 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       tookHeldEnter = true;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (checking || event.repeat || action.kind === "attached") return;
-      void settle(detect, action, read, () => replayEnter(target, event, isControl));
+      if (checking || event.repeat) return;
+      if (action.kind !== "attached") {
+        void settle(detect, action, read, () => replayEnter(target, event, isControl));
+      } else if (action.taken) void settle(detect, action, read);
     };
 
     // Bubbling lets the focused element handle Enter first.
@@ -399,7 +413,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       if (!detect) return;
       const read = () => readEnter("page");
       const action = read();
-      if (!action || action.kind === "attached") return;
+      if (!action || (action.kind === "attached" && !action.taken)) return;
       tookHeldEnter = true;
       void settle(detect, action, read);
     };

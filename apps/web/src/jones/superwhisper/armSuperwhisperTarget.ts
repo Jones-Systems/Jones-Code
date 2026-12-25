@@ -43,6 +43,9 @@ export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router?: An
     return;
   }
   const armId = store.armIdByTargetKey[key];
+  const state = armId === undefined ? undefined : store.armsById[armId]?.state;
+  // The transcript exists, so cancelling now would throw it away.
+  if (state === "stabilizing" || state === "delivering") return;
   if (armId) void cancelSuperwhisperArm(armId);
   else void armSuperwhisperTarget(target, router);
 }

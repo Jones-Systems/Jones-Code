@@ -26,7 +26,11 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  flushComposerDraftStorage,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
@@ -47,8 +51,10 @@ import { environmentThreadDetails, environmentThreadShells } from "../../state/t
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { getAnswerDraftStore } from "../attentionNotifications/attentionStores";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
+import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
+import { pressQuestionCapture } from "./pressQuestionCapture";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { startQuestionCaptureFollower } from "./questionCaptureRelay";
 import { useQuestionCaptures } from "./questionCaptures";
@@ -263,15 +269,22 @@ it("keeps the error copyable and opens the retained draft by name", async () => 
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: "/draft/$draftId", params: { draftId } });
 });
 
-it.each(["expired", "held"] as const)(
-  "keeps the %s reason alongside the draft link",
-  async (state) => {
+it.each([
+  ["expired", null, "Superwhisper recording timed out"],
+  ["expired", "used-delivery", "Superwhisper recording may be incomplete"],
+  ["held", null, "Superwhisper recording is on hold"],
+] as const)(
+  "names a %s capture with delivery %s and keeps its reason alongside the draft link",
+  async (state, deliveryId, title) => {
     using _draft = setupDraft();
     const { bridge, emit } = bridgeFixture();
     using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
     await using _screen = await render(<ToastFixture />);
-    const arm = { ...armFixture(target, `toast-${state}`), state, reason: "Recording unavailable" };
+    const reason = "Recording unavailable";
+    const armId = `toast-${state}-${deliveryId}`;
+    const arm = { ...armFixture(target, armId), state, deliveryId, reason };
     await act(() => emit({ type: "arm-ended", arm }));
+    await expect.element(page.getByText(title, { exact: true })).toBeVisible();
     await expect.element(page.getByText("Recording unavailable")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
@@ -385,6 +398,108 @@ it("recovers a pending delivery while focused when delivery-ready was missed", a
     armId: delivery.armId,
     deliveryId: delivery.deliveryId,
   });
+});
+
+type AppModules = {
+  readonly "/src/i18n/initializeI18n.ts": unknown;
+  readonly "/src/composerDraftStore.ts": typeof import("../../composerDraftStore");
+  readonly "/src/jones/superwhisper/dispatchSuperwhisperTranscript.ts": typeof import("./dispatchSuperwhisperTranscript");
+};
+/** The app's own modules in a new window, which knows only what storage kept, as after a reload. */
+async function reloadedWindow() {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const view = frame.contentWindow!;
+  Object.assign(view, {
+    __vite_plugin_react_preamble_installed__: true,
+    $RefreshReg$: () => {},
+    $RefreshSig$: () => (type: unknown) => type,
+    // Nothing connects in there, so each send gives up on its environment at once.
+    setTimeout: (run: () => void) => window.setTimeout(run),
+  });
+  const load = <K extends keyof AppModules>(path: K): Promise<AppModules[K]> =>
+    Reflect.get(view, "eval")(`import(${JSON.stringify(location.origin + path)})`);
+  await load("/src/i18n/initializeI18n.ts");
+  const composer = await load("/src/composerDraftStore.ts");
+  const { dispatchSuperwhisperTranscript } = await load(
+    "/src/jones/superwhisper/dispatchSuperwhisperTranscript.ts",
+  );
+  const { bridge } = bridgeFixture();
+  const options = { bridge, router: {} as never, sendTurn, respondToUserInput: respond };
+  const drafts = composer.useComposerDraftStore.getState();
+  return {
+    bridge,
+    prompt: () => drafts.getComposerDraft(draftId)?.prompt,
+    type: (text: string) => {
+      drafts.setPrompt(draftId, text);
+      composer.flushComposerDraftStorage();
+    },
+    deliver: (delivery: SuperwhisperDeliveryPayload) =>
+      void dispatchSuperwhisperTranscript(delivery, options),
+    [Symbol.dispose]: () => frame.remove(),
+  };
+}
+
+it.each([
+  ["before it was sent", "Typed.\n\nA formatted recording."],
+  ["after its send failed", "Typed.\n\nA formatted recording."],
+  ["after an edit to it", "Typed.\n\nAn edited recording."],
+])("a window reloaded %s adds the repeated transcript only once", async (when, kept) => {
+  using _draft = setupDraft();
+  flushComposerDraftStorage();
+  const delivery = deliveryFixture(target, "reloaded");
+  {
+    using before = await reloadedWindow();
+    const { acknowledgeDelivery } = before.bridge;
+    acknowledgeDelivery.mockReturnValue(new Promise(() => {}));
+    before.type("Typed.");
+    before.deliver(delivery);
+    expect(before.prompt()).toBe("Typed.\n\nA formatted recording.");
+    if (when === "after its send failed") {
+      await vi.waitFor(() => expect(acknowledgeDelivery).toHaveBeenCalled());
+    }
+    if (when === "after an edit to it") before.type(kept);
+  }
+  using after = await reloadedWindow();
+  expect(after.prompt()).toBe(kept);
+  after.deliver(delivery);
+  await vi.waitFor(() => expect(after.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
+  expect(after.prompt()).toBe(kept);
+  expect(sendTurn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["prepared", "Superwhisper recording kept in draft", /^Jones Code closed before it was sent\./],
+  [
+    "sent",
+    "Superwhisper recording may not have been sent",
+    /^Jones Code closed while sending it\./,
+  ],
+] as const)("after closing while a transcript is %s, says what became of it", async (...row) => {
+  const [doing, title, description] = row;
+  using _draft = setupDraft();
+  mockSuccessfulTurn();
+  const closed = Promise.withResolvers<never>();
+  if (doing === "prepared") {
+    vi.mocked(prepareSuperwhisperTurn).mockReturnValue(closed.promise);
+  } else {
+    sendTurn.mockImplementation(async ({ beforeDispatch }) => {
+      await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+      return closed.promise;
+    });
+  }
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<ToastFixture />);
+  const delivery = deliveryFixture(target, `closed-${doing}`);
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+  await screen.rerender(null);
+  await screen.rerender(<ToastFixture />);
+  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(description)).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
+  await act(() => closed.reject(new Error("Closed")));
+  await vi.waitFor(() => expect(bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
 });
 
 it("drops the clickable button when a toast's draft is discarded", async () => {
@@ -544,9 +659,15 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
-  await screen
-    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
-    .click();
+  // The transcript exists now, so the button only says what happens to it.
+  const ended = screen.getByRole("button", {
+    name: "The recording has ended. Its transcript will be sent here.",
+  });
+  await expect.element(ended).toBeDisabled();
+  await act(() => toggleSuperwhisperTarget(target));
+  expect(bridge.cancel).not.toHaveBeenCalled();
+  await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
+  await screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }).click();
   expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
   await expect.element(row.getByText("Waiting…", { exact: true })).not.toBeInTheDocument();
@@ -792,9 +913,8 @@ it("shows an empty draft immediately on click and keeps it visible after steppin
   await expect.element(row.getByText("Post-processing…", { exact: true })).toBeVisible();
 
   // Cancelling keeps the retained draft visible as a regular draft.
-  await screen
-    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
-    .click();
+  await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
+  await screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }).click();
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
 });
 
@@ -1256,8 +1376,12 @@ describe("question cards", () => {
     await fixture.armState("stabilizing");
     await goTo(2);
     expect(recorderButton()!.disabled).toBe(true);
+    // Its transcript exists, so the only question it answers cannot be taken back out.
     await goTo(1);
-    expect(recorderButton()!.disabled).toBe(false);
+    expect(recorderButton()!.disabled).toBe(true);
+    expect(recorderButton()!.ariaLabel).toBe("The recording covers this question");
+    await act(() => pressQuestionCapture(fixture.target));
+    expect(fixture.bridge.cancel).not.toHaveBeenCalled();
     await fixture.armState("delivering");
     expect(recorderButton()!.disabled).toBe(true);
   });

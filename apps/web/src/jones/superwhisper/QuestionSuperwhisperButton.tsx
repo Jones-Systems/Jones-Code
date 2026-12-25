@@ -26,6 +26,8 @@ export function QuestionSuperwhisperButton({
   const router = useRouter();
   const capture = useQuestionCapture(target);
   const phase = capture?.phase;
+  /** The transcript exists, so taking out its only question would throw it away. */
+  const kept = phase === "stabilizing" && capture?.marks.length === 1;
   const current = capture?.marks.at(-1)?.questionId === target.questionId;
   const covered = capture?.marks.some(({ questionId }) => questionId === target.questionId);
   const finishing = phase === "delivering" || phase === "settled";
@@ -35,7 +37,7 @@ export function QuestionSuperwhisperButton({
       ? gt`Adding the Superwhisper recording`
       : phase === "cancelling"
         ? gt`Cancelling Superwhisper capture`
-        : current
+        : current && !kept
           ? capture.marks.length > 1
             ? gt`Superwhisper is answering this question. Click to take it back out.`
             : gt`Superwhisper is answering this question. Click to cancel.`
@@ -47,7 +49,10 @@ export function QuestionSuperwhisperButton({
               ? gt`The recording covers this question. Click to answer more of it from here.`
               : gt`Answer this one from here`;
   const unavailable =
-    disabled || finishing || phase === "cancelling" || (phase === "stabilizing" && !current);
+    disabled ||
+    finishing ||
+    phase === "cancelling" ||
+    (phase === "stabilizing" && (!current || kept));
   return (
     <SharedTooltipTrigger
       label={label}

@@ -5,7 +5,7 @@ import {
   useComposerDraftStore,
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
-import { stackedThreadToast } from "../../components/ui/toast";
+import { stackedThreadToast, type ThreadToastData } from "../../components/ui/toast";
 import { useThreadShell } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 
@@ -20,6 +20,14 @@ export function openSuperwhisperTarget(router: AnyRouter, target: ComposerThread
       params: buildThreadRouteParams(current),
     });
   }
+}
+
+function PlainTarget({ label }: { label: string }) {
+  return (
+    <span className="line-clamp-2 block w-fit max-w-full font-normal wrap-anywhere text-muted-foreground">
+      {label}
+    </span>
+  );
 }
 
 function SuperwhisperToastLink({
@@ -49,13 +57,7 @@ function SuperwhisperToastLink({
     (liveTarget === null || typeof liveTarget === "string"
       ? m(msg("New draft"))
       : m(msg("Untitled thread")));
-  if (liveTarget === null) {
-    return (
-      <span className="line-clamp-2 block w-fit max-w-full font-normal wrap-anywhere text-muted-foreground">
-        {label}
-      </span>
-    );
-  }
+  if (liveTarget === null) return <PlainTarget label={label} />;
   return (
     <button
       type="button"
@@ -75,6 +77,7 @@ export function superwhisperTargetToast({
   router,
   target,
   fallbackLabel,
+  data,
 }: {
   type: "success" | "warning" | "error";
   title: string;
@@ -83,10 +86,27 @@ export function superwhisperTargetToast({
   router: AnyRouter | undefined;
   target: ComposerThreadTarget | null;
   fallbackLabel: string | undefined;
+  data?: Omit<ThreadToastData, "actionLayout">;
 }) {
-  const timing = timeout === undefined ? {} : { timeout };
+  const rest = {
+    ...(timeout === undefined ? {} : { timeout }),
+    ...(data === undefined ? {} : { data }),
+  };
   if (!router || target === null) {
-    return stackedThreadToast({ type, title, description, ...timing });
+    const label = fallbackLabel?.trim();
+    return stackedThreadToast({
+      type,
+      title: label ? (
+        <span className="flex flex-col gap-0.5">
+          <span>{title}</span>
+          <PlainTarget label={label} />
+        </span>
+      ) : (
+        title
+      ),
+      description,
+      ...rest,
+    });
   }
   return stackedThreadToast({
     type,
@@ -97,6 +117,6 @@ export function superwhisperTargetToast({
       </span>
     ),
     description,
-    ...timing,
+    ...rest,
   });
 }

@@ -40,10 +40,16 @@ import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
+import { readDeliveryStep, recordDeliveryStep } from "./captureRecords";
 import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestionTranscript";
+import { readRemovedThread } from "./finishQuestionFill";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import { composerTargetForSuperwhisper } from "./superwhisperPresentation";
+import {
+  archivedThreadText,
+  composerTargetForSuperwhisper,
+  deletedThreadText,
+} from "./superwhisperPresentation";
 import { openSuperwhisperTarget, superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 const handledDeliveries = new Set<string>();
@@ -140,6 +146,9 @@ function restoreClearedComposer(
   });
 }
 
+const draftChangedError = () =>
+  new Error(m(msg("The draft changed while preparing this message. Review it and send again.")));
+
 function assertDraftUnchanged(
   draft: ComposerThreadDraftState,
   current: ComposerThreadDraftState | null,
@@ -154,11 +163,28 @@ function assertDraftUnchanged(
     draft.runtimeMode !== current.runtimeMode ||
     draft.interactionMode !== current.interactionMode
   ) {
-    throw new Error(
-      m(msg("The draft changed while preparing this message. Review it and send again.")),
-    );
+    throw draftChangedError();
   }
   return current;
+}
+
+/**
+ * The draft with the transcript at its end. After a reload the desktop repeats a delivery whose
+ * text may already be there, or may have been edited since.
+ */
+function addTranscript(draft: string, delivery: SuperwhisperDeliveryPayload) {
+  const step = readDeliveryStep(delivery);
+  const written = draft.trimEnd();
+  const text = delivery.text.trimEnd();
+  if (written && step !== "waiting") {
+    if (written.endsWith(text)) {
+      const existing = written.slice(0, -text.length).trimEnd();
+      return { existing, prompt: draft, edited: false };
+    }
+    if (step === "drafted") return { existing: draft, prompt: draft, edited: true };
+  }
+  const prompt = written ? `${written}\n\n${delivery.text}` : delivery.text;
+  return { existing: draft, prompt, edited: false };
 }
 
 async function sendTranscript(
@@ -218,18 +244,51 @@ async function sendTranscript(
     );
     return;
   }
+  const removed = typeof target === "string" ? null : await readRemovedThread(target);
+  if (blocked()) return;
+  if (removed === "deleted") {
+    const [title, description] = deletedThreadText();
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "warning",
+        title,
+        description,
+        router,
+        target: null,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+    return;
+  }
   if (typeof target === "string") store.retainDraftThread(target);
-  const existing = store.getComposerDraft(target)?.prompt ?? "";
-  const prompt = existing.trim() ? `${existing.trimEnd()}\n\n${delivery.text}` : delivery.text;
+  const { existing, prompt, edited } = addTranscript(
+    store.getComposerDraft(target)?.prompt ?? "",
+    delivery,
+  );
   store.setPrompt(target, prompt);
   const draft = store.getComposerDraft(target);
   flushComposerDraftStorage();
+  recordDeliveryStep(delivery, "drafted");
   if (!draft) return;
+  if (removed === "archived") {
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "warning",
+        title: m(msg("Superwhisper recording kept in draft")),
+        description: archivedThreadText(),
+        router,
+        target: null,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+    return;
+  }
 
   let recoveryTarget: ComposerThreadTarget = target;
   let recover: ((error: unknown) => void) | undefined;
   let submitted: ComposerThreadDraftState | undefined;
   try {
+    if (edited) throw draftChangedError();
     if (typeof target === "string") {
       const settled = await readPendingWorkspaceDefault(target);
       if (blocked()) return;
@@ -339,6 +398,7 @@ async function sendTranscript(
         }
         if (resolveLiveComposerDraftTarget(recoveryTarget) === null) return;
         restoreClearedComposer(recoveryTarget, submitted, snapshot);
+        recordDeliveryStep(delivery, "drafted");
         restored = store.getComposerDraft(recoveryTarget);
       };
       if (blocked()) return;
@@ -359,6 +419,7 @@ async function sendTranscript(
             .getState()
             .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
           store.clearComposerContent(target);
+          recordDeliveryStep(delivery, "sending");
           pendingSends.whenAccepted(ref.environmentId, ref.threadId, messageId, accept);
         },
       });
@@ -406,13 +467,14 @@ export async function dispatchSuperwhisperTranscript(
   if (store.isDeliveryBlocked(delivery)) return;
   inFlightDeliveries.add(deliveryId);
   try {
-    if (!handledDeliveries.has(deliveryId)) {
+    if (!handledDeliveries.has(deliveryId) && readDeliveryStep(delivery) !== "handled") {
       if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
       else await sendTranscript(delivery, options);
       if (store.isDeliveryBlocked(delivery)) return;
       handledDeliveries.add(deliveryId);
     }
     flushComposerDraftStorage();
+    recordDeliveryStep(delivery, "handled");
     for (const delay of [0, 50, 150]) {
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       if (store.isDeliveryBlocked(delivery)) return;
