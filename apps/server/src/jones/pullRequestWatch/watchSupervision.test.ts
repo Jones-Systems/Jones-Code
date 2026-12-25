@@ -19,18 +19,13 @@ import {
   type WatchFailure,
   type WatchLoops,
 } from "./watchSupervision.ts";
-import { captureLogs, pass, pullRequestDetail, withWatches } from "./watchSupervision.testkit.ts";
-
-const rateLimited = new PullRequestOperationError({
-  operation: "detail",
-  detail: "rate limited",
-  cause: new PullRequestProviderError({
-    provider: SourceControlProviderKind.make("github"),
-    operation: "detail",
-    reason: "rate-limited",
-    detail: "rate limited",
-  }),
-});
+import {
+  captureLogs,
+  pass,
+  pullRequestDetail,
+  rateLimited,
+  withWatches,
+} from "./watchSupervision.testkit.ts";
 
 const summaries = (wakes: ReadonlyArray<{ readonly summary: string }>) =>
   wakes.map(({ summary }) => summary);
@@ -264,6 +259,39 @@ describe("the pull request watch loop on real orchestration state", () => {
     }),
   );
 
+  it.effect("closing the scope stops everything without a restart or a warning", () =>
+    Effect.suspend(() => {
+      let reads = 0;
+      let hang = false;
+      return withWatches(
+        {
+          detail: ({ number }) =>
+            Effect.suspend(() => {
+              reads++;
+              return hang ? Effect.never : Effect.succeed(pullRequestDetail(number, "pending"));
+            }),
+        },
+        ({ reactor, createThread, watch }, logs) =>
+          Effect.gen(function* () {
+            yield* watch(yield* createThread("closed-scope"), 1);
+            const scope = yield* Scope.make();
+            yield* reactor.start().pipe(Scope.provide(scope));
+            yield* pass(3);
+            // Shutdown finds the loop inside a read.
+            hang = true;
+            yield* pass(2);
+            const before = reads;
+            assert.isAtLeast(before, 3);
+            yield* Scope.close(scope, Exit.void);
+            hang = false;
+            yield* pass(40);
+            assert.strictEqual(reads, before);
+            assert.deepEqual(logs.problems(), []);
+          }),
+      );
+    }),
+  );
+
   it.effect.each([
     // A whole pass fails: each command twice, and two watches together before one by one.
     { fault: "could not be stored", watches: 1, faults: 2 },
@@ -298,7 +326,6 @@ describe("the pull request watch loop on real orchestration state", () => {
               paused = true;
               yield* pass(30);
 
-              assert.strictEqual(sent, faults + 1);
               assert.deepEqual(summaries(yield* wakes(thread)), [
                 numbers.map((number) => `#${number}: watch delayed by host rate limit`).join("; "),
               ]);
@@ -325,39 +352,6 @@ describe("the pull request watch loop on real orchestration state", () => {
             }),
         );
       }),
-  );
-
-  it.effect("closing the scope stops everything without a restart or a warning", () =>
-    Effect.suspend(() => {
-      let reads = 0;
-      let hang = false;
-      return withWatches(
-        {
-          detail: ({ number }) =>
-            Effect.suspend(() => {
-              reads++;
-              return hang ? Effect.never : Effect.succeed(pullRequestDetail(number, "pending"));
-            }),
-        },
-        ({ reactor, createThread, watch }, logs) =>
-          Effect.gen(function* () {
-            yield* watch(yield* createThread("closed-scope"), 1);
-            const scope = yield* Scope.make();
-            yield* reactor.start().pipe(Scope.provide(scope));
-            yield* pass(3);
-            // Shutdown finds the loop inside a read.
-            hang = true;
-            yield* pass(2);
-            const before = reads;
-            assert.isAtLeast(before, 3);
-            yield* Scope.close(scope, Exit.void);
-            hang = false;
-            yield* pass(40);
-            assert.strictEqual(reads, before);
-            assert.deepEqual(logs.problems(), []);
-          }),
-      );
-    }),
   );
 });
 

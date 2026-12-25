@@ -3,9 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { PullRequestChecksState, PullRequestDetail } from "@t3tools/contracts/pullRequest";
+import {
+  type PullRequestChecksState,
+  type PullRequestDetail,
+  PullRequestOperationError,
+} from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -91,6 +96,18 @@ export const pullRequestDetail = (
   checks: [{ name: "lint", status: checks, description: null, url: null, required: true }],
   mergeCapabilities: { merge: true, squash: true, rebase: true },
   viewer: "agent-user",
+});
+
+/** A host refusing reads until its quota resets. */
+export const rateLimited = new PullRequestOperationError({
+  operation: "detail",
+  detail: "rate limited",
+  cause: new PullRequestProviderError({
+    provider: SourceControlProviderKind.make("github"),
+    operation: "detail",
+    reason: "rate-limited",
+    detail: "rate limited",
+  }),
 });
 
 /** A database, orchestrator and projections of its own for each test that provides it. */
