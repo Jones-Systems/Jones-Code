@@ -15,7 +15,6 @@ export const make = (projections: Pick<ProjectionStoreV2Shape, "getLimitRecovery
     run: OrchestrationV2Run,
     autoResume: boolean,
   ) {
-    if (run.status !== "failed") return false;
     const now = yield* DateTime.now;
     const [limited] = yield* projections.getLimitRecoveryCandidates({
       threadId,

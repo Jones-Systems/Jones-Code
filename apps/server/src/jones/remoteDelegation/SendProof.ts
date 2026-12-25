@@ -196,7 +196,7 @@ export const readNamedTask = Effect.fn("RemoteDelegation.readNamedTask")(functio
   if (!ended) return state;
   // A usage limit is not the end while this server will start the same work again.
   if (state.resultRun !== undefined)
-    return (yield* ports.limitResumePlanned(state.resultRun))
+    return state.resultRun.status === "failed" && (yield* ports.limitResumePlanned(state.resultRun))
       ? { questions: state.questions }
       : state;
   const { thread, attempts } = yield* ports.read(["attempts"], { attemptRunIds: [run.id] });
