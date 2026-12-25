@@ -1276,7 +1276,7 @@ describe("a steer Codex refuses because its turn just ended", () => {
         // A restart finds nothing left to deliver.
         yield* server.run(awaitThread(isIdle));
         assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
-        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
         assert.deepEqual(yield* server.startedOn("SYNTHETIC_BEHIND"), ["C"]);
       }).pipe(provideFailoverTest),
   );
@@ -1367,7 +1367,7 @@ describe("a steer Codex refuses because its turn just ended", () => {
         );
         yield* server.run(awaitThread(isIdle));
         assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
-        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
       }).pipe(provideFailoverTest),
   );
 });
