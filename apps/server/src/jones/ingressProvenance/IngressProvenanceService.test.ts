@@ -35,6 +35,7 @@ import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts"
 import {
   applyMessageOriginNote,
   DISPATCHER_JARVIS_CHECK_NOTE,
+  DISPATCHER_MOBILE_DEFAULTS_NOTE,
   DISPATCHER_ROUTING_NOTE,
   formatMessageOriginNote,
   type MessageOriginReader,
@@ -778,6 +779,15 @@ describe("Dispatcher routing note", () => {
         ]) {
           assert.include(DISPATCHER_ROUTING_NOTE, rule);
         }
+        for (const rule of [
+          "Gemini Mode",
+          "hold and report",
+          "low-interruption posture",
+          "handle routine and reversible choices autonomously",
+          "Goal Autonomy or no responses mode take precedence",
+        ]) {
+          assert.include(DISPATCHER_MOBILE_DEFAULTS_NOTE, rule);
+        }
 
         // A Jarvis request keeps its origin marker ahead of the routing note and misrecording check.
         assert.equal(
@@ -864,7 +874,7 @@ describe("Dispatcher routing note", () => {
               // The exact prompt also proves one note, no Jarvis check and an unchanged envelope.
               assert.equal(
                 yield* prompt(service, message),
-                `${marker}\n${DISPATCHER_ROUTING_NOTE}\n\n${text}`,
+                `${marker}\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_MOBILE_DEFAULTS_NOTE}\n\n${text}`,
               );
               // The same request in any other thread gets only its origin.
               assert.equal(
@@ -958,6 +968,11 @@ describe("Dispatcher routing note", () => {
             ingressProvenance: reader,
           });
           assert.equal(result.includes(DISPATCHER_JARVIS_CHECK_NOTE), entry.held, entry.name);
+          assert.equal(
+            result.includes(DISPATCHER_MOBILE_DEFAULTS_NOTE),
+            entry.name.includes("phone"),
+            entry.name,
+          );
         }
       }),
     ),

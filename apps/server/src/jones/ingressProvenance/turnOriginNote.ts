@@ -47,6 +47,10 @@ export const DISPATCHER_ROUTING_NOTE = [
 export const DISPATCHER_JARVIS_CHECK_NOTE =
   "[Jones Code Dispatcher Jarvis check: this message is a voice transcript. If it is very garbled, unusually long, or full of chaotic or unrelated speech, it may be a misrecording. Do not route or act on it yet. Ask with t3_request_user_response, quoting a brief excerpt, with Send and Discard choices and neither recommended. Route it only after Send. Handle a clear transcript normally.]";
 
+/** The owner's defaults for phone requests. The phone preamble used to carry them. */
+export const DISPATCHER_MOBILE_DEFAULTS_NOTE =
+  "[Jones Code Dispatcher phone defaults: launch new threads in Gemini Mode, with the provider instance, model and options verified in the destination catalog. If no Gemini model is available there, hold and report it. Use a low-interruption posture between Standard and Goal Autonomy, and pass it in each new thread's launch message: handle routine and reversible choices autonomously, and ask the owner only for missing intent, a high-stakes preference or a real authority or safety boundary. Explicit owner instructions, Goal Autonomy or no responses mode take precedence.]";
+
 type MessageOriginPromptMessage = (
   | { readonly messageId: MessageId; readonly id?: unknown }
   | { readonly id: MessageId; readonly messageId?: undefined }
@@ -145,8 +149,8 @@ export function formatMessageOriginNote(input: {
 
 /**
  * The Dispatcher routing note for an owner message in the bound Dispatcher thread, with the
- * misrecording check when it came through Jarvis. A phone request gets it too: its preamble is
- * as old as the installed build, so the server's rules must be present to win.
+ * misrecording check when it came through Jarvis or the phone defaults when it came from a phone.
+ * A phone preamble is as old as the installed build, so the server's rules must be present to win.
  */
 function formatDispatcherRoutingNote(input: {
   readonly message: MessageOriginPromptMessage;
@@ -162,8 +166,12 @@ function formatDispatcherRoutingNote(input: {
   ) {
     return undefined;
   }
-  return isVoiceMessage(message, origin)
-    ? `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}`
+  if (isVoiceMessage(message, origin))
+    return `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}`;
+  const fromPhone =
+    origin !== undefined ? origin.channel === "mobile_ui" : isTypedMobileMessage(message);
+  return fromPhone
+    ? `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_MOBILE_DEFAULTS_NOTE}`
     : DISPATCHER_ROUTING_NOTE;
 }
 
