@@ -1248,9 +1248,7 @@ describe("dispatcher preamble in the composer", () => {
     drafts[draftKey] = { text: nested, attachments: [] };
     mocks.dispatcherSlot = readySlot;
     mocks.origin = {
-      messages: [
-        ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, undefined, "short")),
-      ],
+      messages: [ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, "short"))],
       runs: [],
       turnItems: [],
     };
@@ -3704,7 +3702,6 @@ describe("Dispatcher failure and selection", () => {
       const originalEnvelope = orchestratorRequest(
         orchestratorRequest(recovered.text, "inner-id"),
         recovered.routingRequestId,
-        undefined,
         binding,
         original,
       );
@@ -3786,7 +3783,6 @@ describe("Dispatcher failure and selection", () => {
             text: orchestratorRequest(
               recovered.text,
               recovered.routingRequestId,
-              undefined,
               binding,
               expected,
             ),

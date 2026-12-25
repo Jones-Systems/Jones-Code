@@ -447,7 +447,6 @@ export function OrchestratorComposer(props: {
     const request = orchestratorRequest(
       draft,
       metadata.commandId,
-      undefined,
       snapshot.orchestratorAnswerReply?.binding,
       preamble,
     );
