@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
@@ -16,6 +17,8 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { ServerSettings as ServerSettingsSchema } from "@t3tools/contracts/settings";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
@@ -29,12 +32,14 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import { EventSinkStreamError, EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { LiveStreamBufferError } from "../../orchestration-v2/LiveStreamBudget.ts";
@@ -46,7 +51,9 @@ import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as Dispatcher from "./DispatcherSlotService.ts";
 import { dispatcherDigest, RotationCommit, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
@@ -113,6 +120,8 @@ class Faults extends Context.Service<
   {
     /** The next N project reads fail. */
     readonly failingReads: Ref.Ref<number>;
+    /** Counts project reads that passed the fault injector. */
+    readonly allowedReads: Ref.Ref<number>;
     /** Completing this overflows the first thread event feed. */
     readonly overflow: Deferred.Deferred<void>;
     readonly firstFeedClosed: Deferred.Deferred<void>;
@@ -129,6 +138,7 @@ const faults = Layer.effect(
   Faults,
   Effect.all({
     failingReads: Ref.make(0),
+    allowedReads: Ref.make(0),
     overflow: Deferred.make<void>(),
     firstFeedClosed: Deferred.make<void>(),
     threadFeeds: Ref.make(0),
@@ -141,7 +151,7 @@ const faultyReads = Layer.effect(
   ProjectStore.ProjectStoreV2,
   Effect.gen(function* () {
     const real = yield* ProjectStore.ProjectStoreV2;
-    const { failingReads } = yield* Faults;
+    const { failingReads, allowedReads } = yield* Faults;
     return {
       ...real,
       get: (id, options) =>
@@ -152,7 +162,9 @@ const faultyReads = Layer.effect(
               ? Effect.fail(
                   new ProjectStore.ProjectStoreV2Error({ operation: "get", cause: "injected" }),
                 )
-              : real.get(id, options),
+              : Ref.update(allowedReads, (count) => count + 1).pipe(
+                  Effect.andThen(real.get(id, options)),
+                ),
         ),
     };
   }),
@@ -319,6 +331,7 @@ it.effect("binds, observes live run and model changes, then rotates with a durab
       Effect.forkScoped,
     );
     assert.strictEqual((yield* Queue.take(updates)).status, "unbound");
+    assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 1);
 
     const bind = { threadId, clientRequestId: "bind-original", expectedRevision: 0 };
     const bound = yield* dispatcher.bind(bind);
@@ -531,15 +544,23 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-/** Advances the test clock until the next update arrives. */
-const nextUpdate = <A>(updates: Queue.Queue<A>, step: Duration.Input = "500 millis") =>
+/**
+ * Advances virtual time until a synchronous Effect/SQLite transition occurs.
+ * Callers then await `Queue.take(updates)` directly so async OS I/O (such as
+ * `FileSystem.stat` inside `DispatcherSlotService.get`) cannot race `TestClock`.
+ */
+const advanceUntil = <A>(
+  check: Effect.Effect<Option.Option<A>>,
+  step: Duration.Input = "500 millis",
+  maxSteps = 40,
+) =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 120; attempt++) {
-      const update = yield* Queue.poll(updates);
-      if (Option.isSome(update)) return update.value;
+    for (let attempt = 0; attempt < maxSteps; attempt++) {
+      const value = yield* check;
+      if (Option.isSome(value)) return value.value;
       yield* TestClock.adjust(step);
     }
-    return yield* Effect.die("no Dispatcher slot update arrived");
+    return yield* Effect.die("expected TestClock-driven Dispatcher transition did not occur");
   });
 
 const subscribeBound = (worktreePath: string | null = null) =>
@@ -568,6 +589,7 @@ const subscribeBound = (worktreePath: string | null = null) =>
       Effect.forkScoped,
     );
     assert.deepEqual(yield* Queue.take(updates), bound);
+    assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 1);
     const editModel = (model: string) =>
       orchestrator.dispatch({
         type: "thread.model-selection.set",
@@ -581,10 +603,17 @@ const subscribeBound = (worktreePath: string | null = null) =>
 it.effect("keeps a subscription open through transient slot read failures", () =>
   Effect.gen(function* () {
     const { updates, subscription, editModel } = yield* subscribeBound();
-    const { failingReads } = yield* Faults;
+    const { failingReads, allowedReads } = yield* Faults;
+    const beforeReads = yield* Ref.get(allowedReads);
     yield* Ref.set(failingReads, 3);
     yield* editModel("gpt-after-failures");
-    assert.strictEqual((yield* nextUpdate(updates)).modelSummary?.model, "gpt-after-failures");
+    yield* advanceUntil(
+      Effect.map(Ref.get(allowedReads), (count) =>
+        count > beforeReads ? Option.some(count) : Option.none(),
+      ),
+    );
+    assert.isBelow(yield* Clock.currentTimeMillis, 30_000);
+    assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-after-failures");
     assert.strictEqual(yield* Ref.get(failingReads), 0);
     assert.isUndefined(subscription.pollUnsafe());
   }).pipe(Effect.provide(layer)),
@@ -610,7 +639,10 @@ it.effect("resubscribes after the event feed overflows and resyncs what it misse
     yield* Deferred.await(injected.firstFeedClosed);
     // Committed while no feed is open; only the resync can report it.
     yield* editModel("gpt-missed");
-    assert.strictEqual((yield* nextUpdate(updates)).modelSummary?.model, "gpt-missed");
+    assert.strictEqual(yield* advanceUntil(Queue.poll(injected.openedFeeds)), 2);
+    // Proves the resync wake (not the 30s periodic check) triggered the slot read.
+    assert.isBelow(yield* Clock.currentTimeMillis, 30_000);
+    assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-missed");
     assert.strictEqual(yield* Ref.get(injected.threadFeeds), 2);
     // The new feed delivers live events again.
     yield* editModel("gpt-live");
@@ -817,6 +849,214 @@ it.effect("aborts thread creation and slot acceptance when the writer preconditi
   }).pipe(Effect.provide(layer)),
 );
 
+describe("Dispatcher default model", () => {
+  const otherId = ProviderInstanceId.make("codex_work");
+  const preferred: ModelSelection = {
+    instanceId: otherId,
+    model: "gpt-preferred",
+    options: [
+      { id: "reasoningEffort", value: "high" },
+      { id: "serviceTier", value: "priority" },
+    ],
+  };
+  const provider = (id: ProviderInstanceId, extra: Partial<ServerProvider> = {}) =>
+    ({
+      instanceId: id,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      models: [],
+      ...extra,
+    }) as unknown as ServerProvider;
+  /** The bound Dispatcher runs `selection`; the default lives on the `codex_work` instance. */
+  const withDefault = (
+    dispatcherDefaultModelSelection: ModelSelection | null,
+    catalog: ReadonlyArray<ServerProvider>,
+    orchestrator: Layer.Layer<OrchestratorV2, never, OrchestratorV2> = Layer.effect(
+      OrchestratorV2,
+      OrchestratorV2,
+    ),
+  ) =>
+    Dispatcher.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          faultyReads,
+          faultyFeeds,
+          projectEventFeed,
+          orchestrator,
+          Providers.layer(catalog),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [otherId]: { driver: ProviderDriverKind.make("codex"), enabled: true, config: {} },
+            },
+            dispatcherDefaultModelSelection,
+          }),
+        ),
+      ),
+      Layer.provideMerge(Layer.mergeAll(dependencies, faults)),
+    );
+  const rotatedModel = Effect.fn("test.rotatedModel")(function* (modelSelection?: ModelSelection) {
+    const dispatcher = yield* bindDispatcher(null);
+    // Binding keeps the bound thread's own model.
+    const projections = yield* ProjectionStoreV2;
+    assert.deepEqual((yield* projections.getThread(threadId)).modelSelection, selection);
+    const rotated = yield* dispatcher.rotate({
+      clientRequestId: "rotate-default-model",
+      ...(modelSelection ? { modelSelection } : {}),
+    });
+    return (yield* projections.getThread(rotated.binding!.threadId)).modelSelection;
+  });
+  const both = [provider(instanceId), provider(otherId)];
+
+  it.effect("copies the previous Dispatcher while no default is set", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), selection);
+    }).pipe(Effect.provide(withDefault(null, both))),
+  );
+
+  it.effect("replaces a previous Dispatcher that ran another model", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), preferred);
+    }).pipe(Effect.provide(withDefault(preferred, both))),
+  );
+
+  it.effect("gives way to a model the caller names", () =>
+    Effect.gen(function* () {
+      const named = { ...selection, model: "gpt-named" };
+      assert.deepEqual(yield* rotatedModel(named), named);
+    }).pipe(Effect.provide(withDefault(preferred, both))),
+  );
+
+  it.effect.each<[string, Partial<ServerProvider> | null]>([
+    ["disabled", { enabled: false }],
+    ["signed out", { auth: { status: "unauthenticated" } }],
+    ["missing", null],
+  ])("falls back to the previous Dispatcher's model when its provider is %s", ([, extra]) =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), selection);
+    }).pipe(
+      Effect.provide(
+        withDefault(preferred, [
+          provider(instanceId),
+          ...(extra ? [provider(otherId, extra)] : []),
+        ]),
+      ),
+    ),
+  );
+
+  it.effect("skips a previous Dispatcher on the same unavailable provider", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), { instanceId: otherId, model: "gpt-other" });
+    }).pipe(
+      Effect.provide(
+        withDefault({ ...preferred, instanceId }, [
+          provider(instanceId, { enabled: false }),
+          provider(otherId, { models: [{ slug: "gpt-other" }] as never }),
+        ]),
+      ),
+    ),
+  );
+
+  const completeRun = Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const run: OrchestrationV2Run = {
+      id: RunId.make("default-model-completed"),
+      threadId,
+      ordinal: 1,
+      providerInstanceId: instanceId,
+      modelSelection: selection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("default-model-message"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    yield* (yield* EventSinkV2).write({
+      events: [
+        {
+          type: "run.created",
+          id: EventId.make("default-model-run"),
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: run,
+        },
+      ],
+    });
+  });
+  const autoRotatedModel = Effect.gen(function* () {
+    const dispatcher = yield* bindDispatcher(null);
+    yield* completeRun;
+    yield* TestClock.adjust("24 hours");
+    yield* dispatcher.autoRotateIfDue;
+    const { binding } = yield* dispatcher.get;
+    const thread = yield* (yield* ProjectionStoreV2).getThread(binding!.threadId);
+    return { rotated: thread.id !== threadId, model: thread.modelSelection };
+  });
+
+  const signedOut = { auth: { status: "unauthenticated" } } as const;
+  it.effect.each([
+    { name: "uses the default", catalog: both, rotated: true, model: preferred },
+    {
+      name: "needs only the default's provider, not the previous one's",
+      catalog: [provider(instanceId, { enabled: false }), provider(otherId)],
+      rotated: true,
+      model: preferred,
+    },
+    {
+      name: "keeps the previous model when the default's provider is signed out",
+      catalog: [provider(instanceId), provider(otherId, signedOut)],
+      rotated: true,
+      model: selection,
+    },
+    {
+      name: "waits while neither provider is ready",
+      catalog: [provider(instanceId, { enabled: false }), provider(otherId, signedOut)],
+      rotated: false,
+      model: selection,
+    },
+  ])("automatic rotation $name", ({ catalog, rotated, model }) =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* autoRotatedModel, { rotated, model });
+    }).pipe(Effect.provide(withDefault(preferred, catalog))),
+  );
+
+  /** Edits the bound thread's model after the rotation was planned, just before it commits. */
+  const editSourceFirst = Layer.effect(
+    OrchestratorV2,
+    Effect.map(OrchestratorV2, (real) => ({
+      ...real,
+      dispatch: (command: Parameters<typeof real.dispatch>[0]) =>
+        real
+          .dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("edit-source-before-commit"),
+            threadId,
+            modelSelection: { ...selection, model: "gpt-edited" },
+          })
+          .pipe(Effect.andThen(real.dispatch(command))),
+    })),
+  );
+  it.effect("automatic rotation stops when the source thread changes before the commit", () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* bindDispatcher(null);
+      const projections = yield* ProjectionStoreV2;
+      yield* completeRun;
+      yield* TestClock.adjust("24 hours");
+      yield* dispatcher.autoRotateIfDue;
+      const { binding, revision } = yield* dispatcher.get;
+      assert.equal(revision, 1);
+      assert.equal(binding?.threadId, threadId);
+      assert.equal((yield* projections.getThread(threadId)).modelSelection.model, "gpt-edited");
+    }).pipe(Effect.provide(withDefault(preferred, both, editSourceFirst))),
+  );
+});
+
 describe("Dispatcher rotation eligibility", () => {
   const age = 86_400_000;
   const evidence = { now: age, threadCreatedAt: 0, completedRun: true, usedTokens: null };
@@ -906,3 +1146,50 @@ it.effect("observes runs again after its event feed inherits an interrupt, until
     assert.strictEqual(yield* Ref.get(injected.threadFeeds), 2);
   }).pipe(Effect.provide(layer)),
 );
+
+describe("Dispatcher default model setting", () => {
+  const instanceId = ProviderInstanceId.make("codex_work");
+  const selection: ModelSelection = {
+    instanceId,
+    model: "gpt-test",
+    options: [
+      { id: "reasoningEffort", value: "high" },
+      { id: "serviceTier", value: "priority" },
+    ],
+  };
+  const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettingsSchema));
+
+  const layer = ServerSettings.layer.pipe(
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provideMerge(Layer.fresh(Sqlite.layerMemory)),
+    Layer.provideMerge(
+      Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "jones-dispatcher-settings-" })),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+  it.effect("saves the Dispatcher default whole and clears it with its provider account", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettings.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const saved = (yield* FileSystem.FileSystem)
+        .readFileString(settingsPath)
+        .pipe(Effect.flatMap(decodeFile));
+      assert.isNull((yield* service.getSettings).dispatcherDefaultModelSelection);
+      yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId,
+        instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+      });
+      yield* service.updateSettings({ dispatcherDefaultModelSelection: selection });
+      assert.deepEqual((yield* service.getSettings).dispatcherDefaultModelSelection, selection);
+      assert.deepEqual((yield* saved).dispatcherDefaultModelSelection, selection);
+
+      // A later account given the same ID must not become the Dispatcher's.
+      yield* service.updateProviderInstance({ operation: "remove", instanceId });
+      assert.isNull((yield* service.getSettings).dispatcherDefaultModelSelection);
+      assert.isNull((yield* saved).dispatcherDefaultModelSelection);
+    }).pipe(Effect.provide(layer)),
+  );
+});

@@ -196,6 +196,8 @@ export function WorkstreamNativeSidebar({
     neighbor: EnvironmentThreadShell | undefined,
     external: boolean,
   ) => {
+    // Jones: a settled thread returns to its group's default place.
+    if (thread.settledOverride === "settled") return false;
     if (neighbor?.pinnedAt != null) {
       return (
         reorderPinned !== undefined &&
@@ -460,6 +462,7 @@ export function WorkstreamNativeSidebar({
     if (
       external &&
       placeThread &&
+      thread.settledOverride !== "settled" &&
       !summaryThreads.some((entry) => personalThreadKey(entry) === personalThreadKey(thread))
     )
       return false;

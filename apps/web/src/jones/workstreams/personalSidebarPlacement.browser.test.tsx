@@ -40,6 +40,7 @@ import {
   readEnvironmentSupportsGuardedActiveReorder,
   readEnvironmentSupportsPinReorder,
   readEnvironmentSupportsPinning,
+  readEnvironmentSupportsSettlement,
   readThreadShells,
 } from "~/state/entities";
 import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
@@ -52,12 +53,18 @@ import {
   refreshFakeShell,
   rejectPendingCommand,
   threadWithHistory,
+  updateFakeServerConfig,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
 import { DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS } from "../environmentFilters/model";
 import { sidebarEnvironmentFiltersAtom } from "../environmentFilters/state";
+import { getSettlementNotificationController } from "../settlementNotifications/controller";
+import {
+  SettlementNotificationToastContent,
+  SingleSettlementToastBody,
+} from "../settlementNotifications/SettlementNotificationToastContent";
 import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
 import { showPersonalPositionWaiting } from "./personalNotifications";
 import { personalGroupCollapsedKey } from "./personalSidebarOrder";
@@ -1385,6 +1392,7 @@ it("drags threads out of Recent and never lets a drop inside it change the order
         makeThread("a1", { activeOrderKey: "g" }),
         makeThread("a2", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "m" }),
         makeThread("a3", { activeOrderKey: "t" }),
+        makeThread("s1", settled),
       ],
       assignments: { a1: "alpha" },
     },
@@ -1422,6 +1430,14 @@ it("drags threads out of Recent and never lets a drop inside it change the order
       expect(document.querySelector("[data-thread-title-insertion]")).toBeNull();
       await act(() => pressAt(document, "pointerup", title.landing));
       expect(mention).not.toHaveBeenCalled();
+
+      const notice = (await showNotice(["s1"])).title;
+      await dropAt(notice, row("a3", true));
+      expect(mention).not.toHaveBeenCalled();
+      await dropAt(notice, target);
+      expect(mention).toHaveBeenLastCalledWith(refs("s1"), expect.any(Function));
+      mention.mockClear();
+      expect(unsettles()).toEqual([]);
 
       await dropAt(row("a2", true), target);
       expect(mention).toHaveBeenLastCalledWith(refs("a2"), expect.any(Function));
@@ -2042,6 +2058,283 @@ it("keeps the hidden tail behind a window-edge drop and assigns through the coll
       await vi.waitFor(() => expect(rows("alpha")).toEqual(initial.slice(0, 5)));
       await page.getByRole("button", { name: "Show 3 more threads in Alpha" }).click();
       await vi.waitFor(() => expect(rows("alpha")).toEqual([...expanded, "u2"]));
+    },
+  );
+});
+
+const settled = { settled: true } as const;
+const unsettles = () =>
+  dispatchedCommands().flatMap((command) =>
+    command.type === "thread.unsettle" ? [command.threadId as string] : [],
+  );
+
+/** Shows the settled-threads notice in the app's own toasts and returns a title to drag. */
+async function showNotice(ids: readonly string[], onOpen = vi.fn()) {
+  const options = (shown: readonly string[]) => {
+    const entries = shown.map((id) => ({
+      id: `entry-${id}`,
+      environmentId: ENVIRONMENT_ID,
+      threadId: ThreadId.make(id),
+      title: `Notice ${id}`,
+      settledAtMs: 1,
+      detectedAtMs: 1,
+      threadGone: false,
+    }));
+    const props = { collapsedIds: new Set<string>(), onCollapsedChange: () => {}, onOpen };
+    return {
+      title: `${shown.length} threads settled`,
+      description: entries.length === 1 ? null : "Settled threads",
+      timeout: 0,
+      data: {
+        explicitDismissOnly: true,
+        bodyContent:
+          entries.length === 1 ? (
+            <SingleSettlementToastBody entry={entries[0]!} {...props} />
+          ) : undefined,
+        expandableContent:
+          entries.length === 1 ? undefined : (
+            <SettlementNotificationToastContent entries={entries} {...props} />
+          ),
+        expandableDescriptionTrigger: true,
+        expandableLabels: { expand: "Show settled threads", collapse: "Hide settled threads" },
+      },
+    };
+  };
+  // The app notices the fixture's settled threads by itself. Show only this notice.
+  const controller = getSettlementNotificationController();
+  await act(() => controller.dismiss(controller.getSnapshot().visible.map(({ id }) => id)));
+  await updateFakeServerConfig((config) => ({
+    ...config,
+    environment: {
+      ...config.environment,
+      capabilities: { ...config.environment.capabilities, threadSettlement: true },
+    },
+  }));
+  await vi.waitFor(() => expect(readEnvironmentSupportsSettlement(ENVIRONMENT_ID)).toBe(true));
+  let toast!: ReturnType<typeof toastManager.add>;
+  await act(() => {
+    toast = toastManager.add(options(ids));
+  });
+  if (ids.length > 1) await page.getByRole("button", { name: "Show settled threads" }).click();
+  const title = page.getByRole("button", { name: `Notice ${ids[0]}`, exact: true });
+  await expect.element(title).toBeVisible();
+  // The toast slides in; a press on a moving title would land beside it.
+  const element = title.element() as HTMLElement;
+  await waitForDragLayout(element);
+  return {
+    title: element,
+    onOpen,
+    update: (next: readonly string[]) => act(() => toastManager.update(toast, options(next))),
+  };
+}
+
+/** The browser sends a click after a release over the pressed title. */
+const click = (element: HTMLElement) =>
+  act(() => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+
+it.each([{ ids: ["s1"] }, { ids: ["s1", "s2"] }])(
+  "drags a settled thread out of a notice listing $ids",
+  async ({ ids }) => {
+    await withSidebar(
+      {
+        threads: [makeThread("a1"), makeThread("s1", settled), makeThread("s2", settled)],
+        assignments: { a1: "alpha" },
+      },
+      async ({ assign }) => {
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1"]));
+        const mention = vi.fn();
+        await using screen = await render(<ComposerDropTarget onDrop={mention} />, {
+          router: false,
+        });
+        const { title, onOpen } = await showNotice(ids);
+
+        await dropAt(
+          title,
+          screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!,
+        );
+        expect(mention).toHaveBeenCalledExactlyOnceWith(
+          [scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("s1"))],
+          expect.any(Function),
+        );
+        expect(unsettles()).toEqual([]);
+        expect(title.isConnected).toBe(true);
+
+        // Released back on the notice.
+        const { landing } = await previewDropAt(title, title.closest("li")!, true);
+        await act(() =>
+          pressAt(document, "pointermove", { ...landing, clientX: 700, clientY: 500 }),
+        );
+        await act(() => pressAt(document, "pointerup", landing));
+        await click(title);
+        expect(onOpen).not.toHaveBeenCalled();
+        expect(mention).toHaveBeenCalledTimes(1);
+
+        expect((await previewDropAt(title, row("a1"))).gap, "no exact slot is promised").toBeNull();
+        expect(lane("alpha")).toHaveAttribute("data-thread-drop-target");
+        await act(() => press(document, "pointerup", row("a1"), 0.2));
+        await vi.waitFor(() => expect(unsettles()).toEqual(["s1"]));
+        expect(assign.mock.calls.map(([thread, id]) => [thread.id, id])).toEqual([["s1", "alpha"]]);
+        expect(activeWrites()).toEqual([]);
+        expect(dragLive()).toBe(false);
+
+        await act(() => {
+          press(title, "pointerdown", title, 0.5);
+          press(title, "pointerup", title, 0.5);
+        });
+        await click(title);
+        expect(onOpen).toHaveBeenCalledTimes(1);
+      },
+    );
+  },
+);
+
+it("un-settles an older thread dropped on the Workstream it is still assigned to", async () => {
+  await withSidebar(
+    {
+      threads: [makeThread("a1"), makeThread("s1", { olderSettled: true })],
+      assignments: { a1: "alpha", s1: "alpha" },
+    },
+    async ({ assign }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1"]));
+      const { title } = await showNotice(["s1"]);
+      const loaded = () => readThreadShells().some(({ id }) => id === "s1");
+      await vi.waitFor(() => expect(loaded()).toBe(false));
+      await beginDrag(title);
+      await vi.waitFor(() => expect(loaded()).toBe(true));
+      await act(() => pressAt(document, "pointercancel", { clientX: 0, clientY: 0 }));
+      await vi.waitFor(() => expect(loaded(), "the drag let go of it").toBe(false));
+
+      await beginDrag(title);
+      await vi.waitFor(() => expect(loaded()).toBe(true));
+      await act(() => press(document, "pointermove", row("a1"), 0.2));
+      await act(() => press(document, "pointerup", row("a1"), 0.2));
+      await vi.waitFor(() => expect(unsettles()).toEqual(["s1"]));
+      expect(assign).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it("says what was saved when one step of restoring a settled thread fails", async () => {
+  await withSidebar(
+    {
+      threads: [makeThread("a1"), makeThread("s1", settled)],
+      assignments: { a1: "alpha" },
+      holdCommand: (command) => command.type === "thread.unsettle",
+    },
+    async ({ assign }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1"]));
+      const { title } = await showNotice(["s1"]);
+      assign.mockResolvedValueOnce({
+        ok: false,
+        failure: {
+          action: "assign",
+          reason: "changed_elsewhere",
+          environmentId: ENVIRONMENT_ID,
+          dedupeKey: "assign:s1",
+        },
+      });
+      await dropAt(title, row("a1"));
+      await expect
+        .element(page.getByText("This thread was moved somewhere else. Try again."))
+        .toBeInTheDocument();
+      expect(unsettles()).toEqual([]);
+
+      await dropAt(title, row("a1"));
+      await vi.waitFor(() => expect(unsettles()).toEqual(["s1"]));
+      await act(() => rejectPendingCommand("Synthetic refusal"));
+      await expect
+        .element(page.getByText(/^Workstream assigned, but the thread could not be un-settled/))
+        .toBeInTheDocument();
+    },
+  );
+});
+
+it("places a settled thread from its notice in the ordinary lists, with no row for it", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("a1", { activeOrderKey: "g" }),
+        makeThread("a2", { activeOrderKey: "t" }),
+        makeThread("p1", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "m" }),
+        makeThread("s1", settled),
+        makeThread("s2", settled),
+      ],
+      assignments: {},
+      workstreamsReady: false,
+    },
+    async () => {
+      await vi.waitFor(() => expect(row("a2", true)).toBeVisible());
+      expect(() => row("s1", true)).toThrow();
+      const { title } = await showNotice(["s1", "s2"]);
+      await dropAt(title, row("a2", true));
+      await vi.waitFor(() =>
+        expect(activeWrites().map(({ threadId }) => threadId)).toEqual(["s1"]),
+      );
+      expect(unsettles()).toEqual(["s1"]);
+      const { orderKey } = activeWrites()[0]!;
+      expect(orderKey > "g" && orderKey < "t").toBe(true);
+
+      await vi.waitFor(() => expect(row("s1", true)).toBeVisible());
+      const second = page.getByRole("button", { name: "Notice s2", exact: true });
+      await dropAt(second.element() as HTMLElement, row("p1", true), true);
+      await vi.waitFor(() => expect(pins().map(({ threadId }) => threadId)).toEqual(["s2"]));
+      expect(pins()[0]!.orderKey! > "m").toBe(true);
+    },
+  );
+});
+
+it("ends a notice drag cleanly when the notice changes under it", async () => {
+  await withSidebar(
+    {
+      threads: [makeThread("a1"), makeThread("s1", settled), makeThread("s2", settled)],
+      assignments: { a1: "alpha" },
+    },
+    async ({ assign }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1"]));
+      const { title, update } = await showNotice(["s1"]);
+      await previewDropAt(title, row("a1"));
+      expect(dragLive()).toBe(true);
+      await update(["s2", "s1"]);
+      expect(title.isConnected).toBe(false);
+      expect(dragLive()).toBe(false);
+      expect(document.querySelector("[data-thread-context-drag-preview]")).toBeNull();
+      expect(document.querySelector("[data-thread-drop-target]")).toBeNull();
+      expect(document.documentElement).not.toHaveAttribute("data-thread-notice-drag");
+      await act(() => press(document, "pointerup", row("a1"), 0.5));
+      expect(assign).not.toHaveBeenCalled();
+      expect(unsettles()).toEqual([]);
+    },
+  );
+});
+
+it("drops through the notice onto a composer it covers, but not onto a chat", async () => {
+  await withSidebar(
+    { threads: [makeThread("a1"), makeThread("s1", settled)], assignments: { a1: "alpha" } },
+    async () => {
+      const { title } = await showNotice(["s1"]);
+      const mention = vi.fn();
+      await using screen = await render(<ComposerDropTarget onDrop={mention} />, { router: false });
+      const target = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
+      const { left, top, width, height } = title
+        .closest('[data-slot="toast-viewport"] > *')!
+        .getBoundingClientRect();
+      Object.assign(target.style, {
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+      });
+      const release = async () => {
+        await act(() => startPress(title, title, 0.5));
+        await act(() => press(document, "pointermove", target, 0.9));
+        await act(() => press(document, "pointerup", target, 0.9));
+      };
+      await release();
+      expect(mention).toHaveBeenCalledTimes(1);
+      target.dataset.jonesPaneDrop = "main";
+      await release();
+      expect(mention).toHaveBeenCalledTimes(1);
+      expect(unsettles()).toEqual([]);
     },
   );
 });

@@ -1,5 +1,6 @@
 import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -42,6 +43,7 @@ export const startupPublicationFor = Effect.fn("ControlAdmission.startupPublicat
   binding: ProviderRuntimeBinding | undefined,
   original: OrchestrationV2ProviderThread,
 ) {
+  yield* Effect.annotateCurrentSpan(routineSpan);
   const hold = yield* CurrentStartupPublication;
   return hold !== undefined &&
     binding !== undefined &&
