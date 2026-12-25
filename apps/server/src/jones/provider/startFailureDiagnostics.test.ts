@@ -1,5 +1,15 @@
 import { assert, it } from "@effect/vitest";
+import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import { ThreadLaunchError } from "../../orchestration-v2/ThreadLaunchService.ts";
+import {
+  logPreparationFailure,
+  preparationFailureFields,
+} from "../launchDiagnostics/preparationFailureLog.ts";
+import { CheckoutError } from "../ordinaryCheckout/CheckoutProtocol.ts";
 import {
   startFailureDiagnosticCode,
   withStartFailureDiagnostic,
@@ -140,4 +150,70 @@ it("fills only a null code and preserves the existing failure fields", () => {
     const existing = { ...failure, code };
     assert.strictEqual(withStartFailureDiagnostic(existing, runtime(known)), existing);
   }
+});
+
+const privateText = "PRIVATE_token_/home/someone/repo";
+const commandId = CommandId.make("command:launch:release");
+const releaseFailure = (cause: unknown) =>
+  new ThreadLaunchError({
+    operation: "release-run",
+    commandId,
+    projectId: ProjectId.make("project"),
+    cause: new Orchestrator.OrchestratorDispatchError({
+      commandId,
+      commandType: "prepared-run.release",
+      cause,
+    }),
+  });
+
+it.each([
+  ["The prepared checkout changed before release.", "prepared_checkout_changed"],
+  ["Run run:1 is not awaiting workspace preparation.", "run_not_preparing"],
+  ["Thread thread:1 is archived.", "thread_deleted_or_archived"],
+  ["Legacy release has no current authenticated preparation binding.", "saved_launch_mismatch"],
+  [new CheckoutError({ reason: "stale", cause: new Error(privateText) }), "checkout_stale"],
+  [Object.assign(new Error(privateText), { errcode: 5 }), "sqlite_5"],
+  [Object.assign(new Error(privateText), { code: "ENOSPC" }), "ENOSPC"],
+  [`output: ${privateText}`, "unrecognized_text"],
+  [new Error(privateText), "unclassified"],
+  [
+    new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
+      commandId,
+      commandType: "prepared-run.release",
+      detail: "The prepared checkout changed before release.",
+    }),
+    "prepared_checkout_changed",
+  ],
+])("names the stage and cause code of %s without its text", (cause, causeCode) => {
+  const fields = preparationFailureFields(releaseFailure(cause));
+  assert.equal(fields.stage, "release-run");
+  assert.equal(fields.causeCode, causeCode);
+  assert.deepEqual(fields.errorTypes.slice(0, 2), [
+    "ThreadLaunchError",
+    "OrchestratorDispatchError",
+  ]);
+  assert.notInclude(JSON.stringify(fields), "PRIVATE");
+});
+
+it("stops on a cause cycle in a launch failure", () => {
+  const cycle: { _tag: string; cause?: unknown } = { _tag: "Loop" };
+  cycle.cause = cycle;
+  assert.deepEqual(preparationFailureFields(cycle).errorTypes, ["Loop"]);
+});
+
+it.effect("does not log a launch that someone stopped", () => {
+  const logs: Array<unknown> = [];
+  return logPreparationFailure({
+    commandId,
+    threadId: "thread",
+    runId: "run",
+    cause: "Worktree setup cancelled.",
+  }).pipe(
+    Effect.andThen(Effect.sync(() => assert.lengthOf(logs, 0))),
+    Effect.provide(
+      Logger.layer([Logger.make<unknown, void>(({ message }) => void logs.push(message))], {
+        mergeWithExisting: false,
+      }),
+    ),
+  );
 });

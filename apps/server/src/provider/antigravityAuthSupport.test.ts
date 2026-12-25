@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
@@ -27,6 +28,9 @@ import {
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
+import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { readAntigravityProfileMcpNames } from "./acp/AntigravityAcpSupport.ts";
 
 const authorizationUrl =
   "https://accounts.google.com/o/oauth2/v2/auth?response_type=code" +
@@ -645,6 +649,80 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         );
       }),
   );
+
+  // Jones: Settings → Tools reads the file sessions load. Linux links it into the profile; Windows
+  // copies it there.
+  for (const platform of ["linux", "win32"] as const) {
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      `lists the MCP servers a ${platform} profile loads, then the older file's others`,
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+          const userHome = path.join(temporaryDirectory, "home");
+          const profileDirectory = path.join(temporaryDirectory, "profile");
+          const currentFile = path.join(userHome, ".gemini", "config", "mcp_config.json");
+          const olderFile = path.join(userHome, ".gemini", "antigravity", "mcp_config.json");
+          const writeServers = (file: string, mcpServers: Record<string, unknown>) =>
+            fs
+              .makeDirectory(path.dirname(file), { recursive: true })
+              .pipe(Effect.andThen(fs.writeFileString(file, JSON.stringify({ mcpServers }))));
+          // Windows resolves the user's home from USERPROFILE, as the driver does.
+          const environment =
+            platform === "win32"
+              ? { USERPROFILE: userHome, HOME: path.join(temporaryDirectory, "elsewhere") }
+              : { HOME: userHome };
+          const list = AgentMcpServers.AgentMcpServers.pipe(
+            Effect.flatMap((agentServers) => agentServers.list),
+            Effect.provide(
+              AgentMcpServers.layer.pipe(
+                Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+              ),
+            ),
+            Effect.provideService(HostProcess.HomeDirectory, userHome),
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.map(({ servers }) =>
+              servers.map(({ name, transport, sources }) => ({
+                name,
+                command: transport?.type === "stdio" ? transport.command : undefined,
+                files: sources.map(({ file }) => file),
+                disabled: sources.some((source) => source.disabled === true),
+              })),
+            ),
+          );
+          const current = "~/.gemini/config/mcp_config.json";
+          const older = "~/.gemini/antigravity/mcp_config.json";
+
+          // Someone who only ever filled in the older file can still find and add its servers.
+          yield* writeServers(olderFile, {
+            notes: { command: "old-notes" },
+            paused: { command: "old-paused" },
+            editor: { command: "editor-mcp" },
+          });
+          const olderText = yield* fs.readFileString(olderFile);
+          expect(yield* list).toEqual([
+            { name: "notes", command: "old-notes", files: [older], disabled: false },
+            { name: "paused", command: "old-paused", files: [older], disabled: false },
+            { name: "editor", command: "editor-mcp", files: [older], disabled: false },
+          ]);
+
+          yield* writeServers(currentFile, {
+            notes: { command: "notes-mcp" },
+            paused: { command: "paused-mcp", disabled: true },
+          });
+          yield* prepareAntigravityProfile({ profileDirectory, userHome, platform });
+          expect(yield* readAntigravityProfileMcpNames(profileDirectory)).toEqual(["notes"]);
+          expect(yield* list).toEqual([
+            { name: "notes", command: "notes-mcp", files: [current], disabled: false },
+            { name: "paused", command: "paused-mcp", files: [current], disabled: true },
+            { name: "editor", command: "editor-mcp", files: [older], disabled: false },
+          ]);
+          expect(yield* fs.readFileString(olderFile)).toBe(olderText);
+        }),
+    );
+  }
 
   it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
     "links global rules from config and keeps the rest of the user config private",

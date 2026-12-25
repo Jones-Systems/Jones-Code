@@ -52,6 +52,7 @@ const REQUIRED_FIXTURES = [
   "delegate-task",
   "initialize",
   "provider-usage-limits",
+  "provider-usage-limits-unreported",
   "remote-admission-observe-ack",
   "thread-send",
   "thread-send-indeterminate",

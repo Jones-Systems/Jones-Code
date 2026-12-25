@@ -248,6 +248,8 @@ export function WorkstreamCreateForm({
   const profile = useNewWorkstreamProfile();
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const nameRowRef = useRef<HTMLDivElement | null>(null);
+  const profileRowRef = useRef<HTMLDivElement | null>(null);
   const gt = useGT();
   if (!open) return null;
   const showIcon = canSetNameIcon || nameIconProjectKey !== null;
@@ -284,13 +286,17 @@ export function WorkstreamCreateForm({
         pendingRef.current = false;
       }}
     >
-      <div className={showIcon ? "grid grid-cols-[--spacing(7.5)_minmax(0,1fr)] gap-1" : "grid"}>
+      <div
+        ref={nameRowRef}
+        className={showIcon ? "grid grid-cols-[--spacing(7.5)_minmax(0,1fr)] gap-1" : "grid"}
+      >
         {showIcon ? (
           <WorkstreamNameIconPicker
             projects={nameIconProjects}
             value={nameIconProjectKey}
             onChange={setNameIconProjectKey}
             disabled={pending}
+            rowRef={nameRowRef}
           />
         ) : null}
         <Input
@@ -303,11 +309,12 @@ export function WorkstreamCreateForm({
           onChange={(event) => setName(event.target.value)}
         />
       </div>
-      <div className="flex items-center gap-1">
+      <div ref={profileRowRef} className="flex items-center gap-1">
         <NewWorkstreamProfilePicker
           value={profile.profileId}
           onChange={profile.pick}
           disabled={pending}
+          rowRef={profileRowRef}
         />
         <div className="ms-auto flex shrink-0 gap-1">
           <Button

@@ -77,7 +77,9 @@ For T3 Connect issues, see [T3 Connect troubleshooting](./t3-connect-troubleshoo
 
 ## Reclaim database space
 
-T3 Code automatically prunes old internal history while keeping conversations. To keep large databases small, turn on **Settings → Labs → Delete old tool calls** on each machine. Once its database passes 1 GiB, T3 Code then permanently deletes tool calls, their output and reasoning that nobody has needed for a while:
+T3 Code automatically prunes old internal history while keeping conversations, tool calls and their output.
+
+Leave **Settings → Labs → Delete old tool calls** off to keep all tool output. It is off by default. If you turn it on for a machine whose database is over 1 GiB, T3 Code permanently deletes tool calls, their output and reasoning that nobody has needed for a while:
 
 - **Subagents:** after 2 days without activity. The parent thread keeps the prompt and the answer.
 - **Other threads:** after 30 days without activity.
@@ -85,7 +87,11 @@ T3 Code automatically prunes old internal history while keeping conversations. T
 
 Messages, answers, plans, failed steps, checkpoints, rendered pages, side chats and anything a live fork still shows stay. Turning it off stops the deletion but does not bring anything back. The provider's own session files are separate and are not changed.
 
-With or without it, very long tool input and output is shortened when it is saved.
+T3 Code does not shorten long tool input or output when it saves it, with these exceptions:
+
+- The text of a file edit is cut at 32 KiB. Git checkpoints still hold the full change.
+- Image data inside tool output that the app cannot show is left out.
+- For some agents, such as Antigravity, only the end of a very long output is saved.
 
 T3 Code returns freed space to the disk in the background while you keep working. With 1 GiB or more to return, that takes minutes to a few hours. To get it back at once, use **Reclaim** in **Settings → Maintenance** on any client. T3 Code on that machine goes offline for a few minutes, and running agents stop. Databases from older versions never shrink on their own until you do this once.
 

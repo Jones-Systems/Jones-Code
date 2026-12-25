@@ -191,6 +191,30 @@ describe("jarvisSocketClient", () => {
   });
 });
 
+describe("missed report availability", () => {
+  it("passes a reported boolean through and omits a missing or malformed one", () => {
+    const parse = (fields: Record<string, unknown>) =>
+      parseJarvisStatusFrame(JSON.stringify({ ok: true, capture_state: "muted", ...fields }));
+    const muted = { availability: "connected", captureState: "muted" };
+    expect(parse({ missed_report_available: true })).toEqual({
+      ...muted,
+      missedReportAvailable: true,
+    });
+    expect(parse({ missed_report_available: false })).toEqual({
+      ...muted,
+      missedReportAvailable: false,
+    });
+    for (const fields of [
+      {},
+      { missed_report_available: null },
+      { missed_report_available: "true" },
+      { missed_report_available: 1 },
+    ]) {
+      expect(parse(fields)).toEqual(muted);
+    }
+  });
+});
+
 describe("Dispatcher delivery target", () => {
   const unknownDelivery = {
     capture_id: captureId,
@@ -502,6 +526,95 @@ describe("sendJarvisControlCommand", () => {
     ]);
   });
 
+  const missedReport = { id: captureId, seconds: 120, heard: ["hey chase", "a jace"] };
+  const unknownReply = { ok: false, outcome: "unknown" };
+
+  it("reports a missed phrase with one request in the existing envelope", async () => {
+    await using socket = await startControlFixture(() => ({
+      ok: true,
+      control_outcome: "applied",
+      missed_report: { ...missedReport, future_field: "dropped" },
+    }));
+    expect(await sendJarvisControlCommand(socket, { action: "report_missed" })).toEqual({
+      ok: true,
+      outcome: "applied",
+      missedReport,
+    });
+    expect(socket.requests).toEqual([
+      {
+        request_id: expect.any(String),
+        command: "report_missed",
+        revision: 0,
+        limit: 20,
+        capture_id: null,
+        diagnostic: false,
+      },
+    ]);
+  });
+
+  it("returns each missed report refusal without retrying", async () => {
+    for (const reason of ["history_off", "nothing_recorded", "storage_full"]) {
+      await using socket = await startControlFixture(() => ({
+        ok: false,
+        control_outcome: "rejected",
+        missed_reason: reason,
+      }));
+      expect(await sendJarvisControlCommand(socket, { action: "report_missed" })).toEqual({
+        ok: false,
+        outcome: "rejected",
+        missedReason: reason,
+      });
+      expect(socket.commands).toEqual([["report_missed", 0]]);
+    }
+  });
+
+  it("treats unknown, malformed and oversized missed report answers as unconfirmed", async () => {
+    const applied = { ok: true, control_outcome: "applied" };
+    const rejected = { ok: false, control_outcome: "rejected" };
+    for (const response of [
+      null,
+      { ok: false, control_outcome: "unknown" },
+      applied,
+      { ok: true, missed_report: missedReport },
+      { ...applied, ok: false, missed_report: missedReport },
+      { ...applied, missed_report: [missedReport] },
+      { ...applied, missed_report: { ...missedReport, id: "nope" } },
+      { ...applied, missed_report: { ...missedReport, seconds: 121 } },
+      { ...applied, missed_report: { ...missedReport, heard: Array(6).fill("hey") } },
+      { ...applied, missed_report: { ...missedReport, heard: ["h".repeat(65)] } },
+      // Past the 16 KiB frame limit, so the answer is dropped before it is parsed.
+      { ...applied, missed_report: missedReport, padding: "x".repeat(17 * 1024) },
+      rejected,
+      { ...rejected, missed_reason: "new_reason" },
+    ]) {
+      await using socket = await startControlFixture(() => response);
+      expect(await sendJarvisControlCommand(socket, { action: "report_missed" })).toEqual(
+        unknownReply,
+      );
+      expect(socket.commands).toEqual([["report_missed", 0]]);
+    }
+  });
+
+  it("does not resend a missed report that times out or finds no Jarvis", async () => {
+    const homeDir = await makeTempDir();
+    const socketPath = NodePath.join(homeDir, "control.sock");
+    const options = { homeDir, socketPath, platform: "darwin", timeoutMs: 50 };
+    expect(await sendJarvisControlCommand(options, { action: "report_missed" })).toEqual(
+      unknownReply,
+    );
+    let received = 0;
+    const server = NodeNet.createServer((socket) => socket.on("data", () => received++));
+    await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+    try {
+      expect(await sendJarvisControlCommand(options, { action: "report_missed" })).toEqual(
+        unknownReply,
+      );
+      expect(received).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("reuses connected Jarvis for Start and does not launch a second app", async () => {
     let captureState = "busy";
     const openApplication = vi.fn(async () => {});
@@ -606,6 +719,64 @@ describe("DesktopJarvisStatusService", () => {
         [captureId, false],
         [nextCaptureId, true],
         [nextCaptureId, false],
+      ]);
+    }),
+  );
+
+  effectIt.live("returns heard text to the caller only and broadcasts availability changes", () =>
+    Effect.gen(function* () {
+      const homeDir = yield* Effect.promise(makeTempDir);
+      const runtime = NodePath.join(homeDir, "runtime");
+      yield* Effect.promise(() => NodeFSP.mkdir(runtime));
+      const commands: unknown[] = [];
+      let available = true;
+      const broadcasts: JarvisStatusSnapshot[] = [];
+      yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockJarvisServer(NodePath.join(runtime, "control.sock"), (request) => {
+            commands.push(request.command);
+            if (request.command === "report_missed") {
+              available = false;
+              return (
+                JSON.stringify({
+                  ok: true,
+                  control_outcome: "applied",
+                  missed_report: { id: captureId, seconds: 90, heard: ["hey chase"] },
+                }) + "\n"
+              );
+            }
+            return (
+              JSON.stringify({
+                ok: true,
+                capture_state: "ready",
+                missed_report_available: available,
+              }) + "\n"
+            );
+          }),
+        ),
+        (server) =>
+          Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
+      );
+      const service = yield* makeDesktopJarvisStatusService({
+        platform: "darwin",
+        homeDir,
+        env: { VOICE_PILOT_JARVIS_DIRECTORY: homeDir },
+        connectedPollIntervalMs: 0,
+        offlinePollIntervalMs: 0,
+        onBroadcast: (status) => broadcasts.push(status),
+      });
+      yield* service.getStatus;
+      const ready = { availability: "connected", captureState: "ready" } as const;
+      expect(yield* service.control({ action: "report_missed" })).toEqual({
+        ok: true,
+        outcome: "applied",
+        missedReport: { id: captureId, seconds: 90, heard: ["hey chase"] },
+        status: { ...ready, missedReportAvailable: false },
+      });
+      expect(commands).toEqual(["status", "report_missed", "status"]);
+      expect(broadcasts).toEqual([
+        { ...ready, missedReportAvailable: true },
+        { ...ready, missedReportAvailable: false },
       ]);
     }),
   );
@@ -792,6 +963,14 @@ describe("createJarvisStatusBridge", () => {
         },
       );
     }
+    listener?.(
+      {},
+      { availability: "connected", captureState: "muted", missedReportAvailable: true },
+    );
+    listener?.(
+      {},
+      { availability: "connected", captureState: "muted", missedReportAvailable: "true" },
+    );
     listener?.({}, { availability: "offline", captureState: null });
 
     expect(seen).toEqual([
@@ -807,6 +986,7 @@ describe("createJarvisStatusBridge", () => {
         captureState: "ready",
         lastDelivery: { ...lastDelivery, dispatcherTarget },
       },
+      { availability: "connected", captureState: "muted", missedReportAvailable: true },
       { availability: "offline", captureState: null },
     ]);
 

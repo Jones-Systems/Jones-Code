@@ -126,6 +126,7 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { BrowserEngineTooltip } from "~/jones/browserEngine/BrowserEngineTooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { mSource, msg, useGT, useMessages, T } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
@@ -1117,6 +1118,7 @@ function RightPanelTab(
     title: string;
     audio: TabAudioState;
     audioRuntimeTabId: string | null;
+    engineLabel: string | undefined;
     previewUrl: string | null;
     previewCapturedUrl: string | null;
     theme: "light" | "dark";
@@ -1293,6 +1295,12 @@ function RightPanelTab(
                 surface={surface}
                 environmentId={props.environmentId}
                 title={title}
+              />
+            ) : props.engineLabel ? (
+              <BrowserEngineTooltip
+                title={title}
+                engineLabel={props.engineLabel}
+                environmentId={props.environmentId}
               />
             ) : sideChatTitle === null ? (
               title
@@ -1880,6 +1888,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       )}
                       audioRuntimeTabId={
                         previewTabId ? (props.previewRuntimeTabId?.(previewTabId) ?? null) : null
+                      }
+                      engineLabel={
+                        previewTabId ? props.previewSessions[previewTabId]?.engineLabel : undefined
                       }
                       previewUrl={favicon.url}
                       previewCapturedUrl={favicon.capturedUrl}

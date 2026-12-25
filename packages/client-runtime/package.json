@@ -12,6 +12,10 @@
       "types": "./src/jones/promptSync/index.ts",
       "default": "./src/jones/promptSync/index.ts"
     },
+    "./jones/idlePageSaves": {
+      "types": "./src/jones/idlePageSaves/connection.ts",
+      "default": "./src/jones/idlePageSaves/connection.ts"
+    },
     "./jones/historyMirror": {
       "types": "./src/jones/historyMirror/index.ts",
       "import": "./src/jones/historyMirror/index.ts"

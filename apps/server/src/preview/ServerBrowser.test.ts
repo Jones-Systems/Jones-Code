@@ -8,7 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PreviewTabId } from "@t3tools/contracts/preview";
+import { type PreviewEvent, PreviewTabId } from "@t3tools/contracts/preview";
 import type {
   PreviewAutomationResizeResult,
   PreviewAutomationSnapshot,
@@ -23,6 +23,8 @@ import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpServer from "effect/http/HttpServer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -31,10 +33,12 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { beforeEach, expect, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
 import * as Manager from "./Manager.ts";
@@ -42,8 +46,10 @@ import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
-import { SessionControl } from "./SessionControl.ts";
+import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 
+/** Set when a browser leaves the first frame of a page out of its screencasts. */
+let firstPaint: (() => void) | undefined;
 const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
   grantPreviewPermissions: async () => {},
   presentAsChrome: async () => {},
@@ -71,6 +77,9 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
       const browser = { close: vi.fn(async () => {}) };
       desktopConnections.push({ endpoint, context, browser });
       return { browser: browser as unknown as Browser, page: context.page as unknown as Page };
+    },
+    async onFirstPaint(_context, _cdp, refresh) {
+      firstPaint = refresh;
     },
     async clearProfile() {},
     async close() {
@@ -1094,6 +1103,32 @@ it.effect("enforces provider ownership and explicit targets when a session has m
       );
       expect((yield* manager.list({ threadId: scope.thread.threadId })).sessions).toContainEqual(
         expect.objectContaining({ tabId: unclaimed.tabId }),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("starts screencasts again when a page paints for the first time", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      yield* browser.attachViewer(viewerInput(tabId, false));
+      const viewer = contexts[0]!.sessions.at(-1)!;
+      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+      const recording = contexts[0]!.sessions.at(-1)!;
+      expect(recording).not.toBe(viewer);
+      const screencasts = (session: typeof viewer) =>
+        session.send.mock.calls.map(([method]) => method).filter((m) => m.endsWith("Screencast"));
+      viewer.send.mockClear();
+      recording.send.mockClear();
+
+      firstPaint!();
+      yield* Effect.promise(() =>
+        vi.waitFor(() => {
+          for (const session of [viewer, recording]) {
+            expect(screencasts(session)).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+          }
+        }),
       );
     }),
   ).pipe(Effect.provide(layer)),
@@ -2435,6 +2470,15 @@ it.effect(
         });
         const observedRef = /\[ref=([^\]]+)\]/.exec(String(observed.accessibilityTree))![1]!;
         yield* viewer.input({ type: "releaseControl" });
+        // Jones: the page was a person's until now, so nothing runs before a fresh snapshot.
+        const unseen = yield* broker
+          .invoke<void>({ scope, tabId, operation: "evaluate", input: { expression: "blind()" } })
+          .pipe(Effect.flip);
+        expect(unseen).toMatchObject({
+          _tag: "PreviewAutomationControlInterruptedError",
+          reason: "interrupted",
+        });
+        yield* broker.invoke({ scope, tabId, operation: "snapshot", input: {} });
         for (const staleRef of [ref, observedRef]) {
           const stale = yield* broker
             .invoke<void>({
@@ -3611,6 +3655,21 @@ it.effect(
           input: {},
         });
         expect(released.control).toMatchObject({ owner: "unclaimed", ownedByCaller: false });
+        // Jones: the snapshot above showed the page while a person still had it.
+        const unseen = yield* broker
+          .invoke<void>({
+            scope,
+            tabId,
+            operation: "navigate",
+            input: { url: "http://localhost:5173/agent" },
+          })
+          .pipe(Effect.flip);
+        expect(unseen).toMatchObject({ reason: "interrupted" });
+        expect(contexts[0]!.page.goto).not.toHaveBeenCalledWith(
+          "http://localhost:5173/agent",
+          expect.anything(),
+        );
+        yield* broker.invoke({ scope, tabId, operation: "snapshot", input: {} });
         yield* broker.invoke({
           scope,
           tabId,
@@ -4349,3 +4408,363 @@ it.live(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+// Jones: tab handoff. These cases need this file's fake browser; the rules have their own tests in
+// `jones/previewHandoff`.
+const handoffLayer = layer.pipe(
+  Layer.provideMerge(
+    McpSessionRegistry.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            HttpServer.HttpServer,
+            HttpServer.HttpServer.of({
+              address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+              serve: (() => Effect.void) as HttpServer.HttpServer["Service"]["serve"],
+            }),
+          ),
+          Layer.succeed(ServerEnvironment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(scope.environmentId),
+            getDescriptor: Effect.die("unused descriptor"),
+          }),
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  ),
+);
+/** Starts a provider session for a thread the way a real one gets its tools: with a credential. */
+const startAgent = Effect.fn("startAgent")(function* (threadId = testThread.threadId) {
+  const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const { config } = yield* registry.issue({
+    threadId,
+    providerInstanceId: testThread.providerInstanceId,
+  });
+  const { providerSessionId } = config;
+  return {
+    scope: { ...scope, thread: { ...testThread, threadId, providerSessionId } },
+    end: registry.revokeProviderSession(providerSessionId),
+  };
+});
+const invokeAs =
+  (caller: typeof scope, tabId?: PreviewTabId) =>
+  <A = void>(operation: "status" | "snapshot" | "evaluate" | "open" | "close", input = {}) =>
+    Broker.PreviewAutomationBroker.pipe(
+      Effect.flatMap((broker) =>
+        broker.invoke<A>({
+          scope: caller,
+          operation,
+          input: operation === "evaluate" ? { expression: "act()" } : input,
+          ...(tabId === undefined ? {} : { tabId }),
+        }),
+      ),
+    );
+
+it.effect.each(["releases control", "closes the viewer"] as const)(
+  "the agent continues in the same tab once a person %s and it has looked again",
+  (how) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const agent = invokeAs(scope, tabId);
+        yield* agent("snapshot");
+        const viewerScope = yield* Scope.fork(yield* Effect.scope);
+        const viewer = yield* browser
+          .attachViewer(viewerInput(tabId, true))
+          .pipe(Scope.provide(viewerScope));
+        yield* viewer.input({ type: "takeControl" });
+        yield* viewer.input({ type: "text", text: "typed by a person" });
+
+        const blocked = yield* agent("evaluate").pipe(Effect.flip);
+        expect(blocked).toMatchObject({ reason: "humanControl" });
+        expect(blocked.message).toBe(
+          "A person has control of this browser tab in the Browser panel. It frees up when they press Release control, or close or leave the tab. Then take a fresh preview_snapshot before acting.",
+        );
+
+        if (how === "releases control") yield* viewer.input({ type: "releaseControl" });
+        else yield* Scope.close(viewerScope, Exit.void);
+
+        const unseen = yield* agent("evaluate").pipe(Effect.flip);
+        expect(unseen).toMatchObject({ reason: "interrupted" });
+        expect(unseen.message).toContain("Take a fresh preview_snapshot");
+        const reopened = yield* agent("open", { url: "http://localhost:5173/", show: false }).pipe(
+          Effect.flip,
+        );
+        expect(reopened).toMatchObject({ reason: "interrupted" });
+        yield* agent("snapshot");
+        expect(yield* agent<string>("evaluate")).toBe("evaluated");
+        // The page the person typed in never navigated or closed.
+        expect(contexts).toHaveLength(1);
+        expect(contexts[0]!.page.goto).not.toHaveBeenCalled();
+        expect(contexts[0]!.page.close).not.toHaveBeenCalled();
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a later agent session of the thread continues in a tab a person released", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      yield* Effect.yieldNow;
+      const first = yield* startAgent();
+      const opened = yield* invokeAs(first.scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+      });
+      const tabId = PreviewTabId.make(opened.tabId!);
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+
+      const second = yield* startAgent();
+      const later = invokeAs(second.scope, tabId);
+      // Two sessions that both still run never share the tab.
+      yield* viewer.input({ type: "releaseControl" });
+      const owned = yield* later("evaluate").pipe(Effect.flip);
+      expect(owned).toMatchObject({ reason: "agentMismatch" });
+      expect(owned.message).toContain("frees up when that session ends");
+      expect((yield* later<PreviewAutomationStatus>("status")).control).toMatchObject({
+        owner: "agent",
+        ownedByCaller: false,
+      });
+
+      yield* viewer.input({ type: "takeControl" });
+      yield* first.end;
+      const human = yield* later("evaluate").pipe(Effect.flip);
+      expect(human).toMatchObject({ reason: "humanControl" });
+      expect((yield* later<PreviewAutomationStatus>("status")).control).toMatchObject({
+        owner: "human",
+      });
+      yield* viewer.input({ type: "releaseControl" });
+
+      expect((yield* later<PreviewAutomationStatus>("status")).control).toMatchObject({
+        owner: "unclaimed",
+      });
+      const unseen = yield* later("evaluate").pipe(Effect.flip);
+      expect(unseen).toMatchObject({ reason: "interrupted" });
+      yield* later("snapshot");
+      expect(yield* later<string>("evaluate")).toBe("evaluated");
+      expect((yield* later<PreviewAutomationStatus>("status")).control).toMatchObject({
+        owner: "agent",
+        ownedByCaller: true,
+      });
+      // The ended session cannot take the tab back.
+      expect(yield* invokeAs(first.scope, tabId)("evaluate").pipe(Effect.flip)).toMatchObject({
+        reason: "agentMismatch",
+      });
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]!.page.goto).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(handoffLayer)),
+);
+
+it.effect("an agent never reaches another thread's tab, whether or not its agent ended", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* ServerBrowser.ServerBrowser;
+      yield* Effect.yieldNow;
+      const first = yield* startAgent();
+      const opened = yield* invokeAs(first.scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+      });
+      const stranger = yield* startAgent(ThreadId.make("another-thread"));
+      const reach = invokeAs(stranger.scope, PreviewTabId.make(opened.tabId!));
+      yield* first.end;
+      for (const operation of ["snapshot", "evaluate", "close"] as const) {
+        const error = yield* reach(operation).pipe(Effect.flip);
+        expect(error._tag).toBe("PreviewAutomationTabNotFoundError");
+      }
+      expect(yield* reach<PreviewAutomationStatus>("status")).toMatchObject({ tabId: null });
+    }),
+  ).pipe(Effect.provide(handoffLayer)),
+);
+
+it.effect("asking for a tab's status does not make it the tab the next action uses", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      yield* ServerBrowser.ServerBrowser;
+      yield* Effect.yieldNow;
+      const openTab = Effect.fnUntraced(function* () {
+        const { tabId } = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+        });
+        return PreviewTabId.make(tabId);
+      });
+      const quiet = yield* openTab();
+      const used = yield* openTab();
+      // The default is the last tab used, so no two uses may share a millisecond.
+      let time = 1_900_000_000_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => (time += 5));
+      yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+      yield* invokeAs(asSession("agent-b"), quiet)("snapshot");
+      yield* invokeAs(asSession("agent-b"), used)("snapshot");
+      yield* invokeAs(asSession("agent-b"), quiet)("status");
+
+      const next = yield* invokeAs(scope)<PreviewAutomationStatus>("status");
+      expect(next.tabId).toBe(used);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("looking at a tab again does not take control, and a person can still take it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      const opened = yield* manager.open({
+        threadId: scope.thread.threadId,
+        url: "http://localhost:5173/mine",
+        runtime: "server",
+      });
+      const tabId = PreviewTabId.make(opened.tabId);
+      const status = () => invokeAs(scope, tabId)<PreviewAutomationStatus>("status");
+      const firstLook = yield* Scope.fork(yield* Effect.scope);
+      // The first look at a tab the person just opened: no agent may act in it meanwhile.
+      yield* browser.attachViewer(viewerInput(tabId, true)).pipe(Scope.provide(firstLook));
+      expect((yield* status()).control).toMatchObject({ owner: "human" });
+      // Switching threads closes the panel's stream; switching back opens a new one.
+      yield* Scope.close(firstLook, Exit.void);
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      expect((yield* status()).control).toMatchObject({ owner: "unclaimed" });
+      const agent = invokeAs(scope, tabId);
+      yield* agent("snapshot");
+      expect(yield* agent<string>("evaluate")).toBe("evaluated");
+
+      yield* viewer.input({ type: "takeControl" });
+      expect((yield* status()).control).toMatchObject({ owner: "human" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+const nextPopup = Effect.fn("nextPopup")(function* (
+  events: PubSub.Subscription<PreviewEvent>,
+  revealed: boolean,
+) {
+  let event = yield* PubSub.take(events);
+  while (
+    event.type !== (revealed ? "navigated" : "opened") ||
+    event.snapshot.openerTabId === undefined ||
+    (revealed && !event.snapshot.revealRequest)
+  )
+    event = yield* PubSub.take(events);
+  return event.snapshot;
+});
+
+it.effect("a popup is shown when a person is looking at the agent tab that opened it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      yield* browser.attachViewer(viewerInput(tabId, true));
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext().page);
+      const popup = yield* nextPopup(events, true);
+      expect(popup).toMatchObject({
+        openerTabId: tabId,
+        reveal: true,
+        revealRequest: { force: true },
+      });
+      // The agent's own click opened it, so looking at it leaves the agent in control.
+      const popupId = PreviewTabId.make(popup.tabId);
+      yield* browser.attachViewer(viewerInput(popupId, true));
+      const status = yield* invokeAs(scope, popupId)<PreviewAutomationStatus>("status");
+      expect(status.control).toMatchObject({ owner: "agent", ownedByCaller: true });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a popup a person opened in an agent's tab is theirs until they release it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext().page);
+      const popupId = PreviewTabId.make((yield* nextPopup(events, true)).tabId);
+      const popup = yield* browser.attachViewer(viewerInput(popupId, true));
+      const agent = invokeAs(scope, popupId);
+      expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "humanControl" });
+      yield* popup.input({ type: "releaseControl" });
+      yield* agent("snapshot");
+      expect(yield* agent<string>("evaluate")).toBe("evaluated");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a popup stays hidden when the agent tab that opened it is hidden", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext().page);
+      const popup = yield* nextPopup(events, false);
+      expect(popup).toMatchObject({ openerTabId: tabId, reveal: false });
+      // Adoption finishes after the popup is published; a reveal would land by the next status.
+      yield* invokeAs(scope, PreviewTabId.make(popup.tabId))("status");
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const current = sessions.find((session) => session.tabId === popup.tabId);
+      expect(current).toMatchObject({ reveal: false });
+      expect(current?.revealRequest).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+describe("SessionControl.inherit", () => {
+  it("drops work the ended session still had queued and drains what it was running", async () => {
+    const control = new SessionControl("ended");
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const running = control.agent("ended", async () => {
+      started.resolve();
+      await finish.promise;
+      events.push("ended finished");
+    });
+    await started.promise;
+    const queued = expect(control.agent("ended", async () => events.push("stale"))).rejects.toThrow(
+      BrowserControlInterrupted,
+    );
+    expect(control.inherit("ended", "current")).toBe(true);
+    const next = control.agent("current", async () => events.push("current"));
+    finish.resolve();
+    await Promise.all([running, queued, next]);
+    expect(events).toEqual(["ended finished", "current"]);
+  });
+
+  it("never passes a tab on while a person has control, from a stale owner, or once closed", async () => {
+    const control = new SessionControl("ended");
+    await control.take("viewer");
+    expect(control.inherit("ended", "current")).toBe(false);
+    await control.release("viewer");
+    expect(control.inherit("someone else", "current")).toBe(false);
+    expect(control.agentId).toBe("ended");
+    await control.close();
+    expect(control.inherit("ended", "current")).toBe(false);
+  });
+});
+
+describe("assertSeen", () => {
+  it("asks for a new snapshot after every change of hands, and only then", async () => {
+    const handoff = makeTabHandoff();
+    const control = new SessionControl("agent");
+    const refused = () => expect(() => handoff.assertSeen(control, "agent")).toThrow();
+    handoff.assertSeen(control, "agent");
+    await control.take("viewer");
+    // The person can keep typing after this snapshot.
+    handoff.saw(control, "agent", control.generation);
+    await control.release("viewer");
+    refused();
+    handoff.saw(control, "agent", control.generation);
+    handoff.assertSeen(control, "agent");
+    expect(() => handoff.assertSeen(control, "another agent")).toThrow();
+    await control.take("viewer");
+    await control.release("viewer");
+    refused();
+  });
+});

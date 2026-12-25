@@ -24,6 +24,7 @@ import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
@@ -359,12 +360,11 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
       dispatch: (command) => deliver(server, command),
     });
     const peer = Layer.mock(Forwarding.PeerForwarding)({ call: () => Effect.die("No peer.") });
-    const ports = Layer.mergeAll(Layer.succeedContext(context), port, peer);
+    const links = Layer.mock(PeerLinks.PeerLinks)({});
+    const ports = Layer.mergeAll(Layer.succeedContext(context), port, peer, links);
     const worker = Reactor.layer.pipe(Layer.provide(Layer.provideMerge(Watch.layer, ports)));
-    const reactor = Context.get(
-      yield* Layer.buildWithScope(worker, scope),
-      Reactor.DependencyReactor,
-    );
+    const built = yield* Layer.buildWithScope(worker, scope);
+    const reactor = Context.get(built, Reactor.DependencyReactor);
     yield* reactor.start().pipe(Effect.provideService(Scope.Scope, scope), Effect.orDie);
     return server;
   });
