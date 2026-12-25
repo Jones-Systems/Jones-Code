@@ -8,19 +8,23 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as Launch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -40,6 +44,8 @@ import * as Access from "../../../mcp/McpToolAccess.ts";
 import { liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
 import * as Handlers from "../../../mcp/toolkits/project/handlers.ts";
 import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import { makeClientLaunchHarness } from "./ClientLaunch.testkit.ts";
 import migration from "../../persistence/Migrations/112_JonesClientLaunchRequests.ts";
 import autoAccountMigration from "../../persistence/Migrations/176_JonesAutoAccountBindings.ts";
 import originMigration from "../../persistence/Migrations/157_JonesRemoteAdmissionReview.ts";
@@ -598,4 +604,206 @@ it.effect.each([
       }),
     );
   },
+);
+
+const peerId = EnvironmentId.make("peer");
+const launchedAtPeer = {
+  threadId: ThreadId.make("thread:at-peer"),
+  link: "<t3-thread://v2/peer/thread%3Aat-peer>",
+  projectId,
+  modelSelection,
+  runId: RunId.make("run:at-peer"),
+  status: "running",
+};
+
+/**
+ * An agent in a thread launches through the real handler, launch service and orchestrator.
+ * The linked environment is a stub that accepts every launch and reports it completed.
+ */
+const launchingAgent = Effect.fn("test.launchingAgent")(function* (
+  peerRefuses: () => boolean = () => false,
+) {
+  const h = makeClientLaunchHarness({ serverSettings: { threadGroupsEnabled: true } });
+  const notices = yield* Queue.unbounded<{ readonly text: string; readonly replayed: boolean }>();
+  const peerCalls: Array<{ readonly tool: string; readonly params: unknown }> = [];
+  const waits: Array<ThreadId> = [];
+  const observed = Layer.effect(
+    Threads.ThreadManagementService,
+    Effect.map(Threads.ThreadManagementService, (threads) => ({
+      ...threads,
+      waitForThread: (input) =>
+        Effect.suspend(() => {
+          waits.push(input.threadId);
+          return threads.waitForThread(input);
+        }),
+      dispatch: (command, preparation) =>
+        threads
+          .dispatch(command, preparation)
+          .pipe(
+            Effect.tap(({ replayed }) =>
+              command.type === "message.dispatch" &&
+              command.commandId.startsWith("server:launch-notice:")
+                ? Queue.offer(notices, { text: command.text, replayed: replayed === true })
+                : Effect.void,
+            ),
+          ),
+    })),
+  ).pipe(Layer.provideMerge(h.layer));
+  const peers = Layer.mock(PeerForwarding.PeerForwarding)({
+    call: (_scope, called, _environmentId, params) =>
+      Effect.suspend(() => {
+        peerCalls.push({ tool: called.name, params });
+        return peerRefuses()
+          ? Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "remote_admission_pending",
+                message: "The receiving owner has not decided.",
+              }),
+            )
+          : Effect.succeed(
+              (called.name === "t3_thread_launch" ? launchedAtPeer : { sequence: 1 }) as never,
+            );
+      }),
+    waitForThread: (_scope, _environmentId, input) =>
+      Effect.sync(() => {
+        waits.push(input.threadId);
+        return { status: "completed", timedOut: false } as never;
+      }),
+  });
+  const services = yield* Layer.build(
+    Layer.mergeAll(
+      observed,
+      Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
+      ServerConfig.layerTest(process.cwd(), { prefix: "jones-launch-notice-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+      NodeCrypto.layer,
+    ),
+  );
+  // As in production, only the handlers hold the links to other environments.
+  const toolkit = yield* tool.pipe(Effect.provide(peers), Effect.provide(services));
+  const launchAs = (scope: Invocation.McpInvocationScope, input: Schema.JsonObject) =>
+    toolkit
+      .handle("t3_thread_launch", { projectId: "project:launch-test", title: "Worker", ...input })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)!.result as Record<string, unknown>),
+        Effect.provideService(Invocation.McpInvocationContext, scope),
+        Effect.provide(services),
+      );
+  const parent = yield* launchAs(baseScope, { title: "Dispatcher", message: "Split it" });
+  const callerId = parent.threadId as ThreadId;
+  const scope = {
+    ...baseScope,
+    client: undefined,
+    threadGroups: true,
+    thread: {
+      threadId: callerId,
+      providerSessionId: "caller-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  const threads = Context.get(services, Threads.ThreadManagementService);
+  return {
+    threads,
+    launch: (input: Schema.JsonObject) => launchAs(scope, input),
+    /** The next notice to the caller, as the orchestrator answered it. */
+    nextNotice: Queue.take(notices).pipe(
+      Effect.timeoutOption("5 seconds"),
+      TestClock.withLive,
+      Effect.map(Option.getOrElse(() => ({ text: "no notice", replayed: false }))),
+    ),
+    callerNotices: threads
+      .getThreadProjection(callerId)
+      .pipe(
+        Effect.map(({ messages }) =>
+          messages.filter((message) => message.id.startsWith("message:launch-notice:")),
+        ),
+      ),
+    callerGroup: threads
+      .getThreadShell(callerId)
+      .pipe(Effect.map((caller) => caller?.group ?? null)),
+    peerCalls,
+    waits,
+  };
+});
+
+it.effect("a keyed launch wakes its caller once when it ends, also after a retry", () =>
+  Effect.gen(function* () {
+    const agent = yield* launchingAgent();
+    const input = { message: "Do it", clientRequestId: "follow", notifyOnCompletion: true };
+    const first = yield* agent.launch(input);
+    yield* agent.threads.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("command:test:stop-worker"),
+      threadId: first.threadId as ThreadId,
+      runId: first.runId as RunId,
+      holdQueue: true,
+    });
+    const notice = yield* agent.nextNotice;
+    assert.include(notice.text, "ended: interrupted");
+    assert.include(String(first.link), `t3-thread://v2/synthetic/${first.threadId}`);
+    assert.include(notice.text, String(first.link));
+    assert.isFalse(notice.replayed);
+    const retry = yield* agent.launch(input);
+    assert.isTrue(retry.replayed);
+    assert.equal(retry.threadId, first.threadId);
+    assert.equal(retry.link, first.link);
+    assert.isTrue((yield* agent.nextNotice).replayed);
+    assert.lengthOf(yield* agent.callerNotices, 1);
+  }),
+);
+
+it.effect("a launch on a linked environment wakes its caller once and joins its group", () =>
+  Effect.gen(function* () {
+    const agent = yield* launchingAgent();
+    const input = {
+      environmentId: peerId,
+      message: "Do it",
+      clientRequestId: "follow",
+      notifyOnCompletion: true,
+    };
+    assert.equal((yield* agent.launch(input)).link, launchedAtPeer.link);
+    const notice = yield* agent.nextNotice;
+    assert.include(notice.text, "ended: completed");
+    assert.include(notice.text, `environmentId ${peerId}`);
+    assert.isFalse(notice.replayed);
+    yield* agent.launch(input);
+    assert.isTrue((yield* agent.nextNotice).replayed);
+    assert.lengthOf(yield* agent.callerNotices, 1);
+    const group = yield* agent.callerGroup;
+    assert.equal(group?.name, "Dispatcher");
+    // The retry leaves the group to the user.
+    assert.deepEqual(
+      agent.peerCalls.filter((call) => call.tool !== "t3_thread_launch"),
+      [
+        {
+          tool: "t3_thread_group",
+          params: { threadId: launchedAtPeer.threadId, action: "group", group },
+        },
+      ],
+    );
+  }),
+);
+
+it.effect("a launch that is refused or starts no run promises no notice", () =>
+  Effect.gen(function* () {
+    let refuses = true;
+    const agent = yield* launchingAgent(() => refuses);
+    const followed = { message: "Do it", notifyOnCompletion: true };
+    const held = yield* agent.launch({ ...followed, environmentId: peerId });
+    assert.equal(held.code, "remote_admission_pending");
+    assert.isNull(yield* agent.callerGroup);
+    yield* agent.launch({ message: "Another task", clientRequestId: "used" });
+    const conflict = yield* agent.launch({ ...followed, clientRequestId: "used" });
+    assert.equal(conflict.code, "request_conflict");
+    const idle = yield* agent.launch({ clientRequestId: "idle", notifyOnCompletion: true });
+    assert.isNull(idle.runId);
+    // Waits start in order, so the accepted launch's notice shows no other wait came first.
+    refuses = false;
+    yield* agent.launch({ ...followed, environmentId: peerId });
+    assert.include((yield* agent.nextNotice).text, "ended: completed");
+    assert.deepEqual(agent.waits, [launchedAtPeer.threadId]);
+  }),
 );
