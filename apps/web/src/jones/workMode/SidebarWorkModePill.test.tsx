@@ -320,6 +320,37 @@ describe("Work mode sidebar interaction", () => {
     },
   );
 
+  it("turns Work off again when a connected computer keeps refusing the change", async () => {
+    const vps = structuredClone(state.environment);
+    vps.environmentId = "vps";
+    vps.label = "VPS";
+    state.environments.push(vps);
+    state.initialConfigs.set("vps", vps.serverConfig);
+    const save = state.update.getMockImplementation()!;
+    state.update.mockImplementation(async (request) =>
+      request.environmentId === "vps" ? { _tag: "Failure" } : save(request),
+    );
+    const renderer = await mount();
+    const click = () => act(async () => renderer.root.findByType("button").props.onClick());
+    try {
+      await click();
+      await click();
+      expect(state.environment.serverConfig.settings.workModeEnabled).toBe(true);
+      expect(state.update.mock.calls.map(([request]) => request.environmentId)).toEqual([
+        state.environment.environmentId,
+        "vps",
+        "vps",
+      ]);
+
+      await click();
+
+      expect(state.environment.serverConfig.settings.workModeEnabled).toBe(false);
+      expect(vps.serverConfig.settings.workModeEnabled).toBe(false);
+    } finally {
+      await dispose(renderer);
+    }
+  });
+
   it("rejects a success response that does not contain the requested saved value", async () => {
     state.update.mockResolvedValue({ _tag: "Success", value: { workModeEnabled: false } });
     const renderer = await mount();

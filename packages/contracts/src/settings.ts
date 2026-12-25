@@ -2672,6 +2672,13 @@ export const ServerSettingsPatch = Schema.Struct({
   setProjectMcpServer: Schema.optionalKey(
     Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
   ),
+  /**
+   * Jones: change just this project's automatic fetch, as above. Older servers drop it, so a
+   * client checks the value in the reply.
+   */
+  setRepoFreshnessCadence: Schema.optionalKey(
+    Schema.Struct({ projectId: ProjectId, cadenceSeconds: RepoFreshnessCadenceSeconds }),
+  ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;

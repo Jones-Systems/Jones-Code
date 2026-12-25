@@ -52,9 +52,10 @@ function VisibleSidebarWorkModePill() {
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  /** What the next click does after a failed one: repeat it for `targets`, or change all of them. */
   const [retry, setRetry] = useState<{
     enabled: boolean;
-    targets: Array<{ environmentId: EnvironmentId; label: string }>;
+    targets: Array<{ environmentId: EnvironmentId; label: string }> | null;
   } | null>(null);
   const targets = environments.map((environment) => {
     const config = environment.serverConfig;
@@ -128,7 +129,15 @@ function VisibleSidebarWorkModePill() {
       const reachable = failed.some(({ environmentId }) =>
         eligible.some((target) => target.environmentId === environmentId),
       );
-      setRetry(reachable ? { enabled: nextEnabled, targets: failed } : null);
+      // Nor must one that refused twice: the next click then goes the other way for all of them.
+      const refusedAgain = Boolean(retry?.targets) && saved.length === 0;
+      setRetry(
+        reachable
+          ? refusedAgain
+            ? { enabled: !nextEnabled, targets: null }
+            : { enabled: nextEnabled, targets: failed }
+          : null,
+      );
     } else {
       setRetry(null);
     }
@@ -178,8 +187,8 @@ function VisibleSidebarWorkModePill() {
             </p>
           ))}
           <p>
-            {retry ? "Retry turning" : "Turn"} Work {nextEnabled ? "on" : "off"} for{" "}
-            {retry?.targets.length ?? eligible.length} environments.
+            {retry?.targets ? "Retry turning" : "Turn"} Work {nextEnabled ? "on" : "off"} for{" "}
+            {retry?.targets?.length ?? eligible.length} environments.
           </p>
           <p>{DESCRIPTION}</p>
           {status ? <p>{status}</p> : null}

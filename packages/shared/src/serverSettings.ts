@@ -35,6 +35,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
+import { withRepoFreshnessCadence } from "./jones/repoFreshnessCadence.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
 import {
@@ -456,6 +457,7 @@ export function applyServerSettingsPatch(
     mcpServers: mcpServersPatch,
     removeProjectMcpServer,
     setProjectMcpServer: projectMcpServer,
+    setRepoFreshnessCadence,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
@@ -771,7 +773,7 @@ export function applyServerSettingsPatch(
   };
   const projectServer =
     projectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
-  const nextWithReplacements = projectServer
+  const withProjectServer = projectServer
     ? setProjectMcpServer(
         updated,
         projectServer.projectId,
@@ -779,6 +781,13 @@ export function applyServerSettingsPatch(
         projectServer.server,
       )
     : updated;
+  const nextWithReplacements = setRepoFreshnessCadence
+    ? withRepoFreshnessCadence(
+        withProjectServer,
+        setRepoFreshnessCadence.projectId,
+        setRepoFreshnessCadence.cadenceSeconds,
+      )
+    : withProjectServer;
   if (!selectionPatch) {
     return nextWithReplacements;
   }

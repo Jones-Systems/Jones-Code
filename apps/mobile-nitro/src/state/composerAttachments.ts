@@ -28,7 +28,7 @@ import {
   voiceMessageDuration,
 } from "@t3tools/shared/speech";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatFileAttachment,
   type ChatImageAttachment,
@@ -54,13 +54,7 @@ import { randomUUID, t3Platform } from "../platform/native.ts";
 import { showAlert, showCameraError } from "../ui/uikit.ts";
 import { discardAttachmentFiles } from "./attachmentCache.ts";
 import { assetEnvironment } from "./assets.ts";
-import {
-  composerDraftsAtom,
-  readComposerDraft,
-  setComposerDraftAttachments,
-  setNewChatTarget,
-  waitForComposerDraftsLoaded,
-} from "./composerDrafts.ts";
+import { readComposerDraft, setNewChatTarget } from "./composerDrafts.ts";
 import { environmentPresentations } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -385,27 +379,6 @@ function setDraft(
   // An unsent new chat saves its files with its picks, including imports that finish after it closed.
   const { newChat, newChatPicks } = readComposerDraft(key);
   if (newChat && newChatPicks) setNewChatTarget(newChat, { ...newChatPicks, attachments });
-  else if (savedFilesRestored) setComposerDraftAttachments(key, attachments);
-}
-
-// Until the saved files are back in their drafts, saving a draft's files would drop them.
-let savedFilesRestored = false;
-
-/** Puts the files thread drafts were saved with back in their composers after a relaunch. */
-export async function restoreSavedDraftAttachments(): Promise<void> {
-  if (savedFilesRestored || !(await waitForComposerDraftsLoaded()) || savedFilesRestored) return;
-  savedFilesRestored = true;
-  const added = Object.entries(appAtomRegistry.get(draftsAtom));
-  for (const [key, { attachments }] of Object.entries(appAtomRegistry.get(composerDraftsAtom))) {
-    if (!attachments) continue;
-    // Draft keys start with their environment.
-    const environmentId = EnvironmentId.make(key.slice(0, key.indexOf(":")));
-    restoreDraftAttachments(key, environmentId, attachments);
-  }
-  // Files added while the read was running have only been held in memory.
-  for (const [key, draft] of added) {
-    setDraft(key, draft.environmentId, readDraftAttachments(key));
-  }
 }
 
 export function readDraftAttachments(key: string): ReadonlyArray<DraftAttachment> {
@@ -469,11 +442,12 @@ export function takeDraftAttachments(
 ): () => void {
   const releases = attachments.map((attachment) => uploads().hold({ environmentId, attachment }));
   const ids = new Set(attachments.map((attachment) => attachment.id));
-  const remaining = readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id));
-  // A new chat keeps its saved files until the outbox write succeeds and resetNewChat retires the
-  // draft. A thread's leave with its message, which keepUnsentMessage saves.
-  if (readComposerDraft(key).newChat) setLiveDraft(key, environmentId, remaining);
-  else setDraft(key, environmentId, remaining);
+  // Keep the saved files until the outbox write succeeds and resetNewChat retires the draft.
+  setLiveDraft(
+    key,
+    environmentId,
+    readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id)),
+  );
   // A failed send releases before it restores, so let go only once the restored draft holds them.
   return () =>
     queueMicrotask(() => {

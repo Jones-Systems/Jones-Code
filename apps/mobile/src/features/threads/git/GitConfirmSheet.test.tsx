@@ -53,7 +53,7 @@ vi.mock("../../../state/use-selected-thread-git-actions", () => ({
     refreshSelectedThreadBranches: () => Promise.resolve(state.refreshedBranches),
     onCreateSelectedThreadBranch: (refName: string) => {
       state.ran.push({ create: refName });
-      return Promise.resolve(refName);
+      return Promise.resolve({ refName });
     },
   }),
 }));
@@ -110,6 +110,17 @@ it("describes the action it runs on the branch that is checked out", async () =>
   await act(async () => screen.featureBranchButton.onPress());
   expect(state.ran).toEqual([
     { action: "commit_push", expectedBranch: "main" },
-    { action: "commit_push", featureBranch: true },
+    { action: "commit_push", featureBranch: true, expectedBranch: "main" },
   ]);
+});
+
+it("pushes only the feature branch it just created", async () => {
+  using screen = setup("main", { confirmAction: "push" });
+  state.refreshedBranches = [{ name: "main" }];
+
+  await act(async () => screen.featureBranchButton.onPress());
+
+  const [created, pushed] = state.ran as [{ create: string }, object];
+  expect(created.create).toBeTruthy();
+  expect(pushed).toEqual({ action: "push", expectedBranch: created.create });
 });

@@ -19,6 +19,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   GitRunStackedActionResult,
+  VcsCreateRefResult,
   VcsListRefsInput,
   VcsRef,
   VcsStatusResult,
@@ -270,7 +271,7 @@ export function checkoutThreadBranch(target: ThreadGitTarget, branch: string) {
 }
 
 export function createThreadBranch(target: ThreadGitTarget, branch: string) {
-  return mutate(
+  return mutate<VcsCreateRefResult>(
     target,
     "create_ref",
     m(msg("Creating branch")),
@@ -560,16 +561,17 @@ export async function continueDefaultBranchAction(
 ) {
   if (featureBranch ? !git.canChangeBranch : !git.canWrite) return;
   returnToThread(navigation, git.target);
+  const shownBranch = expectedBranch !== undefined ? { expectedBranch } : {};
   if (!featureBranch) {
-    await runThreadGitAction(
-      git.target,
-      { action, ...(expectedBranch !== undefined ? { expectedBranch } : {}) },
-      navigation,
-    );
+    await runThreadGitAction(git.target, { action, ...shownBranch }, navigation);
     return;
   }
   if (action === "commit_push" || action === "commit_push_pr") {
-    await runThreadGitAction(git.target, { action, featureBranch: true }, navigation);
+    await runThreadGitAction(
+      git.target,
+      { action, featureBranch: true, ...shownBranch },
+      navigation,
+    );
     return;
   }
   const branches = await readLocalBranches(git.target);
@@ -579,5 +581,6 @@ export async function continueDefaultBranchAction(
     resolveAutoFeatureBranchName(branches.map((branch) => branch.name)),
   );
   if (created === null) return;
-  await runThreadGitAction(git.target, { action }, navigation);
+  // The server refuses when the checkout moved on from the branch created for this.
+  await runThreadGitAction(git.target, { action, expectedBranch: created.refName }, navigation);
 }

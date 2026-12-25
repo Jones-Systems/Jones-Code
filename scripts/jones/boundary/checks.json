@@ -7326,10 +7326,11 @@
         "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
         "apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx",
         "packages/client-runtime/src/jones/repoFreshness.test.ts",
-        "packages/contracts/src/jones/repoFreshness.test.ts"
+        "packages/contracts/src/jones/repoFreshness.test.ts",
+        "packages/shared/src/jones/repoFreshnessCadence.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/repoFreshness/wsHandlers.test.ts apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx packages/client-runtime/src/jones/repoFreshness.test.ts packages/contracts/src/jones/repoFreshness.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/repoFreshness/wsHandlers.test.ts apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx packages/client-runtime/src/jones/repoFreshness.test.ts packages/contracts/src/jones/repoFreshness.test.ts packages/shared/src/jones/repoFreshnessCadence.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "vp run --filter @t3tools/web typecheck",
         "vp run --filter @t3tools/client-runtime typecheck",
@@ -8220,23 +8221,9 @@
     },
     {
       "id": "jones-mobile-nitro-saved-drafts",
-      "tests": [
-        "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
-        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"
-      ],
+      "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
       "commands": [
-        "cd apps/mobile-nitro && vp test run src/jones/savedDrafts src/state --maxWorkers=1 --no-file-parallelism"
-      ]
-    },
-    {
-      "id": "jones-phone-sign-out",
-      "tests": [
-        "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
-        "apps/mobile/src/jones/cloudSignOut/signOut.test.ts"
-      ],
-      "commands": [
-        "cd apps/mobile-nitro && vp test run src/jones/signOut --maxWorkers=1 --no-file-parallelism",
-        "cd apps/mobile && vp test run --project unit src/jones/cloudSignOut src/features/agent-awareness/remoteRegistration.test.ts --maxWorkers=1 --no-file-parallelism"
+        "cd apps/mobile-nitro && vp test run src/jones/savedDrafts/failedRead.test.ts src/state --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {

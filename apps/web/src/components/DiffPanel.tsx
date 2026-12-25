@@ -573,6 +573,16 @@ export default function DiffPanel({
         gitRepository === null
         ? gitSectionId
         : `${gitSectionId}:${gitRepository.repositoryPath}`;
+  const isGitSection = !toolCallSelection && !selectedTurn;
+  // Comments used to name no repository. Those are only placed once this is the thread's only one;
+  // otherwise they stay in the composer, where they cannot point at another repository's file.
+  const repositoriesKnown =
+    (threadRef === null || retainedRepositoryStructure !== null) &&
+    (!tracksFolders || taskFolderData !== null || projectFoldersData !== null);
+  const isOnlyRepository =
+    repositoriesKnown && (threadFolderIsRepo ? 1 : 0) + gitRepositories.length === 1;
+  const commentSectionId =
+    isGitSection && gitRepository === null ? `${reviewSectionId}:.` : reviewSectionId;
   const collapseScopeKey = panelThreadRef
     ? `${panelThreadRef.environmentId}:${panelThreadRef.threadId}:${reviewSectionId}`
     : null;
@@ -2110,7 +2120,8 @@ export default function DiffPanel({
                     files={codeViewFiles}
                     pendingFiles={pendingFiles}
                     renderCodeViewFooter={renderLoadingBoundary}
-                    sectionId={reviewSectionId}
+                    sectionId={commentSectionId}
+                    unplacedSectionId={isGitSection && isOnlyRepository ? gitSectionId : undefined}
                     sectionTitle={reviewSectionTitle}
                     commentFilePath={commentFilePath}
                     composerDraftTarget={composerDraftTarget}

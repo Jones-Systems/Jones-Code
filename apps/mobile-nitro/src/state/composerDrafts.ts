@@ -34,8 +34,8 @@ import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.
 /**
  * apps/mobile's composer drafts: each composer's unsent text and the context records its mention
  * chips name, kept as a file beside the environment caches so a draft survives leaving the thread
- * and relaunching. The live attachments are in `composerAttachments.ts`; this file saves a copy of
- * a thread draft's, and a new chat's with its picks, so both reopen whole after a relaunch.
+ * and relaunching. Attachments stay in `composerAttachments.ts`, except a new chat's, which are
+ * saved with its picks so the unsent thread reopens whole after a relaunch.
  */
 const DRAFTS_FILE = "composer-drafts.json";
 const SAVE_DELAY_MS = 300;
@@ -63,8 +63,6 @@ export interface ComposerDraft {
   readonly newChat?: typeof NewChat.Type;
   readonly newChatFromCache?: true;
   readonly newChatPicks?: typeof NewChatPicks.Type;
-  /** A thread draft's files. A new chat's are in its picks. */
-  readonly attachments?: ReadonlyArray<typeof SavedDraftAttachment.Type>;
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
 }
@@ -88,7 +86,6 @@ const SavedDraft = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   newChat: Schema.optionalKey(NewChat),
   newChatPicks: Schema.optionalKey(NewChatPicks),
-  attachments: Schema.optionalKey(Schema.Array(SavedDraftAttachment)),
 });
 const draftsDocument = <Draft extends Schema.Top>(draft: Draft) =>
   Schema.fromJsonString(
@@ -120,7 +117,6 @@ const unsentMessages = new Set<{
   readonly key: string;
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
-  readonly attachments: ReadonlyArray<typeof SavedDraftAttachment.Type>;
 }>();
 
 // Drafts no composer can show. They are written back as they were read.
@@ -157,7 +153,7 @@ function load(): Promise<boolean> {
           const newChat = existing?.newChat ?? draft.newChat;
           const newChatPicks = mergeNewChatPicks(existing?.newChatPicks, draft.newChatPicks);
           saved[key] = {
-            ...putAhead(existing ?? EMPTY_DRAFT, draft.text, records, draft.attachments),
+            ...(existing ? putAhead(existing, draft.text, records) : { text: draft.text, records }),
             ...(newChat ? { newChat, newChatFromCache: true } : {}),
             ...(newChatPicks ? { newChatPicks } : {}),
           };
@@ -181,10 +177,7 @@ function load(): Promise<boolean> {
             ? ""
             : reference.source,
         );
-        const threadDraft = drafts[threadKey];
-        if (isEmptyComposerDraft(threadDraft) && !threadDraft?.attachments?.length) {
-          drafts[threadKey] = { ...draft, text };
-        }
+        if (isEmptyComposerDraft(drafts[threadKey])) drafts[threadKey] = { ...draft, text };
       }
       appAtomRegistry.set(state, { drafts, ready: true });
       return true;
@@ -204,14 +197,12 @@ function save() {
       if (!read) return;
       const current = { ...appAtomRegistry.get(state).drafts };
       // Newest first, because each goes on top of the one before.
-      for (const { key, text, records, attachments } of [...unsentMessages].reverse()) {
-        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records, attachments);
+      for (const { key, text, records } of [...unsentMessages].reverse()) {
+        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records);
       }
       const drafts = Object.fromEntries(
         Object.entries(current).flatMap(([key, draft]) =>
-          isEmptyComposerDraft(draft) &&
-          !draft.newChatPicks?.attachments.length &&
-          !draft.attachments?.length
+          isEmptyComposerDraft(draft) && !draft.newChatPicks?.attachments.length
             ? []
             : [
                 [
@@ -220,7 +211,6 @@ function save() {
                     text: draft.text,
                     ...(draft.newChat ? { newChat: draft.newChat } : {}),
                     ...(draft.newChatPicks ? { newChatPicks: draft.newChatPicks } : {}),
-                    ...(draft.attachments ? { attachments: draft.attachments } : {}),
                     // One draft over the limit would stop the save of all of them.
                     ...(draft.records.length > 0
                       ? {
@@ -296,22 +286,7 @@ export function setNewChatTarget(
   picks: typeof NewChatPicks.Type,
 ): void {
   const key = `${target.environmentId}:${target.threadId}`;
-  update(key, ({ attachments: _attachments, ...draft }) => ({
-    ...draft,
-    newChat: target,
-    newChatPicks: picks,
-  }));
-}
-
-/** Saves the files a thread's composer holds with its draft. */
-export function setComposerDraftAttachments(
-  key: string,
-  attachments: ReadonlyArray<typeof SavedDraftAttachment.Type>,
-): void {
-  if (attachments.length === 0 && readComposerDraft(key).attachments === undefined) return;
-  update(key, ({ attachments: _attachments, ...draft }) =>
-    attachments.length === 0 ? draft : { ...draft, attachments },
-  );
+  update(key, (draft) => ({ ...draft, newChat: target, newChatPicks: picks }));
 }
 
 export function forgetNewChatTarget(key: string): void {
@@ -364,9 +339,8 @@ export function keepUnsentMessage(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
-  attachments: ReadonlyArray<typeof SavedDraftAttachment.Type> = [],
 ): () => void {
-  const message = { key, text, records, attachments };
+  const message = { key, text, records };
   unsentMessages.add(message);
   scheduleSave();
   return () => {
@@ -393,7 +367,6 @@ clearWhenEnvironmentRemoved(async (environmentId) => {
     if (!key.startsWith(`${environmentId}:`)) continue;
     // A failed outbox read can leave cached files outside the live attachment map.
     if (draft.newChatPicks) discardAttachmentFiles(draft.newChatPicks.attachments);
-    if (draft.attachments) discardAttachmentFiles(draft.attachments);
     delete drafts[key];
   }
   unreadableDrafts = unreadableDrafts.filter(({ key, draft }) => {
@@ -410,12 +383,9 @@ function putAhead(
   draft: ComposerDraft,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
-  attachments: ComposerDraft["attachments"] = [],
 ): ComposerDraft {
-  const files = mergeSavedDraftAttachments(attachments, draft.attachments ?? []);
   return {
     ...draft,
-    ...(files.length > 0 ? { attachments: files } : {}),
     text:
       text === "" || draft.text === text
         ? draft.text

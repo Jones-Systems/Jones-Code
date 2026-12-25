@@ -1370,20 +1370,28 @@ function CheckoutGitActionsControl({
     const actionResult = result.value;
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate && branchFollower?.canFollow()) branchFollower.follow(branchUpdate.branch);
+    // The toast outlives this checkout, so its follow-ups stay with the branch this result is about.
+    const createdBranchName =
+      actionResult.branch.status === "created" ? actionResult.branch.name : undefined;
+    const resultBranch = createdBranchName ?? targetBranch;
+    const resultStatus =
+      actionStatus && createdBranchName
+        ? { ...actionStatus, refName: createdBranchName, isDefaultRef: false }
+        : actionStatus;
     showScopedGitActionResult({
       result: actionResult,
       threadRef: activeThreadRef,
       // The CTA only starts the follow-up action; that run reports its own outcome.
-      run: async (action) => {
-        // The toast outlives this checkout, so it stays with the branch this result is about.
-        await runGitActionWithToast({
-          action,
-          statusOverride: actionStatus,
-          ...(actionResult.branch.status === "created" && actionResult.branch.name
-            ? { expectedBranch: actionResult.branch.name, skipDefaultBranchPrompt: true }
-            : {}),
-        });
-      },
+      run:
+        resultBranch === null
+          ? null
+          : async (action) => {
+              await runGitActionWithToast({
+                action,
+                expectedBranch: resultBranch,
+                statusOverride: resultStatus,
+              });
+            },
       openPullRequest: openResultPullRequest,
     });
     const createdPullRequest = actionResult.pr.status === "created";

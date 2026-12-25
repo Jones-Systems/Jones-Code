@@ -9,6 +9,13 @@ const { requests } = vi.hoisted(() => ({ requests: [] as object[] }));
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
   runAtomCommand: (async (_registry: unknown, command: unknown, input: object) => {
+    if (command === "local branches") {
+      return AsyncResult.success({ refs: [{ name: "main" }], nextCursor: null });
+    }
+    if (command === "create branch") {
+      const { refName } = (input as { input: { refName: string } }).input;
+      return AsyncResult.success({ refName });
+    }
     if (command !== "stacked action") return AsyncResult.success(undefined);
     requests.push(input);
     return AsyncResult.success({
@@ -28,10 +35,17 @@ vi.mock("../../state/server.ts", () => ({
   useEnvironmentScope: () => true,
 }));
 vi.mock("../../state/threadList.ts", () => ({ workspaceConnections: {} }));
-vi.mock("../../state/threads.ts", () => ({}));
+vi.mock("../../state/threads.ts", () => ({ threadEnvironment: {} }));
 vi.mock("../../state/vcs.ts", () => ({
-  vcsActionManager: { runStackedAction: () => "stacked action" },
-  vcsEnvironment: { refreshStatus: "refresh" },
+  vcsActionManager: {
+    runStackedAction: () => "stacked action",
+    track: (_registry: unknown, _target: unknown, _shown: unknown, run: () => unknown) => run(),
+  },
+  vcsEnvironment: {
+    createRef: "create branch",
+    readRefs: "local branches",
+    refreshStatus: "refresh",
+  },
 }));
 vi.mock("../../ui/uikit.ts", () => ({
   hideToast: () => {},
@@ -39,28 +53,49 @@ vi.mock("../../ui/uikit.ts", () => ({
   showToast: () => {},
 }));
 
-import { runThreadGitActionWithPrompt } from "../../features/thread/git/threadGit.ts";
+import {
+  continueDefaultBranchAction,
+  runThreadGitActionWithPrompt,
+} from "../../features/thread/git/threadGit.ts";
+
+const navigation = { getState: () => ({ index: 0, routes: [] }) } as never;
+
+function setup(branch: string, isDefaultRef: boolean) {
+  requests.length = 0;
+  return {
+    target: {
+      environmentId: EnvironmentId.make("environment"),
+      threadId: ThreadId.make("thread"),
+      cwd: "/repo",
+      workspaceRoot: "/repo",
+      worktreePath: null,
+      branch,
+      projectId: "project",
+    },
+    status: { refName: branch, isDefaultRef } as unknown as VcsStatusResult,
+    canWrite: true,
+    canChangeBranch: true,
+  };
+}
 
 it("sends the branch it shows with the action", async () => {
-  const navigation = { getState: () => ({ index: 0, routes: [] }) } as never;
-  await runThreadGitActionWithPrompt(
-    navigation,
-    {
-      target: {
-        environmentId: EnvironmentId.make("environment"),
-        threadId: ThreadId.make("thread"),
-        cwd: "/repo",
-        workspaceRoot: "/repo",
-        worktreePath: null,
-        branch: "topic",
-        projectId: "project",
-      },
-      status: { refName: "topic", isDefaultRef: false } as unknown as VcsStatusResult,
-      canWrite: true,
-      canChangeBranch: true,
-    },
-    { action: "push" },
-  );
+  await runThreadGitActionWithPrompt(navigation, setup("topic", false), { action: "push" });
 
   expect(requests).toEqual([expect.objectContaining({ action: "push", expectedBranch: "topic" })]);
+});
+
+it("pushes only the feature branch it just created", async () => {
+  await continueDefaultBranchAction(navigation, setup("main", true), "push", true, "main");
+
+  expect(requests).toEqual([
+    expect.objectContaining({ action: "push", expectedBranch: expect.stringMatching(/feature/) }),
+  ]);
+});
+
+it("commits to a new feature branch only from the branch it shows", async () => {
+  await continueDefaultBranchAction(navigation, setup("main", true), "commit_push", true, "main");
+
+  expect(requests).toEqual([
+    expect.objectContaining({ featureBranch: true, expectedBranch: "main" }),
+  ]);
 });

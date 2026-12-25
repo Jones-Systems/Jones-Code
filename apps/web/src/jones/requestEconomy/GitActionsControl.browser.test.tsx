@@ -28,7 +28,7 @@ const state = vi.hoisted(() => ({
   shell: null as Branched | null,
   detail: null as Branched | null,
   draft: null as (Branched & { worktreePath: null; envMode: "local" }) | null,
-  branch: "main",
+  branch: "main" as string | null,
   isDefaultRef: false,
   hasPrimaryRemote: true,
   queries: [] as unknown[],
@@ -328,6 +328,43 @@ describe("The branch a Git action acts on", () => {
       action: "commit_push_pr",
       expectedBranch: "feature",
     });
+  });
+});
+
+describe("Follow-ups after a commit", () => {
+  const followUps = () => state.toasts.filter((toast) => toast.actionProps);
+
+  it("stays on the new branch through every follow-up", async () => {
+    using _state = setup();
+    state.isDefaultRef = true;
+    state.scopes.add(AuthOrchestrationOperateScope);
+    await using _screen = await renderControl();
+    await openCommitDialog();
+    await userEvent.click(button("Commit on new branch"));
+    await vi.waitFor(() => expect(followUps()).toHaveLength(1));
+    await act(async () => followUps()[0]!.actionProps!.onClick());
+    await vi.waitFor(() => expect(followUps()).toHaveLength(2));
+
+    await act(async () => followUps()[1]!.actionProps!.onClick());
+
+    await vi.waitFor(() => expect(commits()).toBe(3));
+    expect(state.actions.map(({ input }) => input.expectedBranch)).toEqual([
+      "main",
+      "feature",
+      "feature",
+    ]);
+  });
+
+  it("offers none after a commit on no branch, which could push whatever is checked out next", async () => {
+    using _state = setup();
+    state.branch = null;
+    await using _screen = await renderControl();
+    await openCommitDialog();
+    await userEvent.click(button("Commit"));
+
+    await expect.element(page.getByText("Committed").first()).toBeVisible();
+    expect(commits()).toBe(1);
+    expect(followUps()).toEqual([]);
   });
 });
 

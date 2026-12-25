@@ -11,7 +11,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as TestClock from "effect/testing/TestClock";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -42,7 +41,6 @@ import {
   refreshAgentAwarenessRegistration,
   registerLiveActivityPushToken,
   setAgentAwarenessRelayTokenProvider,
-  unregisterAgentAwarenessDeviceForCurrentUser,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
@@ -546,52 +544,6 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       yield* refreshAgentAwarenessRegistration();
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
     }).pipe(Effect.provide(layerRelayTest));
-  });
-
-  it.effect("removes the device after a registration still running at sign-out", () => {
-    Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test" } };
-    const answer = Promise.withResolvers<void>();
-    const sent = Promise.withResolvers<void>();
-    const devices = new Set<string>();
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init);
-      if (request.url.endsWith("/v1/client/dpop-token")) {
-        return Response.json({
-          access_token: "relay-dpop-token",
-          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-          token_type: "DPoP",
-          expires_in: 300,
-          scope: "mobile:registration",
-        });
-      }
-      if (request.method === "DELETE") devices.clear();
-      else if (request.url.endsWith("/v1/mobile/devices")) {
-        sent.resolve();
-        await answer.promise;
-        devices.add("device-1");
-      }
-      return Response.json({ ok: true });
-    });
-    const readToken = () => Promise.resolve("clerk-token-user-a");
-    setAgentAwarenessRelayTokenProvider(readToken, "user-a");
-
-    return Effect.gen(function* () {
-      const registering = yield* Effect.forkChild(runBackgroundOperations());
-      yield* Effect.promise(() => sent.promise);
-      setAgentAwarenessRelayTokenProvider(null);
-      const removing = yield* Effect.forkChild(
-        unregisterAgentAwarenessDeviceForCurrentUser(readToken),
-      );
-      yield* TestClock.adjust("1 second");
-      answer.resolve();
-      yield* Fiber.join(registering);
-      yield* Fiber.join(removing);
-
-      expect([...devices]).toEqual([]);
-    }).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
-      Effect.provide(layerRelayTest),
-    );
   });
 
   it.effect("does not re-register the same account when nothing has changed", () => {

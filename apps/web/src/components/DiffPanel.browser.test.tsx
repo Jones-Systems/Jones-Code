@@ -47,6 +47,7 @@ const state = vi.hoisted(() => ({
   status: null as unknown as ResultAtom<VcsStatusResult>,
   statusByCwd: new Map<string, ResultAtom<VcsStatusResult>>(),
   taskFolder: null as ResultAtom<unknown> | null,
+  structure: null as unknown,
   localRefs: null as unknown as ResultAtom<VcsListRefsResult>,
   remoteRefs: null as unknown as ResultAtom<VcsListRefsResult>,
   commits: null as unknown as ResultAtom<ReviewBranchCommitsResult>,
@@ -85,7 +86,7 @@ vi.mock("~/state/entities", () => ({
   useProject: () => state.project,
   useThreadCheckpointSummaries: () => state.checkpoints,
   useQuietThreadVisibleTurnItems: () => [],
-  useQuietThreadProjection: () => null,
+  useQuietThreadProjection: () => state.structure,
   useEnvironmentSupportsReviewFileGroups: () => true,
 }));
 vi.mock("~/state/filesystem", () => ({
@@ -234,6 +235,7 @@ function setup(failedBaseRef: string | null) {
   state.project = { workspaceRoot: "/project", repositoryIdentity: null };
   state.statusByCwd.clear();
   state.taskFolder = null;
+  state.structure = null;
   state.toolCallItem = null;
   state.checkpoints = [];
   state.checkpointDiff = null;
@@ -945,35 +947,40 @@ it("hides Latest turn in the diff scope menu until a turn completes", async () =
 });
 
 // Jones: two repositories of a project can change the same path.
-it("names a comment's file by its repository, and keeps it off the thread folder's file", async () => {
-  using context = setup(null);
-  const path = "package.json";
-  const repository = `${cwd}/api`;
+const changedPath = "package.json";
+
+async function commentOnUncommittedChange(
+  context: ReturnType<typeof setup>,
+  repository: string | null,
+) {
   const metadata = preview();
   const source = {
     ...metadata.sources[0]!,
     kind: "working-tree" as const,
-    files: [{ path, previousPath: null, additions: 1, deletions: 1 }],
+    files: [{ path: changedPath, previousPath: null, additions: 1, deletions: 1 }],
   };
   state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
   state.patch = Atom.make(
     AsyncResult.success({
       ...source,
-      diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`,
+      diff: `diff --git a/${changedPath} b/${changedPath}\n--- a/${changedPath}\n+++ b/${changedPath}\n@@ -1 +1 @@\n-before\n+after\n`,
     }),
   );
-  state.project = { ...state.project, trackedFolders: [{}] };
-  state.taskFolder = Atom.make(
-    AsyncResult.success({
-      taskFolder: {
-        root: cwd,
-        repositories: [{ repositoryPath: repository, name: "api", worktreePath: repository }],
-      },
-    }),
-  );
+  if (repository !== null) {
+    state.project = { ...state.project, trackedFolders: [{}] };
+    state.taskFolder = Atom.make(
+      AsyncResult.success({
+        taskFolder: {
+          root: cwd,
+          repositories: [{ repositoryPath: repository, name: "api", worktreePath: repository }],
+        },
+      }),
+    );
+  }
+  state.structure = { projection: { checkpoints: [], checkpointScopes: [] } };
   useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged");
   useDiffPanelStore.getState().selectGitRepository(context.threadRef, repository);
-  await using screen = await render(
+  const screen = await render(
     <RegistryContext.Provider value={context.registry}>
       <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
         <DiffPanel
@@ -997,13 +1004,56 @@ it("names a comment's file by its repository, and keeps it off the thread folder
   });
   await userEvent.click(gutterButton);
   await userEvent.click(screen.getByRole("button", { name: "Submit comment" }));
-
-  const comments = () =>
-    useComposerDraftStore.getState().getComposerDraft(context.threadRef)?.reviewComments ?? [];
-  expect(comments().map((comment) => comment.filePath)).toEqual([`api/${path}`]);
   await expect.element(screen.getByText("Saved comment")).toBeVisible();
+  return {
+    addedLine,
+    placed: () => screen.getByText("Saved comment"),
+    comments: () =>
+      useComposerDraftStore.getState().getComposerDraft(context.threadRef)?.reviewComments ?? [],
+    /** Rewrites the comment the way it was saved before comments named their repository. */
+    saveAsBefore: () =>
+      act(() => {
+        const store = useComposerDraftStore.getState();
+        const [comment] = store.getComposerDraft(context.threadRef)!.reviewComments;
+        store.setReviewComments(context.threadRef, [
+          { ...comment!, sectionId: "unstaged", filePath: changedPath },
+        ]);
+      }),
+    show: (path: string | null) =>
+      act(() => useDiffPanelStore.getState().selectGitRepository(context.threadRef, path)),
+    [Symbol.asyncDispose]: () => screen[Symbol.asyncDispose](),
+  };
+}
 
-  await act(() => useDiffPanelStore.getState().selectGitRepository(context.threadRef, null));
-  await expect.element(addedLine).toBeVisible();
-  expect(screen.getByText("Saved comment").elements()).toEqual([]);
+it("names a comment's file by its repository, and keeps it off the thread folder's file", async () => {
+  using context = setup(null);
+  await using panel = await commentOnUncommittedChange(context, `${cwd}/api`);
+  expect(panel.comments().map((comment) => comment.filePath)).toEqual([`api/${changedPath}`]);
+
+  await panel.show(null);
+  await expect.element(panel.addedLine).toBeVisible();
+  expect(panel.placed().elements()).toEqual([]);
+});
+
+it("keeps an older comment in the composer when two repositories could be meant", async () => {
+  using context = setup(null);
+  await using panel = await commentOnUncommittedChange(context, `${cwd}/api`);
+  await panel.saveAsBefore();
+  const saved = panel.comments();
+
+  for (const repository of [`${cwd}/api`, null]) {
+    await panel.show(repository);
+    await expect.element(panel.addedLine).toBeVisible();
+    expect(panel.placed().elements()).toEqual([]);
+  }
+  expect(saved).toHaveLength(1);
+  expect(panel.comments()).toEqual(saved);
+});
+
+it("still places an older comment in the thread's only repository", async () => {
+  using context = setup(null);
+  await using panel = await commentOnUncommittedChange(context, null);
+  await panel.saveAsBefore();
+
+  await expect.element(panel.placed()).toBeVisible();
 });
