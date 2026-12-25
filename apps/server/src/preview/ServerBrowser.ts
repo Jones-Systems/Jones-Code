@@ -107,6 +107,7 @@ import {
   ServerBrowserContexts,
 } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
+import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { rawAsset } from "../rawAsset.ts";
 
@@ -444,6 +445,8 @@ interface ServerTab {
   copyKeyedUntil: number;
   readonly createdAt: number;
   usedAt: number;
+  /** Jones: like `usedAt`, but asking for status is no use, so it cannot change the default tab. */
+  actedAt: number;
   readonly viewers: Set<ViewerState>;
   onViewerActive: (() => void) | null;
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
@@ -644,6 +647,7 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const handoff = makeTabHandoff();
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
@@ -1335,6 +1339,7 @@ const make = Effect.gen(function* () {
       copyKeyedUntil: 0,
       createdAt: Date.now(),
       usedAt: Date.now(),
+      actedAt: Date.now(),
       viewers: new Set(),
       onViewerActive: null,
       consoleEntries: [],
@@ -1964,6 +1969,13 @@ const make = Effect.gen(function* () {
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
     );
+    // Jones: a popup shows wherever its opener does, so a person can finish a sign-in it opens.
+    const openerShown =
+      opener.control.agentId !== null &&
+      (isVisible(opener) ||
+        (await runPromise(manager.list({ threadId: opener.threadId }))).sessions.some(
+          (session) => session.tabId === opener.tabId && session.reveal === true,
+        ));
     await runPromise(
       openTab({
         threadId: opener.threadId,
@@ -1975,16 +1987,23 @@ const make = Effect.gen(function* () {
         ...(opener.control.agentId === null
           ? {}
           : { automationOwner: opener.control.agentId, reveal: false }),
-        beforePublish: (snapshot) =>
-          adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
+        beforePublish: (snapshot) => {
+          const key = tabKey(snapshot.threadId, snapshot.tabId);
+          if (opener.control.controller !== null) handoff.openedByPerson(key);
+          adoptedPages.set(key, {
             page: popup,
             openerTabId: opener.tabId,
             desktopMissed: opener.desktopMissed,
-          }),
+          });
+        },
       }),
     ).then(
-      (tab) => {
+      async (tab) => {
         if (opener.control.agentId === null) controller?.push({ _tag: "popup", tabId: tab.tabId });
+        else if (openerShown)
+          await runPromise(
+            manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
+          ).catch(Function.constVoid);
       },
       async () => {
         await popup.close().catch(Function.constVoid);
@@ -2177,7 +2196,7 @@ const make = Effect.gen(function* () {
     agent: boolean,
   ): Promise<A> => {
     tab.working += 1;
-    if (agent) tab.usedAt = Date.now();
+    if (agent) tab.usedAt = tab.actedAt = Date.now();
     syncPainting(tab);
     try {
       // `run` then checks that the request has time left and the tab still the same owner.
@@ -2197,7 +2216,7 @@ const make = Effect.gen(function* () {
         .sort((left, right) => right.createdAt - left.createdAt)[0] ??
       threadTabs.sort(
         (left, right) =>
-          Number(isVisible(right)) - Number(isVisible(left)) || right.usedAt - left.usedAt,
+          Number(isVisible(right)) - Number(isVisible(left)) || right.actedAt - left.actedAt,
       )[0]
     );
   };
@@ -2205,7 +2224,7 @@ const make = Effect.gen(function* () {
   const tabOwner = (tab: ServerTab) =>
     tab.control.controller !== null
       ? ("human" as const)
-      : tab.control.agentId !== null
+      : tab.control.agentId !== null && !handoff.ownerEnded(tab.control)
         ? ("agent" as const)
         : ("unclaimed" as const);
 
@@ -2973,7 +2992,16 @@ const make = Effect.gen(function* () {
         message: "No server preview tab is open for this thread. Call preview_open first.",
       });
     }
-    if (!READ_OPERATIONS.has(request.operation) && !tab.control.agentMayAct(request.agentSessionId))
+    if (READ_OPERATIONS.has(request.operation)) return tab;
+    if (tab.control.controller !== null)
+      throw new BrowserControlInterrupted({
+        message: "A human controls this tab.",
+        reason: "humanControl",
+      });
+    // Closing loses the page, so an inherited tab closes only when the agent names it.
+    if (request.operation !== "close" || request.tabIdExplicit)
+      await runPromise(handoff.claim(tab.control, request.agentSessionId));
+    if (!tab.control.agentMayAct(request.agentSessionId))
       throw new BrowserControlInterrupted({
         message:
           "This tab belongs to another agent session. You can read it, but open your own tab to act.",
@@ -2988,9 +3016,16 @@ const make = Effect.gen(function* () {
       if (
         tab.threadId === request.threadId &&
         (tab.control.agentId === request.agentSessionId || tab.tabId === request.tabId)
-      )
+      ) {
         tab.usedAt = now;
+        if (request.operation !== "status") tab.actedAt = now;
+      }
     }
+  };
+
+  /** Jones: what a person just did in the page gets the same idle time as an agent's work. */
+  const markWatched = (tab: ServerTab) => {
+    tab.usedAt = Date.now();
   };
 
   const runOperation = async (
@@ -2998,6 +3033,14 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
   ): Promise<unknown> => {
     const input = request.input;
+    await runPromise(
+      handoff.refresh(
+        [...tabs.values()]
+          .filter((tab) => tab.threadId === request.threadId)
+          .map((tab) => tab.control),
+        request.agentSessionId,
+      ),
+    );
     switch (request.operation) {
       case "status":
         return statusWithTitle(
@@ -3056,6 +3099,11 @@ const make = Effect.gen(function* () {
           found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
             ? found
             : undefined;
+        if (existing) {
+          await runPromise(handoff.claim(existing.control, request.agentSessionId));
+          if (url && existing.control.agentCanActNow(request.agentSessionId))
+            handoff.assertSeen(existing.control, request.agentSessionId);
+        }
         const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
@@ -3232,6 +3280,10 @@ const make = Effect.gen(function* () {
         return executeTabOperation(tab, request, deadlineMs);
       });
     }
+    if (!READ_OPERATIONS.has(request.operation)) {
+      handoff.assertSeen(tab.control, agentSessionId);
+      handoff.acted(tabKey(tab.threadId, tab.tabId));
+    }
     return tab.control.agent(
       agentSessionId,
       async () => {
@@ -3369,11 +3421,13 @@ const make = Effect.gen(function* () {
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
         } as const;
+        const generation = tab.control.generation;
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
             : ServerBrowserPage.snapshot(rendering),
         );
+        handoff.saw(tab.control, request.agentSessionId, generation);
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
       }
@@ -3465,6 +3519,7 @@ const make = Effect.gen(function* () {
       }
       const key = tabKey(event.threadId, event.tabId);
       const tab = tabs.get(key);
+      if (event.type === "closed") handoff.forget(key);
       if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
       if (!tab) return;
       if (event.type === "closed") {
@@ -4001,6 +4056,7 @@ const make = Effect.gen(function* () {
       () =>
         Effect.promise(async () => {
           tab.viewers.delete(viewer);
+          markWatched(tab);
           await tab.control.disconnect(viewer.id, async () => {
             await releaseViewerInput(viewer, session);
             viewer.requestedSize = null;
@@ -4011,7 +4067,10 @@ const make = Effect.gen(function* () {
           reportLiveTabs();
         }),
     );
-    if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
+    if (
+      input.canOperate &&
+      handoff.takesControlOnAttach(tabKey(tab.threadId, tab.tabId), tab.control)
+    ) {
       yield* Effect.promise(() => tab.control.take(viewer.id));
     }
     broadcastControl(tab);

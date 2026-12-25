@@ -841,27 +841,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const repoFreshness = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
     const autoPullRoots: AutoPullPacing["roots"] = new Map();
     const autoPullEnabledProjects = Effect.gen(function* () {
+      if (Option.isSome(repoFreshness)) return yield* repoFreshness.value.pullDueProjects;
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
-      if (Option.isNone(repoFreshness)) {
-        const interval = yield* automaticFetchInterval;
-        return yield* autoPullProjects(projects, settings, {
-          interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
-          roots: autoPullRoots,
-        });
-      }
-      yield* Effect.forEach(
-        projects.filter(
-          (project) =>
-            project.archivedAt == null &&
-            resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
-        ),
-        ({ id, workspaceRoot }) =>
-          repoFreshness.value
-            .refresh(id, { automaticPullRoot: workspaceRoot })
-            .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true)),
-        { concurrency: 2, discard: true },
-      );
+      const interval = yield* automaticFetchInterval;
+      return yield* autoPullProjects(projects, settings, {
+        interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
+        roots: autoPullRoots,
+      });
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),

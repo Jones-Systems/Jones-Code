@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   JarvisDeliveryCodeSchema,
+  JarvisMissedReportSchema,
   JarvisStatusSnapshotSchema,
   resolveJarvisDispatcherStage,
   sameJarvisStatus,
@@ -81,6 +82,44 @@ describe("Jarvis Dispatcher target", () => {
           decodeStatus(status({ ...delivery, dispatcherTarget: changed })),
         ),
       ).toBe(false);
+    }
+  });
+});
+
+describe("Jarvis missed report", () => {
+  it("treats availability appearing or changing as a status change", () => {
+    const older = { availability: "connected", captureState: "ready" } as const;
+    const available = { ...older, missedReportAvailable: true };
+    expect(sameJarvisStatus(available, { ...available })).toBe(true);
+    expect(sameJarvisStatus(older, available)).toBe(false);
+    expect(sameJarvisStatus({ ...older, missedReportAvailable: false }, available)).toBe(false);
+    expect(sameJarvisStatus(older, { ...older, missedReportAvailable: false })).toBe(false);
+  });
+
+  it("bounds the report and counts characters the way Jarvis does", () => {
+    const isReport = Schema.is(JarvisMissedReportSchema);
+    const report = { id: delivery.captureId, seconds: 120, heard: ["hey chase", "a jace"] };
+    for (const valid of [
+      report,
+      { ...report, seconds: 1, heard: [] },
+      { ...report, heard: Array.from({ length: 5 }, () => "h".repeat(64)) },
+      { ...report, heard: ["🎙".repeat(64)] },
+    ]) {
+      expect(isReport(valid)).toBe(true);
+    }
+    for (const invalid of [
+      { ...report, id: "not-a-uuid" },
+      { ...report, seconds: 0 },
+      { ...report, seconds: 121 },
+      { ...report, seconds: 1.5 },
+      { ...report, heard: Array.from({ length: 6 }, () => "hey") },
+      { ...report, heard: ["h".repeat(65)] },
+      { ...report, heard: ["🎙".repeat(65)] },
+      { ...report, heard: [7] },
+      { ...report, heard: "hey chase" },
+      { id: report.id, seconds: 120 },
+    ]) {
+      expect(isReport(invalid)).toBe(false);
     }
   });
 });
