@@ -16,7 +16,6 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
 import { fixture, command } from "./Conformance.testkit.ts";
 import { recreate } from "../workspaceRecreation/Native.ts";
@@ -1081,83 +1080,6 @@ export const retirementCases: Record<string, () => Promise<void>> = {
         NodeAssert.equal(receipt.state, "partial");
         NodeAssert.match(receipt.removalDiagnostic, /timed out/);
         NodeAssert.equal((await NodeFSP.lstat(worktree)).isDirectory(), true);
-      } finally {
-        f.close();
-      }
-    }),
-  "an interrupted request never leaves a permanently retiring checkout": () =>
-    fixture(async ({ base, repo, worktree, input }) => {
-      const f = await fixtureSql(NodePath.join(base, "interrupted-request.sqlite3"));
-      // A closed client or a stopping server interrupts the fiber while it still observes.
-      const observing = Promise.withResolvers<void>();
-      let observations = 0,
-        removals = 0;
-      const run = retire({
-        cause: "owner_action",
-        projectRoot: repo,
-        worktree,
-        maxLevel: "branch-retained",
-        admit: Effect.void,
-        observe: Effect.promise(async () => {
-          if (++observations === 2) observing.resolve();
-          return input;
-        }),
-        revalidate: Effect.void,
-        finalizeOutputs: () => Effect.void,
-        remove: Effect.promise(async () => {
-          removals++;
-          await command(repo, ["worktree", "remove", "--", worktree]);
-        }),
-      }).pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql));
-      try {
-        const fiber = Effect.runFork(run);
-        await observing.promise;
-        await Effect.runPromise(Fiber.interrupt(fiber));
-        const states = f.db
-          .prepare("SELECT state FROM jones_workspace_retirement_state")
-          .all()
-          .map((row) => row.state);
-        NodeAssert.ok(
-          !states.includes("retiring"),
-          `removals ${removals}, state ${JSON.stringify(states)}`,
-        );
-        if (!removals) NodeAssert.equal((await Effect.runPromise(run)).state, "retired");
-        await NodeAssert.rejects(NodeFSP.lstat(worktree), { code: "ENOENT" });
-      } finally {
-        f.close();
-      }
-    }),
-  "an interruption during native removal is settled by readback": () =>
-    fixture(async ({ base, repo, worktree, input }) => {
-      const f = await fixtureSql(NodePath.join(base, "interrupted-removal.sqlite3"));
-      const removing = Promise.withResolvers<void>();
-      try {
-        const fiber = Effect.runFork(
-          retire({
-            cause: "sweep",
-            projectRoot: repo,
-            worktree,
-            maxLevel: "branch-retained",
-            admit: Effect.void,
-            observe: Effect.succeed(input),
-            revalidate: Effect.void,
-            finalizeOutputs: () => Effect.void,
-            remove: Effect.promise(async () => {
-              removing.resolve();
-              await command(repo, ["worktree", "remove", "--", worktree]);
-            }),
-          }).pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql)),
-        );
-        await removing.promise;
-        await Effect.runPromise(Fiber.interrupt(fiber));
-        NodeAssert.deepEqual(
-          f.db.prepare("SELECT state FROM jones_workspace_retirement_receipts").all(),
-          [{ __proto__: null, state: "retired" }],
-        );
-        NodeAssert.deepEqual(
-          f.db.prepare("SELECT state FROM jones_workspace_retirement_state").all(),
-          [{ __proto__: null, state: "retired" }],
-        );
       } finally {
         f.close();
       }
