@@ -3,6 +3,12 @@
 Working notes for the overseer. This branch never gets a pull request. Newest section first.
 The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; IDs such as A-G1 come from there.
 
+## 2026-12-25, three merged, #2125 updated
+
+- #2117, #2120 and #2121 are merged.
+- #2125 failed `Lint` and `Typecheck` only on a mobile test error in the older `main` it was tested with. The current `main` is now merged into its branch with a normal merge commit. Our change is the same line for line. On the merged branch: 194 tests in the five affected files pass, and so do lint, formatting, the server and mobile type checks, the strict boundary check and the test budget.
+- Nothing finished is left without a pull request.
+
 ## 2026-12-25, all four pull requests open
 
 - **#2125 (launcher)** holds L-1, B-B1, B-B2, C-F2, C-F4 and a new one, PF-1. Agent B tried to break the first three commits and they held: 90 aimed copies of a 240 MB database left 32 torn with the old code and none with the new.
@@ -12,9 +18,9 @@ The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; 
 
 | Pull request | Branch topic           | Holds                                       | State      |
 | ------------ | ---------------------- | ------------------------------------------- | ---------- |
-| #2117        | `mac-server-slots`     | C-F1                                        | CI running |
-| #2120        | `startup-notice`       | A-G1                                        | CI running |
-| #2121        | `laptop-updates`       | D-P2, D-P4, D-P3 (small part), switch, D-P1 | CI running |
+| #2117        | `mac-server-slots`     | C-F1                                        | merged     |
+| #2120        | `startup-notice`       | A-G1                                        | merged     |
+| #2121        | `laptop-updates`       | D-P2, D-P4, D-P3 (small part), switch, D-P1 | merged     |
 | #2125        | `launcher-slow-starts` | L-1, B-B1, B-B2, C-F2, C-F4, PF-1           | CI running |
 
 ## 2026-12-25, launcher fixes ready, last sweep done
