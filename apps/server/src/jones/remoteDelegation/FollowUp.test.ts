@@ -1283,6 +1283,31 @@ it.effect("a held response arriving after cancellation withdraws its exact admis
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("a message that restarts the previous task's run there becomes a task of its own", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const runId = f.oldTask.remoteChild!.runId!;
+    const result = yield* f.service.send(intent, () =>
+      f.network({ ...f.sent, runId, delivery: "restarted" }),
+    );
+    assert.equal(result.taskId, intent.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+    const task = f.tasks().find(({ id }) => id === intent.taskId);
+    assert.isNull(task?.result);
+    assert.equal(task?.remoteChild?.runId, runId);
+    assert.deepEqual(f.tasks()[0], f.oldTask);
+    const { envelope } = intent;
+    assert.isUndefined(
+      yield* f.store.pendingForTarget(
+        envelope.request.parentThreadId,
+        envelope.environmentId,
+        f.sent.threadId,
+      ),
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
