@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/jones/live-subscription";
 import {
   applyOptimisticThreadChecklistStatuses,
+  createChecklistRowPresses,
   createThreadChecklistAtoms,
   groupThreadChecklistItems,
   nextToggledChecklistStatus,
@@ -70,6 +71,7 @@ function ThreadChecklistSheet(props: {
   const [optimisticStatuses, setOptimisticStatuses] = useState<
     Readonly<Record<string, OptimisticStatusEntry>>
   >({});
+  const [rowPresses] = useState(() => createChecklistRowPresses());
 
   const rawItems = props.checklist?.items ?? [];
   const overrides = new Map<string, ThreadChecklistItemStatus>();
@@ -87,7 +89,7 @@ function ThreadChecklistSheet(props: {
   const title = props.checklist?.title ?? gt`Checklist`;
 
   const handleToggle = (item: ThreadChecklistItem) => {
-    if (!props.canEdit) return;
+    if (!props.canEdit || !rowPresses.accept()) return;
     setErrorMessage(null);
     const nextStatus = nextToggledChecklistStatus(item.status);
     setOptimisticStatuses((previous) => ({
@@ -137,7 +139,7 @@ function ThreadChecklistSheet(props: {
   };
 
   const handleRemove = (itemId: string) => {
-    if (!props.canEdit) return;
+    if (!props.canEdit || !rowPresses.accept()) return;
     setErrorMessage(null);
     void removeItem({
       environmentId: props.environmentId,
@@ -147,6 +149,7 @@ function ThreadChecklistSheet(props: {
         itemId,
       },
     }).then((result) => {
+      rowPresses.rowsMoved();
       if (result._tag === "Failure") {
         setErrorMessage(gt`Could not remove checklist item.`);
       }
@@ -159,6 +162,11 @@ function ThreadChecklistSheet(props: {
       onClose={props.onClose}
     >
       <SheetScrollView
+        automaticallyAdjustKeyboardInsets
+        // iOS reports each touch in a sheet twice. With "handled" the second one closes the keyboard
+        // and takes the press from Add; see SheetFormScrollView.
+        keyboardShouldPersistTaps={Platform.OS === "ios" ? "always" : "handled"}
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
         contentContainerStyle={{
           paddingHorizontal: 20,
           paddingTop: 12,

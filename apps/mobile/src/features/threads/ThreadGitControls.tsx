@@ -241,7 +241,8 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
       return;
     }
 
-    await onRunAction(input);
+    // The server refuses when the checkout moved on from the branch shown here.
+    await onRunAction(branchName ? { expectedBranch: branchName, ...input } : input);
   };
 
   const runQuickAction = async () => {

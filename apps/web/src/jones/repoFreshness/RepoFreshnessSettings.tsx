@@ -1,6 +1,7 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RepoFreshnessStatus } from "@t3tools/contracts/jones/repoFreshness";
+import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { supportsRepoFreshness } from "@t3tools/client-runtime/jones/repo-freshness";
 import { useRef, useState } from "react";
 
@@ -104,20 +105,24 @@ export function RepoFreshnessSettings({
       targets.map(async ({ environmentId, label, checkout, environment }) => {
         if (!checkout || !environment?.serverConfig) return label;
         const projectId = checkout.id;
-        const current = environment.serverConfig.settings.projectSettingsOverrides[projectId];
-        if ((current?.repoFreshnessCadenceSeconds ?? 0) === next) return null;
-        const result = await update({
-          environmentId,
-          input: {
-            patch: {
-              projectSettingsOverrides: { [projectId]: { repoFreshnessCadenceSeconds: next } },
+        const cadenceIn = (settings: ServerSettings) =>
+          settings.projectSettingsOverrides[projectId]?.repoFreshnessCadenceSeconds;
+        if ((cadenceIn(environment.serverConfig.settings) ?? 0) === next) return null;
+        const send = (patch: ServerSettingsPatch) =>
+          update({ environmentId, input: { patch } }).catch(() => null);
+        let result = await send({ setRepoFreshnessCadence: { projectId, cadenceSeconds: next } });
+        if (result?._tag === "Success" && cadenceIn(result.value) !== next) {
+          // An older server ignores that and replaces a project's entry whole, so what it just
+          // answered with goes along. It keeps the provider choices by itself.
+          const { providerInstances: _kept, ...current } =
+            result.value.projectSettingsOverrides[projectId] ?? {};
+          result = await send({
+            projectSettingsOverrides: {
+              [projectId]: { ...current, repoFreshnessCadenceSeconds: next },
             },
-          },
-        }).catch(() => null);
-        return result?._tag === "Success" &&
-          result.value.projectSettingsOverrides[projectId]?.repoFreshnessCadenceSeconds === next
-          ? null
-          : label;
+          });
+        }
+        return result?._tag === "Success" && cadenceIn(result.value) === next ? null : label;
       }),
     )
       .then((outcomes) => {

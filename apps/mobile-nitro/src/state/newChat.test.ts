@@ -104,7 +104,7 @@ import {
   updateNewChat,
 } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { addPullRequestContext } from "./reviewComments.ts";
+import { addPullRequestContext, readPendingReviewComments } from "./reviewComments.ts";
 
 const unsentSettings = Atom.make<object>({}).pipe(Atom.keepAlive);
 const queued = Atom.make<object | null>({}).pipe(Atom.keepAlive);
@@ -213,11 +213,16 @@ it("keeps the pull request chip for retry when the outbox could not be read", as
     "pr-123",
   );
   addPullRequestContext(ref, chip);
-  enqueueNewChat.mockResolvedValueOnce(null);
+  enqueueNewChat.mockImplementationOnce(async () => {
+    // Still in its own file, in case the app closes before the outbox is saved.
+    expect(readPendingReviewComments(ref)).toHaveLength(1);
+    return null;
+  });
 
   expect((await send()).failure).toEqual(expect.any(String));
   expect((await send()).failure).toBeNull();
   expect(enqueueNewChat.mock.calls[1]?.[0].context?.records).toEqual([chip]);
+  expect(readPendingReviewComments(ref)).toEqual([]);
 });
 
 it("holds an incoming share until the sent draft is reset, and releases it when the send throws", async () => {

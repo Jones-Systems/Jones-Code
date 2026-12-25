@@ -105,14 +105,14 @@ export function RoutingThreadPicker(props: {
                     label={manual ? gt`Start new thread` : gt`Start new Dispatcher thread`}
                     size="compact"
                     onPress={props.onNew}
-                    disabled={props.saving || props.pendingStage !== null}
+                    disabled={props.saving}
                   />
                   {!manual ? (
                     <Button
                       label={showOrder ? gt`Bind thread to Primary slot` : gt`Failover order`}
                       size="compact"
                       onPress={() => setOrderOpen(!showOrder)}
-                      disabled={props.saving || props.pendingStage !== null}
+                      disabled={props.saving}
                     />
                   ) : null}
                 </View>
@@ -128,7 +128,7 @@ export function RoutingThreadPicker(props: {
                   />
                 </PhoneOnlySection>
               ) : null}
-              {!creating && !showOrder && !props.pendingStage ? (
+              {!creating && !showOrder ? (
                 <>
                   {!manual ? (
                     <Text className="font-t3-semibold text-foreground">{gt`Bind thread to Primary slot`}</Text>
@@ -146,7 +146,7 @@ export function RoutingThreadPicker(props: {
               {props.error ? <Notice message={props.error} tone="danger" /> : null}
             </View>
             {props.pendingStage ? (
-              <View className="px-4">
+              <View className="px-4 pb-3">
                 <Button
                   label={
                     manual
@@ -160,7 +160,8 @@ export function RoutingThreadPicker(props: {
                   disabled={props.saving}
                 />
               </View>
-            ) : creating ? (
+            ) : null}
+            {creating ? (
               <NewDispatcherProjectPicker
                 permitted={props.createEnvironments}
                 preferredEnvironment={props.preferredEnvironment}

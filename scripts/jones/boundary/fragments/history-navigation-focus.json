@@ -3,7 +3,6 @@
   "feature": "history-navigation-focus",
   "jonesOwnedPaths": [
     "apps/web/src/jones/navigation/historyShortcutFocus.ts",
-    "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
     "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
   ],
   "hookPaths": ["apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts"],

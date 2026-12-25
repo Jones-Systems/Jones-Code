@@ -677,8 +677,9 @@ the advisory `Server Cache (main R2 publisher)` job checks that the receipts
 agree on the commit, run, attempt and test environment. It stores one compact
 manifest in the `jones-task-cache` Worker. Each reusable file has an input
 digest, a case digest and its passed, skipped and failed counts. Inputs include
-the test, its transitive runtime imports and package manifests, named fixtures,
-merged Vitest setup, TypeScript configuration, test environment, shard planner,
+the test, its transitive runtime imports, the package manifests they resolve
+through (of `exports`, only the entries used), named fixtures, merged Vitest
+setup, TypeScript configuration, test environment, shard planner,
 lock files and toolchain versions. Unresolved inputs, unbounded directory
 scans, fixture trees over 400 entries or 8 MiB and designated always-fresh
 tests require fresh execution. The manifest must fit the Worker's 4 MiB
@@ -699,7 +700,8 @@ it uses the newest marker attempt on which `Test Server 1` through `Test Server 
 `Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
 incomplete extra or duplicate server shard disqualifies that attempt. A successful
 workflow needs only the marker and skips job lookups. An ancestor wins a tie,
-and descendants may be at most 20 commits ahead. It makes one `/fetch`, requires the bytes to hash
+and descendants may be at most 20 commits ahead. It makes one `/fetch`,
+repeated once after a 5xx reply, requires the bytes to hash
 to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,
@@ -753,6 +755,9 @@ and the native jobs. All of these must hold, or main runs full qualification:
 - a pull request run that selected only part of the Linux suites replays only
   when its base commit passed `Check` on main.
 
+A run that selected every suite needs no qualified base, but it may have tested
+only some packages, so main still runs the affected-package batch in Test.
+
 `linux_changes` reports the decision as `main_tree_replay` and logs the pull
 request, run and tree. `Check` accepts a skipped full suite on a push only when
 that output is `true`; any other event, or an unclear value, fails. A
@@ -780,8 +785,8 @@ to keep the entry from being evicted, and on demand. It installs as a job
 without an image does, mounts the new image to prove it works on that
 kernel, saves it, and keeps the newest two on `main`. Pull requests read `main`'s
 entries through ordinary cache scoping and never save one, so a pull request that
-changes the lockfile or a manifest misses and installs the original way until
-its change lands. Same-repository pull requests that touch the SquashFS helper,
+changes the lockfile or a manifest's install fields misses and installs the
+original way until its change lands. Same-repository pull requests that touch the SquashFS helper,
 its tests, `jones-setup-vp`, the image publisher or the canary workflow itself
 also trigger [`jones-squashfs-canary.yml`](../../.github/workflows/jones-squashfs-canary.yml),
 which builds the image in runner temp space without publishing or saving any
@@ -792,7 +797,8 @@ and verifies clean unmount/teardown.
 The key in [`squashfs-node-modules.mjs`](../../scripts/jones/ci/squashfs-node-modules.mjs)
 names the runner OS, architecture and image, Node.js, pnpm and Electron download
 state, and hashes the helper, the lockfile, workspace file, pnpmfile, patches and
-every tracked `package.json`. It also hashes the contents of `file:` directory
+every tracked `package.json` without its `exports`: pnpm links these packages,
+so the map is read from the live file. It also hashes the contents of `file:` directory
 dependencies (`apps/mobile/modules/*`): pnpm copies them into `node_modules`, and
 the lockfile names only their path. A new input that changes installed contents
 belongs in `computeKey` and the builder's push `paths`.

@@ -1232,9 +1232,7 @@ describe("dispatcher preamble in the composer", () => {
     drafts[draftKey] = { text: nested, attachments: [] };
     mocks.dispatcherSlot = readySlot;
     mocks.origin = {
-      messages: [
-        ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, undefined, "short")),
-      ],
+      messages: [ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, "short"))],
       runs: [],
       turnItems: [],
     };
@@ -3635,7 +3633,6 @@ describe("Dispatcher failure and selection", () => {
       const originalEnvelope = orchestratorRequest(
         orchestratorRequest(recovered.text, "inner-id"),
         recovered.routingRequestId,
-        undefined,
         binding,
         original,
       );
@@ -3717,7 +3714,6 @@ describe("Dispatcher failure and selection", () => {
             text: orchestratorRequest(
               recovered.text,
               recovered.routingRequestId,
-              undefined,
               binding,
               expected,
             ),
@@ -3741,6 +3737,169 @@ describe("Dispatcher failure and selection", () => {
       expect(mocks.recoveries[1]?.failure).toBeUndefined();
     },
   );
+
+  describe("sending a started request again", () => {
+    const sendAgainId = "dispatcher-retry:started-run";
+    const runId = RunId.make("started-run");
+    const nodeId = NodeId.make("started-root");
+    const now = DateTime.makeUnsafe("2026-12-02T09:00:00Z");
+    const slot = {
+      slot: "primary",
+      revision: 2,
+      binding: {
+        threadId: target.threadId,
+        projectId: thread.projectId,
+        threadCreatedAt: thread.createdAt,
+        updatedAt: thread.updatedAt,
+      },
+      status: "needs_reset",
+      issueReason: "run_failed",
+      previousThreadId: null,
+      modelSummary: null,
+    } satisfies DispatcherSlotState;
+    const envelope = orchestratorRequest(
+      originalFailure.text,
+      originalFailure.routingRequestId,
+      undefined,
+      "short",
+    );
+    const item = {
+      threadId: target.threadId,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    const startedRun = {
+      id: runId,
+      threadId: target.threadId,
+      userMessageId: originalFailure.messageId,
+      ordinal: 1,
+      rootNodeId: nodeId,
+      status: "failed",
+      providerInstanceId: thread.providerInstanceId,
+      modelSelection: thread.modelSelection,
+      providerThreadId: null,
+      activeAttemptId: null,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    } satisfies OrchestrationV2Run;
+
+    function failAfterStart(routed = false) {
+      mocks.dispatcherSlot = slot;
+      mocks.origin = {
+        messages: [{ ...ownerMessage(1, envelope), id: originalFailure.messageId, runId }],
+        runtimeRequests: [],
+        runs: [startedRun],
+        turnItems: [
+          {
+            ...item,
+            id: TurnItemId.make("sign-in-expired"),
+            type: "error",
+            status: "failed",
+            failure: {
+              code: null,
+              class: "permission_error",
+              message: "Claude could not authenticate.",
+              retryable: false,
+            },
+          },
+          ...(routed
+            ? [
+                {
+                  ...item,
+                  id: TurnItemId.make("routed"),
+                  ordinal: 2,
+                  type: "dynamic_tool" as const,
+                  status: "failed" as const,
+                  toolName: "t3-code.t3_thread_send",
+                  input: {},
+                },
+              ]
+            : []),
+        ],
+      };
+    }
+
+    it.each([true, false])(
+      "sends once under the fixed identity and keeps the failed receipt (on this phone: %s)",
+      async (local) => {
+        failAfterStart();
+        if (local) mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        const prepared = { fixture: "prepared-turn" };
+        mocks.prepare.mockResolvedValue(AsyncResult.success(prepared));
+        mocks.dispatchPrepared.mockResolvedValue(AsyncResult.success(undefined));
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("The first attempt reached the agent");
+        expect(button(screen.container, "Retry")).toBeUndefined();
+        expect(button(screen.container, "Retry prompt")).toBeUndefined();
+        expect(mocks.prepare).not.toHaveBeenCalled();
+
+        const send = button(screen.container, "Send again")!;
+        await act(async () => {
+          send.click();
+          send.click();
+        });
+        expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith({
+          environmentId: target.environmentId,
+          input: expect.objectContaining({
+            threadId: target.threadId,
+            commandId: sendAgainId,
+            message: expect.objectContaining({ messageId: sendAgainId, text: envelope }),
+          }),
+        });
+        expect(mocks.dispatchPrepared).toHaveBeenCalledExactlyOnceWith({
+          environmentId: target.environmentId,
+          input: prepared,
+        });
+        screen.render();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(screen.container.textContent).toContain("Sent again.");
+        if (!local) return;
+        expect(button(screen.container, "Send again")).toBeUndefined();
+        expect(mocks.recoveries).toMatchObject([
+          { messageId: originalFailure.messageId, sentAgain: true, text: originalFailure.text },
+          { messageId: sendAgainId, text: originalFailure.text },
+        ]);
+        expect(mocks.recoveries[0]?.dismissed).toBeUndefined();
+        expect(mocks.recoveries[0]?.retry).toBeUndefined();
+      },
+    );
+
+    it.each([true, false])(
+      "never offers it once a routing call was made (on this phone: %s)",
+      (local) => {
+        failAfterStart(true);
+        if (local) mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(button(screen.container, "Send again")).toBeUndefined();
+      },
+    );
+
+    it("holds an attempt whose delivery is unknown instead of offering a third", async () => {
+      failAfterStart();
+      mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+      mocks.prepare.mockResolvedValue(AsyncResult.success({ fixture: "prepared-turn" }));
+      mocks.dispatchPrepared.mockRejectedValue(new Error("socket closed"));
+      using screen = mountScreen();
+      await act(async () => button(screen.container, "Send again")!.click());
+      screen.render();
+      expect(button(screen.container, "Send again")).toBeUndefined();
+      expect(screen.container.textContent).toContain("Retry delivery is unconfirmed.");
+      expect(mocks.recoveries).toMatchObject([{ retry: { messageId: sendAgainId } }]);
+    });
+  });
 
   it("keeps the existing dispatcher and retries selection of the confirmed new thread", async () => {
     mocks.recoveries = [originalFailure];

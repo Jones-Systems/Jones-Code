@@ -41,6 +41,7 @@ import * as DeletionWorktreeRemoval from "./jones/cleanup/DeletionWorktreeRemova
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as ScratchCleanupAdmission from "./jones/cleanup/ScratchCleanupAdmission.ts";
 import { completedNativeCleanupGroup } from "./jones/cleanup/CompletedNativeCleanup.ts";
+import * as RewindSnapshots from "./jones/cleanup/RewindSnapshots.ts";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1571,7 +1572,16 @@ const make = Effect.gen(function* () {
           if (original !== null) {
             // An issued start survives crashes, policy changes and path absence.
             // Recovery observes its original operation and never invokes removal.
-            yield* deletionRemoval.observe(original.start.effectId);
+            const { after } = yield* deletionRemoval.observe(original.start.effectId);
+            // The path may hold something else by now, so report only a worktree Git still lists.
+            if (
+              group.length === 0 &&
+              DeletionWorktreeRemoval.stillHoldsWorktree(after, original.start.target) &&
+              (yield* isLinkedWorktree(worktreePath).pipe(
+                Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+              ))
+            )
+              return keep("an earlier removal was tried once and is not repeated");
             return;
           }
         }
@@ -2494,8 +2504,10 @@ const make = Effect.gen(function* () {
     const ownerByPrefix = new Map<string, Owner>();
     const ownerByScope = new Map<string, Owner>();
     const scopeIdByPrefix = new Map<string, string>();
+    const folderByPrefix = new Map<string, string>();
     const checkouts = new Map<string, Array<{ scopeId: string; removedWorktree: string | null }>>();
     const cleanedScopeIds = new Set<string>();
+    const keptScopeIds = new Set<string>();
     for (const row of rows) {
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
@@ -2511,6 +2523,7 @@ const make = Effect.gen(function* () {
         ownerByScope.set(row.scopeId, row);
         if (row.cwd !== null && !isWslSharePath(row.cwd)) {
           const scopeCwd = path.resolve(row.cwd);
+          folderByPrefix.set(prefixes[1]!, scopeCwd);
           const own = checkouts.get(scopeCwd) ?? [];
           own.push({ scopeId: row.scopeId, removedWorktree: null });
           checkouts.set(scopeCwd, own);
@@ -2584,9 +2597,10 @@ const make = Effect.gen(function* () {
       // Small sets of deleted scopes need not enumerate active threads' refs.
       // For large sets, retain the single broad query rather than spawning
       // multiple Git processes or building an unbounded command line.
+      // A scope's rewind snapshots sit beside its ordinals, so list the whole scope.
       const patterns =
         prefixes.size <= 64
-          ? [...prefixes].map((prefix) => prefix.slice(0, -1))
+          ? [...prefixes].map((prefix) => prefix.replace(/(\/ordinal)?\/$/, ""))
           : ["refs/t3/checkpoints/", "refs/t3/orchestration-v2/checkpoints/"];
       const result = yield* git
         .execute({
@@ -2606,7 +2620,14 @@ const make = Effect.gen(function* () {
           if (!current.has(ownerByPrefix.get(prefix)!.threadId)) prefixes.delete(prefix);
         }
         yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
-        const refs = result.stdout.split("\n").filter((ref) => {
+        const listed = result.stdout.split("\n");
+        const snapshots = yield* RewindSnapshots.sortRewindSnapshots(fs, {
+          refs: listed,
+          deletedPrefixes: prefixes,
+          folderByPrefix,
+        });
+        for (const prefix of snapshots.keptPrefixes) keptScopeIds.add(scopeIdByPrefix.get(prefix)!);
+        const refs = listed.filter((ref) => {
           const ordinalStart = ref.lastIndexOf("/") + 1;
           return (
             prefixes.has(ref.slice(0, ordinalStart)) &&
@@ -2615,6 +2636,7 @@ const make = Effect.gen(function* () {
                 /^[1-9]\d*-start$/.test(ref.slice(ordinalStart))))
           );
         });
+        refs.push(...snapshots.removable);
         if (refs.length > 0) {
           yield* git.execute({
             operation: "StorageCleanup.deleteCheckpointRefs",
@@ -2634,7 +2656,9 @@ const make = Effect.gen(function* () {
         }
         // Refs found here prove this repository held the scope, wherever its cwd sat in it.
         for (const ref of refs) {
-          const scopeId = scopeIdByPrefix.get(ref.slice(0, ref.lastIndexOf("/") + 1));
+          const scopeId = scopeIdByPrefix.get(
+            RewindSnapshots.snapshotOrdinalPrefix(ref) ?? ref.slice(0, ref.lastIndexOf("/") + 1),
+          );
           if (scopeId !== undefined) cleanedScopeIds.add(scopeId);
         }
       }).pipe(
@@ -2642,8 +2666,8 @@ const make = Effect.gen(function* () {
         Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
       );
     }
-    if (cleanedScopeIds.size === 0) return;
-    const scopes = [...cleanedScopeIds];
+    const scopes = [...cleanedScopeIds].filter((scope) => !keptScopeIds.has(scope));
+    if (scopes.length === 0) return;
     yield* withOwnerLocks(
       scopes.map((scope) => ownerByScope.get(scope)!),
       Effect.flatMap(stillEligible, (current) =>

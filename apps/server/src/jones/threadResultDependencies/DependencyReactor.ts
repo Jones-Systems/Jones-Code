@@ -157,25 +157,32 @@ const make = Effect.gen(function* () {
           capabilities: new Set(["orchestration"]),
           client: undefined,
         };
+        const target = EnvironmentId.make(current.targetEnvironmentId);
+        const generation = links
+          .currentGeneration(target)
+          .pipe(Effect.map(Option.getOrUndefined), Effect.orDie);
+        let expired = false;
+        let askedOver: string | undefined;
         // Revalidate the surviving caller/mode limits and resolve the current link on every chunk.
         const observed = yield* peerMonitor(
-          EnvironmentId.make(current.targetEnvironmentId),
-          forwarding.call(
-            scope,
-            ThreadRequestObserveTool,
-            EnvironmentId.make(current.targetEnvironmentId),
-            {
+          target,
+          Effect.gen(function* () {
+            // Read as it asks: the link may be renewed or replaced while a refusal is on its way.
+            expired = yield* linkExpired(target).pipe(Effect.orDie);
+            askedOver = yield* generation;
+            return yield* forwarding.call(scope, ThreadRequestObserveTool, target, {
               operationId: current.operationId,
               ...(token === undefined ? {} : { afterToken: token }),
               fence: current.state === "sending",
               timeoutMs: 50_000,
-            },
-          ),
+            });
+          }),
         ).pipe(Effect.result);
         if (observed._tag === "Failure") {
           if (
             (observed.failure.code === "capability_denied" &&
-              !(yield* linkExpired(EnvironmentId.make(current.targetEnvironmentId)))) ||
+              !expired &&
+              (yield* generation) === askedOver) ||
             observed.failure.code === "thread_not_found" ||
             observed.failure.code === "invalid_request"
           ) {

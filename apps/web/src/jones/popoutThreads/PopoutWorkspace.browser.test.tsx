@@ -9,10 +9,12 @@ import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import type { TerminalAttachStreamEvent, TerminalWriteInput } from "@t3tools/contracts/terminal";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
@@ -37,6 +39,7 @@ import { getRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentShell } from "../../state/shell";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
+import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { type ThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
 import {
   answerRpc,
@@ -393,6 +396,83 @@ it("returns the plain standard UI outside Focus Mode and restores saved gutters 
   writeFocusModePreferences({ manualFocusModeEnabled: true, focusModeLayout: "centered" });
   await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
   await expect.poll(() => slot("right")?.textContent).toContain(gamma.title);
+});
+
+it("answers a program's terminal query once while its thread moves between main and a gutter", async () => {
+  await using _fixture = workspaceFixture();
+  await page.viewport(1920, 1080);
+  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  const betaRef = scopeThreadRef(ENVIRONMENT_ID, beta.id);
+  const terminal = {
+    threadId: beta.id,
+    terminalId: "term-1",
+    cwd: "/repo",
+    worktreePath: null,
+    status: "running" as const,
+    pid: 123,
+    exitCode: null,
+    exitSignal: null,
+    label: "Terminal 1",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  using _metadata = answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
+    Stream.concat(
+      Stream.make({
+        type: "snapshot",
+        terminals: [{ ...terminal, hasRunningSubprocess: false }],
+      }),
+      Stream.never,
+    ),
+  );
+  const attached = new Set<Queue.Queue<TerminalAttachStreamEvent>>();
+  using _attach = answerRpc(WS_METHODS.terminalAttach, () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const output = yield* Effect.acquireRelease(
+          Queue.unbounded<TerminalAttachStreamEvent>(),
+          (queue) => Effect.sync(() => attached.delete(queue)),
+        );
+        attached.add(output);
+        const snapshot = { ...terminal, history: "", sequence: 0, sessionGeneration: "shell-1" };
+        return Stream.concat(
+          Stream.make({ type: "snapshot" as const, snapshot }),
+          Stream.fromQueue(output),
+        );
+      }),
+    ),
+  );
+  using _resize = answerRpc(WS_METHODS.terminalResize, () => Effect.void);
+  const replies: string[] = [];
+  using _write = answerRpc(WS_METHODS.terminalWrite, (input: TerminalWriteInput) =>
+    Effect.sync(() => {
+      if (input.reply) replies.push(input.data);
+    }),
+  );
+  let sequence = 0;
+  const print = (data: string) => {
+    sequence += 1;
+    const output = { type: "output" as const, threadId: beta.id, terminalId: "term-1" };
+    for (const queue of attached) Queue.offerUnsafe(queue, { ...output, sequence, data });
+  };
+  using _terminalUi = {
+    [Symbol.dispose]: () => useTerminalUiStateStore.getState().setTerminalOpen(betaRef, false),
+  };
+  useTerminalUiStateStore.getState().setTerminalOpen(betaRef, true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
+  const drawerIn = (root: Element | null | undefined) =>
+    root?.querySelector("[data-terminal-owner] canvas") ?? null;
+
+  await popoutButton("left", "Open in main").click();
+  await expect.poll(() => drawerIn(chat()), { timeout: 10_000 }).toBeTruthy();
+  await popoutButton("right", "Open in main").click();
+  await expect.poll(() => drawerIn(slot("left")), { timeout: 10_000 }).toBeTruthy();
+
+  // Replies are written in order, so the second answer arrives after every answer to the first.
+  print("\u001b[6n");
+  await expect.poll(() => replies.length).toBeGreaterThan(0);
+  print("\u001b[5n");
+  await expect.poll(() => replies).toContain("\u001b[0n");
+  expect(replies).toEqual(["\u001b[1;1R", "\u001b[0n"]);
 });
 
 it("leaves room for the active title alongside unavailable host status in Focus Mode", async () => {
