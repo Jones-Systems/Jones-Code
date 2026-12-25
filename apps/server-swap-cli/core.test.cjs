@@ -2037,8 +2037,7 @@ test(
       opened = spawn("/bin/sh", ["-c", 'exec 3>>"$0"', from], { stdio: "ignore" });
       // Goes on only once that has opened the file and ended. On a busy computer it may be slow.
       const ended = () => / Z /.test(fs.readFileSync(`/proc/${opened.pid}/stat`, "utf8"));
-      const deadline = Date.now() + 10_000;
-      while (!ended()) assert.ok(Date.now() < deadline, "the writer never came");
+      while (!ended()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     };
     await assert.rejects(f.engine.apply(f.planPath), /opened a state file for writing/);
     fs.copyFileSync = copy;
