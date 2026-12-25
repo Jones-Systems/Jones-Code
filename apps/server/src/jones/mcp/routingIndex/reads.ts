@@ -1,10 +1,14 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { readMobileDispatcherEnvelope } from "@t3tools/contracts/jones/dispatcher";
+import {
+  mobileDispatcherRequestPrefix,
+  readMobileDispatcherEnvelope,
+} from "@t3tools/contracts/jones/dispatcher";
 import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { isOwnerMessageEvidence } from "../../threadTitle/evidence.ts";
+import { agentMessageBody } from "../agentMessageHeader.ts";
 
 export const readThreadMetadata = Effect.fn("RoutingIndex.readThreadMetadata")(
   (sql: SqlClient.SqlClient, ids: ReadonlyArray<ThreadId>) =>
@@ -71,6 +75,18 @@ export const ownerMessageBatch = (
     FROM json_each(${encodeJson(cursors)}) AS cursor
   `;
 
+const withoutEnvelopes = (value: string) => {
+  let text = value;
+  for (
+    let envelope = readMobileDispatcherEnvelope(text);
+    envelope;
+    envelope = readMobileDispatcherEnvelope(text)
+  ) {
+    text = envelope.body;
+  }
+  return text;
+};
+
 export const readOwnerExcerpts = Effect.fn("RoutingIndex.readOwnerExcerpts")(function* (
   sql: SqlClient.SqlClient,
   ids: ReadonlyArray<ThreadId>,
@@ -88,14 +104,7 @@ export const readOwnerExcerpts = Effect.fn("RoutingIndex.readOwnerExcerpts")(fun
         for (const row of rows) {
           const message = decodeMessage(row.payload);
           if (message._tag === "None") continue;
-          let text = message.value.text;
-          for (
-            let envelope = readMobileDispatcherEnvelope(text);
-            envelope;
-            envelope = readMobileDispatcherEnvelope(text)
-          ) {
-            text = envelope.body;
-          }
+          const text = withoutEnvelopes(message.value.text);
           if (!isOwnerMessageEvidence({ ...message.value, text })) continue;
           const normalized = text.replace(/\s+/gu, " ").trim();
           if (!normalized) continue;
@@ -118,4 +127,86 @@ export const readOwnerExcerpts = Effect.fn("RoutingIndex.readOwnerExcerpts")(fun
     }
   }
   return excerpts;
+});
+
+/** The bounds of one lookup: threads read for text, then what is read and kept of each. */
+export const LOOKUP_THREADS = 500;
+const LOOKUP_NEWEST_ROWS = 8;
+const LOOKUP_OLDEST_ROWS = 2;
+const LOOKUP_ROW_CHARS = 2048;
+const LOOKUP_RECENT_REQUESTS = 3;
+const LOOKUP_REQUEST_CHARS = 400;
+
+const decodeLookupRows = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Schema.NullOr(Schema.String))),
+);
+
+/**
+ * Seeks user-role messages on their partial index, so a long thread costs no more than a short one.
+ * Unlike title evidence, requests an agent passed on count: a thread the Dispatcher feeds has no other.
+ */
+export const lookupTextBatch = (sql: SqlClient.SqlClient, ids: ReadonlyArray<ThreadId>) => {
+  const page = (order: "ASC" | "DESC", rows: number) => sql`(
+    SELECT json_group_array(CASE
+      WHEN NOT json_valid(page.payload_json) THEN NULL
+      WHEN (
+        (json_extract(page.payload_json, '$.createdBy') = 'user'
+          AND json_extract(page.payload_json, '$.creationSource') <> 'provider')
+        OR (json_extract(page.payload_json, '$.createdBy') = 'agent'
+          AND json_extract(page.payload_json, '$.creationSource') = 'mcp')
+      )
+        AND json_extract(page.payload_json, '$.scheduledTaskId') IS NULL
+        AND json_extract(page.payload_json, '$.notification') IS NULL
+        AND json_extract(page.payload_json, '$.delegatedCompletion') IS NULL
+        AND json_extract(page.payload_json, '$.workflowScript') IS NOT 1
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs r
+          WHERE r.run_id = page.run_id AND r.status = 'rolled_back'
+        )
+      THEN substr(json_extract(page.payload_json, '$.text'), 1, ${sql.literal(String(LOOKUP_ROW_CHARS))})
+      END)
+    FROM (
+      SELECT m.run_id, m.payload_json
+      FROM orchestration_v2_projection_messages m
+        INDEXED BY orchestration_v2_projection_messages_latest_user_idx
+      WHERE m.thread_id = selected.value AND m.role = 'user'
+      ORDER BY m.updated_at ${sql.literal(order)}, m.message_id ${sql.literal(order)}
+      LIMIT ${sql.literal(String(rows))}
+    ) AS page
+  )`;
+  return sql<{ threadId: ThreadId; newest: string; oldest: string }>`
+    SELECT selected.value AS threadId,
+      ${page("DESC", LOOKUP_NEWEST_ROWS)} AS newest,
+      ${page("ASC", LOOKUP_OLDEST_ROWS)} AS oldest
+    FROM json_each(${encodeJson(ids)}) AS selected
+  `;
+};
+
+const requests = (rows: string, limit: number) =>
+  decodeLookupRows(rows)
+    .flatMap((row) => {
+      const text = withoutEnvelopes(agentMessageBody(row ?? "")).trim();
+      // Routing instructions longer than the row bound hide the request that follows them.
+      return text === "" || text.startsWith(mobileDispatcherRequestPrefix) || /^\/\w+$/.test(text)
+        ? []
+        : [text.slice(0, LOOKUP_REQUEST_CHARS)];
+    })
+    .slice(0, limit);
+
+/** What was asked of each thread, by the owner or for them: its opening and newest requests. */
+export const readLookupText = Effect.fn("RoutingIndex.readLookupText")(function* (
+  sql: SqlClient.SqlClient,
+  ids: ReadonlyArray<ThreadId>,
+) {
+  const found = new Map<ThreadId, string>();
+  for (let start = 0; start < ids.length; start += 64) {
+    for (const row of yield* lookupTextBatch(sql, ids.slice(start, start + 64))) {
+      const text = [
+        ...requests(row.oldest, 1),
+        ...requests(row.newest, LOOKUP_RECENT_REQUESTS),
+      ].join(" ");
+      if (text) found.set(row.threadId, text);
+    }
+  }
+  return found;
 });
