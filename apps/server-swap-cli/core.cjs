@@ -418,7 +418,7 @@ function createEngine(adapters = {}) {
       return false;
     }
   }
-  function assertOwnership(p, allowResolved = false, state = undefined) {
+  function assertOwnership(p, allowResolved = false, state) {
     for (const file of ownerPaths(p)) {
       const previous = readOwner(file);
       if (previous === undefined) continue;

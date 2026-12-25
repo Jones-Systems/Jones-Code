@@ -287,7 +287,8 @@ function fixture(t, options = {}) {
     // The new release's data that a person has decided to go back from.
     wentBackFrom: new Set(),
     goBack() {
-      for (const each of writes) if (each.includes(`written-by-${TARGET}`)) this.wentBackFrom.add(each);
+      for (const each of writes)
+        if (each.includes(`written-by-${TARGET}`)) this.wentBackFrom.add(each);
     },
     write,
     // Would a host restart now start the previous release on data the new one wrote?
@@ -923,8 +924,7 @@ function assertNothingLost(f) {
   for (const write of f.writes) {
     assert.ok(kept.includes(write), `${write} is gone`);
     const wentBack =
-      f.wentBackFrom.has(write) ||
-      (f.running === SOURCE && write.includes(`written-by-${TARGET}`));
+      f.wentBackFrom.has(write) || (f.running === SOURCE && write.includes(`written-by-${TARGET}`));
     if (!wentBack && !f.strays.includes(write))
       assert.ok(live(f).includes(write), `${write} is not in the live database`);
   }
@@ -1516,7 +1516,10 @@ test("a missing identity is named with the command that puts it back", async (t)
     fs.rmSync(path.join(f.home, F.IDENTITY));
     for (const operation of ["status", "rollback", "restore"]) {
       const refusal = await messageOf(f.engine[operation](f.planPath));
-      assert.match(refusal, /environment-id is missing\. Put it back: `printf .*repeat the command/);
+      assert.match(
+        refusal,
+        /environment-id is missing\. Put it back: `printf .*repeat the command/,
+      );
       if (operation === "restore") await type(f, commandsIn(refusal)[0]);
     }
     assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
