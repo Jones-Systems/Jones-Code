@@ -5,6 +5,7 @@ import { Pressable, View, type ViewStyle } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import { DISMISS_SWIPE_FRACTION } from "./dismissSwipe";
 
 const noop = () => {};
 
@@ -27,6 +28,7 @@ export function DismissibleOrchestratorNotice(props: {
         threadTitle={props.title}
         backgroundColor={colors[props.card ? "--color-grouped-card" : "--color-screen"]}
         fullSwipeWidth={width}
+        fullSwipeFraction={DISMISS_SWIPE_FRACTION}
         fullSwipeAction="primary"
         onDelete={noop}
         secondaryAction={null}

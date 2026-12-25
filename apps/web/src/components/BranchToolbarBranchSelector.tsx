@@ -49,6 +49,7 @@ import { readThreadShell, useProject, useQuietThreadShell } from "../state/entit
 import { useEnvironmentQuery, useEnvironmentSubscription } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment, useBranchPullRequestLinkedElsewhere } from "../state/threads";
+import { usePausedWhileHeld } from "../state/threadUpdateHold";
 import { useAtomCommand } from "../state/use-atom-command";
 import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
@@ -293,17 +294,23 @@ export function BranchToolbarBranchSelector({
   const shouldLoadBranches = isBranchMenuOpen || needsDefaultWorktreeBaseBranch;
 
   const branchStatusQuery = useEnvironmentSubscription(
-    branchCwd === null
-      ? null
-      : vcsEnvironment.status({
-          environmentId,
-          input: { cwd: branchCwd },
-        }),
+    usePausedWhileHeld(
+      branchCwd === null
+        ? null
+        : vcsEnvironment.status({
+            environmentId,
+            input: { cwd: branchCwd },
+          }),
+      threadRef,
+    ),
   );
   const projectStatusQuery = useEnvironmentSubscription(
-    activeProjectCwd !== null && (isBranchMenuOpen || activeProjectCwd === branchCwd)
-      ? vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } })
-      : null,
+    usePausedWhileHeld(
+      activeProjectCwd !== null && (isBranchMenuOpen || activeProjectCwd === branchCwd)
+        ? vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } })
+        : null,
+      threadRef,
+    ),
   );
   const activeProjectCheckoutRoot = projectStatusQuery.data?.workingTree.rootPath;
   const trimmedBranchQuery = trimAsciiWhitespace(branchQuery);

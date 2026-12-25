@@ -27,6 +27,7 @@ import {
   type PreparationResult,
 } from "./protocol.ts";
 import { reserveStageStorage } from "../../cloud/stageStorage.ts";
+import { describeFullStageSlots } from "./stageSlots.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
 import { preparationCancellationBudget } from "./cancellationBudget.ts";
@@ -122,6 +123,7 @@ async function runJob(
           mode,
         },
         jobDir,
+        (held) => describeFullStageSlots(request.baseDir, held),
       ),
     );
   }

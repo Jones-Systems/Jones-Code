@@ -9,7 +9,7 @@ import {
   type WorktreeTakeoverFence,
 } from "@t3tools/contracts/jones/worktreePublish";
 import { T, useGT, Var } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -260,6 +260,41 @@ function ActiveTakeoverRow({
   );
 }
 
+/** Shows the start of a list and opens all of it, so nothing that is sent stays out of view. */
+function ReviewList<Entry>({
+  entries,
+  preview,
+  children,
+}: {
+  readonly entries: readonly Entry[];
+  readonly preview: number;
+  readonly children: (entry: Entry) => ReactNode;
+}) {
+  const gt = useGT();
+  const [showAll, setShowAll] = useState(false);
+  return (
+    <>
+      <ul className="mt-1 max-h-80 space-y-0.5 overflow-y-auto font-mono">
+        {(showAll ? entries : entries.slice(0, preview)).map(children)}
+      </ul>
+      {entries.length > preview ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll ? gt`Show less` : gt`Show all`}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+/** Whether files are missing from a list. Servers that give no total stop at 500 without saying so. */
+const isCut = (files: readonly unknown[], total: number | undefined) =>
+  total === undefined ? files.length >= 500 : files.length < total;
+
 function WorktreePublishRequestCard({
   environmentId,
   initialItem,
@@ -358,16 +393,25 @@ function WorktreePublishRequestCard({
   const preflight = item.preflight;
   const commitSecrets = preflight?.secretWarnings.filter((w) => w.source === "commit") ?? [];
   const hasBlockers = (preflight?.blockers.length ?? 0) > 0 || commitSecrets.length > 0;
+  const commitsCut =
+    preflight !== null && preflight.unpushedSubjects.length < preflight.unpushedCount;
+  const filesCut =
+    preflight !== null &&
+    (isCut(preflight.stagedFiles, preflight.stagedCount) ||
+      isCut(preflight.unstagedFiles, preflight.unstagedCount));
   const canPushBranch =
     item.status === "pending" &&
     preflight !== null &&
     !hasBlockers &&
+    !commitsCut &&
     preflight.branch !== null &&
     preflight.isFastForward;
   const canPushWip =
     item.status === "pending" &&
     preflight !== null &&
     !hasBlockers &&
+    !commitsCut &&
+    !filesCut &&
     preflight.branch !== null &&
     (preflight.hasDirtyTracked || selectedUntracked.size > 0);
   const canHandOver =
@@ -375,6 +419,7 @@ function WorktreePublishRequestCard({
     item.intent === "takeover" &&
     preflight !== null &&
     !hasBlockers &&
+    !commitsCut &&
     preflight.branch !== null &&
     preflight.isFastForward &&
     !preflight.hasDirtyTracked &&
@@ -580,16 +625,27 @@ function WorktreePublishRequestCard({
             </div>
           ) : null}
 
+          {item.status === "pending" && (commitsCut || filesCut) ? (
+            <p className="text-destructive">
+              {commitsCut ? (
+                <T>Some commits are missing from this list, so nothing can be published here.</T>
+              ) : (
+                <T>
+                  Some changed files are missing from this list, so a WIP snapshot can't be pushed
+                  here.
+                </T>
+              )}
+            </p>
+          ) : null}
+
           {preflight.unpushedSubjects.length > 0 ? (
             <div>
               <p className="font-medium text-muted-foreground">
                 <T>Unpushed commits:</T>
               </p>
-              <ul className="mt-1 space-y-0.5 font-mono">
-                {preflight.unpushedSubjects.slice(0, 8).map((subject) => (
-                  <li key={subject}>{subject}</li>
-                ))}
-              </ul>
+              <ReviewList entries={preflight.unpushedSubjects} preview={8}>
+                {(subject) => <li key={subject}>{subject}</li>}
+              </ReviewList>
             </div>
           ) : null}
 
@@ -599,32 +655,34 @@ function WorktreePublishRequestCard({
                 <div>
                   <p className="font-medium text-muted-foreground">
                     <T>
-                      Staged tracked files (<Var>{preflight.stagedFiles.length}</Var>):
+                      Staged tracked files (
+                      <Var>{preflight.stagedCount ?? preflight.stagedFiles.length}</Var>):
                     </T>
                   </p>
-                  <ul className="mt-1 space-y-0.5 font-mono">
-                    {preflight.stagedFiles.slice(0, 12).map((f) => (
-                      <li key={`s:${f.path}`}>
+                  <ReviewList entries={preflight.stagedFiles} preview={12}>
+                    {(f) => (
+                      <li key={f.path}>
                         [{f.status}] {f.path}
                       </li>
-                    ))}
-                  </ul>
+                    )}
+                  </ReviewList>
                 </div>
               ) : null}
               {preflight.unstagedFiles.length > 0 ? (
                 <div>
                   <p className="font-medium text-muted-foreground">
                     <T>
-                      Unstaged tracked files (<Var>{preflight.unstagedFiles.length}</Var>):
+                      Unstaged tracked files (
+                      <Var>{preflight.unstagedCount ?? preflight.unstagedFiles.length}</Var>):
                     </T>
                   </p>
-                  <ul className="mt-1 space-y-0.5 font-mono">
-                    {preflight.unstagedFiles.slice(0, 12).map((f) => (
-                      <li key={`u:${f.path}`}>
+                  <ReviewList entries={preflight.unstagedFiles} preview={12}>
+                    {(f) => (
+                      <li key={f.path}>
                         [{f.status}] {f.path}
                       </li>
-                    ))}
-                  </ul>
+                    )}
+                  </ReviewList>
                 </div>
               ) : null}
             </div>
@@ -635,33 +693,35 @@ function WorktreePublishRequestCard({
               <p className="font-medium text-muted-foreground">
                 <T>Safe untracked files (excluded by default; opt in for WIP snapshot):</T>
               </p>
-              <div className="space-y-1">
-                {preflight.untrackedCandidates.slice(0, 25).map((entry) => {
+              <ReviewList entries={preflight.untrackedCandidates} preview={25}>
+                {(entry) => {
                   const checked = selectedUntracked.has(entry.path);
                   return (
-                    <label key={entry.path} className="flex items-center gap-2 font-mono">
-                      <Checkbox
-                        checked={checked}
-                        disabled={item.status !== "pending" || deciding}
-                        onCheckedChange={(next) => {
-                          setSelectedUntracked((prev) => {
-                            const copy = new Set(prev);
-                            if (next === true) copy.add(entry.path);
-                            else copy.delete(entry.path);
-                            return copy;
-                          });
-                        }}
-                      />
-                      <span>{entry.path}</span>
-                      {entry.suggested ? (
-                        <Badge variant="outline">
-                          <T>requested</T>
-                        </Badge>
-                      ) : null}
-                    </label>
+                    <li key={entry.path}>
+                      <label className="flex items-center gap-2">
+                        <Checkbox
+                          checked={checked}
+                          disabled={item.status !== "pending" || deciding}
+                          onCheckedChange={(next) => {
+                            setSelectedUntracked((prev) => {
+                              const copy = new Set(prev);
+                              if (next === true) copy.add(entry.path);
+                              else copy.delete(entry.path);
+                              return copy;
+                            });
+                          }}
+                        />
+                        <span>{entry.path}</span>
+                        {entry.suggested ? (
+                          <Badge variant="outline">
+                            <T>requested</T>
+                          </Badge>
+                        ) : null}
+                      </label>
+                    </li>
                   );
-                })}
-              </div>
+                }}
+              </ReviewList>
             </div>
           ) : null}
 
@@ -673,13 +733,13 @@ function WorktreePublishRequestCard({
                   selectable):
                 </T>
               </p>
-              <ul className="space-y-0.5 font-mono text-muted-foreground">
-                {preflight.omittedFiles.slice(0, 10).map((entry) => (
-                  <li key={`${entry.reason}:${entry.path}`}>
+              <ReviewList entries={preflight.omittedFiles} preview={10}>
+                {(entry) => (
+                  <li key={`${entry.reason}:${entry.path}`} className="text-muted-foreground">
                     {entry.path} ({entry.reason})
                   </li>
-                ))}
-              </ul>
+                )}
+              </ReviewList>
             </div>
           ) : null}
         </div>

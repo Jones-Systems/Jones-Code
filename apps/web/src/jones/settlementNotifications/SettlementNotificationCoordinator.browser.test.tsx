@@ -747,6 +747,53 @@ describe("persistent settlement notification", () => {
     expect(document.body.textContent).toContain("Second task");
   });
 
+  it("minimizes on an outside press without acknowledging, and keeps row choices", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    await publish([
+      { ...entry("a"), projectRemaining: ["First task"] },
+      { ...entry("b"), projectRemaining: ["Second task"] },
+      entry("c"),
+    ]);
+    await render();
+    const outside = document.createElement("button");
+    outside.style.cssText = "position:fixed;left:8px;bottom:8px;width:120px;height:60px;";
+    container.append(outside);
+    const expanded = () => document.querySelector('[data-slot="toast-expandable-panel"]') !== null;
+    const visible = () => state.controller!.getSnapshot().visible.map((row) => row.threadId);
+    const openFromTitle = () => {
+      const card = notices()[0]!.closest("[data-position]")!;
+      const title = toastTitles("3 threads settled")[0]!;
+      const position = {
+        x: title.offsetLeft + 10,
+        y: title.offsetTop + title.offsetHeight / 2,
+      };
+      return userEvent.click(card, { position });
+    };
+
+    await openFromTitle();
+    await page.getByRole("button", { name: "Hide remaining work for Thread a" }).click();
+    await page.getByRole("button", { name: "Clear Thread c from settled threads" }).click();
+    await page.getByRole("button", { name: "Thread b", exact: true }).click();
+    expect(state.navigate).toHaveBeenCalledTimes(1);
+    expect(expanded()).toBe(true);
+
+    await userEvent.click(outside);
+    await expect.poll(expanded).toBe(false);
+    expect(notices()).toHaveLength(1);
+    expect(visible()).toEqual(["b", "a"]);
+
+    await publish([entry("d")]);
+    expect(expanded(), "an arrival leaves it minimized").toBe(false);
+    await openFromTitle();
+    await expect.poll(expanded).toBe(true);
+    expect(button("Show remaining work for Thread a")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("First task");
+    expect(document.body.textContent).toContain("Second task");
+    await publish([entry("e")]);
+    expect(expanded(), "an arrival leaves it open").toBe(true);
+  });
+
   it("resolves project icons from thread shells and one metadata batch, and focuses saved Workstreams", async () => {
     await using _fixture = await setupTest();
     await page.viewport(1280, 800);

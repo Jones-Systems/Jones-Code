@@ -16,6 +16,7 @@ import type {
   WorktreePublishPeerSubmitInput,
   WorktreePublishPolicySnapshot,
   WorktreePublishPolicyUpdateInput,
+  WorktreePublishPreflight,
   WorktreePublishReclaimInput,
   WorktreePublishReclaimResult,
   WorktreePublishResult,
@@ -52,6 +53,12 @@ import {
 const PENDING_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const MAX_PENDING_PER_SESSION = 5;
 const MAX_REQUESTS_PER_HOUR = 20;
+/** Something changed between the review and the push, so nothing was sent. */
+const CHANGED_SINCE_REVIEW = new Set([
+  "stale_preflight",
+  "remote_default_changed",
+  "remote_tip_changed",
+]);
 
 export class WorktreePublishError extends Schema.TaggedError<WorktreePublishError>()(
   "WorktreePublishError",
@@ -502,19 +509,25 @@ const make = Effect.gen(function* () {
             });
           }
 
+          const askAgain = Effect.fn("WorktreePublish.askAgain")(function* (
+            current: WorktreePublishPreflight,
+          ) {
+            const refreshed = yield* store
+              .savePreflight({
+                requestId: latest.item.requestId,
+                preflight: current,
+                incrementStale: true,
+              })
+              .pipe(Effect.mapError(mapSqlError));
+            return { item: refreshed!.item, stale: true };
+          });
+
           const { resolved, inspection } = yield* runPreflightForStored(latest);
           const { preflight } = inspection;
 
           // Every approval names the review it is for. Anything else gets the current one back.
           if (preflight.bindingDigest !== input.expectedBindingDigest) {
-            const refreshed = yield* store
-              .savePreflight({
-                requestId: latest.item.requestId,
-                preflight,
-                incrementStale: true,
-              })
-              .pipe(Effect.mapError(mapSqlError));
-            return { item: refreshed!.item, stale: true };
+            return yield* askAgain(preflight);
           }
 
           // Validate preconditions
@@ -588,6 +601,18 @@ const make = Effect.gen(function* () {
                 reason: `Checkout is not idle (${preflight.activeConsumers[0]!.label}). Stop or wait for active work before handover.`,
               });
             }
+          }
+
+          const { stagedFiles, stagedCount, unstagedFiles, unstagedCount } = preflight;
+          if (
+            input.decision === "push_wip_snapshot" &&
+            (stagedFiles.length !== stagedCount || unstagedFiles.length !== unstagedCount)
+          ) {
+            return yield* new WorktreePublishError({
+              code: "precondition_failed",
+              reason:
+                "A snapshot would send more changed files than a review can list. Commit some of them first.",
+            });
           }
 
           // Validate approved untracked paths are strictly a subset of safe candidates
@@ -749,6 +774,15 @@ const make = Effect.gen(function* () {
                 ),
               });
             }
+            // A snapshot's branch that is taken stays taken, so a new review could not help.
+            const canAskAgain = publishesBranch || gitErr.code !== "remote_tip_changed";
+            if (CHANGED_SINCE_REVIEW.has(gitErr.code) && canAskAgain) {
+              yield* store
+                .returnToPending(latest.item.requestId)
+                .pipe(Effect.mapError(mapSqlError));
+              const current = yield* runPreflightForStored(latest);
+              return yield* askAgain(current.inspection.preflight);
+            }
             yield* store
               .finalizeFailedExecution({
                 requestId: latest.item.requestId,
@@ -773,7 +807,7 @@ const make = Effect.gen(function* () {
                 ),
               );
             return yield* new WorktreePublishError({
-              code: gitErr.code === "stale_preflight" ? "conflict" : "git_failed",
+              code: "git_failed",
               reason: gitErr.message,
             });
           }

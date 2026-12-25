@@ -4,6 +4,7 @@ import { groupLineageRows } from "../remoteAgentLineage/model";
 import { computeDescendantTreeStats } from "../remoteAgentLineage/subagentSummary";
 import { useMachineLocation } from "../remoteAgentLineage/useMachineLocation";
 import { useParentLink } from "../remoteAgentLineage/useParentLink";
+import { type ChildAgent, ChildBrowsers } from "../previewHandoff/ChildBrowsers";
 import { LinkedThreadsSection, LinkedContinuationFocusContext } from "./LinkedThreadsSection";
 import { LinkedLineageGroups } from "./LinkedLineageGroups";
 import { buildLinkedEntries, type LinkedEntry } from "./model";
@@ -576,6 +577,17 @@ export function JonesLinkedRelationshipsPanel(props: {
       directSubagentRoots.push(scopeThreadRef(props.environmentId, agent.childThreadId));
     }
   }
+  const childAgents = projected.flatMap((agent): ChildAgent[] => {
+    const childRef =
+      agent.remoteChild !== undefined
+        ? scopeThreadRef(agent.remoteChild.environmentId, agent.remoteChild.threadId)
+        : agent.childThreadId !== null
+          ? scopeThreadRef(props.environmentId, agent.childThreadId)
+          : null;
+    if (childRef === null) return [];
+    const title = graph.nodes.get(childRef.threadId)?.thread?.title ?? agent.title;
+    return [{ ref: childRef, title: title ? formatSubagentDisplayTitle(title) : null }];
+  });
   const descendantStats = computeDescendantTreeStats(directSubagentRoots, allThreadShells);
   const treeRunningCount = runningCount + descendantStats.nestedRunningCount;
   const totalSpawnedCount = entries.length + unattachedCount + descendantStats.nestedSpawnedCount;
@@ -589,6 +601,7 @@ export function JonesLinkedRelationshipsPanel(props: {
       count={entries.length}
       totalSpawnedCount={totalSpawnedCount}
       incomplete={linked.incomplete}
+      lead={<ChildBrowsers parentRef={ref} agents={childAgents.toReversed()} />}
       continued={entries.some((entry) =>
         entry.relations.some(
           ({ link }) => link.kind === "continuation" && sameEndpoint(link.from, ref),

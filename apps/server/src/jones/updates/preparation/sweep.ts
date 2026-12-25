@@ -18,6 +18,7 @@ import {
 } from "../../cloud/stageStorage.ts";
 import { retireStaleStagedSelections, stageSelectionReferences } from "../stagedSelection.ts";
 import { ownedScratchRemover } from "../../cloud/ownedScratch.ts";
+import { stageSlotHold } from "./stageSlots.ts";
 import {
   preparationLifecycle,
   preparationLifecycleJobIds,
@@ -176,9 +177,20 @@ async function sweepStageStorage(baseDir: string, keepJob: string) {
             const runnable = new Set([state.activeVersion]);
             if (update?.status === "committed") runnable.add(update.fromVersion);
             if (reservation.mode === "legacy") {
-              // Older launchers still install from the shared cache. Keep abandoned
-              // publications charged without claiming ownership of their bytes.
-              if (!committed && !(await absent(published))) return false;
+              // Older launchers install from the shared cache, so its bytes always stay. The slot
+              // is freed only when nothing can still install or run this version.
+              if (
+                !(await absent(published)) &&
+                stageSlotHold(
+                  reservation,
+                  state,
+                  await stageSelectionReferences(
+                    baseDir,
+                    (binding) => binding.activeVersion === state.activeVersion,
+                  ),
+                ) !== undefined
+              )
+                return false;
             } else {
               const privateAbsent = await absent(privateStagePath(baseDir, reservation.handle));
               const acceptedCommit =

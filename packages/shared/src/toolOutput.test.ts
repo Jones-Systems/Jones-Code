@@ -50,6 +50,11 @@ describe("compactDynamicToolOutput", () => {
     expect(
       compactT3McpToolOutput("t3-code.preview_recording_stop", { isError: true, id: "ignored" }),
     ).toEqual({ isError: true });
+    expect(
+      compactT3McpToolOutput("t3-code.preview_save_download", {
+        structuredContent: { id: "thread-download-1", path: "/tmp/report.csv" },
+      }),
+    ).toEqual({ id: "thread-download-1" });
     expect(compactT3McpToolOutput("other.send_to_user", output)).toBeUndefined();
   });
 

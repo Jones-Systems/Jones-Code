@@ -1833,7 +1833,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
         NodeFS.utimesSync(file, atime, mtime);
       },
     ],
-  ] as const)("sends no snapshot when %s after the last inspection", ([, change]) => {
+  ] as const)("asks again when %s after the last inspection", ([, change]) => {
     const fx = setupRepoFixture("feat/late-change");
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
     testFixture.getStore()!.beforePush = () => change(fx.worktreeDir);
@@ -1843,18 +1843,112 @@ describe.concurrent("WorktreePublishService push destination", () => {
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-late", "commits_and_wip");
       expect(preflight).toMatchObject({ stagedFiles: [], untrackedCandidates: [] });
+      const decided = yield* svc.decideOwnerRequest(requestId, {
+        decision: "push_wip_snapshot",
+        expectedBindingDigest: preflight.bindingDigest,
+      });
+      expect(decided).toMatchObject({
+        stale: true,
+        item: { status: "pending", decision: null, decidedBy: null, staleCount: 1 },
+      });
+      expect(decided.item.preflight!.bindingDigest).not.toBe(preflight.bindingDigest);
+      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("asks again about a handover whose remote changed, and can still hand over", () => {
+    const branch = "feat/late-handover";
+    const fx = setupRepoFixture(branch);
+    testFixture.getStore()!.beforePush = () => {
+      runGit(fx.remoteDir, ["branch", "trunk", "main"]);
+      runGit(fx.remoteDir, ["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+      delete testFixture.getStore()!.beforePush;
+    };
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-late-handover");
+      const asked = yield* svc.decideOwnerRequest(requestId, {
+        decision: "hand_over",
+        expectedBindingDigest: preflight.bindingDigest,
+      });
+      expect(asked).toMatchObject({ stale: true, item: { status: "pending" } });
+      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
+
+      const handedOver = yield* svc.decideOwnerRequest(requestId, {
+        decision: "hand_over",
+        expectedBindingDigest: asked.item.preflight!.bindingDigest,
+      });
+      expect(handedOver.item).toMatchObject({
+        status: "published",
+        result: { ownership: "transferred" },
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("asks again when more commits would be sent than the review showed", () => {
+    const branch = "feat/more-commits";
+    const fx = setupRepoFixture(branch);
+    runGit(fx.worktreeDir, ["switch", "-c", "release", "main"]);
+    commitFile(fx, "release.md", "one\n");
+    commitFile(fx, "release.md", "two\n");
+    runGit(fx.worktreeDir, ["push", "origin", "release"]);
+    runGit(fx.worktreeDir, ["switch", "-C", branch]);
+    commitOnCheckout(fx, 5);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-more-commits");
+      expect(preflight.unpushedCount).toBe(1);
+      runGit(fx.remoteDir, ["update-ref", "-d", "refs/heads/release"]);
+      const asked = yield* svc.decideOwnerRequest(requestId, {
+        decision: "push_branch",
+        expectedBindingDigest: preflight.bindingDigest,
+      });
+      expect(asked).toMatchObject({ stale: true, item: { preflight: { unpushedCount: 3 } } });
+      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("lists every commit, and refuses a snapshot whose files it cannot list", () => {
+    const fx = setupRepoFixture("feat/long-lists");
+    const tree = runGit(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
+    let head = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+    const titles = Array.from({ length: 24 }, (_, index) => `change ${index + 1}`);
+    for (const title of titles) {
+      head = runGit(fx.worktreeDir, ["commit-tree", tree, "-p", head, "-m", title]);
+    }
+    runGit(fx.worktreeDir, ["reset", "--soft", head]);
+    for (let index = 0; index < 501; index++) {
+      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, `f${index}.txt`), "x\n");
+    }
+    runGit(fx.worktreeDir, ["add", "."]);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-long", "commits_and_wip");
+      expect(preflight).toMatchObject({ unpushedCount: 25, stagedCount: 501, unstagedCount: 0 });
+      expect(preflight.stagedFiles).toHaveLength(500);
+      expect(preflight.unpushedSubjects).toHaveLength(25);
+      for (const title of titles) {
+        expect(preflight.unpushedSubjects).toContainEqual(expect.stringContaining(` ${title}`));
+      }
       const decided = yield* Effect.result(
         svc.decideOwnerRequest(requestId, {
           decision: "push_wip_snapshot",
           expectedBindingDigest: preflight.bindingDigest,
         }),
       );
-      expect(decided).toMatchObject({ _tag: "Failure", failure: { code: "conflict" } });
-      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
-      expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
-        status: "failed",
-        failureCode: "stale_preflight",
+      expect(decided).toMatchObject({
+        _tag: "Failure",
+        failure: { code: "precondition_failed", reason: expect.stringContaining("can list") },
       });
+      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
+      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("pending");
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -1967,7 +2061,7 @@ esac`,
   });
 
   it.effect.each(["feat/late-default", "missing"])(
-    "does not publish automatically once the default branch became %s after the check",
+    "asks the owner once the default branch became %s after an automatic check",
     (head) => {
       const branch = "feat/late-default";
       const fx = setupRepoFixture(branch);
@@ -1979,7 +2073,7 @@ esac`,
       return Effect.gen(function* () {
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "auto_clean_push", "req-late-default");
-        expect(attempt.status).toBe("failed");
+        expect(attempt.status).toBe("pending");
         expect(remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
       }).pipe(Effect.provide(fx.layer));
     },

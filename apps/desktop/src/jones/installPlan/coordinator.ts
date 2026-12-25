@@ -125,6 +125,8 @@ const LEASE_MS = 120_000;
 const PAUSED_GATE_MESSAGE =
   "Laptop verification is temporarily unavailable. Check the Laptop before continuing.";
 const AUTO_INSTALL_HOLD = "Automatic install paused. Review the Laptop and install manually.";
+const AUTO_INSTALL_SPACE_HOLD =
+  "Automatic install paused. The Laptop doesn't have enough free space for a full backup copy, and a clone backup isn't available. Free up space, then install manually.";
 function withoutLaptopOptions({
   autoInstall: _auto,
   autoInstallHold: _hold,
@@ -189,12 +191,12 @@ const sameCandidate = (
   target.sourceSha === candidate.sourceSha &&
   target.sourceTree === candidate.sourceTree;
 
-function holdAutoInstall(plan: JonesInstallPlan): JonesInstallPlan {
+function holdAutoInstall(plan: JonesInstallPlan, reason = AUTO_INSTALL_HOLD): JonesInstallPlan {
   const { autoInstall: _auto, ...laptop } = plan.laptop;
   return {
     ...plan,
     revision: plan.revision + 1,
-    laptop: { ...laptop, autoInstallHold: AUTO_INSTALL_HOLD },
+    laptop: { ...laptop, autoInstallHold: reason },
   };
 }
 const DEVICE_RECOVERY_HOLD = "An earlier plan still needs recovery on this device.";
@@ -1243,18 +1245,24 @@ export function createInstallPlanCoordinator(options: {
     if (
       disposed ||
       preflight.firstInstall !== false ||
-      preflight.policies.cloneOrCopy.admissible !== true ||
       !same(preflight.binding, binding) ||
       !(started <= measured && measured <= time && time < Date.parse(preflight.expiresAt))
     )
       return undefined;
+    // Same choice the manual review offers. A required clone never falls back to a copy.
+    const policy = preflight.policies.cloneOrCopy.admissible
+      ? ("clone-or-copy" as const)
+      : preflight.clone.status === "proved" && preflight.policies.cloneRequired.admissible
+        ? ("clone-required" as const)
+        : undefined;
+    if (policy === undefined) return { hold: AUTO_INSTALL_SPACE_HOLD };
     const review: JonesInstallPlanReview = {
       stagedHandle,
       targetSource: effect.target.sourceSha,
       expectedInstalledSource: binding.expectedInstalledSource,
       currentVersion: binding.currentVersion,
       reviewedAt: now(),
-      recovery: { policy: "clone-or-copy", preflightId: preflight.preflightId },
+      recovery: { policy, preflightId: preflight.preflightId },
     };
     return { proof, review };
   };
@@ -1273,7 +1281,7 @@ export function createInstallPlanCoordinator(options: {
       return;
     // Keep native diagnostics and filesystem details out of the shared plan.
     const reviewed = await reviewDownload(effect, state, stagedHandle).catch(() => undefined);
-    if (reviewed !== undefined && !disposed) {
+    if (reviewed?.review !== undefined && !disposed) {
       const result = await handleRequest(
         { type: "laptop", action: "install", planId: plan.planId, review: reviewed.review },
         reviewed.proof,
@@ -1287,7 +1295,7 @@ export function createInstallPlanCoordinator(options: {
           !archived &&
           current.laptop.autoInstall === true &&
           current.laptop.operations.at(-1)?.operationId === effect.operationId
-            ? holdAutoInstall(current)
+            ? holdAutoInstall(current, reviewed?.hold)
             : current,
       );
   };
@@ -3523,6 +3531,8 @@ export function createInstallPlanCoordinator(options: {
             (target) => target.targetSource === sourceSha && isPlanManagedDisposition(target),
           ),
       })),
+    /** Continuous from a Laptop download's reservation through its automatic install. */
+    laptopWorkActive: (): boolean => active.size > 0,
     backgroundSuppressed: async (sourceSha: string): Promise<boolean> =>
       transact(async (snapshot) => ({
         ...snapshot,
