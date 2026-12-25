@@ -46,7 +46,7 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import {
   intent,
-  isDefiniteLaunchRefusal,
+  launchRefusalCode,
   returnBinding,
   type ObservationRow,
 } from "../remoteAdmissionOrigin/OriginStore.ts";
@@ -749,12 +749,13 @@ export const make = Effect.gen(function* () {
       observation === undefined || delivery === undefined
         ? invoke
         : invoke.pipe(
-            Effect.tapError((error) =>
-              isDefiniteLaunchRefusal(error.code)
+            Effect.tapError((error) => {
+              const code = launchRefusalCode(error);
+              return code !== undefined
                 ? delivery.complete(observation, {
                     version: 1,
                     kind: "refusal",
-                    code: error.code,
+                    code,
                     message: error.message,
                     ...(error.remoteAdmission === undefined
                       ? {}
@@ -764,8 +765,8 @@ export const make = Effect.gen(function* () {
                     observation.observation_key,
                     error.remoteAdmission?.status === "held" ? "held" : "sent_unknown",
                     error.remoteAdmission,
-                  ),
-            ),
+                  );
+            }),
           );
     const result = yield* launchAwareInvoke.pipe(
       Effect.tap(() =>

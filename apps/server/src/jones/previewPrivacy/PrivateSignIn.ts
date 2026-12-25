@@ -13,6 +13,7 @@ interface Family {
   private: boolean;
   /** Counts how often private sign-in started, so work that ran across one is noticed. */
   starts: number;
+  ending?: { readonly starts: number; readonly done: Promise<void> };
 }
 
 /**
@@ -134,16 +135,27 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       await Promise.all([publish(family), ...openTabs(family).map(host.discardRecording)]);
     },
 
-    end: async (tabKey: string) => {
+    end: (tabKey: string): Promise<void> => {
       const family = families.get(tabKey);
-      if (!family?.private) return;
-      const { starts } = family;
-      await Promise.all(openTabs(family).map(host.releaseViewer));
-      // Somebody asked for privacy again meanwhile, so that request stands.
-      if (family.starts !== starts) return;
-      family.private = false;
-      changedHands(family);
-      await publish(family);
+      if (!family?.private) return family?.ending?.done ?? Promise.resolve();
+      const { starts, ending } = family;
+      if (ending?.starts === starts) return ending.done;
+      const done = Promise.resolve()
+        .then(async () => {
+          // A release from an earlier sign-in may still be draining viewer input.
+          if (ending) await ending.done;
+          if (family.starts !== starts) return;
+          await Promise.all(openTabs(family).map(host.releaseViewer));
+          if (family.starts !== starts) return;
+          family.private = false;
+          changedHands(family);
+          await publish(family);
+        })
+        .finally(() => {
+          if (family.ending?.done === done) delete family.ending;
+        });
+      family.ending = { starts, done };
+      return done;
     },
 
     /** The tab closed for good. */

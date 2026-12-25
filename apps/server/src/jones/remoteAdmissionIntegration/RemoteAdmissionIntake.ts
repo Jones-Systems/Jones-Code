@@ -516,18 +516,19 @@ const make = Effect.gen(function* () {
           Effect.fail(isOrchestratorMcpFailure(error.cause) ? error.cause : error),
       }),
     );
-    const use = (claim: Effect.Success<typeof acquire>) => runClaim(claim, handler);
     // Install recovery atomically with claiming. A disconnected caller or a defect can
     // interrupt any step between the durable claim and the terminal transaction.
-    const saved = yield* record.envelope.operation === "t3_thread_send"
-      ? Effect.acquireUseRelease(acquire, use, (claim, exit) => {
-          if (!claim.claimed || Exit.isSuccess(exit)) return Effect.void;
-          return settleInterrupted(claim.record).pipe(
-            Effect.asVoid,
-            Effect.ensuring(Effect.sync(() => claimedHere.delete(record.id))),
-          );
-        })
-      : Effect.flatMap(acquire, use);
+    const saved = yield* Effect.acquireUseRelease(
+      acquire,
+      (claim) => runClaim(claim, handler),
+      (claim, exit) => {
+        if (!claim.claimed || Exit.isSuccess(exit)) return Effect.void;
+        return settleInterrupted(claim.record).pipe(
+          Effect.asVoid,
+          Effect.ensuring(Effect.sync(() => claimedHere.delete(record.id))),
+        );
+      },
+    );
     return yield* deliver(saved);
   });
   // Bound the wait, even for an uninterruptible handler. Only the waiter writes the

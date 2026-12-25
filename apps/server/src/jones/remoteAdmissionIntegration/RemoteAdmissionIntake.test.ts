@@ -885,9 +885,14 @@ it.effect.each(["target configuration", "screening settings"] as const)(
   },
 );
 
-it.effect.each(["disconnect", "handler defect"] as const)(
-  "a send interrupted by a %s leaves a closed, unreplayed claim without a restart",
-  (reason) =>
+it.effect.each([
+  ["t3_thread_send", "disconnect"],
+  ["t3_thread_send", "handler defect"],
+  ["t3_thread_launch", "disconnect"],
+  ["t3_thread_launch", "handler defect"],
+] as const)(
+  "a %s interrupted by a %s leaves a closed, unreplayed claim without a restart",
+  ([operation, reason]) =>
     Effect.gen(function* () {
       const intake = yield* Intake.RemoteAdmissionIntake;
       yield* enable(intake);
@@ -895,7 +900,7 @@ it.effect.each(["disconnect", "handler defect"] as const)(
       const crash = yield* Deferred.make<void>();
       let calls = 0;
       intake.register(
-        "t3_thread_send",
+        operation,
         () =>
           Effect.gen(function* () {
             calls++;
@@ -906,7 +911,7 @@ it.effect.each(["disconnect", "handler defect"] as const)(
         target,
       );
       const params = { threadId: "destination", clientRequestId: "lost", message: "Synthetic" };
-      const send = intake.invoke("t3_thread_send", params, invocation);
+      const send = intake.invoke(operation, params, invocation);
       const caller = yield* send.pipe(Effect.forkChild);
       yield* Deferred.await(started);
       const claim = (yield* intake.snapshot()).pending[0]!;
@@ -924,20 +929,29 @@ it.effect.each(["disconnect", "handler defect"] as const)(
     }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
 );
 
-it.effect("a handler interrupted after claiming is never blindly dispatched again", () =>
+it.effect("a live claim cannot be withdrawn or dispatched again", () =>
   Effect.gen(function* () {
     const intake = yield* Intake.RemoteAdmissionIntake;
     yield* enable(intake);
+    const started = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
     let calls = 0;
     intake.register(
       "t3_thread_launch",
       () =>
         Effect.sync(() => {
           calls++;
-        }).pipe(Effect.andThen(Effect.die("synthetic lost dispatch response"))),
+        }).pipe(
+          Effect.andThen(Deferred.succeed(started, undefined)),
+          Effect.andThen(Deferred.await(finish)),
+          Effect.andThen(Effect.die("synthetic lost dispatch response")),
+        ),
       target,
     );
-    yield* intake.invoke("t3_thread_launch", input, invocation).pipe(Effect.exit);
+    const caller = yield* intake
+      .invoke("t3_thread_launch", input, invocation)
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
     const record = (yield* intake.snapshot()).pending[0]!;
     expect(record.status).toBe("dispatching");
     yield* rejectUnboundWithdrawal(intake, record);
@@ -952,6 +966,8 @@ it.effect("a handler interrupted after claiming is never blindly dispatched agai
     yield* intake.resumeApproved();
     expect(yield* bindings).toEqual(before);
     expect((yield* intake.snapshot()).pending[0]).toEqual(record);
+    yield* Deferred.succeed(finish, undefined);
+    expect(Exit.isFailure(yield* Fiber.await(caller))).toBe(true);
     expect(calls).toBe(1);
   }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
 );
@@ -1973,9 +1989,19 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
 );
 
-it.effect.each(["linked", "independent", "unproven reserved identity"] as const)(
-  "receiver restart checks the exact receipt after a %s question response committed",
+const questionReceiptRecovery = (
+  ["linked", "independent", "unproven reserved identity"] as const
+).flatMap(
   (answeredBy) =>
+    [
+      [answeredBy, "on disconnect"],
+      [answeredBy, "on restart"],
+    ] as const,
+);
+
+it.effect.each(questionReceiptRecovery)(
+  "the receiver checks the exact %s question receipt %s",
+  ([answeredBy, recovery]) =>
     Effect.gen(function* () {
       yield* migrateCommandReceipts;
       yield* migrateQuestionAnswers;
@@ -2006,6 +2032,10 @@ it.effect.each(["linked", "independent", "unproven reserved identity"] as const)
           error: null,
         });
 
+      const restartRequired = recovery === "on restart";
+      if (restartRequired)
+        yield* sql`CREATE TRIGGER refuse_interrupted_result BEFORE INSERT ON jones_remote_admission_results
+          BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END`;
       yield* Effect.scoped(
         Effect.gen(function* () {
           const original = yield* buildReceiver();
@@ -2041,14 +2071,17 @@ it.effect.each(["linked", "independent", "unproven reserved identity"] as const)
           expect(
             yield* sql`SELECT status FROM jones_remote_admissions`,
             JSON.stringify(exited),
-          ).toEqual([{ status: "dispatching" }]);
+          ).toEqual([{ status: restartRequired ? "dispatching" : "dispatched" }]);
           expect(yield* sql`SELECT result_sequence FROM orchestration_command_receipts`).toEqual([
             { result_sequence: sequence },
           ]);
-          expect(yield* sql`SELECT admission_id FROM jones_remote_admission_results`).toEqual([]);
+          expect(yield* sql`SELECT admission_id FROM jones_remote_admission_results`).toHaveLength(
+            restartRequired ? 0 : 1,
+          );
         }),
       );
 
+      if (restartRequired) yield* sql`DROP TRIGGER refuse_interrupted_result`;
       const restarted = yield* buildReceiver();
       let replayed = 0;
       restarted.register(
