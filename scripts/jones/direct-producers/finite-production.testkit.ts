@@ -54,6 +54,7 @@ async function git(cwd: string, args: string[]) {
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
           GIT_NO_LAZY_FETCH: "1",
+          GIT_ALLOW_PROTOCOL: "",
           GIT_OPTIONAL_LOCKS: "0",
           GIT_AUTHOR_NAME: "Fixture",
           GIT_AUTHOR_EMAIL: "fixture@example.invalid",

@@ -2015,11 +2015,20 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 },
           ).pipe(
             Effect.catch((error) => {
+              const kind = error.payload instanceof MspError ? error.payload.kind : undefined;
               missingNativeSession =
-                requestedId !== undefined &&
-                error.payload instanceof MspError &&
-                (error.payload.kind === "sessionNotFound" || error.payload.kind === "notFound");
-              return Effect.fail(error);
+                requestedId !== undefined && (kind === "sessionNotFound" || kind === "notFound");
+              return Effect.fail(
+                existing !== undefined && requestedId !== undefined && kind === "sessionNotFound"
+                  ? new ProviderAdapter.ProviderAdapterResumeThreadError({
+                      driver: MUSE_PROVIDER,
+                      providerSessionId: input.providerSessionId,
+                      providerThreadId: existing.id,
+                      unappliedSourceNativeId: requestedId,
+                      cause: error,
+                    })
+                  : error,
+              );
             }),
             Effect.flatMap((value) => decode(MuseSessionResult, value)),
           );
@@ -2399,14 +2408,15 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             existingProviderThread: args.providerThread,
           }).pipe(
             commands.withPermits(1),
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterResumeThreadError({
-                  driver: MUSE_PROVIDER,
-                  providerSessionId: input.providerSessionId,
-                  providerThreadId: args.providerThread.id,
-                  cause,
-                }),
+            Effect.mapError((cause) =>
+              cause._tag === "ProviderAdapterResumeThreadError"
+                ? cause
+                : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                    driver: MUSE_PROVIDER,
+                    providerSessionId: input.providerSessionId,
+                    providerThreadId: args.providerThread.id,
+                    cause,
+                  }),
             ),
           ),
         startTurn: (args) =>

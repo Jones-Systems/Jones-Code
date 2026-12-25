@@ -90,7 +90,6 @@ it("fixes all command and helper controls while preserving Git excludes", () => 
   expect(input.command).toBe("git");
   expect(input.args).toEqual([
     "--no-pager",
-    "--no-lazy-fetch",
     "--no-optional-locks",
     "-c",
     "core.fsmonitor=false",
@@ -121,6 +120,7 @@ it("fixes all command and helper controls while preserving Git excludes", () => 
     "x\ny",
   ]);
   expect(input.timeoutMs).toBe(1500);
+  expect(input.env).toMatchObject({ GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
   const ignored = probeCommand({ kind: "ignoredPaths" }, "/workspace", 30_000);
   expect(ignored.args).toContain("--exclude-standard");
   expect(ignored.timeoutMs).toBe(10_000);
