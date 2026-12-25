@@ -11,6 +11,10 @@
   "allowedImports": [
     {
       "from": "apps/server/src/sourceControl/SourceControlRepositoryService.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/sourceControl/SourceControlRepositoryService.ts",
       "to": "apps/server/src/jones/git/fullClone.ts"
     },
     {
