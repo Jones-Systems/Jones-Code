@@ -5380,7 +5380,7 @@
       "id": "phone-sign-out",
       "tests": [
         "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
-        "apps/mobile/src/jones/cloudSignOut/signOut.test.ts"
+        "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts"
       ],
       "scope": "Signing out on either phone app is cleaned up by the account that leaves. Its last token and any registration on its way are taken before the next account starts, late answers for it are ignored, and only this phone's own data is waited for. The phone also turns pushes off itself on iOS, which needs no connection; Android already drops pushes of an account that is not configured. The trial phone app says so when an account's servers could not be removed. Hooks: cloud.ts, pushRegistration.ts and the T3Platform native module (unregisterForPushNotifications) in apps/mobile-nitro; cloudAccountService.ts and remoteRegistration.ts in apps/mobile."
     },
