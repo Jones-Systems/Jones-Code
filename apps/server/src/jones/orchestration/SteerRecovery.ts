@@ -271,12 +271,20 @@ export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
   );
 }
 
-const codexLostCodes = new Set<string | null>(["codexProcessExited", "codexAppServerUnresponsive"]);
+/** Failures Jones Code saves itself when Codex stops answering, exits or never confirms a start. */
+const codexLostCodes = new Set<string | null>([
+  "codexProcessExited",
+  "codexAppServerUnresponsive",
+  "codex_start_unknown",
+  "codex_silence_stop_confirmed",
+  "codex_turn_silent",
+]);
 
 /**
  * Codex can record a steer, even one it refuses, and say so only at the end of the turn. When the
- * server or Codex stopped before that, nobody knows whether the agent read it. Such a turn never
- * got an end from Codex: it still shows as running, or recovery marked it `cancelled`.
+ * server or Codex stopped before that, nobody knows whether the agent read it. Such a turn still
+ * shows as running, was marked `cancelled` by recovery, or was marked `failed` without an error
+ * from Codex: a failure counts as Codex's own only when its saved error says so.
  */
 export function leavesReadUnknown(
   effect: OrchestrationEffectV2,
@@ -286,15 +294,11 @@ export function leavesReadUnknown(
 ) {
   if (effect.attemptCount === 0 || nativeOfferId === unofferedSteer) return false;
   if (turn?.nativeTurnRef?.driver !== "codex") return false;
-  return (
-    !["completed", "failed", "interrupted"].includes(turn.status) ||
-    errors.some(
-      (item) =>
-        item.type === "error" &&
-        item.providerTurnId === turn.id &&
-        codexLostCodes.has(item.failure.code),
-    )
+  if (turn.status !== "failed") return turn.status !== "completed" && turn.status !== "interrupted";
+  const failures = errors.flatMap((item) =>
+    item.type === "error" && item.providerTurnId === turn.id ? [item.failure.code] : [],
   );
+  return failures.length === 0 || failures.some((code) => codexLostCodes.has(code));
 }
 
 export function provesRecoverableSteer(
