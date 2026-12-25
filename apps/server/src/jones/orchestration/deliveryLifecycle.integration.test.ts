@@ -34,6 +34,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { createPendingAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as Checkpoints from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -47,6 +48,7 @@ import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Queue from "../../orchestration-v2/QueueCompatibility.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../../orchestration-v2/ThreadMessageIntake.ts";
@@ -597,7 +599,15 @@ const fixture = (runEffectWorker: boolean) =>
         ),
       ),
     );
-    const layer = Layer.mergeAll(runtime, external, receipts, threads, launches, eventStore);
+    const layer = Layer.mergeAll(
+      runtime,
+      external,
+      receipts,
+      threads,
+      launches,
+      eventStore,
+      database,
+    );
     const launch = (key: string) =>
       ({
         commandId: CommandId.make(`launch:${key}`),
@@ -1172,6 +1182,80 @@ it.effect("a launch retried after its upload is gone returns the thread it alrea
         assert.equal(refused._tag, "AttachmentClaimError");
         assert.lengthOf((yield* threads.getThreadProjection(shell.threadId)).messages, 0);
       }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { sends: "a message", bootstrap: false },
+  { sends: "a new thread", bootstrap: true },
+])("$sends repeated over HTTP keeps one copy of its upload and outlives it", ({ bootstrap }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture(false);
+      yield* Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const threads = yield* Threads.ThreadManagementService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+          VALUES(${projectId},'Synthetic delivery',${f.cwd},'[]','2026-11-02T00:00:00.000Z','2026-11-02T00:00:00.000Z')`;
+        const { initialMessage: _message, ...shell } = f.launch("http-repeat");
+        if (!bootstrap) yield* Intake.launchThread(shell);
+        const id = createPendingAttachmentId();
+        const pending = path.join(attachmentsDir, `${id}.png`);
+        yield* fs.writeFile(pending, new Uint8Array([1, 2, 3]));
+        const send = Effect.flatMap(Queue.QueueCompatibility, (queue) =>
+          queue.dispatch({
+            type: "thread.turn.start",
+            commandId: "http-repeat:send",
+            threadId: shell.threadId,
+            createdAt: "2026-11-02T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            message: {
+              messageId: "http-repeat:message",
+              role: "user",
+              text: "Look at this",
+              attachments: [
+                { type: "image", id, name: "screen.png", mimeType: "image/png", sizeBytes: 3 },
+              ],
+            },
+            ...(bootstrap
+              ? {
+                  bootstrap: {
+                    createThread: {
+                      projectId,
+                      title: shell.title,
+                      modelSelection: selection,
+                      runtimeMode: "full-access",
+                      interactionMode: "default",
+                      branch: null,
+                      worktreePath: null,
+                      createdAt: "2026-11-02T00:00:00.000Z",
+                    },
+                  },
+                }
+              : {}),
+          }),
+        );
+        const stored = fs
+          .readDirectory(attachmentsDir)
+          .pipe(Effect.map((names) => names.toSorted()));
+        const accepted = yield* send;
+        const kept = yield* stored;
+        assert.lengthOf(kept, 2);
+        assert.deepEqual(yield* send, accepted);
+        assert.deepEqual(yield* stored, kept);
+        yield* fs.remove(pending);
+        assert.deepEqual(yield* send, accepted);
+        const { messages } = yield* threads.getThreadProjection(shell.threadId);
+        assert.deepEqual(
+          messages.flatMap((message) => message.attachments.map(({ id }) => `${id}.png`)),
+          yield* stored,
+        );
+      }).pipe(Effect.provide(Queue.layer.pipe(Layer.provideMerge(f.layer))));
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );
