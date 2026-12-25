@@ -568,8 +568,9 @@ results and unresolved findings; absence of a bot review is not a failure.
 
 The required merge check is **`Check`**, the final required job of the `CI` workflow
 (`.github/workflows/ci.yml`). It aggregates the required pull-request jobs in that
-workflow and fails on failed or cancelled jobs, failed change detection, and
-unexplained skips. A skip is intentional only when a successful classifier
+workflow and fails on failed or cancelled jobs, failed change detection,
+unexplained skips, and a missing `thread-transfer-results` artifact when the server
+shards were selected. A skip is intentional only when a successful classifier
 explicitly selects that job out. Linux selection preserves full runs for main
 pushes (except an exact-tree replay, below), unknown or unreadable changes, and
 complete-stack qualification; the macOS enrollment and native-source gates remain
