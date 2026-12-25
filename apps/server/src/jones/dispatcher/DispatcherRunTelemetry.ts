@@ -1,3 +1,5 @@
+import type { DispatcherRunUsage } from "@t3tools/contracts/jones/dispatcher";
+import type { RuntimeIdentityAttestation } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
@@ -9,10 +11,13 @@ import type {
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
+import { observedModel } from "./modelSummary.ts";
+
 const REMEMBERED_RUNS = 4096;
 const discovery = new Set([
   "t3_thread_list",
   "t3_thread_read",
+  "t3_thread_search",
   "t3_project_list",
   "t3_workstreams_list",
   "t3_thread_workstream_read",
@@ -22,7 +27,7 @@ const discovery = new Set([
 const send = "t3_thread_send";
 const launch = "t3_thread_launch";
 
-type RunClass = "owner_route" | "owner_launch" | "worker_callback" | "scheduled" | "other";
+export type RunClass = "owner_route" | "owner_launch" | "worker_callback" | "scheduled" | "other";
 type Outcome = "completed" | "failed" | "cancelled" | "interrupted";
 type Usage = NonNullable<OrchestrationV2ProviderTurn["tokenUsage"]>;
 type DiscoveryCount = { calls: number; resultBytes: number | null };
@@ -34,9 +39,20 @@ type Conversation = {
   readonly usage?: Usage;
   readonly sessionId?: string | null | undefined;
   readonly nativeId?: string | null | undefined;
+  readonly identity?: RuntimeIdentityAttestation | undefined;
 };
+/** One finished run. It carries no message text. */
+export interface ObservedDispatcherRun {
+  readonly run: OrchestrationV2Run;
+  readonly runClass: RunClass;
+  readonly outcome: Outcome;
+  readonly observedModel: string | null;
+  readonly completeObservation: boolean;
+  /** Null when nothing watched the run. */
+  readonly usage: DispatcherRunUsage | null;
+}
 
-function outcomeOf(status: OrchestrationV2Run["status"]): Outcome | undefined {
+export function outcomeOf(status: OrchestrationV2Run["status"]): Outcome | undefined {
   switch (status) {
     case "completed":
     case "failed":
@@ -46,7 +62,7 @@ function outcomeOf(status: OrchestrationV2Run["status"]): Outcome | undefined {
   }
 }
 
-function classifyOrigin(
+export function classifyOrigin(
   origin: Pick<
     OrchestrationV2ConversationMessage,
     "createdBy" | "senderThreadId" | "linkedSender" | "scheduledTaskId"
@@ -70,6 +86,7 @@ type RunObservation = {
   pending: number;
   starting: number | null;
   ending: number | null;
+  observedModel: string | null;
   firstSend: number | null;
   firstLaunch: number | null;
   sends: number;
@@ -82,7 +99,7 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V) {
   if (map.size > REMEMBERED_RUNS) map.delete(map.keys().next().value!);
 }
 
-function millisecondsSince(time: number | null, start: DateTime.Utc | null): number | null {
+export function millisecondsSince(time: number | null, start: DateTime.Utc | null): number | null {
   return time === null || start === null ? null : Math.max(0, time - DateTime.toEpochMillis(start));
 }
 
@@ -94,7 +111,7 @@ export function makeDispatcherRunTelemetry() {
   const conversations = new Map<ProviderThreadId, Conversation>();
   const origins = new Map<OrchestrationV2ConversationMessage["id"], Origin>();
 
-  function publish(observation: RunObservation) {
+  function publish(observation: RunObservation): ObservedDispatcherRun | undefined {
     const { run } = observation;
     const outcome = outcomeOf(run.status);
     if (!outcome || observation.pending !== 0 || counted.has(run.id)) return;
@@ -103,28 +120,27 @@ export function makeDispatcherRunTelemetry() {
     const counts = [...observation.discovery.values()];
     const discoveryCalls = counts.reduce((total, count) => total + count.calls, 0);
     return {
-      schema: "jones.dispatcher-run/v1",
+      run,
       runClass:
         observation.origin === "owner_route" && observation.launches > 0
           ? "owner_launch"
           : (observation.origin ?? "other"),
       outcome,
-      startingContextTokens: observation.starting,
-      endingContextTokens: observation.ending,
-      discoveryCalls,
-      discoveryResultBytes: counts.some((count) => count.resultBytes === null)
-        ? null
-        : counts.reduce((total, count) => total + (count.resultBytes ?? 0), 0),
-      discoveryByTool: Object.fromEntries(observation.discovery),
-      sendCalls: observation.sends,
-      launchCalls: observation.launches,
-      timeToFirstSendMs: millisecondsSince(observation.firstSend, run.startedAt),
-      timeToFirstLaunchMs: millisecondsSince(observation.firstLaunch, run.startedAt),
-      durationMs: millisecondsSince(
-        run.completedAt === null ? null : DateTime.toEpochMillis(run.completedAt),
-        run.startedAt,
-      ),
+      observedModel: observation.observedModel,
       completeObservation: observation.complete && observation.origin !== undefined,
+      usage: {
+        startingContextTokens: observation.starting,
+        endingContextTokens: observation.ending,
+        discoveryCalls,
+        discoveryResultBytes: counts.some((count) => count.resultBytes === null)
+          ? null
+          : counts.reduce((total, count) => total + (count.resultBytes ?? 0), 0),
+        discoveryByTool: Object.fromEntries(observation.discovery),
+        sendCalls: observation.sends,
+        launchCalls: observation.launches,
+        timeToFirstSendMs: millisecondsSince(observation.firstSend, run.startedAt),
+        timeToFirstLaunchMs: millisecondsSince(observation.firstLaunch, run.startedAt),
+      },
     };
   }
 
@@ -140,6 +156,7 @@ export function makeDispatcherRunTelemetry() {
         pending: 0,
         starting: null,
         ending: null,
+        observedModel: null,
         firstSend: null,
         firstLaunch: null,
         sends: 0,
@@ -166,10 +183,10 @@ export function makeDispatcherRunTelemetry() {
       return;
     }
     if (active === run.id) active = undefined;
-    observation.ending =
-      run.providerThreadId === null
-        ? null
-        : (conversations.get(run.providerThreadId)?.usage?.usedTokens ?? null);
+    const conversation =
+      run.providerThreadId === null ? undefined : conversations.get(run.providerThreadId);
+    observation.ending = conversation?.usage?.usedTokens ?? null;
+    observation.observedModel = observedModel(run.providerInstanceId, conversation?.identity);
     return publish(observation);
   }
 
@@ -199,6 +216,7 @@ export function makeDispatcherRunTelemetry() {
       ...(switched ? {} : previous),
       nativeId,
       sessionId: thread.providerSessionId,
+      identity: thread.runtimeIdentity,
     });
     if (switched) {
       for (const observation of runs.values()) {
