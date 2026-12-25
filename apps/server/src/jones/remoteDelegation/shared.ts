@@ -53,28 +53,8 @@ export const backoffDelayMillis = (failures: number, jitter: number): number =>
     Duration.toMillis(BACKOFF_BASE) * 2 ** (failures - 1) * jitter,
   );
 
-const MAX_LINKED_READ_PAGES = 100;
-const MAX_LINKED_READ_RECORDS = 5_000;
-
-/** Bound one sequential scan, including any speculative reads it uses. */
-export function limitLinkedReads<Input, Page, E, R>(
-  read: (input: Input) => Effect.Effect<Page, E, R>,
-  records: (page: Page) => number,
-) {
-  let pagesLeft = MAX_LINKED_READ_PAGES;
-  let recordsLeft = MAX_LINKED_READ_RECORDS;
-  return (input: Input): Effect.Effect<Page | undefined, E, R> =>
-    Effect.suspend(() => {
-      if (pagesLeft === 0 || recordsLeft <= 0) return Effect.undefined;
-      pagesLeft--;
-      return read(input).pipe(
-        Effect.map((page) => {
-          recordsLeft -= records(page);
-          return recordsLeft < 0 ? undefined : page;
-        }),
-      );
-    });
-}
+const MAX_PROJECT_PAGES = 100;
+const MAX_PROJECTS = 5_000;
 
 export const incompleteLinkedProjects =
   "The linked project list could not be read completely. Choose a project by ID.";
@@ -92,13 +72,14 @@ export const scanLinkedProjects = Effect.fn("LinkedProjects.scan")(function* <Pr
 ): Effect.fn.Return<ReadonlyArray<Match> | undefined, E, R> {
   const matches: Match[] = [];
   const seen = new Set<number>();
-  const readPage = limitLinkedReads(read, (page) => page.projects.length);
+  let projects = 0;
   let cursor: number | null = 0;
   while (cursor !== null) {
-    if (seen.has(cursor)) return undefined;
+    if (seen.has(cursor) || seen.size === MAX_PROJECT_PAGES || projects >= MAX_PROJECTS)
+      return undefined;
     seen.add(cursor);
-    const page: LinkedProjectPage<Project> | undefined = yield* readPage(cursor);
-    if (page === undefined) return undefined;
+    const page: LinkedProjectPage<Project> = yield* read(cursor);
+    projects += page.projects.length;
     for (const project of page.projects) {
       const found = match(project);
       if (found === undefined) continue;
