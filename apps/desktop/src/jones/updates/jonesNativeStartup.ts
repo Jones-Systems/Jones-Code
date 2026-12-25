@@ -4,13 +4,13 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import {
+  dropScratchName,
   holdJonesNativeWriterFence,
   holdJonesDesktopOwner,
   asJonesNativeStartupRefusal,
   JonesNativeStartupRefusal,
   type JonesNativeWriterAdmission,
 } from "@t3tools/shared/jones/nativeWriterFence";
-import { dropScratchName } from "@t3tools/shared/jones/privateJournal";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
 

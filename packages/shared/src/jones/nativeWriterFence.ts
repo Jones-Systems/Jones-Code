@@ -586,6 +586,24 @@ function isStartupSettleable(
   );
 }
 
+/**
+ * A stop just after `publishPrivateFile` named a finished file leaves it the name it was written
+ * under as well, and readers refuse a file with two names. This drops that name, and only that: a
+ * file with any other second name keeps it and stays refused.
+ */
+export function dropScratchName(file: string): void {
+  const info = NodeFS.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isFile() || info.nlink !== 2n) return;
+  const directory = NodePath.dirname(file);
+  const start = `${NodePath.basename(file)}.`;
+  for (const name of NodeFS.readdirSync(directory)) {
+    if (!name.startsWith(start) || !/^[0-9a-f]{32}$/.test(name.slice(start.length))) continue;
+    const scratch = NodePath.join(directory, name);
+    const other = NodeFS.lstatSync(scratch, { bigint: true, throwIfNoEntry: false });
+    if (other?.ino === info.ino && other.dev === info.dev) NodeFS.rmSync(scratch, { force: true });
+  }
+}
+
 /** The update helper's UPDATE_RECORDS: every record that is written beside its place first. */
 const updateRecords = new Set([
   "prepare-intent.json",

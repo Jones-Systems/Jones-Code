@@ -17,8 +17,10 @@ import {
   RecoveryPreflightRefused,
   type RecoveryReview,
 } from "./recoveryPreflight.ts";
-import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
-import { dropScratchName } from "@t3tools/shared/jones/privateJournal";
+import {
+  dropScratchName,
+  type JonesNativeWriterAdmission,
+} from "@t3tools/shared/jones/nativeWriterFence";
 import type {
   LaptopInstallBinding,
   LaptopNativeOutcome,

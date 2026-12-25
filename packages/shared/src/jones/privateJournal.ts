@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
+import { dropScratchName } from "./nativeWriterFence.ts";
 
 export async function ownedDirectory(directory: string, privateMode = true): Promise<void> {
   await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -85,24 +86,6 @@ export async function replacePrivateJson(
     await NodeFSP.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-  }
-}
-
-/**
- * A stop just after `publishPrivateFile` named a finished file leaves it the name it was written
- * under as well, and readers refuse a file with two names. This drops that name, and only that: a
- * file with any other second name keeps it and stays refused.
- */
-export function dropScratchName(file: string): void {
-  const info = NodeFS.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!info?.isFile() || info.nlink !== 2n) return;
-  const directory = NodePath.dirname(file);
-  const start = `${NodePath.basename(file)}.`;
-  for (const name of NodeFS.readdirSync(directory)) {
-    if (!name.startsWith(start) || !/^[0-9a-f]{32}$/.test(name.slice(start.length))) continue;
-    const scratch = NodePath.join(directory, name);
-    const other = NodeFS.lstatSync(scratch, { bigint: true, throwIfNoEntry: false });
-    if (other?.ino === info.ino && other.dev === info.dev) NodeFS.rmSync(scratch, { force: true });
   }
 }
 
