@@ -155,6 +155,7 @@
     "apps/mobile/src/features/projects/AddProjectScreen.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/projects/AddProjectScreen.tsx": "accepted-shared",
     "apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx": "hook",
+    "apps/mobile/src/features/agent-awareness/notificationNavigation.ts": "hook",
     "apps/mobile/src/features/settings/components/SettingsDragHandle.tsx": "accepted-shared",
     "apps/mobile/src/features/threads/thread-row-emphasis.ts": "accepted-shared",
     "packages/client-runtime/src/state/connections.ts": "accepted-shared",
@@ -588,6 +589,7 @@
     "apps/mobile/src/jones/settlementNotifications/kvStore.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/navigation.test.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/navigation.ts": "jones-owned",
+    "apps/mobile/src/jones/settlementNotifications/readThreadAlerts.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/resolveOrigins.ts": "jones-owned",
     "apps/mobile/src/lib/composerContextClipboard.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.test.ts": "jones-owned",
@@ -4767,6 +4769,10 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
       "to": "apps/mobile/src/features/workstreams/listProjection.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/agent-awareness/notificationNavigation.ts",
+      "to": "apps/mobile/src/jones/settlementNotifications/readThreadAlerts.ts"
     },
     {
       "from": "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
