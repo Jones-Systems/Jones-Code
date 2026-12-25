@@ -151,6 +151,27 @@ it("alerts once even with thread notifications off and opens or rotates the fail
       tag: expect.stringMatching(/^[a-f0-9]{16}$/),
     });
     expect(mocks.notify).toHaveBeenCalledTimes(2);
+
+    // A recovery expected within moments stays quiet. A request it leaves behind does not.
+    const runId = RunId.make("recovering-run");
+    mocks.failedRunId = runId;
+    await screen.rerender(
+      ui({ ...failed, slot: { ...failed.slot, recovery: { runId, state: "recovering" } } }),
+    );
+    mocks.latest = "ready";
+    const retired = ThreadId.make("retired-dispatcher");
+    await screen.rerender(
+      ui({
+        ...host,
+        slot: {
+          ...slot,
+          revision: 2,
+          heldRequests: [{ threadId: retired, runId, failedAt: time, reason: "may_have_acted" }],
+        },
+      }),
+    );
+    await expect.element(screen.getByText("A Dispatcher request was not sent again")).toBeVisible();
+    expect(mocks.notify).toHaveBeenCalledTimes(3);
   } finally {
     mocks.latest = "ready";
     vi.unstubAllGlobals();

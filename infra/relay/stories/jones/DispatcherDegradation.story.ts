@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_AWARENESS_THREAD_KEY,
   type DispatcherDegradation,
@@ -30,6 +30,7 @@ const queuedJobIds = (batch: ReadonlyArray<unknown>) =>
   batch.map((body) => (body as { readonly payload: { readonly jobId: string } }).payload.jobId);
 
 const dispatcherThreadId = ThreadId.make("dispatcher:fixture");
+const failedRunId = RunId.make("run:fixture");
 
 /**
  * Publishes a signed Dispatcher slot event on the reserved awareness thread. `bodyRevision`
@@ -40,6 +41,7 @@ const publishDegradation = (
   issue: DispatcherDegradation["issue"],
   slotRevision: number,
   bodyRevision = slotRevision,
+  failedRun?: DispatcherDegradation["failedRun"],
 ): Story.StoryStep =>
   Story.do(`${host.id} publishes Dispatcher ${issue.status} revision ${slotRevision}`, (state) =>
     Effect.gen(function* () {
@@ -53,6 +55,7 @@ const publishDegradation = (
         threadId: dispatcherThreadId,
         observedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
         issue,
+        ...(failedRun && { failedRun }),
       };
       const proof = yield* identity.signJwt(
         {
@@ -140,6 +143,22 @@ describe("Jones: Dispatcher degradation alerts", () => {
           expect(alerts[0]?.data.alert_id).toBe(alerts[1]?.data.alert_id);
           expect(alerts[0]?.data.alert_id).not.toBe(alerts[2]?.data.alert_id);
         }),
+        Story.External.clearRecorded("fcm"),
+        publishDegradation(box, needsReset, 3, 3, { runId: failedRunId, state: "waiting" }),
+        Story.ok({ dispatcherDegradationAccepted: true }),
+        publishDegradation(box, needsReset, 4, 4, { runId: failedRunId, state: "waiting" }),
+        Story.ok({ dispatcherDegradationAccepted: true }),
+        publishDegradation(box, needsReset, 4, 4, { runId: failedRunId, state: "stopped" }),
+        Story.ok({ dispatcherDegradationAccepted: true }),
+        Story.drainFcm(),
+        Story.expect("a failed run keeps one alert per state across slot revisions", ({ ctx }) => {
+          const [waiting, repeated, stopped] = fcmMessages(ctx.http.fcmRequests).map(
+            ({ data }) => data,
+          );
+          expect(repeated?.alert_id).toBe(waiting?.alert_id);
+          expect(stopped?.alert_id).not.toBe(waiting?.alert_id);
+          expect(stopped?.alert_body).not.toBe(waiting?.alert_body);
+        }),
         Story.expect("slot events never become activity rows", ({ ctx }) =>
           Effect.promise(() => ctx.db.select().from(RelaySchema.relayAgentActivityRows)).pipe(
             Effect.map((rows) => expect(rows).toHaveLength(0)),
@@ -148,7 +167,7 @@ describe("Jones: Dispatcher degradation alerts", () => {
         Story.drainApns(),
         Story.expect("iOS queues one standalone push job per slot revision", (state) => {
           const jobIds = queuedJobIds(state.lastApnsBatch);
-          expect(jobIds).toHaveLength(3);
+          expect(jobIds).toHaveLength(6);
           expect(jobIds[0]).toBe(jobIds[1]);
           expect(jobIds[0]).not.toBe(jobIds[2]);
           const alerts = state.ctx.http.apnsRequests.filter((request) =>
