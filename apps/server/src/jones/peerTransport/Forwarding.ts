@@ -331,6 +331,7 @@ export const make = Effect.gen(function* () {
             environmentId,
             clientRequestId: wireId,
             limits,
+            ...(args.notifyOnCompletion === true ? { notifyOnCompletion: true } : {}),
             fingerprint: yield* fingerprint(wireId),
             ...(rememberLegacy ? { legacyWire: true } : {}),
             ...(callerKey === undefined
@@ -761,7 +762,7 @@ export const make = Effect.gen(function* () {
                   })
                 : delivery.pending(
                     observation.observation_key,
-                    error.code === "remote_admission_pending" ? "held" : "sent_unknown",
+                    error.remoteAdmission?.status === "held" ? "held" : "sent_unknown",
                     error.remoteAdmission,
                   ),
             ),

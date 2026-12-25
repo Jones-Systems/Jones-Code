@@ -244,7 +244,10 @@ const boundary = (): RecoveryBoundary => ({
   }).origin,
   point: { type: "compaction", nativeTurnId: "synthetic-turn", itemId: "synthetic-compaction" },
 });
-const dispatch = (service: Continuity.GoalContinuity["Service"], captured: RecoveryBoundary) =>
+const pendingDelivery = (
+  service: Continuity.GoalContinuity["Service"],
+  captured: RecoveryBoundary,
+) =>
   Effect.gen(function* () {
     yield* service.recordRecoveryTransition(captured, { type: "started", eventId: "start-event" });
     const completed = yield* service.recordRecoveryTransition(captured, {
@@ -255,14 +258,16 @@ const dispatch = (service: Continuity.GoalContinuity["Service"], captured: Recov
       throw new Error("Expected pending ticket");
     const projection = yield* service.prepareRecovery(captured);
     if (projection.outcome !== "context") throw new Error("Expected fresh context");
-    const prepared = yield* service.beginDelivery({
-      pendingTicket: completed.pendingTicket,
-      projection,
-    });
+    return { pendingTicket: completed.pendingTicket, projection };
+  });
+const dispatch = (service: Continuity.GoalContinuity["Service"], captured: RecoveryBoundary) =>
+  Effect.gen(function* () {
+    const input = yield* pendingDelivery(service, captured);
+    const prepared = yield* service.beginDelivery(input);
     if (prepared.outcome !== "prepared") throw new Error("Expected preparation");
     const sent = yield* service.markDispatching(prepared.ticket);
     if (sent.outcome !== "dispatching") throw new Error("Expected dispatch permit");
-    return { permit: sent.permit, ticket: prepared.ticket, projection };
+    return { permit: sent.permit, ticket: prepared.ticket, projection: input.projection };
   });
 
 it.effect(
@@ -1128,6 +1133,41 @@ it.effect(
       expect(ack.receipt.dispositions).toHaveLength(1);
       const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId);
       expect(requirement.outcome === "hold" && requirement.reason).toBe("detached");
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
+);
+
+it.effect.each(["pending", "prepared"] as const)(
+  "startup closes %s recovery only if it never received a dispatch permit",
+  (phase) =>
+    Effect.gen(function* () {
+      const { service, caller } = yield* start;
+      const input = yield* pendingDelivery(service, boundary());
+      const prepared = phase === "prepared" ? yield* service.beginDelivery(input) : null;
+      if (prepared !== null && prepared.outcome !== "prepared")
+        throw new Error("Expected preparation");
+      const before = prepared?.ticket ?? input.pendingTicket;
+      const rebuilt = yield* Continuity.GoalContinuity.pipe(
+        Effect.provide(Layer.fresh(Continuity.layer)),
+      );
+      const fenceRevision = (BigInt(before.fenceRevision) + 1n).toString();
+      const requirement = yield* rebuilt.requirementFor(
+        owner.environmentId,
+        owner.threadId,
+        "probe",
+      );
+      expect(requirement.gate).toEqual({ outcome: "clear", fenceRevision });
+      expect(
+        yield* service.execute(caller, {
+          action: "delivery_receipt",
+          deliveryId: before.identity.deliveryId,
+        }),
+      ).toMatchObject({
+        outcome: "delivery_receipt",
+        receipt: { phase: "not_sent", fenceRevision },
+      });
+      const reuse =
+        prepared === null ? service.beginDelivery(input) : service.markDispatching(prepared.ticket);
+      expect(yield* reuse).toMatchObject({ outcome: "refused" });
     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
 );
 
