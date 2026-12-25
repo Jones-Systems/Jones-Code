@@ -24,7 +24,7 @@ import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
-import handoffOffers from "../persistence/Migrations/203_JonesThreadHandoffOffers.ts";
+import handoffOffers from "../persistence/Migrations/206_JonesThreadHandoffOffers.ts";
 import * as LinkedThreads from "./LinkedThreads.ts";
 import {
   idleThreadProjection,
