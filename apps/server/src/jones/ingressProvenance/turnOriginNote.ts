@@ -38,6 +38,13 @@ export const DISPATCHER_ROUTING_NOTE = [
   "- Answer quick informational questions directly. Honor no-action and test-only requests. Route follow-ups to the thread that owns the work.]",
 ].join("\n");
 
+/**
+ * Added after the routing note only when the owner message came through Jarvis, where a garbled
+ * transcript may be a misrecording. The mobile routing preamble carries its own copy of this rule.
+ */
+export const DISPATCHER_JARVIS_CHECK_NOTE =
+  "[Jones Code Dispatcher Jarvis check: this message is a voice transcript. If it is very garbled, unusually long, or full of chaotic or unrelated speech, it may be a misrecording. Do not route or act on it yet. Ask with t3_request_user_response, quoting a brief excerpt, with Send and Discard choices and neither recommended. Route it only after Send. Handle a clear transcript normally.]";
+
 type MessageOriginPromptMessage = (
   | { readonly messageId: MessageId; readonly id?: unknown }
   | { readonly id: MessageId; readonly messageId?: undefined }
@@ -81,6 +88,16 @@ function isLegacyJarvisDirectMessage(message: MessageOriginPromptMessage): boole
   return message.text.includes(VCP_CONTINUATION_MARKER);
 }
 
+/** Recorded provenance decides; the legacy Jarvis forms count only when none was recorded. */
+function isVoiceMessage(
+  message: MessageOriginPromptMessage,
+  origin: MessageOrigin | undefined,
+): boolean {
+  return origin !== undefined
+    ? isVoiceIngressChannel(origin.channel)
+    : isLegacyJarvisDirectMessage(message);
+}
+
 /**
  * Formats a compact server-authored origin marker for non-desktop user messages (Jarvis/voice,
  * mobile, queue) so agents can key channel-specific behavior (such as Jarvis garbled-transcript
@@ -121,14 +138,16 @@ export function formatMessageOriginNote(input: {
 }
 
 /**
- * The Dispatcher routing note for an owner message in the bound Dispatcher thread. A mobile
- * routing request carries its own versioned preamble and contract, so it is left to that.
+ * The Dispatcher routing note for an owner message in the bound Dispatcher thread, with the
+ * misrecording check when it came through Jarvis. A mobile routing request carries its own
+ * versioned preamble and contract, so it is left to that.
  */
 function formatDispatcherRoutingNote(input: {
   readonly message: MessageOriginPromptMessage;
+  readonly origin: MessageOrigin | undefined;
   readonly dispatcherThreadId: ThreadId | null | undefined;
 }): string | undefined {
-  const { message, dispatcherThreadId } = input;
+  const { message, origin, dispatcherThreadId } = input;
   if (
     dispatcherThreadId === null ||
     dispatcherThreadId === undefined ||
@@ -138,7 +157,9 @@ function formatDispatcherRoutingNote(input: {
   ) {
     return undefined;
   }
-  return DISPATCHER_ROUTING_NOTE;
+  return isVoiceMessage(message, origin)
+    ? `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}`
+    : DISPATCHER_ROUTING_NOTE;
 }
 
 export function applyMessageOriginNote(note: string | undefined, text: string): string {
@@ -169,7 +190,7 @@ export const resolveMessageOriginNote = Effect.fn("IngressProvenance.resolveMess
         : null;
     const notes = [
       formatMessageOriginNote({ message, origin }),
-      formatDispatcherRoutingNote({ message, dispatcherThreadId }),
+      formatDispatcherRoutingNote({ message, origin, dispatcherThreadId }),
     ].filter((note): note is string => note !== undefined);
     return notes.length === 0 ? undefined : notes.join("\n");
   },
