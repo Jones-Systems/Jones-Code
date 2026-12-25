@@ -1088,6 +1088,13 @@ it.live("a worktree thread is held to its own task folder's repositories", () =>
 
       // Committing alone still leaves the work on this machine.
       yield* git(taskLib, ["commit", "--quiet", "--allow-empty", "-m", "sibling fix"]);
+      // Git fails on a remote branch whose commit is missing, which says nothing about this one.
+      const brokenBranch = path.join(laptopLib, ".git", "refs", "remotes", "origin", "broken");
+      yield* fileSystem.makeDirectory(path.dirname(brokenBranch), { recursive: true });
+      yield* fileSystem.writeFileString(brokenBranch, `${"1".repeat(40)}\n`);
+      const unknown = yield* Effect.flip(move);
+      expect(unknown.message).toContain("Git could not check whether tracked repository lib");
+      yield* fileSystem.remove(brokenBranch);
       const unpushed = yield* Effect.flip(move);
       expect(unpushed.message).toContain("Tracked repository lib has commits that are not pushed");
       yield* git(taskLib, ["push", "--quiet", "origin", "t3/task"]);
