@@ -16,6 +16,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../config.ts";
+import * as DatabaseLog from "../jones/resourceTelemetry/DatabaseLog.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as WindowsFixedDrives from "./windowsFixedDrives.ts";
@@ -1293,6 +1294,24 @@ describe("HostResources pressure on Linux", () => {
         ),
       ),
     ),
+  );
+
+  it.effect("finds the log and its disk when the database file is a symlink", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const state = yield* fs.makeTempDirectoryScoped({ prefix: "database-log-state-" });
+      const other = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "database-log-other-" }),
+      );
+      yield* fs.writeFileString(`${other}/real.sqlite`, "");
+      yield* fs.writeFileString(`${other}/real.sqlite-wal`, "");
+      yield* fs.truncate(`${other}/real.sqlite-wal`, 300 * MiB);
+      yield* fs.symlink(`${other}/real.sqlite`, `${state}/statev2.sqlite`);
+      const log = yield* DatabaseLog.readThreat(fs, `${state}/statev2.sqlite`, (directory) =>
+        Effect.succeed({ free: directory === other ? 400 * MiB : 900 * GiB }),
+      );
+      expect(log).toEqual({ bytes: 300 * MiB, freeBytes: 400 * MiB });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("falls back from a missing agents io.pressure to the root cgroup, not the host's", () =>

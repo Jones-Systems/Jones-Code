@@ -1231,7 +1231,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies PressureLevels;
     yield* Ref.set(levels, measured);
     // Jones hook: a database log that cannot shrink needs more free space (DatabaseLog.ts).
-    const databaseLog = yield* DatabaseLog.readThreat(fs, config, readDiskSpace);
+    const databaseLog = yield* DatabaseLog.readThreat(fs, config.dbPath, readDiskSpace);
     const next = databaseLog === null ? measured : { ...measured, disk: "severe" as const };
     // The free space must belong to the disk that set the level.
     const diskFree =
