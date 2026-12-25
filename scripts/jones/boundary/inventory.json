@@ -3970,6 +3970,7 @@
     "apps/server/src/orchestration-v2/IdleCompaction.ts": "hook",
     "packages/client-runtime/src/state/threadSort.ts": "hook",
     "apps/server/src/resourceTelemetry/DesktopTelemetryReceiver.ts": "hook",
+    "apps/server/src/orchestration-v2/assistantStreaming.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/assistantStreaming.ts": "hook",
     "apps/server/src/httpCors.ts": "hook",
     "packages/shared/src/orchestrationV2PendingBackgroundWork.ts": "hook",

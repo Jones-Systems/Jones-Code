@@ -58,7 +58,6 @@ import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBound
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
-import { IncomingLinkedMessage } from "../peerTransport/LinkedMessageOrigin.ts";
 
 useReplayWorkspaceCopies();
 
@@ -936,6 +935,7 @@ it.effect.each(batchScenarios)(
             ),
           );
           const originalBatchModel = { ...modelSelection, model: "original-batch-model" };
+          const fromLinkedComputer = (i: number) => i === 1 && !automatic;
           for (let i = 0; i < count; i++) {
             if (recoverSkippedNotices) yield* TestClock.adjust("1 millis");
             if (automaticGoal && i === 1) {
@@ -967,7 +967,7 @@ it.effect.each(batchScenarios)(
                   : [],
               createdBy: "agent" as const,
               creationSource: "mcp" as const,
-              ...(i === 1
+              ...(fromLinkedComputer(i)
                 ? {
                     linkedSender: {
                       environmentId: EnvironmentId.make("environment:linked"),
@@ -977,10 +977,7 @@ it.effect.each(batchScenarios)(
                   }
                 : { senderThreadId: ThreadId.make(`sender:${i}`) }),
             };
-            if (automatic)
-              yield* threads
-                .sendToThread({ ...input, mode: "queue" })
-                .pipe(Effect.provideService(IncomingLinkedMessage, i === 1));
+            if (automatic) yield* threads.sendToThread({ ...input, mode: "queue" });
             else
               yield* orchestrator.dispatch({
                 ...input,
@@ -1843,7 +1840,10 @@ it.effect.each(batchScenarios)(
           assert.equal(started.length, 1);
           assert.deepEqual(steered[0]!.attachments, firstMessage.attachments);
           for (let i = 0; i < promotedCount; i++)
-            assert.include(steered[0]!.text, `sender: thread sender:${i}`);
+            assert.include(
+              steered[0]!.text,
+              fromLinkedComputer(i) ? "sender: agent" : `sender: thread sender:${i}`,
+            );
           const after = yield* orchestrator.getThreadProjection(threadId);
           if (mode === "saved-speed" || automaticGoal)
             assert.deepEqual(after.thread.modelSelection, savedSelection);
