@@ -1,0 +1,158 @@
+From 7619b80a1f7c5d59608bbf9b5b40aa75d4276623 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:51:50 +0000
+Subject: [PATCH] fix(client-runtime): opening the app retries a long outage at
+ once
+
+After a few minutes without a server, the pause between connection attempts
+grows to as much as five minutes. Opening the app, or waking the computer, did
+not shorten that pause, although the connection guide says it does, so the app
+stayed on "reconnecting" long after the server was back.
+
+A wake now starts the next attempt at once when the pause is longer than 30
+seconds. Shorter pauses still run out, which keeps the protection against a
+socket that keeps dropping. An attempt that was brought forward, by a wake or by
+a network change, no longer restarts the pause or lengthens the next one when it
+fails: the retry it replaced keeps its time.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ docs/internals/connection-runtime.md          |  6 ++--
+ .../src/connection/supervisor.ts              | 20 +++++++++++--
+ .../connection/betterRouteRecovery.test.ts    | 29 +++++++++++++++++++
+ 3 files changed, 50 insertions(+), 5 deletions(-)
+
+diff --git a/docs/internals/connection-runtime.md b/docs/internals/connection-runtime.md
+index 76496849c3..608fa78c61 100644
+--- a/docs/internals/connection-runtime.md
++++ b/docs/internals/connection-runtime.md
+@@ -31,8 +31,10 @@ tailnet over DERP or a VPN can be slower than that on a live socket. A long
+ suspension's probe that times out also replaces the socket regardless of the
+ network report. The web and desktop foreground probe skips the fresh request,
+ because a busy host can answer it before a queued probe. Foregrounding also
+-wakes a pending retry immediately. A long suspension restarts an in-flight
+-attempt; a short one leaves it alone.
++wakes a pending retry immediately when its delay is over 30 seconds; shorter
++delays run out, so wakes cannot defeat the backoff of a flapping socket. If the
++early attempt fails, the retry it replaced keeps its time. A long suspension
++restarts an in-flight attempt; a short one leaves it alone.
+ 
+ The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes
+ connections by environment. An involuntary disconnect retains the registration
+diff --git a/packages/client-runtime/src/connection/supervisor.ts b/packages/client-runtime/src/connection/supervisor.ts
+index dd82c020da..aaed23d166 100644
+--- a/packages/client-runtime/src/connection/supervisor.ts
++++ b/packages/client-runtime/src/connection/supervisor.ts
+@@ -102,6 +102,9 @@ const UNANSWERED_REQUEST_CHECK_NANOS = Duration.toNanosUnsafe("1 second");
+ // instead of timing out.
+ const REMOTE_SILENT_SOCKET_AFTER = "2500 millis";
+ const BACKOFF_RESET_AFTER_MS = 30_000;
++// Opening the app retries at once only when the delay is longer than this, so wakes
++// cannot defeat the short delays that calm a flapping socket.
++const WAKE_KEEPS_RETRY_DELAY_MS = 30_000;
+ const BETTER_ROUTE_CHECK_INTERVAL_MS = 60_000;
+ // Each check of a dead route can wait out the full probe timeout, so a route
+ // that keeps failing is checked half as often each time, until the network
+@@ -1847,7 +1850,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+           switch (next._tag) {
+             case "Wakeup":
+               if (next.reason === "application-active" || isResume(next)) {
+-                if (firstLoss) return false;
++                if (firstLoss || delayMs > WAKE_KEEPS_RETRY_DELAY_MS) return false;
+                 break;
+               }
+               return ConnectionWakeups.resetsRetryBackoff(next.reason);
+@@ -1880,6 +1883,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+     let approvalWaits = 0;
+     let latestFailure: ConnectionAttemptError | null = null;
+     let pendingRetry = Option.none<PendingRetryTrace>();
++    let retryDueAt = 0n;
+     const resetRetryLadder = () => {
+       usedProbeRecovery = false;
+       failureCount = 0;
+@@ -1887,6 +1891,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+       retryAfterWake = false;
+       approvalWaits = 0;
+       pendingRetry = Option.none();
++      retryDueAt = 0n;
+     };
+     let replacing = false;
+ 
+@@ -2005,7 +2010,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+       if (error.reason === "approval-pending") approvalWaits += 1;
+       const awaitingApproval =
+         error.reason === "approval-pending" && approvalWaits <= APPROVAL_PENDING_FAST_RETRIES;
+-      if (!awaitingApproval) backoffFailures += 1;
++      // An attempt that a wake or a network change brought forward neither climbs the
++      // ladder nor pushes back the retry it replaced.
++      const failedAt = yield* Clock.monotonicTimeNanos;
++      const replacedDelayMs = Math.ceil(Number(retryDueAt - failedAt) / 1_000_000);
++      const replacedRetry = replacedDelayMs > 0;
++      if (!awaitingApproval && !replacedRetry) backoffFailures += 1;
+       // Use the first jittered delay once without resetting the ladder. Even a wake during
+       // every failed attempt must leave a full backoff between accelerated retries.
+       retryAfterWake =
+@@ -2015,7 +2025,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+         backoffFailures > 1 &&
+         error.httpStatus === undefined &&
+         (error.reason === "network" || error.reason === "transport" || error.reason === "timeout");
+-      const delayMs = awaitingApproval
++      const nextDelayMs = awaitingApproval
+         ? APPROVAL_PENDING_RETRY_DELAY_MS
+         : firstLoss
+           ? Math.round(SESSION_LOSS_RETRY_DELAY_MS * (0.5 + (yield* Random.next) / 2))
+@@ -2025,6 +2035,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+                 retryDelayMs(backoffFailures - 1, yield* Random.next),
+               )
+             : retryDelayMs(retryAfterWake ? 0 : backoffFailures - 1, yield* Random.next);
++      const delayMs = replacedRetry
++        ? Math.min(nextDelayMs, Math.max(replacedDelayMs, RETRY_BASE_DELAY_MS))
++        : nextDelayMs;
++      if (!replacedRetry) retryDueAt = failedAt + Duration.toNanosUnsafe(Duration.millis(delayMs));
+       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({
+         previousAttempt,
+         failureCount,
+diff --git a/packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts b/packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts
+index be528a2ee7..6585fe56db 100644
+--- a/packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts
++++ b/packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts
+@@ -778,6 +778,35 @@ describe("EnvironmentSupervisor wake recovery", () => {
+     }).pipe(Effect.provide(TestClock.layer())),
+   );
+ 
++  it.effect.each(["activate", "resume"] as const)(
++    "opening the app retries a long backoff at once without lengthening it (%s)",
++    (wake) =>
++      Effect.gen(function* () {
++        const h = yield* start(failedProbe, Effect.fail(unavailable()));
++        yield* TestClock.adjust("70 seconds");
++        const waiting = yield* h.state;
++        expect(waiting).toMatchObject({ phase: "backoff", attempt: 6, retryAt: 126_000 });
++        // The host is still down, so each wake costs one attempt and the retry keeps its time.
++        yield* h[wake];
++        yield* TestClock.adjust("36 seconds");
++        expect(yield* h.state).toEqual({ ...waiting, attempt: 7 });
++        yield* h[wake];
++        yield* TestClock.adjust("1 millis");
++        expect(yield* h.state).toEqual({ ...waiting, attempt: 8 });
++        // Only 20 seconds are left now, so another wake waits them out.
++        yield* h[wake];
++        yield* TestClock.adjust("1 millis");
++        expect(yield* h.state).toEqual({ ...waiting, attempt: 8 });
++        // The two extra attempts did not climb the ladder: the next delay is still 128 seconds.
++        yield* TestClock.setTime(126_000);
++        expect(yield* h.state).toEqual({ ...waiting, attempt: 9, retryAt: 254_000 });
++        h.restore();
++        yield* h[wake];
++        yield* TestClock.adjust("1 millis");
++        expect((yield* h.state).phase).toBe("connected");
++      }).pipe(Effect.provide(TestClock.layer())),
++  );
++
+   it.effect.each(["silent", "failed"] as const)(
+     "limits replacement across repeated wakes with a %s probe",
+     (kind) =>
+-- 
+2.43.0
+
