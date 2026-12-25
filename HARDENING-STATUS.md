@@ -1,10 +1,29 @@
 # Hardening group `jones-code-data`: PAUSED
 
-- **State:** paused on 2026-12-25 by order of M Jones. Do not continue until told to resume.
+- **State:** paused a second time on 2026-12-25 by order of M Jones, a few minutes after a restart. Do not continue until told to resume.
 - **Task tag:** cloud-024d2bbf. Focus: server storage and lifecycle.
 - **Branch:** `cloud/harden-20261225-jones-code-data-paused`, from `main` at `5470b56eb`.
 - **Everything here is unfinished.** Nothing is fixed on `main`, and no pull request has been opened.
 - **Not for merging.** This file and `hardening-paused/` are working notes. Make real fix branches from current `main`.
+
+## Changed since the first pause
+
+This section overrides the tables below where they differ.
+
+- **C1:** the fix now has a test that simulates older Git and a remote changed during the fetch. The `checkout` sub-agent had staged it but not committed it, so treat it as untested until it is run again.
+- **C4:** confirmed, severity medium, and the fix needs changing. A full disk still blocks the checkout, because the two journal writes at `workspaceRecreation/Native.ts:637-638` sit outside the `try`. Details are in `check-checkout-by-persist.md`.
+- **F1:** the bug is confirmed, but the trial fix does **not** work on a real server. There every provider session leaves a `pending` row in the runtime journal. Only Codex ever proves its processes ended, so the next check refuses the cleanup (`DeletionAdmission.ts:188`). A real fix is larger. Do not ship the one-line trial alone.
+- **R1 to R5:** `mirror` had only just started checking them. No verdicts.
+- **Not started again:** C5 to C11, F3, F4a, M9, M10, the new R4 design, and the final C2 and C3 commits.
+
+### New facts for the next start
+
+- `main` was at `8f3a892bc` at the restart. All four trial patches still applied to it.
+- The overseer's rule: if any open PR touches a file, leave the file alone and report the finding.
+- That makes these report-only for now: M6 and M7 (`SearchGitProbe.ts`), M8 (`HistoryMirror.ts`), F2 as drafted (`storageCleanup.ts`, `EventSink.ts`) and R6 (`PreserveBranch.ts`). M1 and M3 need their tests in another file, because `WorkspaceInspection.integration.test.ts` is held.
+- PR #2105 combines about 52 fixes from other agents. I found none of our findings fixed there.
+- Four topic branches exist only on the old machine and hold no commits: `cloud/harden-20261225-jones-code-data-retirement`, `-checkout`, `-workspace` and `-deletion`.
+- `hardening-paused/scripts/second-pause/` holds the new scripts and logs.
 
 ## Where the process stopped
 

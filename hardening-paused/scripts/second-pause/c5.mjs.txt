@@ -1,0 +1,23 @@
+// c5.mjs <crlf|hang|locks>: system/user settings and a filter that never exits
+import * as fsp from "node:fs/promises"; import * as path from "node:path"; import * as os from "node:os"; import { execFileSync } from "node:child_process";
+const mode = process.argv[2]; const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "c5-")));
+process.env.GIT_CONFIG_NOSYSTEM = "1"; process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
+const base = "[user]\n\tname = F\n\temail = f@example.invalid\n"; await fsp.writeFile(process.env.GIT_CONFIG_GLOBAL, base);
+const { missingSource, recreate, knownRecreation } = await import("/home/user/wt/check-b/apps/server/src/jones/workspaceRecreation/Native.ts");
+const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+const repo = path.join(root, "repo"), checkout = path.join(root, "checkout"); await fsp.mkdir(repo); git(repo, "init", "-qb", "main");
+await fsp.writeFile(path.join(repo, "a.txt"), "one\ntwo\n"); await fsp.writeFile(path.join(repo, ".gitattributes"), "*.bin filter=slow\n"); await fsp.writeFile(path.join(repo, "x.bin"), "x\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+if (mode === "crlf") await fsp.writeFile(process.env.GIT_CONFIG_GLOBAL, base + "[core]\n\tautocrlf = true\n");
+git(repo, "worktree", "add", "-qb", "task", checkout); console.log("created:  ", JSON.stringify(await fsp.readFile(path.join(checkout, "a.txt"), "utf8")));
+await fsp.rm(checkout, { recursive: true });
+if (mode === "hang") await fsp.writeFile(process.env.GIT_CONFIG_GLOBAL, base + `[filter "slow"]\n\tsmudge = "echo $$ > ${root}/pid; exec sleep 25"\n`);
+const source = await missingSource(repo, checkout); const t = performance.now();
+const run = recreate({ cwd: repo, source, owner: "turn", alternatePath: path.join(root, "alt") }).then((r) => "done", (e) => "failed: " + e.missingFact.split(":")[0]);
+if (mode === "hang") {
+  const first = await Promise.race([run, new Promise((r) => setTimeout(() => r("still running"), 15000))]); console.log("after 15 s:", first);
+  const lock = path.join(repo, ".git/refs/heads/task.lock"); console.log("branch lock file held:", await fsp.lstat(lock).then(() => true, () => false));
+  try { git(repo, "update-ref", "refs/heads/task", "HEAD"); console.log("branch can be written"); } catch (e) { console.log("branch write:", e.stderr.toString().split("\n")[0].replace(root, "")); }
+}
+console.log("recreate:", await run, Math.round(performance.now() - t), "ms");
+if (mode === "crlf") console.log("recreated:", JSON.stringify(await fsp.readFile(path.join(checkout, "a.txt"), "utf8")), "status:", JSON.stringify(git(checkout, "status", "--porcelain")));
+await fsp.rm(root, { recursive: true, force: true });

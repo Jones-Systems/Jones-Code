@@ -1,0 +1,20 @@
+// c4.mjs <case> <small tmpfs> [bytes left]
+import * as fsp from "node:fs/promises"; import * as path from "node:path"; import { execFileSync } from "node:child_process";
+const [mode, M] = process.argv.slice(2); const repo = path.join(M, "repo"), checkout = path.join(M, "checkout"), fill = path.join(M, "fill");
+const N = await import("/home/user/wt/check-b/apps/server/src/jones/workspaceRecreation/Native.ts");
+const git = (c, ...a) => execFileSync("/usr/bin/git", ["-C", c, "-c", "user.name=a", "-c", "user.email=a@example.test", ...a], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+await fsp.mkdir(repo); git(repo, "init", "-qb", "main"); await fsp.writeFile(path.join(repo, "f"), "x\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "one");
+git(repo, "worktree", "add", "-q", "-b", "task", checkout); await fsp.writeFile(path.join(checkout, "g"), "work\n"); git(checkout, "add", "."); git(checkout, "commit", "-qm", "task work");
+await fsp.rm(checkout, { recursive: true });
+const dir = path.join(repo, ".git/workspace-lifecycle/recreations"); await fsp.mkdir(dir, { recursive: true });
+const turn = async (label) => { try { const source = await N.missingSource(repo, checkout); const r = await N.recreate({ cwd: repo, source, owner: label, alternatePath: path.join(M, "alt") }); console.log(label, "OK same path:", r.path === checkout, "files:", (await fsp.readdir(checkout)).join(",")); } catch (e) { console.log(label, "FAILED:", (e.missingFact ?? e.message).split("/")[0], "| cause:", (e.cause?.message ?? "").split("\n")[0].slice(0, 90)); } };
+const journal = async () => { for (const n of (await fsp.readdir(dir)).sort()) { const t = await fsp.readFile(path.join(dir, n), "utf8"); let s = "UNPARSABLE"; try { s = JSON.parse(t).state ?? "source"; } catch {} console.log("   ", n.startsWith("target-") ? "pointer" : "journal", t.length, "bytes", s); } };
+if (mode === "full") {
+  const free = Number(process.argv[4]); const h = await fsp.open(fill, "w"); const chunk = Buffer.alloc(4096); try { for (;;) await h.write(chunk); } catch {} await h.close();
+  const size = (await fsp.stat(fill)).size; await fsp.truncate(fill, size - free);
+  await turn("turn 1 (disk full, " + free + " bytes left)"); await journal(); await fsp.rm(fill); await turn("turn 2 (space freed)");
+} else {
+  process.env.C4_STATE = path.join(M, "state"); process.env.C4_MODE = mode; process.env.PATH = path.join(import.meta.dirname, "shim") + ":" + process.env.PATH;
+  await turn("turn 1 (" + mode + ")"); await journal(); await turn("turn 2");
+  console.log("    preserved refs:", git(repo, "for-each-ref", "refs/jones").split("\n").filter(Boolean).length, "| task tip:", git(repo, "log", "-1", "--format=%s", "task"));
+}

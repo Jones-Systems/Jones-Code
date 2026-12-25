@@ -74,3 +74,24 @@ Everything below is unfinished. No verdict here is final.
 - /home/user/wt/check-b (detached, 5470b56eb): only the checkout agent's test change in jones/workspaceRecreation/Native.testkit.ts is applied; trial fixes are reversed. My probe test was deleted from it.
 - /home/user/wt/persist: unchanged since persist-sweep1.md; also saved as scratchpad/persist/trial-all.patch.
 - No background process of mine is running; my loop devices and mounts were released.
+
+# RESUMED. The sections below replace the PAUSED notes above.
+
+Main moved to 8f3a892bc and PR #2105's head is origin/pr2105 (078aeef6d). Neither changes jones/workspaceRecreation, jones/git/remoteFetchObservation.ts, ordinaryCheckout or workspaceRetirement/Filesystem.ts, so none of C1 to C11 is fixed there.
+
+## C4: CONFIRMED, CHANGE THE FIX. Severity medium, not high
+
+- Real runs on a 6 MB tmpfs and with a git shim that fails one command once (B/c4.sh, c4.mjs, shim/git). Turn 2 is the retry after the cause is gone.
+  | turn 1 failure | main, turn 2 | trial, turn 2 |
+  | disk full, 0 bytes left | blocked (empty journal) | STILL blocked (empty journal) |
+  | 4,096 bytes left | blocked | STILL blocked (`intent`, empty pointer) |
+  | 8,192 or 12,288 left | blocked | recovers |
+  | update-ref fails | blocked | recovers |
+  | list fails after a finished removal | blocked | recovers |
+  | `worktree remove` refuses | blocked | still blocked, deliberate |
+  | `worktree add` refuses | blocked | still blocked |
+- Safe: in every recovered case the files came back, both preservation refs were there and the branch tip was unchanged. No effect was repeated and no commit lost.
+- Missing: the two durable writes at Native.ts:637-638 sit before the try, so the full disk named in the report is not covered. Put both inside it, and when `held` cannot be written, delete the journal (needs no space). Do not do this when creating the journal fails with EEXIST: that is another attempt's journal.
+- Do not treat an empty journal as "nothing happened": `created` is written over it in place, so it can also be empty after the add.
+- Keep an unproved removal as `intent`. Optional: after a failed add, record `held` if neither the path nor its registration exists.
+- The new hold text still says to reconcile the journal; it should say to retry.

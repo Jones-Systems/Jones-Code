@@ -1,0 +1,211 @@
+/* scratch: end-to-end check, never committed */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { CommandId, ProjectId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
+import * as ServerConfig from "./config.ts";
+import * as GitManager from "./git/GitManager.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import { LifecycleRegistry } from "./jones/workspaceLifecycle/RegistryCli.ts";
+import { NativeObservations } from "./jones/workspaceRetirement/NativeObservations.ts";
+import { Claude, Codex } from "./zzCheckCapabilities.ts";
+import * as CheckedOwner from "./jones/cleanup/CheckedRuntimeOwner.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { runMigrations } from "./persistence/Migrations.ts";
+import { HeldRuntimeOwner } from "./jones/cleanup/CheckedRuntimeOwner.ts";
+import * as Ownership from "./serverOwnership.ts";
+import * as ProcessRunner from "./processRunner.ts";
+import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
+import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
+import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import * as Sqlite from "./persistence/Sqlite.ts";
+import { ServerActivation } from "./serverActivation.ts";
+import * as EventSink from "./orchestration-v2/EventSink.ts";
+import * as ServerSettings from "./serverSettings.ts";
+import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import * as StorageCleanup from "./storageCleanup.ts";
+import * as TerminalManager from "./terminal/Manager.ts";
+import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as TaskFolders from "./workspace/TaskFolders.ts";
+
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "check-model" };
+
+export const scenario = (live: boolean, hooks: {
+  readonly afterSweep?: (ctx: any) => Effect.Effect<any, any, any>;
+  readonly owned?: boolean;
+  readonly shared?: boolean;
+  readonly driver?: string;
+} = {}) =>
+  Effect.gen(function* () {
+    const capabilities = hooks.shared ? Codex : Claude;
+    const driver = ProviderDriverKind.make(hooks.driver ?? "claudeAgent");
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "zz-repo-" }));
+    const run = (cwd: string, args: string[]) => git.execute({ operation: "check", cwd, args });
+    yield* run(repo, ["init", "-b", "main"]);
+    yield* run(repo, ["config", "user.email", "check@example.test"]);
+    yield* run(repo, ["config", "user.name", "check"]);
+    yield* fs.writeFileString(`${repo}/tracked.txt`, "original\n");
+    yield* run(repo, ["add", "."]);
+    yield* run(repo, ["commit", "-m", "initial"]);
+    yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+    const worktree = `${yield* fs.realPath(config.worktreesDir)}/feature`;
+    yield* run(repo, ["worktree", "add", "-b", "feature", worktree]);
+
+    const adapter = {
+      instanceId,
+      driver,
+      getCapabilities: () => Effect.succeed(capabilities),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+      openSession: ({ providerSessionId, runtimePolicy }: any) =>
+        Effect.map(DateTime.now, (now) => ({
+          instanceId, driver, providerSessionId,
+          providerSession: {
+            id: providerSessionId, driver, providerInstanceId: instanceId, status: "ready",
+            cwd: runtimePolicy.cwd, model: modelSelection.model,
+            capabilities: capabilities, createdAt: now, updatedAt: now, lastError: null,
+          },
+          events: Stream.never,
+        })),
+    } as unknown as ProviderAdapter.ProviderAdapter["Service"];
+
+    const owner = hooks.owned
+      ? yield* Ownership.acquireServerOwnership(config.serverRuntimeStatePath).pipe(Effect.provide(ProcessRunner.layer))
+      : undefined;
+    const held = owner === undefined ? Layer.empty : Layer.succeed(HeldRuntimeOwner, { token: owner.heldRuntimeOwner });
+    const database = yield* Layer.build(
+      owner === undefined
+        ? Sqlite.layerMemory
+        : Layer.effectDiscard(yield* CheckedOwner.prepareLocalDatabaseOpen(owner.heldRuntimeOwner, config.dbPath)).pipe(
+            Layer.provideMerge(Layer.effectDiscard(runMigrations())),
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: config.dbPath })),
+          ),
+    );
+    const layerDatabase = Layer.succeedContext(database);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const configLayer = Layer.succeed(ServerConfig.ServerConfig, config);
+    const core = yield* ProviderReplayHarness.layerWithRegistryAndServices(
+      { name: "zz-check" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      {
+        databaseLayer: layerDatabase,
+        serverConfigLayer: configLayer,
+        settings: {
+          storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeAfterDays: null, worktreeOnDelete: true },
+        },
+      },
+    ).pipe(Layer.provide(held), Layer.build);
+    const stamp = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('project-1','check',${repo},'[]',${stamp},${stamp})`;
+    const orchestrator = Context.get(core, Orchestrator.OrchestratorV2);
+    const sessions = Context.get(core, ProviderSessionManager.ProviderSessionManagerV2);
+    const activated = yield* Deferred.make<void>();
+    const probe = async () => ({ observedAt: Date.now(), status: "complete" as const, paths: [], limits: ["check"] });
+    const cleanup = yield* Layer.build(StorageCleanup.layer).pipe(
+      Effect.provide(ProjectStore.layer.pipe(Layer.provide(layerDatabase), Layer.provide(NodeCrypto.layer))),
+      Effect.provideService(GitWorkflowService.GitWorkflowService, {
+        currentBranch: (cwd: string) => run(cwd, ["branch", "--show-current"]).pipe(Effect.map((r) => r.stdout.trim() || null)),
+      } as any),
+      Effect.provideService(GitManager.GitManager, {
+        invalidateStatus: () => Effect.void, branchPullRequest: () => Effect.succeed(null), commitPullRequest: () => Effect.succeed(null),
+      } as any),
+      Effect.provideService(TerminalManager.TerminalManager, { listMetadata: Effect.succeed([]) } as any),
+      Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
+        has: () => false, isQueued: () => false, track: () => (e: any) => e, unstarted: [], enqueue: () => Effect.succeed(false),
+        settle: () => Effect.void, isPersisted: () => Effect.succeed(false),
+      } as any),
+      Effect.provideService(NativeObservations, { services: probe, processes: probe, workloads: () => Effect.promise(probe), temporaryRoots: [] } as any),
+      Effect.provideService(LifecycleRegistry, {
+        resume: () => Effect.die("no"), outputs: () => Effect.succeed([]),
+        show: (path: string) => Effect.succeed({ worktree: path, generation: null, binding: null, assessment: null, disposition: "unknown",
+          assessment_status: "absent", stored_readiness: null, physical_readiness: "unknown", binding_evidence: "caller_asserted", authority_effect: "none" }),
+      } as any),
+      Effect.provideService(ServerActivation, Deferred.await(activated)),
+      Effect.provideService(TaskFolders.TaskFolders, { find: () => Effect.succeed(null), registeredPathReason: () => Effect.succeed(null) } as any),
+      Effect.provide(core),
+    );
+    const service = Context.get(cleanup, StorageCleanup.StorageCleanup);
+    const threadId = ThreadId.make("thread:check");
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("check-create"), threadId, projectId: ProjectId.make("project-1"),
+      title: "Check", modelSelection, runtimeMode: "full-access", interactionMode: "default", branch: "feature",
+      worktreePath: worktree, createdBy: "user", creationSource: "web",
+    });
+    if (live)
+      yield* sessions.open({
+        threadId, modelSelection, revalidateStartAdmission: Effect.void, providerSessionId: ProviderSessionId.make("session:check"),
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: worktree },
+      } as any).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    const events = sql`SELECT sequence,event_type,command_id FROM orchestration_events WHERE stream_id=${threadId} ORDER BY sequence`;
+    const beforeDelete = yield* events;
+    yield* orchestrator.dispatch({ type: "thread.delete", commandId: CommandId.make("check-delete"), threadId } as any);
+    let outbox: any[] = [];
+    for (let i = 0; i < 200; i++) {
+      outbox = [...(yield* sql`SELECT effect_type,status,last_error FROM orchestration_v2_effect_outbox WHERE thread_id=${threadId}`)];
+      if (outbox.every((row) => !["pending", "running"].includes(row.status))) break;
+      yield* Effect.sleep("50 millis");
+    }
+    const afterDelete = yield* events;
+    const sinkForReason = Context.get(core, EventSink.EventSinkV2);
+    const refusal: string[] = [];
+    const report = yield* service.runNow;
+    if (yield* fs.exists(worktree)) {
+      const server = yield* Context.get(core, ServerSettings.ServerSettingsService).getSettings;
+      const rules = resolveWorktreeCleanup(server, ProjectId.make("project-1"));
+      const attempt = yield* sinkForReason.startDeletionWorktreeRemoval!({
+        threadId, target: { projectId: ProjectId.make("project-1"), projectRoot: repo, path: worktree, branch: "feature", force: false },
+        rules, currentRules: Effect.succeed(rules), currentLive: Effect.succeed(true),
+      } as any).pipe(Effect.result);
+      let cause: any = attempt._tag === "Failure" ? attempt.failure : undefined;
+      while (cause !== undefined && cause !== null) { if (typeof cause.reason === "string") refusal.push(cause.reason); cause = cause.cause; }
+      if (attempt._tag === "Success") refusal.push("ADMITTED " + (attempt.success as any).status);
+    }
+    const result = {
+      beforeDelete, afterDelete, outbox,
+      liveAfter: live ? yield* sessions.isLive(ProviderSessionId.make("session:check")) : null,
+      uses: yield* sql`SELECT state FROM jones_workspace_runtime_uses`,
+      refusal,
+      report: report.entries.filter((e) => e.kind === "worktree").map((e) => [e.outcome, e.reason]),
+      folderExists: yield* fs.exists(worktree),
+      admissions: yield* sql`SELECT state FROM jones_deletion_worktree_admissions`,
+      observations: yield* sql`SELECT ordinal,result FROM jones_deletion_worktree_observations`,
+    };
+    const ctx = { fs, run, repo, worktree, sql, orchestrator, sessions, service, threadId, core, result, events,
+      maintenance: Context.get(core, ProjectionMaintenance.ProjectionMaintenanceV2) };
+    if (hooks.afterSweep) yield* hooks.afterSweep(ctx) as Effect.Effect<void>;
+    return result;
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(GitVcsDriver.layer.pipe(
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "zz-check-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    )),
+  );
+const show = (value: unknown) => process.stderr.write(`\n@@ ${JSON.stringify(value)}\n`);
+const cases = [
+  ["no session", false, {}],
+  ["live session, no runtime-use journal", true, {}],
+  ["live session, owned database as on a real server", true, { owned: true }],
+  ["no session, owned database", false, { owned: true }],
+  ["shared-session provider (codex capabilities), no journal", true, { shared: true, driver: "codex" }],
+] as const;
+for (const [name, live, options] of cases)
+  it.live(name, () => Effect.map(scenario(live, options), (r) => { show({ case: name, ...r }); expect(1).toBe(1); }), 60_000);

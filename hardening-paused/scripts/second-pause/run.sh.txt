@@ -1,0 +1,6 @@
+#!/bin/bash
+# usage: run.sh <label>
+export PATH=/home/user/wt/check-c/node_modules/.bin:/opt/node26/bin:$PATH; cd /home/user/wt/check-c
+L=/tmp/claude-0/s/643001522561/scratchpad/lifecycle/check
+/tmp/claude-0/s/643001522561/scratchpad/heavy vp test run apps/server/src/zzCheckDeletion.test.ts > $L/$1.log 2>&1
+grep "^@@\|FAIL\|Tests \|^[A-Za-z]*Error:" $L/$1.log | cut -c1-2600

@@ -1,0 +1,13 @@
+#!/bin/bash
+# fails one chosen command once, inside the fixture only
+all=" $* "
+once(){ [ -e "$C4_STATE.$1" ] && return 1; : > "$C4_STATE.$1"; return 0; }
+case "$all" in *jones-recreation-conformance-*) exec /usr/bin/git "$@";; esac
+case "$C4_MODE:$all" in
+ list-after-remove:*" worktree remove "*) /usr/bin/git "$@"; r=$?; : > "$C4_STATE.removed"; exit $r;;
+ list-after-remove:*" worktree list "*) if [ -e "$C4_STATE.removed" ] && once list; then echo "fatal: simulated" >&2; exit 128; fi;;
+ remove-refused:*" worktree remove "*) if once rm; then echo "fatal: simulated, nothing removed" >&2; exit 128; fi;;
+ add-refused:*" worktree add "*) if once add; then echo "fatal: simulated, nothing added" >&2; exit 128; fi;;
+ update-ref:*" update-ref "*) if once ur; then echo "fatal: simulated" >&2; exit 128; fi;;
+esac
+exec /usr/bin/git "$@"

@@ -80,6 +80,96 @@ const dependencies = ServerConfig.layerTest(process.cwd(), {
   prefix: "remote-fetch-observation-config-",
 }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
+const hostEnvironment = (home: string, globalConfig: string): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH,
+  HOME: home,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: globalConfig,
+  GIT_ALLOW_PROTOCOL: "file",
+  GIT_AUTHOR_NAME: "Fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "Fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+});
+
+it.effect("fetches the configured remote with a Git that cannot clear a URL list", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "remote-fetch-older-git-" });
+    const at = (name: string) => path.join(scratch, name);
+    const [cwd, publisher, remote, other] = [at("repo"), at("publisher"), at("a.git"), at("b.git")];
+    yield* fs.writeFileString(at("gitconfig"), "");
+    yield* fs.makeDirectory(publisher);
+    const fetching = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let holdFetch = false;
+    let configuredUrl = remote;
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const spawner = ChildProcessSpawner.make(
+      Effect.fnUntraced(function* (command) {
+        if (!ChildProcess.isStandardCommand(command)) return yield* delegate.spawn(command);
+        const pinned = Object.values(command.options.env ?? {}).some(
+          (value) => typeof value === "string" && value.startsWith("jones-fetch-"),
+        );
+        // Git before 2.46 lists an empty URL as one more entry, after the configured one.
+        if (pinned && command.args.includes("get-url"))
+          return yield* delegate.spawn(
+            ChildProcess.make(process.execPath, [
+              "-e",
+              "process.stdout.write(process.argv[1])",
+              `${configuredUrl}\n\n${configuredUrl}\n`,
+            ]),
+          );
+        if (holdFetch && command.args[0] === "fetch") {
+          yield* Deferred.succeed(fetching, undefined);
+          yield* Deferred.await(release);
+        }
+        return yield* delegate.spawn(command);
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const driver = yield* GitVcsDriver.make;
+      const git = (workingDir: string, ...args: string[]) =>
+        driver.execute({ operation: "RemoteFetchObservation.test.git", cwd: workingDir, args });
+      const commit = Effect.fnUntraced(function* (message: string) {
+        yield* git(publisher, "commit", "--allow-empty", "-m", message);
+        return (yield* git(publisher, "rev-parse", "HEAD")).stdout.trim();
+      });
+      yield* git(publisher, "init", "-b", "main");
+      yield* commit("first");
+      yield* git(publisher, "clone", "--bare", ".", remote);
+      yield* git(publisher, "clone", remote, cwd);
+      const published = yield* commit("second");
+      yield* git(publisher, "push", remote, "main");
+      const fetchBase = driver.fetchWorktreeBaseCommit({
+        cwd,
+        refName: "origin/main",
+        remote: { remoteName: "origin", branchName: "main" },
+      });
+      expect(yield* fetchBase).toEqual({ remoteRefName: "origin/main", commitSha: published });
+      expect(
+        (yield* driver.readRemoteFetchObservation({ cwd, ...branch("main") })).latestOutcome,
+      ).toMatchObject({ status: "succeeded" });
+
+      // Nothing pins the URL for this fetch, so a change while it runs has to be noticed.
+      yield* git(publisher, "clone", "--bare", ".", other);
+      holdFetch = true;
+      const raced = yield* fetchBase.pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(fetching);
+      yield* git(cwd, "remote", "set-url", "origin", other);
+      configuredUrl = other;
+      yield* Deferred.succeed(release, undefined);
+      expect((yield* Fiber.join(raced)).message).toContain("changed during the check");
+      expect(yield* driver.readRemoteFetchObservation({ cwd, ...branch("main") })).toEqual(unknown);
+    }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(HostProcess.Environment, hostEnvironment(scratch, at("gitconfig"))),
+    );
+  }).pipe(Effect.provide(dependencies)),
+);
+
 it.effect("observes only completed Git fetches for the requested remote and coverage", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -294,18 +384,7 @@ it.effect("observes only completed Git fetches for the requested remote and cove
       );
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.provideService(HostProcess.Environment, {
-        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
-        PATH: process.env.PATH,
-        HOME: scratch,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: globalConfig,
-        GIT_ALLOW_PROTOCOL: "file",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-      }),
+      Effect.provideService(HostProcess.Environment, hostEnvironment(scratch, globalConfig)),
     );
   }).pipe(Effect.provide(dependencies)),
 );

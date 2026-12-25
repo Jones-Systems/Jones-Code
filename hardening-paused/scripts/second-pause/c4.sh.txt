@@ -1,0 +1,4 @@
+#!/bin/bash
+export PATH=/opt/node26/bin:$PATH; D=$1; H=$(dirname $0); mkdir -p $D
+i=0; one(){ i=$((i+1)); mkdir -p $D/m$i; mount -t tmpfs -o size=6m tmpfs $D/m$i; node $H/c4.mjs "$1" $D/m$i $2 2>&1; umount $D/m$i; }
+one full 0; one full 4096; one full 8192; one full 12288; for m in update-ref list-after-remove remove-refused add-refused; do one $m; done

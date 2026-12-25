@@ -1,0 +1,20 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/check-c
+
+
+@@ {"case":"no session","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"thread.deleted","command_id":"check-delete"}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":null,"uses":[],"refusal":[],"report":[["removed","Thread was deleted"]],"folderExists":false,"admissions":[{"state":"completed"}],"observations":[{"ordinal":1,"result":"confirmed"}]}
+
+@@ {"case":"live session, no runtime-use journal","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"provider-session.attached","command_id":null}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":3,"event_type":"thread.deleted","command_id":"check-delete"},{"sequence":6,"event_type":"thread.deleted","command_id":null}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":false,"uses":[],"refusal":["original_birth_or_deletion_command_unavailable"],"report":[["failed","Failed to write 0 orchestration V2 event(s)."]],"folderExists":true,"admissions":[],"observations":[]}
+
+@@ {"case":"live session, owned database as on a real server","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"provider-session.attached","command_id":null}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":3,"event_type":"thread.deleted","command_id":"check-delete"},{"sequence":6,"event_type":"thread.deleted","command_id":null}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":false,"uses":[{"state":"pending"}],"refusal":["original_birth_or_deletion_command_unavailable"],"report":[["failed","Failed to write 0 orchestration V2 event(s)."]],"folderExists":true,"admissions":[],"observations":[]}
+
+@@ {"case":"no session, owned database","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"thread.deleted","command_id":"check-delete"}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":null,"uses":[],"refusal":[],"report":[["removed","Thread was deleted"]],"folderExists":false,"admissions":[{"state":"completed"}],"observations":[{"ordinal":1,"result":"confirmed"}]}
+
+@@ {"case":"shared-session provider (codex capabilities), no journal","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"provider-session.attached","command_id":null}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":3,"event_type":"thread.deleted","command_id":"check-delete"},{"sequence":4,"event_type":"thread.deleted","command_id":"check-delete"}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":true,"uses":[],"refusal":["provider_cleanup_not_observed"],"report":[["kept","Provider session is still open"]],"folderExists":true,"admissions":[],"observations":[]}
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  08:36:04
+   Duration  10.90s (tests 62%, transform 19%, import 19%, setup 1%)
+

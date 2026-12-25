@@ -1,0 +1,26 @@
+// R2: a filter driver configured where Git LFS installs it (user/system config) is ignored on recreation.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r2-")));
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
+await fsp.writeFile(process.env.GIT_CONFIG_GLOBAL, `[user]\n\tname = F\n\temail = f@example.invalid\n[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n`);
+const { missingSource, recreate } = await import("/home/user/wt/check-b/apps/server/src/jones/workspaceRecreation/Native.ts");
+const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+try {
+  const repo = path.join(root, "repo"), checkout = path.join(root, "checkout");
+  await fsp.mkdir(repo); git(repo, "init", "-qb", "main");
+  await fsp.writeFile(path.join(repo, ".gitattributes"), "*.bin filter=lfs\n");
+  await fsp.writeFile(path.join(repo, "asset.bin"), "REAL content\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  console.log("blob in Git:        ", git(repo, "show", "HEAD:asset.bin"));
+  git(repo, "worktree", "add", "-qb", "task", checkout);
+  console.log("git worktree add:   ", (await fsp.readFile(path.join(checkout, "asset.bin"), "utf8")).trim());
+  await fsp.rm(checkout, { recursive: true });
+  const source = await missingSource(repo, checkout);
+  await recreate({ cwd: repo, source, owner: "turn", alternatePath: path.join(root, "alt") });
+  console.log("after recreation:   ", (await fsp.readFile(path.join(checkout, "asset.bin"), "utf8")).trim());
+  console.log("git status:         ", JSON.stringify(git(checkout, "status", "--porcelain")));
+} finally { await fsp.rm(root, { recursive: true, force: true }); }
