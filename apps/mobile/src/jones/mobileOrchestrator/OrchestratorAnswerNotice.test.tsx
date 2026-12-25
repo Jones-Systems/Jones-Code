@@ -1,14 +1,23 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
-import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  presentThreadShell,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
   MessageId,
+  ProjectId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import {
+  DISPATCHER_SLOT_VERSION,
+  type DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import type {
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadProjection,
@@ -24,20 +33,27 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { StoredPreferencesJson } from "../../persistence/mobile-database";
 import { orchestrationEnvironment } from "../../state/orchestration";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { makeRawThreadShell } from "../../test-fixtures";
 import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
+import { useBoundDispatcherThreadKeys } from "./dispatcherSync";
 import { orchestratorRequest } from "./draft";
+import { orchestratorHideFor } from "./hiddenItems";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
+import { FINISHED_WINDOW_MS } from "./queues";
 import { recentOrchestratorReceipt } from "./receipts";
 import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
+import { useOrchestratorQueues } from "./useOrchestratorQueues";
 
 const mocks = vi.hoisted(() => ({
   persisted: null as StoredPreferencesJson | null,
+  savePreferencesJson: vi.fn(),
   baseFontSize: 16,
   openThread: vi.fn(),
   resolveThreadLink: vi.fn(),
@@ -49,6 +65,41 @@ const mocks = vi.hoisted(() => ({
   hasMoreHistory: false,
   storageFails: false,
   threadSubscriptions: [] as Array<{ environmentId: string; threadId: string }>,
+  dispatcherEnvId: "vps" as EnvironmentId,
+  initialSlot: {
+    slot: "primary" as const,
+    revision: 1,
+    status: "ready" as const,
+    binding: {
+      threadId: "dispatcher-1" as ThreadId,
+      projectId: "proj" as ProjectId,
+      threadCreatedAt: "2026-12-25T00:00:00Z",
+      updatedAt: "2026-12-25T00:00:00Z",
+    },
+    previousThreadId: null,
+    modelSummary: null,
+  } satisfies DispatcherSlotState,
+  pushers: new Map<string, (slot: DispatcherSlotState) => void>(),
+  serverConfigsAtom: undefined as
+    | Atom.Writable<
+        ReadonlyMap<
+          EnvironmentId,
+          { environment: { capabilities: { dispatcherSlotVersion?: string } } }
+        >
+      >
+    | undefined,
+  threadsAtom: undefined as Atom.Writable<readonly EnvironmentThreadShell[]> | undefined,
+  holdingAtom: undefined as Atom.Writable<boolean> | undefined,
+  environmentsAtom: undefined as
+    | Atom.Writable<
+        readonly {
+          readonly environmentId: EnvironmentId;
+          readonly isEnabled: boolean;
+          readonly connectionState: string;
+        }[]
+      >
+    | undefined,
+  shellStatusAtom: undefined as Atom.Writable<{ readonly status: string }> | undefined,
 }));
 
 function Host({ children }: { children?: ReactNode }) {
@@ -56,6 +107,7 @@ function Host({ children }: { children?: ReactNode }) {
 }
 
 vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: "ios" },
   Modal: ({
@@ -151,6 +203,7 @@ vi.mock("../../lib/runtime", async () => {
       loadPreferencesJson: Effect.sync(() => Option.fromNullOr(mocks.persisted)),
       savePreferencesJson: (payload, updatedAt) =>
         Effect.sync(() => {
+          mocks.savePreferencesJson(payload, updatedAt);
           if (mocks.storageFails) throw new Error("Disk full");
           mocks.persisted = { payload, updatedAt };
         }),
@@ -279,11 +332,83 @@ vi.mock("../../state/entities", () => ({
   useThreadShell: () => null,
 }));
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>();
+  const { Atom } = await import("effect/reactivity");
+  const Effect = await import("effect/Effect");
+  const Queue = await import("effect/Queue");
+  const Stream = await import("effect/Stream");
+  const family = Atom.family((environmentId: string) =>
+    Atom.make(
+      Stream.callback<DispatcherSlotState>((queue) =>
+        Effect.sync(() => {
+          Queue.offerUnsafe(queue, mocks.initialSlot);
+          mocks.pushers.set(environmentId, (next) => {
+            Queue.offerUnsafe(queue, next);
+          });
+        }),
+      ),
+    ),
+  );
+  return {
+    ...actual,
+    createEnvironmentRpcSubscriptionAtomFamily:
+      () =>
+      ({ environmentId }: { environmentId: string }) =>
+        family(environmentId),
+    createEnvironmentRpcCommand: (_: unknown, options: { label: string }) => options,
+  };
+});
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../../connection/catalog", () => ({ environmentCatalog: {} }));
+vi.mock("../../lib/appState", () => ({
+  subscribeAppActive: () => () => {},
+}));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const environmentServerConfigsAtom = Atom.make<
+    ReadonlyMap<
+      EnvironmentId,
+      { environment: { capabilities: { dispatcherSlotVersion?: string } } }
+    >
+  >(
+    new Map([
+      [
+        mocks.dispatcherEnvId,
+        { environment: { capabilities: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } } },
+      ],
+    ]),
+  );
+  mocks.serverConfigsAtom = environmentServerConfigsAtom;
+  return { environmentServerConfigsAtom };
+});
+vi.mock("../../state/session", () => ({
+  useEnvironmentsWithScope: (
+    environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+  ) => new Set(environments.map((entry) => entry.environmentId)),
+}));
+vi.mock("../../state/shell", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const statusAtom = Atom.make({ status: "live" });
+  mocks.shellStatusAtom = statusAtom;
+  return {
+    environmentShell: {
+      stateValueAtom: () => statusAtom,
+    },
+  };
+});
 vi.mock("../../state/threads", async () => {
   const Effect = await import("effect/Effect");
+  const { Atom } = await import("effect/reactivity");
+  const steadyNavigationThreadShellsAtom = Atom.make<readonly EnvironmentThreadShell[]>([]);
+  const steadyShellsHoldingAtom = Atom.make(false);
+  mocks.threadsAtom = steadyNavigationThreadShellsAtom;
+  mocks.holdingAtom = steadyShellsHoldingAtom;
   const run = (_registry: unknown, input: unknown) => Effect.sync(() => mocks.loadHistory(input));
   const load = { label: "history", run };
   return {
+    steadyNavigationThreadShellsAtom,
+    steadyShellsHoldingAtom,
     environmentThreadDetails: { stateAtom: vi.fn() },
     threadEnvironment: { prepareTurn: load, dispatchPreparedTurn: load, loadEarlierHistory: load },
     useEnvironmentThread: (environmentId: string | null, threadId: string | null) => {
@@ -298,6 +423,26 @@ vi.mock("../../state/threads", async () => {
         history: { hasMoreHistory: mocks.hasMoreHistory, historyCursor: "older", loading: false },
       };
     },
+  };
+});
+vi.mock("../../state/workspace", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const environmentsAtom = Atom.make<
+    readonly {
+      readonly environmentId: EnvironmentId;
+      readonly isEnabled: boolean;
+      readonly connectionState: string;
+    }[]
+  >([
+    {
+      environmentId: EnvironmentId.make("vps"),
+      isEnabled: true,
+      connectionState: "connected",
+    },
+  ]);
+  mocks.environmentsAtom = environmentsAtom;
+  return {
+    workspaceConnections: { environmentsAtom },
   };
 });
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
@@ -1157,5 +1302,227 @@ describe("Orchestrator answer and dispatcher status", () => {
         expect(container.textContent).toContain(offered);
       },
     );
+  });
+});
+
+describe("useBoundDispatcherThreadKeys", () => {
+  const envId = EnvironmentId.make("vps");
+  const initialThreadId = ThreadId.make("dispatcher-1");
+  const rotatedThreadId = ThreadId.make("dispatcher-2");
+  const initialSlot: DispatcherSlotState = {
+    ...mocks.initialSlot,
+    binding: {
+      ...mocks.initialSlot.binding!,
+      threadId: initialThreadId,
+      projectId: ProjectId.make("proj"),
+    },
+  };
+
+  beforeEach(() => {
+    mocks.persisted = null;
+    mocks.storageFails = false;
+    mocks.pushers.clear();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = document.createElement("div");
+    document.body.append(container);
+    mount();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    registry.dispose();
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("preserves ReadonlySet identity across ready <-> routing flips and recreated environments arrays, and updates on rotation or override", async () => {
+    let observedKeys: ReadonlySet<string> | undefined;
+    let renders = 0;
+    const recordRender = (keys: ReadonlySet<string>) => {
+      renders += 1;
+      observedKeys = keys;
+    };
+
+    function Probe({
+      environments,
+      onRender,
+    }: {
+      readonly environments: Parameters<typeof useBoundDispatcherThreadKeys>[0];
+      readonly onRender: (keys: ReadonlySet<string>) => void;
+    }) {
+      onRender(useBoundDispatcherThreadKeys(environments));
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe
+            environments={[{ environmentId: envId, connectionState: "connected" }]}
+            onRender={recordRender}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    await expect.poll(() => observedKeys?.has(scopedThreadKey(envId, initialThreadId))).toBe(true);
+    const stableSet = observedKeys!;
+    const rendersAfterBind = renders;
+
+    // Status flips ready <-> routing must not re-render or replace the Set reference.
+    const push = mocks.pushers.get(envId)!;
+    await act(async () => {
+      push({ ...initialSlot, revision: 2, status: "routing" });
+      push({ ...initialSlot, revision: 3, status: "ready" });
+    });
+    expect(renders).toBe(rendersAfterBind);
+    expect(observedKeys).toBe(stableSet);
+
+    // Passing a freshly allocated environments array with identical bound keys keeps Set identity.
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe
+            environments={[{ environmentId: envId, connectionState: "connected" }]}
+            onRender={recordRender}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    expect(observedKeys).toBe(stableSet);
+
+    // Rotating the Dispatcher binding updates the Set immediately.
+    await act(async () => {
+      push({
+        ...initialSlot,
+        revision: 4,
+        binding: { ...initialSlot.binding!, threadId: rotatedThreadId },
+      });
+    });
+    await expect.poll(() => observedKeys?.has(scopedThreadKey(envId, rotatedThreadId))).toBe(true);
+    expect(observedKeys).not.toBe(stableSet);
+    expect(observedKeys!.has(scopedThreadKey(envId, initialThreadId))).toBe(false);
+
+    // Manual override disables hiding bound Dispatchers.
+    await act(async () => {
+      await runAtomCommand(registry, saveMobilePreferences, {
+        manualThreadOverride: {
+          environmentId: envId,
+          threadId: "manual",
+          enabledAt: "2026-12-25T00:00:00Z",
+        },
+      });
+    });
+    expect(observedKeys!.size).toBe(0);
+  });
+});
+
+describe("useOrchestratorQueues", () => {
+  const envId = EnvironmentId.make("vps");
+  const START_MS = Date.parse("2026-12-25T10:00:10.000Z");
+
+  function completedThread(id: string, completedAtMs: number): EnvironmentThreadShell {
+    return presentThreadShell(
+      envId,
+      makeRawThreadShell({
+        id: ThreadId.make(id),
+        updatedAt: DateTime.makeUnsafe(completedAtMs),
+        latestRunId: RunId.make(`run-${id}`),
+        latestRunCompletedAt: DateTime.makeUnsafe(completedAtMs),
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START_MS);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    mocks.persisted = null;
+    mocks.storageFails = false;
+    mocks.savePreferencesJson.mockReset();
+    container = document.createElement("div");
+    document.body.append(container);
+    mount();
+    registry.set(mocks.threadsAtom!, []);
+    registry.set(mocks.holdingAtom!, false);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    registry.dispose();
+    container.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("avoids render-time setState cascades on thread updates and preserves 3-hour expiry and hide pruning", async () => {
+    const firstFinishMs = START_MS - FINISHED_WINDOW_MS + 20_000; // expires at +20s
+    const secondFinishMs = START_MS - FINISHED_WINDOW_MS + 35_000; // expires at +35s (same minute)
+    const first = completedThread("first", firstFinishMs);
+    const second = completedThread("second", secondFinishMs);
+    const durableHide = orchestratorHideFor("done", first)!;
+    if (durableHide.kind !== "done") throw new Error("Expected done hide");
+
+    mocks.persisted = {
+      payload: JSON.stringify({ mobileOrchestratorHides: [durableHide] }),
+      updatedAt: START_MS,
+    };
+    registry.set(mocks.threadsAtom!, [first, second]);
+    // Pre-hydrate preferences before mounting the hook so initial render observes loaded hides.
+    registry.mount(mobilePreferencesAtom);
+    await act(async () => {});
+    expect(AsyncResult.isSuccess(registry.get(mobilePreferencesAtom))).toBe(true);
+
+    let renders = 0;
+    let latestResult: ReturnType<typeof useOrchestratorQueues> | undefined;
+    const recordRender = (result: ReturnType<typeof useOrchestratorQueues>) => {
+      renders += 1;
+      latestResult = result;
+    };
+    function Probe({
+      onRender,
+    }: {
+      readonly onRender: (result: ReturnType<typeof useOrchestratorQueues>) => void;
+    }) {
+      onRender(useOrchestratorQueues());
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe onRender={recordRender} />
+        </RegistryContext.Provider>,
+      );
+    });
+    expect(renders).toBe(1);
+    expect(latestResult!.queues.done.visible.map((t) => t.id)).toEqual([second.id]);
+    expect(latestResult!.queues.done.hidden.map((t) => t.id)).toEqual([first.id]);
+
+    // Updating threads with a newly completed thread must commit in a single render
+    // (no double synchronous setState-during-render cascade) and include it immediately.
+    vi.advanceTimersByTime(5_000);
+    const fresh = completedThread("fresh", START_MS + 5_000);
+    const rendersBeforeUpdate = renders;
+    await act(async () => {
+      registry.set(mocks.threadsAtom!, [first, second, fresh]);
+    });
+    expect(renders - rendersBeforeUpdate).toBe(1);
+    expect(latestResult!.queues.done.visible.map((t) => t.id)).toEqual([fresh.id, second.id]);
+    expect(latestResult!.queues.done.hidden.map((t) => t.id)).toEqual([first.id]);
+    expect(mocks.savePreferencesJson).not.toHaveBeenCalled();
+
+    // At +15s more (total +20s from start), `first` hits its 3-hour expiry and its durable hide prunes.
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(latestResult!.queues.done.hidden).toEqual([]);
+    expect(latestResult!.queues.done.visible.map((t) => t.id)).toEqual([fresh.id, second.id]);
+    expect(mocks.savePreferencesJson).toHaveBeenCalledOnce();
+
+    // At +15s more (still within the same minute!), `second` hits its 3-hour expiry too.
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(latestResult!.queues.done.visible.map((t) => t.id)).toEqual([fresh.id]);
   });
 });
