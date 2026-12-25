@@ -31,9 +31,9 @@
 {"enabledWhen":"always","inputSchemaSha256":"d634fba76a9028cc17786063992b96a53fd0d7d7fd4514b3c959b917e89ff080","name":"list_thread_issues"}
 {"enabledWhen":"always","inputSchemaSha256":"0221ecd6c67314a8a90dfbc3a079daeae63718434ea1c352bc800509d5252fbb","name":"list_thread_pull_requests"}
 {"enabledWhen":"always","inputSchemaSha256":"56301b579ed361a613a626712933a3953a07ab6bbf5a9f12b5cb45f2de0eaba3","name":"orchestrator_capabilities"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"46ca7f75bceb3aae2338f6c50c22b9ff6ba3dd2a9da211ec5a820163d67d94ab","name":"pool_create"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"37da1cd6dec1a1c33e0be4e3b2bfd9a6c650f0b53228dc27426f54da1ecce448","name":"pool_create"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"358437869472219e4f392a0e14303550e3c8e46e20e4425933ad152952fbf0a5","name":"pool_drain"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9c79c5d5737b5fd1de48984da68bd19a1c4b60c954079c523ae42aac6ca1a6d6","name":"pool_set_target"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"e6dae82fe96b5be3fce659101be55863d6b309de540d8a902c9a0e1040459598","name":"pool_set_target"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"946d1a5e3cf57b47a947cd20ec8ba82fc94af534b10c607bdafb7746d05d1138","name":"pool_status"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"bb79db03eca91930d778049a847680fd66261720d13041c5bc3f38ed4ed51c8f","name":"preview_act"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"4c6030f5ec0a8718bb26ddb204925fa128997cf76c8b60d1121cbc09cc66d52e","name":"preview_dialog"}
