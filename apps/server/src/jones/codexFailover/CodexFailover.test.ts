@@ -33,7 +33,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { countSqlReads } from "../testing/SqlReads.testkit.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Events from "../../orchestration-v2/EventStore.ts";
@@ -42,6 +41,7 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Locks from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
+import { countSqlReads } from "../testing/SqlReads.testkit.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type {
   RecordedAppThread,
