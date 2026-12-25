@@ -310,6 +310,48 @@ describe("GuestPage", () => {
     await expect.element(screen.getByText("notes.txt")).not.toBeInTheDocument();
   });
 
+  it("sends a message whose answer was lost again as the same submission", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    const answers = [
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      () => Promise.resolve(new Response("<html>Bad gateway</html>", { status: 502 })),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    ];
+    const sent: Array<FormDataEntryValue | null> = [];
+    using _fetch = vi.spyOn(window, "fetch").mockImplementation((url, init) => {
+      if (url !== `/api/guest/messages?share=${SHARE_ID}`) {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      const form = init?.body;
+      sent.push(form instanceof FormData ? form.get("submissionId") : null);
+      return answers[sent.length - 1]!();
+    });
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);
+    await using screen = await render(<GuestPage />);
+
+    const composer = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: "Send" });
+    await userEvent.fill(composer, "Same text");
+    await userEvent.click(send);
+    await expect.element(screen.getByText("Could not reach the server.")).toBeVisible();
+    await userEvent.click(send);
+    await expect.element(screen.getByText("Something went wrong. Try again.")).toBeVisible();
+    await userEvent.click(send);
+    await expect.element(composer).toHaveValue("");
+    // Once answered, the same words are a message of their own.
+    await userEvent.fill(composer, "Same text");
+    await userEvent.click(send);
+    await expect.element(composer).toHaveValue("");
+
+    expect(sent).toHaveLength(4);
+    expect(sent[0]).toEqual(expect.any(String));
+    expect(sent.slice(0, 3)).toEqual([sent[0], sent[0], sent[0]]);
+    expect(sent[3]).not.toBe(sent[0]);
+  });
+
   it("keeps the same text retyped while the send is pending", async () => {
     using _page = visit(`/guest?share=${SHARE_ID}`);
     const post = Promise.withResolvers<Response>();

@@ -21,6 +21,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -519,6 +520,31 @@ it.effect("ends an open guest stream when the link expires", () =>
     yield* TestClock.adjust("25 hours");
     const received = Array.from(yield* Fiber.join(collecting));
     assert.equal(received.at(-1)?.type, "ended");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ends an open guest stream soon after a sleep that outlasted the link", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    // Timers stop while the machine sleeps; the wall clock does not.
+    let slept = 0;
+    const clock = yield* Clock.Clock;
+    const collecting = yield* Stream.runCollect(yield* guestShares.stream(session)).pipe(
+      Effect.provideService(Clock.Clock, {
+        ...clock,
+        sleep: (duration: Parameters<typeof clock.sleep>[0]) => clock.sleep(duration),
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + slept,
+        currentTimeMillis: Effect.sync(() => clock.currentTimeMillisUnsafe() + slept),
+      }),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("1 minute");
+    slept = GUEST_SHARE_TTL_MS;
+    yield* TestClock.adjust("1 minute");
+    const received = collecting.pollUnsafe();
+    assert.isDefined(received, "the stream ended");
+    assert.equal(Array.from(yield* Fiber.join(collecting)).at(-1)?.type, "ended");
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1061,6 +1087,32 @@ it.effect("keeps a waiting message's files when the guest leaves as it is stored
       ),
     );
   }),
+);
+
+it.effect("stores a message once when the guest sends it again after losing the answer", () =>
+  Effect.gen(function* () {
+    const { guestShares, session, shareId } = yield* joinedGuest;
+    const send = Effect.fn(function* (submissionId: string) {
+      const uploads = yield* uploadsOf([png("a.png")]);
+      yield* guestShares.submit(session, { shareId, text: "See this", submissionId }, uploads);
+    });
+    yield* send("draft-1");
+    const files = yield* storedFiles;
+    yield* send("draft-1");
+    const [message, ...more] = yield* waitingMessages;
+    assert.isEmpty(more);
+    // Its file still opens, and the second copy is gone.
+    assert.isTrue(
+      Exit.isSuccess(
+        yield* Effect.exit(guestShares.attachment(session, message!.attachments![0]!.id)),
+      ),
+    );
+    assert.deepEqual(yield* storedFiles, files);
+
+    // The same words sent on purpose are a new message.
+    yield* send("draft-2");
+    assert.lengthOf(yield* waitingMessages, 2);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it.effect("sends a guest's files as the guest's message and keeps them the guest's to load", () =>

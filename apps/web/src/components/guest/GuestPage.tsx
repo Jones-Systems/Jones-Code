@@ -40,7 +40,7 @@ import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
 import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
@@ -161,11 +161,17 @@ async function fetchGuestHistoryPage(
   }
 }
 
-/** Resolves to null on success, or to a message the guest can read. */
+interface GuestPostResult {
+  /** Null on success, or a message the guest can read. */
+  readonly failure: string | null;
+  /** False when the server may have done it without this page hearing so. */
+  readonly answered: boolean;
+}
+
 async function postGuest(
   path: "redeem" | `messages?${string}`,
   body: typeof GuestRedeemRequest.Encoded | FormData,
-): Promise<string | null> {
+): Promise<GuestPostResult> {
   const m = await getMessages();
   try {
     const response = await fetch(
@@ -178,14 +184,17 @@ async function postGuest(
             body: JSON.stringify(body),
           },
     );
-    if (response.ok) return null;
+    if (response.ok) return { failure: null, answered: true };
     const json: unknown = await response.json().catch(() => null);
     return Option.match(decodeErrorBody(json), {
-      onNone: () => m(msg("Something went wrong. Try again.")),
-      onSome: ({ message }) => message,
+      onNone: () => ({ failure: m(msg("Something went wrong. Try again.")), answered: false }),
+      onSome: ({ message }) => ({ failure: message, answered: true }),
     });
   } catch {
-    return (await getMessages())(msg("Could not reach the server."));
+    return {
+      failure: (await getMessages())(msg("Could not reach the server.")),
+      answered: false,
+    };
   }
 }
 
@@ -406,7 +415,7 @@ function NameForm({
     const trimmed = name.trim();
     if (trimmed === "" || submitting) return;
     setSubmitting(true);
-    const failure = await postGuest("redeem", { credential, name: trimmed });
+    const { failure } = await postGuest("redeem", { credential, name: trimmed });
     setSubmitting(false);
     if (failure === null) onJoined();
     else setError(failure);
@@ -641,6 +650,12 @@ function GuestComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nextFileKey = useRef(0);
   const textEdits = useRef(0);
+  /** The draft whose send got no answer. Sending it again unchanged is the same submission. */
+  const unanswered = useRef<{
+    readonly id: string;
+    readonly textEdit: number;
+    readonly files: ReadonlyArray<StagedFile>;
+  } | null>(null);
   const { resolvedTheme } = useTheme();
   const addFiles = (added: ReadonlyArray<File>) => {
     if (added.length === 0) return;
@@ -661,14 +676,20 @@ function GuestComposer({
     setSending(true);
     const sentFiles = files;
     const sentTextEdit = textEdits.current;
+    const submission =
+      unanswered.current?.textEdit === sentTextEdit && unanswered.current.files === sentFiles
+        ? unanswered.current
+        : { id: randomUUID(), textEdit: sentTextEdit, files: sentFiles };
     const form = new FormData();
     form.append("shareId", shareId);
+    form.append("submissionId", submission.id);
     form.append("text", trimmed);
     for (const staged of sentFiles) form.append("file", staged.file, staged.file.name);
-    const failure = await postGuest(
+    const { failure, answered } = await postGuest(
       `messages?${GUEST_SHARE_PARAM}=${encodeURIComponent(shareId)}`,
       form,
     );
+    unanswered.current = answered ? null : submission;
     setSending(false);
     setError(failure);
     // Keep anything typed or attached while the request was in flight.

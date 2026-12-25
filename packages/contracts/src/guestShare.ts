@@ -113,6 +113,9 @@ export const GuestSubmitRequest = Schema.Struct({
       of reaching the new one. */
   shareId: GuestShareId,
   text: TrimmedString.check(Schema.isMaxLength(GUEST_MESSAGE_MAX_LENGTH)),
+  /** The same for each try at sending one draft, so a try whose answer was lost is not stored
+      twice. Absent from older pages. */
+  submissionId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type GuestSubmitRequest = typeof GuestSubmitRequest.Type;
 

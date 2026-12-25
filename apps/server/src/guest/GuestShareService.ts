@@ -13,6 +13,7 @@ import {
   type GuestShareCreateResult,
   type GuestRedeemRequest,
   type GuestSubmitRequest,
+  type ThreadGuestShare,
 } from "@t3tools/contracts/guestShare";
 import type { GuestStreamEvent } from "@t3tools/contracts/guestStream";
 import type {
@@ -526,20 +527,26 @@ const make = Effect.gen(function* () {
       return yield* new GuestShareAccessError({ reason: "empty" });
     }
     const attachments = yield* storeUploads(thread.id, uploads);
-    yield* dispatchGuestCommand({
+    // A page that lost the answer sends the same submission again; its receipt answers that one.
+    const { replayed } = yield* dispatchGuestCommand({
       type: "thread.guest-message.submit",
-      commandId: yield* commandId("submit"),
+      commandId:
+        request.submissionId === undefined
+          ? yield* commandId("submit")
+          : CommandId.make(`server:guest-share:submit:${share.id}:${request.submissionId}`),
       threadId: thread.id,
       shareId: share.id,
       guestMessageId: GuestMessageId.make(yield* random.uuidV4()),
       text: request.text,
       ...(attachments.length === 0 ? {} : { attachments }),
     }).pipe(
+      Effect.tap((result) => (result.replayed === true ? removeStored(attachments) : Effect.void)),
       Effect.onError(() => removeStored(attachments)),
       // A guest who leaves meanwhile must not cut this off: the message may already be stored, and
       // these are its files.
       Effect.uninterruptible,
     );
+    if (replayed === true) return;
     yield* analytics.record("feature.used", {
       feature: "guest_message.submit",
       variant: attachments.length === 0 ? "text_only" : "with_files",
@@ -551,6 +558,20 @@ const make = Effect.gen(function* () {
     const updated = threadOf(event);
     return updated !== null && updated.guestShare?.id !== shareId;
   };
+
+  /**
+   * Completes as the link expires. Timers stop while the machine sleeps, so it waits in short steps
+   * and reads the wall clock after each.
+   */
+  const untilExpiry = Effect.fn("GuestShareService.untilExpiry")(function* (
+    share: ThreadGuestShare,
+  ) {
+    while (true) {
+      const left = Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now);
+      if (left <= 0) return;
+      yield* Effect.sleep(Duration.min(Duration.millis(left), ACCESS_RECHECK_INTERVAL));
+    }
+  });
 
   /** Completes once the session no longer opens its share, so open reads end with it. */
   const untilRevoked = (session: string) =>
@@ -660,9 +681,6 @@ const make = Effect.gen(function* () {
         // `authorize` decides whether the link still works.
         Stream.catchCause(() => Stream.empty),
       );
-    const untilExpiry = Effect.sleep(
-      Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
-    );
     const bounded = buildBoundedThreadProjection({
       snapshotSequence: snapshot.snapshotSequence,
       projection: projectThreadProjectionForWire({
@@ -721,7 +739,7 @@ const make = Effect.gen(function* () {
     ];
     const events = Stream.fromIterable(opening).pipe(
       Stream.concat(
-        Stream.merge(live, Stream.fromEffect(Effect.as(untilExpiry, ended)), {
+        Stream.merge(live, Stream.fromEffect(Effect.as(untilExpiry(share), ended)), {
           haltStrategy: "either",
         }),
       ),
@@ -842,14 +860,11 @@ const make = Effect.gen(function* () {
         Stream.runHead,
         Effect.ignore,
       );
-    const untilExpiry = Effect.sleep(
-      Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
-    );
     return commandOutputs.subscribe({ threadId: item.threadId, itemId: item.id }).pipe(
       Stream.map((frame) => (frame.savedOutputPath ? { ...frame, savedOutputPath: null } : frame)),
       // A lost hub stream ends the output; the row reloads it when reopened.
       Stream.catchCause(() => Stream.empty),
-      Stream.interruptWhen(Effect.raceAll([shareEnded, untilExpiry, untilRevoked(session)])),
+      Stream.interruptWhen(Effect.raceAll([shareEnded, untilExpiry(share), untilRevoked(session)])),
     );
   });
 
