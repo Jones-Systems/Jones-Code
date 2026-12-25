@@ -49,6 +49,17 @@ export const deletedThreadText = () =>
     m(msg("This thread was deleted. The recording is still available in Superwhisper.")),
   ] as const;
 
+/** The app reloaded or quit once the text had left the draft or the question. */
+export const interruptedSendText = () =>
+  [
+    m(msg("Superwhisper recording may not have been sent")),
+    m(
+      msg(
+        "Jones Code closed while sending it. Check the thread. The recording is still in Superwhisper.",
+      ),
+    ),
+  ] as const;
+
 export const archivedThreadText = () =>
   m(msg("This thread is archived, so nothing was sent. Unarchive it to send the draft."));
 
@@ -68,15 +79,10 @@ function lostCaptureText(step: Exclude<CaptureRecord["step"], "handled">) {
         title: m(msg("Superwhisper recording kept in draft")),
         description: m(msg("Jones Code closed before it was sent. Review the draft and send it.")),
       };
-    case "sending":
-      return {
-        title: m(msg("Superwhisper recording may not have been sent")),
-        description: m(
-          msg(
-            "Jones Code closed while sending it. Check the thread. The recording is still in Superwhisper.",
-          ),
-        ),
-      };
+    case "sending": {
+      const [title, description] = interruptedSendText();
+      return { title, description };
+    }
   }
 }
 

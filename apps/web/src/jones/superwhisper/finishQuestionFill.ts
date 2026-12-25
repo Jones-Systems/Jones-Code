@@ -81,10 +81,12 @@ async function withLoadedThread<A>(
   const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
   const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
   try {
+    // "deleted" can also mean that the thread is not created yet. The server sends a thread that
+    // really was deleted, with the date.
     await waitForAtomValue({
       registry: appAtomRegistry,
       atom: statusAtom,
-      predicate: (status) => status === "live" || status === "deleted",
+      predicate: (status) => status === "live",
       timeoutMs: THREAD_LOAD_TIMEOUT_MS,
     });
     const status = appAtomRegistry.get(statusAtom);
@@ -94,7 +96,7 @@ async function withLoadedThread<A>(
       projection,
       live: status === "live",
       removed:
-        status === "deleted" || (thread && thread.deletedAt !== null)
+        thread && thread.deletedAt !== null
           ? "deleted"
           : thread && thread.archivedAt !== null
             ? "archived"
@@ -137,7 +139,7 @@ export async function withPendingQuestionRequest<A>(
       request: request ?? null,
       modelSelection: projection?.thread.modelSelection,
       live,
-      loaded: projection !== null || removed === "deleted",
+      loaded: projection !== null,
       removed,
     });
   });

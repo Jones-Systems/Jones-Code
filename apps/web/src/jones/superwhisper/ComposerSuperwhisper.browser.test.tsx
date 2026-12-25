@@ -52,9 +52,9 @@ import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtu
 import { getAnswerDraftStore } from "../attentionNotifications/attentionStores";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
+import { recordDeliveryStep } from "./captureRecords";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
-import { pressQuestionCapture } from "./pressQuestionCapture";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { startQuestionCaptureFollower } from "./questionCaptureRelay";
 import { useQuestionCaptures } from "./questionCaptures";
@@ -631,7 +631,11 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   const { bridge, emit } = bridgeFixture();
   const arm = armFixture(target);
   using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
-  await using screen = await render(<Fixture />);
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <Fixture />
+    </ToastProvider>,
+  );
   const row = screen.getByTestId("sidebar-draft-row");
   await expect.element(row).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
@@ -659,18 +663,40 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
-  // The transcript exists now, so the button only says what happens to it.
-  const ended = screen.getByRole("button", {
-    name: "The recording has ended. Its transcript will be sent here.",
-  });
-  await expect.element(ended).toBeDisabled();
-  await act(() => toggleSuperwhisperTarget(target));
-  expect(bridge.cancel).not.toHaveBeenCalled();
-  await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
-  await screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }).click();
+  // Waiting for the full version can take 20 minutes, so it can still be stopped, and says so.
+  await screen
+    .getByRole("button", { name: "Waiting for the full transcript. Click to not send it." })
+    .click();
   expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+  await expect.element(page.getByText("Transcript not sent", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("The recording is still in Superwhisper.", { exact: true }))
+    .toBeVisible();
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
-  await expect.element(row.getByText("Waiting…", { exact: true })).not.toBeInTheDocument();
+  await expect.element(row.getByText("Post-processing…", { exact: true })).not.toBeInTheDocument();
+
+  await act(() =>
+    emit({ type: "arm-updated", arm: { ...arm, armId: "sending", state: "delivering" } }),
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Sending Superwhisper recording" }))
+    .toBeDisabled();
+  await act(() => toggleSuperwhisperTarget(target));
+  expect(bridge.cancel).toHaveBeenCalledOnce();
+});
+
+it("a window reloaded right after a cancel reports nothing lost", async () => {
+  using _draft = setupDraft();
+  const { bridge } = bridgeFixture();
+  bridge.cancel.mockReturnValue(new Promise(() => {}));
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).toContain("arm-1");
+  await screen
+    .getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." })
+    .click();
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).toBeNull();
 });
 
 it("reconciles active arms and pending deliveries when the window regains focus", async () => {
@@ -1376,14 +1402,33 @@ describe("question cards", () => {
     await fixture.armState("stabilizing");
     await goTo(2);
     expect(recorderButton()!.disabled).toBe(true);
-    // Its transcript exists, so the only question it answers cannot be taken back out.
     await goTo(1);
-    expect(recorderButton()!.disabled).toBe(true);
-    expect(recorderButton()!.ariaLabel).toBe("The recording covers this question");
-    await act(() => pressQuestionCapture(fixture.target));
-    expect(fixture.bridge.cancel).not.toHaveBeenCalled();
-    await fixture.armState("delivering");
-    expect(recorderButton()!.disabled).toBe(true);
+    expect(recorderButton()!.ariaLabel).toBe(
+      "Waiting for the full transcript. Click to not send it.",
+    );
+    await act(() => recorderButton()!.click());
+    expect(fixture.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: fixture.armId });
+    await expect.element(page.getByText("Transcript not sent", { exact: true })).toBeVisible();
+    expect(recorderButton()!.dataset.questionCapture).toBe("idle");
+  });
+
+  it("says when a reload interrupted an answer whose question is gone", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    const delivery = `delivery-${fixtureCount}`;
+    recordDeliveryStep(
+      { armId: fixture.armId, deliveryId: delivery, target: fixture.target },
+      "sending",
+    );
+    useSuperwhisperStore.getState().recordAutoSentFolder(`folder-${fixtureCount}`, delivery);
+    await act(() => fixture.setRequestStatus("resolved"));
+    await fixture.deliver([["Blue.", 1]]);
+    await expect
+      .element(page.getByText("Superwhisper recording may not have been sent"))
+      .toBeVisible();
+    expect(fixture.draftPrompt()).toBe("");
+    expect(respond).not.toHaveBeenCalled();
   });
 
   it.each(["resolved", "cancelled"] as const)(

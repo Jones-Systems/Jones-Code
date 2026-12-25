@@ -27,7 +27,7 @@ function captureLabel(
     case "bound":
       return resolve(msg("Superwhisper is recording. Click to cancel."));
     case "stabilizing":
-      return resolve(msg("The recording has ended. Its transcript will be sent here."));
+      return resolve(msg("Waiting for the full transcript. Click to not send it."));
     case "delivering":
       return resolve(msg("Sending Superwhisper recording"));
     case "cancelling":
@@ -79,7 +79,7 @@ function SupportedComposerSuperwhisperButton({
 
   const cancelling =
     arm?.state !== "delivering" && (pending === "cancel-requested" || pending === "cancelling");
-  const finishing = arm?.state === "stabilizing" || arm?.state === "delivering";
+  const finishing = arm?.state === "delivering";
   const starting = !arm && pending === "starting";
   const status = cancelling
     ? resolve(msg("Cancelling…"))

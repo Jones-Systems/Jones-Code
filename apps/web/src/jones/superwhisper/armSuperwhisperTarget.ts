@@ -9,6 +9,7 @@ import { msg } from "gt-react";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { m } from "../i18n/messages";
+import { removeCaptureRecord } from "./captureRecords";
 import { discardUnboundQuestionMarks } from "./questionMarks";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import {
@@ -43,11 +44,9 @@ export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router?: An
     return;
   }
   const armId = store.armIdByTargetKey[key];
-  const state = armId === undefined ? undefined : store.armsById[armId]?.state;
-  // The transcript exists, so cancelling now would throw it away.
-  if (state === "stabilizing" || state === "delivering") return;
-  if (armId) void cancelSuperwhisperArm(armId);
-  else void armSuperwhisperTarget(target, router);
+  if (!armId) void armSuperwhisperTarget(target, router);
+  // A transcript on its way to the server can no longer be stopped.
+  else if (store.armsById[armId]?.state !== "delivering") void cancelSuperwhisperArm(armId);
 }
 
 export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
@@ -89,11 +88,24 @@ export async function cancelSuperwhisperArm(armId: string) {
   if (store.pendingByTarget[key]?.phase === "cancelling") return;
   const id = Symbol();
   store.setPending(key, { id, phase: "cancelling", armId });
+  // A window that reloads before the reply has lost nothing. A failed cancel records it again.
+  removeCaptureRecord(armId);
   let reconcile = false;
   try {
     const result = await bridge.cancel({ armId });
-    if (result.cancelled || !result.arm) store.removeArm(armId, "cancelled");
-    else {
+    if (result.cancelled || !result.arm) {
+      const { state } = useSuperwhisperStore.getState().armsById[armId] ?? arm;
+      store.removeArm(armId, "cancelled");
+      if (state === "stabilizing" || state === "delivering") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: m(msg("Transcript not sent")),
+            description: m(msg("The recording is still in Superwhisper.")),
+          }),
+        );
+      }
+    } else {
       store.upsertArm(result.arm, true);
       reconcile = true;
     }

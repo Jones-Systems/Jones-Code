@@ -24,7 +24,11 @@ import { finishInPopout } from "./questionCaptureRelay";
 import { questionMarksForArm } from "./questionCaptures";
 import { settleQuestionCapture } from "./questionMarks";
 import { splitTranscript } from "./splitTranscript";
-import { archivedThreadText, deletedThreadText } from "./superwhisperPresentation";
+import {
+  archivedThreadText,
+  deletedThreadText,
+  interruptedSendText,
+} from "./superwhisperPresentation";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 import { useSuperwhisperStore } from "./superwhisperStore";
 
@@ -116,7 +120,10 @@ export async function deliverQuestionTranscript(
         // Every part, in order, is the whole recording once the questions are gone.
         unplaced.add(delivery.text);
       }
-      if (unplaced.size > 0 && !replayed) {
+      if (replayed && !answerable) {
+        // Its answer may have been sent, or the question may have gone without it.
+        warn(...interruptedSendText());
+      } else if (unplaced.size > 0 && !replayed) {
         const drafts = useComposerDraftStore.getState();
         drafts.setPrompt(
           ref,

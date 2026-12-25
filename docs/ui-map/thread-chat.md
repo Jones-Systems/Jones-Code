@@ -273,7 +273,8 @@ click **Consume Superwhisper recording** with setup pending. Expect a red
 **Starting…** button, then **Waiting…** when the desktop announces the capture.
 Click again during either state or while recording. Cancellation should restore
 the waveform without sending, even after a delayed setup reply. At
-**Post-processing…** the transcript exists, so the button no longer cancels.
+**Post-processing…** a click stops the transcript from being sent, and a notice
+says that the recording is still in Superwhisper.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
 A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
 transcribe it again; the second transcript is sent, or the first if none comes.
@@ -291,6 +292,8 @@ that links to the thread and stays until it is dismissed. It also says when the
 text was left in the draft or may not have been sent. The
 [capture records](../../apps/web/src/jones/superwhisper/captureRecords.ts) behind it hold
 no transcript text, and they stop a window reload from adding a transcript twice.
+A reload during a send repeats only the transcript and leaves newer text in the draft.
+If you had sent or deleted the transcript yourself, nothing is sent and a notice says so.
 A transcript for an archived thread stays in that thread's draft. One for a deleted
 thread stays in Superwhisper only. A notice says so in both cases.
 
