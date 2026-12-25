@@ -13505,6 +13505,8 @@
   "664d3a8667e7e79a": "Thread position may not have been saved",
   "22eb8a6f89a6141a": "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
   "06cd944b2a06c3e7": "The drop position may not have been saved. Refresh before retrying.",
+  "f91cc4ebe37d678b": "Workstream назначен, но тред не удалось открепить. Попробуйте открепить его ещё раз.",
+  "46cb40d9704bd501": "Workstream назначен, но тред не удалось вернуть из разобранных. Попробуйте ещё раз.",
   "14be7655fad5a9c3": ["Completed ", ["completed"], " of ", ["count"], " thread moves"],
   "ac00aa69a55fc1d7": "Check the Workstream and try again for any remaining threads.",
   "04c743e3235073e7": "Откройте связанный проект в окружении с правом записи.",
