@@ -12554,6 +12554,8 @@
   "664d3a8667e7e79a": "Thread position may not have been saved",
   "22eb8a6f89a6141a": "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
   "06cd944b2a06c3e7": "The drop position may not have been saved. Refresh before retrying.",
+  "f91cc4ebe37d678b": "Workstream tilldelad, men tråden kunde inte lossas. Försök lossa den igen.",
+  "46cb40d9704bd501": "Workstream tilldelad, men tråden kunde inte markeras som ej klar. Försök igen.",
   "14be7655fad5a9c3": ["Completed ", ["completed"], " of ", ["count"], " thread moves"],
   "ac00aa69a55fc1d7": "Check the Workstream and try again for any remaining threads.",
   "04c743e3235073e7": "Öppna det länkade projektet i en skrivbar miljö.",
@@ -13587,5 +13589,13 @@
   "bd119eaca90fe559": ["Loggas ut: ", ["clients"], "."],
   "33a463528e3f883a": "Oanvända parkopplingslänkar slutar också fungera.",
   "bac62ec12d456c64": "Starta med varje session",
-  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port."
+  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port.",
+  "ede309812c77ee93": "Privat inloggning",
+  "7161a46b6daaf497": "Privat inloggning.",
+  "70052ca63e9b6ede": "Agenter kan inte se eller använda den här fliken förrän du avslutar den.",
+  "3664bd52595b1d37": "Avsluta privat inloggning",
+  "d48551c7dd3c2aa9": "Privat inloggning startade inte",
+  "85efa03825ad3baa": "Privat inloggning är fortfarande på",
+  "afc61de5b5c8e66b": "Avsluta privat inloggning",
+  "ed86925f236035c3": "Logga in privat"
 }

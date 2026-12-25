@@ -60,7 +60,9 @@ Known shared consumers:
   delegated tasks even when their parent is unavailable. The optional activity window
   in Settings → Jones Code limits status counts and positive selections to real
   message/run activity and includes read successful completions with reliable
-  completion times. All preserves the scoped roster; Hide working still removes
+  completion times. The first number in the pill is the total: every unsettled thread
+  in the current sidebar scope at any age, including idle and snoozed ones and forks, without
+  delegated work. The activity window never changes it. All preserves the scoped roster; Hide working still removes
   every working row. Current and legacy views expire rows within a minute. Existing user-input cards render the
   instruction, optional choices and open response for `t3_request_user_response`.
 - [RightPanelTabs](../../apps/web/src/components/RightPanelTabs.tsx) also serves
@@ -272,6 +274,8 @@ click **Consume Superwhisper recording** with setup pending. Expect a red
 Click again during either state, recording or post-processing. Cancellation
 should restore the waveform without sending, even after a delayed setup reply.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
+A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
+transcribe it again; the second transcript is sent, or the first if none comes.
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
@@ -279,8 +283,11 @@ recordings remain unverified.
 While Superwhisper is recording or transcribing, plain Enter does the same as the
 idle button when the composer is empty, or when focus is on the page rather than
 a control. It never cancels a capture. Without a recording, Enter keeps its usual
-action, including **Resume thread**. The
-same fixture file covers both, and two threads open side by side.
+action, including **Resume thread**. With a question card open, Enter in its empty
+answer box or on the page records for the open question instead; the composer
+still records for the thread. The same fixture file covers side-by-side threads, and the
+[full-app question tests](../../apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx)
+cover Enter with a card open.
 
 #### Answer questions with one recording
 
@@ -544,6 +551,10 @@ Workstream appears on the right. Selecting the Workstream focuses it in the
 sidebar. Notes start expanded and wrap across lines using the chat Markdown
 renderer. Try bold text, inline code, a thread link and a file chip. Opening a
 file in the panel also opens the settled thread when it is off-screen.
+
+Drag a title out of the notice. Dropping it on the composer adds a mention and leaves
+the thread settled; dropping it on a Workstream moves and un-settles it. A release
+back on the notice does nothing, and neither drop opens the thread.
 
 Click the card background or non-interactive note text to toggle a row, or
 use the chevron from the keyboard. Selecting text and using links or buttons

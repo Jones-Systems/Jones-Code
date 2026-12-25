@@ -12769,6 +12769,8 @@
   "664d3a8667e7e79a": "Thread position may not have been saved",
   "22eb8a6f89a6141a": "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
   "06cd944b2a06c3e7": "The drop position may not have been saved. Refresh before retrying.",
+  "f91cc4ebe37d678b": "Workstream atribuído, mas não foi possível desafixar a thread. Tente desafixá-la novamente.",
+  "46cb40d9704bd501": "Workstream atribuído, mas não foi possível reabrir a thread. Tente reabri-la novamente.",
   "14be7655fad5a9c3": ["Completed ", ["completed"], " of ", ["count"], " thread moves"],
   "ac00aa69a55fc1d7": "Check the Workstream and try again for any remaining threads.",
   "04c743e3235073e7": "Abra o projeto vinculado em um ambiente com permissão de escrita.",
@@ -13807,5 +13809,13 @@
   "bd119eaca90fe559": ["Serão desconectados: ", ["clients"], "."],
   "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar.",
   "bac62ec12d456c64": "Iniciar a cada sessão",
-  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta."
+  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta.",
+  "ede309812c77ee93": "Login privado",
+  "7161a46b6daaf497": "Login privado.",
+  "70052ca63e9b6ede": "Os agentes não podem ver nem usar esta aba até você encerrá-lo.",
+  "3664bd52595b1d37": "Encerrar login privado",
+  "d48551c7dd3c2aa9": "O login privado não foi iniciado",
+  "85efa03825ad3baa": "O login privado ainda está ativo",
+  "afc61de5b5c8e66b": "Encerrar login privado",
+  "ed86925f236035c3": "Fazer login em modo privado"
 }

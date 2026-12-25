@@ -51,7 +51,11 @@ function setup() {
   }));
 }
 
-async function renderSurface(controller: PreviewStreamControl["controller"], followSize = false) {
+async function renderSurface(
+  controller: PreviewStreamControl["controller"],
+  followSize = false,
+  privateSignIn = false,
+) {
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
@@ -63,6 +67,7 @@ async function renderSurface(controller: PreviewStreamControl["controller"], fol
         tabId="tab-copy"
         visible
         followSize={followSize}
+        privateSignIn={privateSignIn}
         className="flex-1"
       />,
       { container },
@@ -548,9 +553,13 @@ describe("ServerBrowserSurface taking control", () => {
     mocks.sent
       .filter((input) => input.type !== "resize")
       .map((input) => (input.type === "mouse" ? input.action : input.type));
-  const watch = async (controller: PreviewStreamControl["controller"], wider = 0) => {
+  const watch = async (
+    controller: PreviewStreamControl["controller"],
+    wider = 0,
+    privateSignIn = false,
+  ) => {
     setup();
-    const surface = await renderSurface(controller, true);
+    const surface = await renderSurface(controller, true, privateSignIn);
     const handlers = mocks.createClient.mock.calls.at(-1)![1];
     // The control bar has just changed the panel's size; wait until that is measured.
     const panel = surface.canvas.parentElement!.getBoundingClientRect();
@@ -609,5 +618,62 @@ describe("ServerBrowserSurface taking control", () => {
     await using _screen = screen;
     await userEvent.click(canvas);
     expect(actions()).toEqual([]);
+  });
+
+  /** A chat box that has focus, as when a person was just writing to the agent. */
+  const focusChatBox = () => {
+    const chatBox = document.createElement("textarea");
+    document.body.append(chatBox);
+    chatBox.focus();
+    return Object.assign(chatBox, { [Symbol.dispose]: () => chatBox.remove() });
+  };
+  const typed = () =>
+    keys().flatMap((input) => (input.type === "key" && input.action === "down" ? input.key : []));
+
+  it("a press in a private tab takes typing from the chat box and sends it after the click", async () => {
+    const { screen, canvas, input, control } = await watch("unclaimed", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.keyboard("ab");
+    expect(chatBox.value).toBe("");
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    await userEvent.keyboard("c");
+    expect(document.activeElement).toBe(input);
+    expect(actions().slice(0, 4)).toEqual(["takeControl", "move", "down", "up"]);
+    expect(typed()).toEqual(["a", "b", "c"]);
+  });
+
+  it("a press in a private tab leaves a person who goes back to the chat box there", async () => {
+    const { screen, canvas, control } = await watch("unclaimed", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.click(chatBox);
+    await control("you");
+    await userEvent.keyboard("hi");
+    expect(chatBox.value).toBe("hi");
+    expect(typed()).toEqual([]);
+  });
+
+  it("a press in a private tab that cannot take control still leaves the chat box", async () => {
+    const { screen, canvas } = await watch("another-viewer", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.keyboard("ab");
+    expect(chatBox.value).toBe("");
+    expect(actions()).toEqual([]);
+  });
+
+  it("a press in a tab that is not private leaves focus alone until control arrives", async () => {
+    const { screen, canvas, input, control } = await watch("unclaimed");
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    expect(document.activeElement).toBe(chatBox);
+    await control("you");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
   });
 });

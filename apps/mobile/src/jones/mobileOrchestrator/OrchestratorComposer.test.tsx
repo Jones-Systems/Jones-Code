@@ -160,12 +160,18 @@ const mocks = vi.hoisted(() => ({
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
 
   keyboardShowing: false,
+  keyboardTranslation: 0,
   screenFocused: true,
   drag: undefined as (() => void) | undefined,
   swipeEnd: undefined as SwipeEnd | undefined,
   dismissModal: undefined as (() => void) | undefined,
+  copyText: vi.fn<typeof import("../../lib/copyTextWithHaptic").tryCopyTextWithHaptic>(),
 }));
-const screenState = createContext({ keyboardShowing: false, screenFocused: true });
+const screenState = createContext({
+  keyboardShowing: false,
+  keyboardTranslation: 0,
+  screenFocused: true,
+});
 // Notify memoized preference readers when a delivery arrives without changing composer props.
 const recoveryState = createContext<readonly DispatcherRecovery[]>([]);
 const navigationState = createContext<NavigationState | undefined>(undefined);
@@ -310,8 +316,26 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: {
-    View: ({ style, children }: { style?: { height?: number }; children?: ReactNode }) => (
-      <div style={{ height: style?.height }}>{children}</div>
+    View: ({
+      style,
+      children,
+      className,
+      pointerEvents,
+      testID,
+    }: {
+      style?: { height?: number };
+      children?: ReactNode;
+      className?: string;
+      pointerEvents?: "none";
+      testID?: string;
+    }) => (
+      <div
+        className={className}
+        data-testid={testID}
+        style={{ height: style?.height, pointerEvents }}
+      >
+        {children}
+      </div>
     ),
   },
   FadeIn: { duration: () => undefined },
@@ -358,7 +382,9 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Host,
   useKeyboardState: () => (useContext(screenState).keyboardShowing ? 320 : 0),
-  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 } }),
+  useReanimatedKeyboardAnimation: () => ({
+    height: { value: useContext(screenState).keyboardTranslation },
+  }),
 }));
 vi.mock("../../features/keyboard/useSoftKeyboardShowing", () => ({
   useSoftKeyboardShowing: () => useContext(screenState).keyboardShowing,
@@ -630,6 +656,7 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
       <div>{markdown}</div>
     ),
 }));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: mocks.copyText }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: vi.fn() }));
 vi.mock("../../native/T3ComposerEditor", () => ({
   ComposerEditor: (props: ComposerEditorProps) => {
@@ -1033,6 +1060,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   mocks.keyboardShowing = false;
+  mocks.keyboardTranslation = 0;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
   mocks.completedThread = null;
@@ -1062,6 +1090,7 @@ beforeEach(() => {
   mocks.dispatching = {};
   mocks.window = { height: 667, width: 375, fontScale: 1 };
   mocks.cadenceStorage.clear();
+  mocks.copyText.mockReset().mockResolvedValue(true);
   mocks.dispatch.mockReset();
   mocks.goBack.mockReset();
   mocks.answerInput.mockReset();
@@ -1122,6 +1151,7 @@ function mountScreen() {
             <screenState.Provider
               value={{
                 keyboardShowing: mocks.keyboardShowing,
+                keyboardTranslation: mocks.keyboardTranslation,
                 screenFocused: top ? top.name === "Home" : mocks.screenFocused,
               }}
             >
@@ -1247,6 +1277,22 @@ describe("dispatcher preamble in the composer", () => {
 });
 
 describe("Orchestrator keyboard dismissal", () => {
+  it("covers only the strip behind the keyboard, following its height, while the composer shows", () => {
+    using screen = mountScreen();
+    const backdrop = () =>
+      screen.container.querySelector<HTMLElement>('[data-testid="orchestrator-keyboard-backdrop"]');
+    expect(backdrop()?.style.height).toBe("0px");
+    for (const height of [128, 320, 0]) {
+      mocks.keyboardTranslation = -height;
+      screen.render();
+      expect(backdrop()?.style.height).toBe(`${height}px`);
+    }
+    expect(backdrop()?.style.pointerEvents).toBe("none");
+    expect(backdrop()?.classList.contains("bg-screen")).toBe(true);
+    screen.render(false);
+    expect(backdrop()).toBeNull();
+  });
+
   it("shows Hide keyboard on editor focus and keeps the single Send arrow disabled for an empty draft", () => {
     using screen = mountScreen();
     expect(screen.hide()).toBeNull();
@@ -3781,6 +3827,71 @@ describe("Dispatcher failure and selection", () => {
     expect(screen.container.textContent).toContain("Send failed · Draft recovered");
     expect(screen.container.textContent).toContain("Delivery unconfirmed");
     expect(screen.container.textContent).toContain("Unsure if delivered");
+  });
+
+  it("copies the whole message from a failed request and leaves the card and draft alone", async () => {
+    const text = "Check the preview build.\n\n  Keep this indentation.\nAnd the last line.";
+    const record = { ...originalFailure, text };
+    mocks.recoveries = [record];
+    const draft = { text: "A separate draft", attachments: [] };
+    drafts[draftKey] = draft;
+    using screen = mountScreen();
+    const status = () => screen.container.querySelector('[role="status"]')?.textContent;
+
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(mocks.copyText).toHaveBeenCalledExactlyOnceWith(text, { target: "message" });
+    expect(status()).toBe("Copied");
+    expect(button(screen.container, "Dispatcher failed")).toBeDefined();
+    expect(mocks.recoveries).toEqual([record]);
+    expect(drafts[draftKey]).toBe(draft);
+    expect(mocks.dispatchPrepared).not.toHaveBeenCalled();
+
+    mocks.copyText.mockResolvedValueOnce(false);
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(status()).toBe("Could not copy");
+  });
+
+  it("offers Copy message for undelivered requests but not for sending or needs-input ones", async () => {
+    const queued = {
+      ...target,
+      messageId: MessageId.make("maybe-delivered"),
+      commandId: CommandId.make("maybe-delivered"),
+      createdAt: "2026-12-02T09:00:00Z",
+      fromOrchestrator: true,
+      text: orchestratorRequest("Maybe delivered", "maybe-delivered"),
+      attachments: [],
+    } satisfies QueuedThreadMessage;
+    const outboxKey = `${target.environmentId}:${target.threadId}`;
+    mocks.outbox = { [outboxKey]: [queued] };
+    using screen = mountScreen();
+    expect(screen.container.textContent).toContain("Delivery unconfirmed");
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(mocks.copyText).toHaveBeenLastCalledWith("Maybe delivered", { target: "message" });
+
+    mocks.outbox = { [outboxKey]: [{ ...queued, issuance: { state: "unissued" } }] };
+    mocks.dispatching = { [queued.messageId]: true };
+    screen.render();
+    expect(button(screen.container, "Copy message")).toBeUndefined();
+
+    mocks.outbox = {};
+    drafts[draftKey] = {
+      text: "Rejected send",
+      attachments: [],
+      orchestratorFailure: {
+        text: "Rejected send",
+        messageId: MessageId.make("rejected"),
+        reason: "Delivery was rejected",
+      },
+    };
+    screen.render();
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(mocks.copyText).toHaveBeenLastCalledWith("Rejected send", { target: "message" });
+
+    delete drafts[draftKey];
+    dispatcherReceiptFixture(target);
+    screen.render();
+    expect(button(screen.container, "Dispatcher needs your input")).toBeDefined();
+    expect(button(screen.container, "Copy message")).toBeUndefined();
   });
 
   it("preserves selection on unconfirmed creation and retries the same identity", async () => {
