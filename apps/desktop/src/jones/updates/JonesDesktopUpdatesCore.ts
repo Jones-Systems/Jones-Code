@@ -2608,11 +2608,13 @@ export class JonesDesktopUpdateController {
     try {
       await writeJonesNativeFile(helper, jonesNativeHelperSource, 0o700);
     } catch (cause) {
-      if (
-        (cause as NodeJS.ErrnoException).code !== "EEXIST" ||
-        (await NodeFSP.readFile(helper, "utf8")) !== jonesNativeHelperSource
-      )
-        throw cause;
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+      const found = await NodeFSP.readFile(helper, "utf8");
+      if (found === jonesNativeHelperSource) return helper;
+      // Only an interrupted write of this exact source can have left just its beginning.
+      if (!jonesNativeHelperSource.startsWith(found)) throw cause;
+      await NodeFSP.unlink(helper);
+      await writeJonesNativeFile(helper, jonesNativeHelperSource, 0o700);
     }
     return helper;
   }

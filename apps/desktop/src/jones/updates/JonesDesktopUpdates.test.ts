@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
+import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
@@ -746,6 +747,28 @@ describe("Jones desktop updates", () => {
       expect(f.controller.state.jones?.phase).toBe("blocked");
       expect(f.controller.state.jones?.installedSource).toBeUndefined();
       expect(await NodeFSP.readFile(file, "utf8")).toBe(occupied);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("finishes a helper whose write was cut off and holds any other file of its name", async () => {
+    const f = await fixture();
+    try {
+      const digest = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
+      const updates = NodePath.join(f.home, "runtime", "jones-updates");
+      const helper = NodePath.join(updates, `activate-v1-${digest}.py`);
+      await NodeFSP.mkdir(updates);
+      for (const [found, phase, kept] of [
+        ["foreign helper", "blocked", "foreign helper"],
+        [jonesNativeHelperSource.slice(0, 4096), "no-new", jonesNativeHelperSource],
+      ]) {
+        await NodeFSP.writeFile(helper, found!);
+        const controller = f.restart();
+        await controller.configure();
+        expect(controller.state.jones?.phase).toBe(phase);
+        expect(await NodeFSP.readFile(helper, "utf8")).toBe(kept);
+      }
     } finally {
       await f.cleanup();
     }
