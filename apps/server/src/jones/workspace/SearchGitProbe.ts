@@ -393,14 +393,15 @@ export const make = Effect.gen(function* () {
     for (const relative of paths) {
       const segments = relative.split("/");
       const target = path.join(root, ...segments);
-      if (
-        path.relative(root, target).split(path.sep).join("/") !== relative ||
-        (yield* fs.realPath(target)) !== target
-      )
+      if (path.relative(root, target).split(path.sep).join("/") !== relative)
         return yield* Effect.fail(probeFailure("protocol"));
+      // The worker lists links too, and files change after it read them. Those are not its fault,
+      // and a protocol failure would make it end itself.
+      if ((yield* fs.realPath(target)) !== target)
+        return yield* Effect.fail(probeFailure("process-failed"));
       const entry = yield* fs.stat(target);
       if (entry.type !== "File" && entry.type !== "Directory")
-        return yield* Effect.fail(probeFailure("protocol"));
+        return yield* Effect.fail(probeFailure("process-failed"));
       let included = false;
       for (let depth = segments.length - 1; depth >= 0; depth--) {
         const directory = path.join(root, ...segments.slice(0, depth));
@@ -429,7 +430,7 @@ export const make = Effect.gen(function* () {
           break;
         }
       }
-      if (!included) return yield* Effect.fail(probeFailure("protocol"));
+      if (!included) return yield* Effect.fail(probeFailure("process-failed"));
     }
   });
   const scope = yield* Effect.scope;
