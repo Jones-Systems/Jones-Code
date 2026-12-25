@@ -1424,7 +1424,6 @@
     "apps/server/src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointRollbackService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointRollbackService.ts": "accepted-shared",
-    "apps/server/src/orchestration-v2/CheckpointService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointService.ts": "accepted-shared",
     "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CommandObservation.ts": "jones-owned",

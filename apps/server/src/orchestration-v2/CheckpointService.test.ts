@@ -2,7 +2,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  CheckpointRef,
   CheckpointScopeId,
   NodeId,
   ProjectId,
@@ -523,98 +522,6 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
         "copy /1 to /2 without nested",
         "snapshot",
       ]);
-    }).pipe(Effect.provide(layerTest));
-  }),
-);
-
-it.effect.each([
-  { label: "puts back the work done since when a later rewind fails", retry: false },
-  { label: "puts back the original folder when the same rewind is retried and fails", retry: true },
-])("after a rewind that could not be undone, $label", ({ retry }) =>
-  Effect.gen(function* () {
-    const scope = scopeFor("rewind", "/repo/rewind");
-    const checkpointRef = CheckpointRef.make("refs/t3/test/rewind/1");
-    const folder = yield* Ref.make("original work");
-    const refs = yield* Ref.make<ReadonlyMap<string, string>>(
-      new Map([[checkpointRef, "checkpointed work"]]),
-    );
-    const canPutBack = yield* Ref.make(false);
-    const refused = new VcsProcessExitError({
-      operation: "test.restore",
-      command: "git restore",
-      cwd: scope.cwd,
-      exitCode: 128,
-      detail: "fatal: unable to write new index file",
-    });
-    const layerTest = CheckpointService.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          layerNoTrackedFolders,
-          checkpointStoreTestLayer({
-            hasCheckpointRef: (input) =>
-              Ref.get(refs).pipe(Effect.map((current) => current.has(input.checkpointRef))),
-            saveIndex: () => Effect.succeed(Effect.void),
-            captureCheckpoint: (input) =>
-              Ref.get(folder).pipe(
-                Effect.flatMap((content) =>
-                  Ref.update(
-                    refs,
-                    (current) => new Map([...current, [input.checkpointRef, content]]),
-                  ),
-                ),
-                Effect.as(null),
-              ),
-            // The rewind itself always stops halfway through the folder.
-            restoreCheckpoint: (input) =>
-              Effect.gen(function* () {
-                const content = (yield* Ref.get(refs)).get(input.checkpointRef);
-                if (content === undefined) return false;
-                if (input.checkpointRef === checkpointRef || !(yield* Ref.get(canPutBack))) {
-                  yield* Ref.set(folder, "half restored");
-                  return yield* refused;
-                }
-                yield* Ref.set(folder, content);
-                return true;
-              }),
-            deleteCheckpointRefs: (input) =>
-              Ref.update(
-                refs,
-                (current) =>
-                  new Map(
-                    [...current].filter(
-                      ([ref]) => !input.checkpointRefs.some((deleted) => deleted === ref),
-                    ),
-                  ),
-              ),
-          }),
-        ),
-      ),
-      Layer.provideMerge(NodeCrypto.layer),
-    );
-
-    yield* Effect.gen(function* () {
-      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-      const rewind = (rewindId: string) =>
-        checkpoints
-          .restore({
-            rewindId,
-            targets: [
-              { scope, checkpoint: { ordinalWithinScope: 1, ref: checkpointRef, status: "ready" } },
-            ],
-            scopes: [scope],
-          })
-          .pipe(Effect.flip);
-
-      yield* rewind("command:first");
-      assert.equal(yield* Ref.get(folder), "half restored");
-      yield* Ref.set(canPutBack, true);
-      if (!retry) yield* Ref.set(folder, "work done since");
-
-      yield* rewind(retry ? "command:first" : "command:second");
-      assert.equal(yield* Ref.get(folder), retry ? "original work" : "work done since");
-      // The first rewind's snapshot is dropped only once it is back in the folder.
-      assert.equal([...(yield* Ref.get(refs)).values()].includes("original work"), !retry);
     }).pipe(Effect.provide(layerTest));
   }),
 );
