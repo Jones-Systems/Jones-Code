@@ -1382,7 +1382,7 @@ jobs:
 
       # benchmarks/transferBudgetV2.integration.test.ts writes the report; exactly one shard
       # produces these files. Gating the upload on their presence keeps a
-      # single `thread-transfer-results` artifact per run for the transfer-report job.
+      # single `thread-transfer-results` artifact per run, which Check requires.
       - name: Detect transfer budget report
         id: transfer_budget
         if: always()
@@ -1592,19 +1592,6 @@ jobs:
       JONES_RESULT_CACHE_SHARDS: ${{ needs.linux_changes.outputs.server_shard_count }}
       VP_REMOTE_CACHE: "off"
     steps: *server_cache_steps
-
-  transfer-report:
-    name: Transfer report artifact
-    needs: [linux_changes, test_server]
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.test_server.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require transfer measurements
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: thread-transfer-results
-          path: ${{ runner.temp }}/thread-transfer
 
   # Combines the server shards' timings into one weights file for later runs to
   # use. A run whose server tests did not all pass, or a rerun of only some
@@ -2364,7 +2351,6 @@ jobs:
         test_mobile,
         test_client_runtime,
         test_server,
-        transfer-report,
         rust,
         native_changes,
         mobile_native_static_analysis,
@@ -2422,6 +2408,16 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: node scripts/jones/ci/check-results.cjs
+
+      # Passing server shards must also have produced the transfer budget artifact. Checking it
+      # here instead of in its own job saves a wait for a runner. It stays before the marker
+      # below, so a run without the measurements can never be replayed on main.
+      - name: Require transfer measurements
+        if: ${{ needs.linux_changes.outputs.test_server != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: thread-transfer-results
+          path: ${{ runner.temp }}/thread-transfer
 
       # Only a passing same-repository pull request run gets here. GitHub drops the tested merge
       # commit after the merge, so this marker records the tree Check qualified. A main push
