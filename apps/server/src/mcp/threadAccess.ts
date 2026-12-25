@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
+import { isIdleWorktreeAdmissionError } from "../jones/orchestration/IdleWorktreeAdmission.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -160,10 +161,15 @@ export const unavailable = () =>
 
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
-) =>
-  error._tag === "ThreadManagementProviderInstanceDisabledError" ||
-  error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-  error._tag === "OrchestratorProviderSelectionBusyError"
+) => {
+  if (error._tag === "OrchestratorDispatchError" && isIdleWorktreeAdmissionError(error.cause))
+    return new OrchestratorMcpFailure({
+      code: "thread_not_sendable",
+      message: error.cause.message,
+    });
+  return error._tag === "ThreadManagementProviderInstanceDisabledError" ||
+    error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+    error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
     : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
         error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
@@ -183,6 +189,7 @@ export const dispatchFailure = (
               message: Array.from(error.detail).slice(0, 1000).join(""),
             })
           : unavailable();
+};
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
