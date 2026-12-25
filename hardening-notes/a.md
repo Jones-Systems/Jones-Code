@@ -81,3 +81,18 @@ All five items done. Worktree clean, no background job, nothing pushed.
 - Checks: format, lint, strict boundary, test caps 0 (a/mob1/checks.txt). Mobile typecheck FAILS ON MAIN with one error, OrchestratorComposer.test.tsx:3765 TS2554 (a/mob1/typecheck-main.txt); the same single error with this change, none in these files.
 - Left: finished records of other Dispatchers still mount a card and a thread subscription each, but ask for no history. Records are still never deleted.
 - Not tested: a phone, a real server, a real history download.
+
+# Fourth assignment: CI-1 DONE (commit cf66c5fb99) and CI-4 DONE (commit 207ee7c917)
+Local branch cloud/harden-20261225-jace-jones-code-clients-ci-changed-paths, from main daeec51de1, not pushed. Merges cleanly with main 37517e1898 (5 test files that load the selection pass on that merge).
+
+## CI-1: jobs are chosen from the tested merge's own change (first parent..merge)
+- Differs from the trial patch: only when the first parent is the event's base or `gh api compare` proves it is on the base branch. Without that check the trial leaves out a lower branch's files when GitHub's test merge still sits on another branch (test: trial patch fails, mine passes). Seen in real runs: 0 of 87.
+- Compare call: 27 of 87 measured runs (31%). Call fails or answers oddly -> old diff, old list (tested).
+- Tests: selection.node-test.cjs main 15/16, trial 15/16, fix 16/16. Case A alone also fails on main. All scripts/jones/ci/*.node-test.*: 574 pass, twice (after each change).
+- Real depth-2 merges with the real compare call: 5 runs gave the lists of the measurement.
+- Measurement, 133 completed PR runs of 25 Dec, 110 classified, 87 with an exact diff: 0 with a file that today's list lacks, 0 empty. 16 select less. Saved 261 of 9,037 runner minutes (2.9%); 55 runs that finished: 230 of 5,345 (4.3%), 10 select less. Subtract about 10 min: the install rehearsal job runs in 7 of them instead of the web shards (1.4 min each). 117 of the 261 min depend on the compare call.
+- Scripts and outputs: a/ci1 (measure.cjs, measure.txt, real-e2e.cjs, before*.txt, after.txt, trial.txt, all-ci-tests*.txt).
+
+## CI-4: server tests now run for the mobile undo action, its test ports and web bootError.ts
+- The scanner missed vi.importActual<...>("..."): proved (it names both files once it accepts a type argument; its new assertion fails with the old pattern).
+- Left: apps/server/src/jones/upstreamPointers.test.ts also scans all of apps/desktop/src. A desktop-only PR does not run it. A row would start the server suites for every desktop change, so it is not added.
