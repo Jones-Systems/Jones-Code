@@ -72,7 +72,7 @@ that first reproduced the previous digest, because tests do not run on the
 authoring laptop. The catalog test confirms the result in CI.
 
 On 2026-12-25 EST, write mode on `work/slot-pool-safety`, after it merged
-`main` at `4a7239415a`, changed the input schemas of `pool_create` and
+`main` at `53a9e3739b`, changed the input schemas of `pool_create` and
 `pool_set_target`: `pool_set_target` gained `slotIndex` and `generation`, which
 together name the one leaf that `releaseQuarantined` frees, and the descriptions
 of `targetN` and `ceilingC` say exactly what they limit. No other tool changed.

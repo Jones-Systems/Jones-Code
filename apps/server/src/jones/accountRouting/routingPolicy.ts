@@ -10,14 +10,14 @@ import {
   blockingReset,
   admitsPaidSafety,
   paidSafety,
-  reconciledBilling,
   type AccountAllowance,
   type FamilyRoutingTraits,
   type ObservedPaidSafety,
   type AccountQuotaWindow,
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
-import type { ReportedBillingByAccount } from "./claudeBilling.ts";
+import { mayBeSameAccount, NO_ACCOUNT_LINKS, type AccountLinks } from "./accountLinks.ts";
+import type { LiveBilling, ReportedBillingByAccount } from "./claudeBilling.ts";
 import { matchingLimit, type ReactiveLimit } from "./reactiveAccountLimits.ts";
 
 export { FamilyRoutingPolicy } from "@t3tools/contracts/jones/accountRouting";
@@ -103,6 +103,8 @@ export function validateRoutingPolicy(policy: FamilyRoutingPolicy): string | und
 export interface RoutingCandidate {
   readonly instanceId: ProviderInstanceId;
   readonly accountIdentityDigest?: AccountKey;
+  /** The key this launcher itself can prove, when its account goes by another. */
+  readonly bindingDigest?: AccountKey;
   readonly billingSafety?: (now: number) => ObservedPaidSafety;
   readonly allowance: AccountAllowance;
   readonly evidence?: RoutingAllowanceEvidence;
@@ -191,7 +193,7 @@ export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
   readonly billingSafety: ReturnType<typeof billingSnapshot>;
-  /** Saved reports that no newer live check contradicts. */
+  /** The saved report that counts for each account. */
   readonly reportedBilling: ReportedBillingByAccount;
   readonly billingDrops: ReadonlyMap<
     ProviderInstanceId,
@@ -236,40 +238,54 @@ function nextReset(candidates: ReadonlyArray<RoutingCandidate>, now: number): nu
 export interface BillingObservation {
   readonly instanceId: ProviderInstanceId;
   readonly accountKey: string;
+  readonly bindingDigest?: AccountKey;
   readonly observe: RoutingCandidate["billingSafety"];
 }
+
+export const liveBilling = (
+  observations: readonly BillingObservation[],
+  now: number,
+): ReadonlyArray<LiveBilling> =>
+  observations.map(({ accountKey, bindingDigest = accountKey, observe }) => ({
+    accountKey: bindingDigest,
+    safety: observe?.(now) ?? UNOBSERVED,
+  }));
 
 export const UNOBSERVED = { status: "unknown", attestationAllowed: false } as const;
 
 export function billingSnapshot(
   observations: readonly BillingObservation[],
   now: number,
-  saved: ReportedBillingByAccount = new Map(),
+  reported: ReportedBillingByAccount = new Map(),
+  links: AccountLinks = NO_ACCOUNT_LINKS,
 ) {
-  const observed = observations.map((alias) => ({
-    ...alias,
-    safety: alias.observe?.(now) ?? UNOBSERVED,
-  }));
-  const reported = reconciledBilling(saved, observed);
-  const aliases = observed.map(({ instanceId, accountKey, safety }) => ({
-    instanceId,
-    accountKey,
-    status: safety.status,
-    attestationAllowed: safety.status === "unknown" && safety.attestationAllowed,
-    decision: paidSafety(safety, reported.get(accountKey)?.state),
-  }));
-  const veto = new Set(aliases.filter((row) => row.decision === "on").map((row) => row.accountKey));
-  return aliases.map((row) =>
-    veto.has(row.accountKey)
-      ? { ...row, decision: "on" as const, paidOnVeto: true }
-      : { ...row, paidOnVeto: false },
-  );
+  const live = liveBilling(observations, now);
+  return observations.map(({ instanceId, accountKey, bindingDigest = accountKey, observe }) => {
+    const safety = observe?.(now) ?? UNOBSERVED;
+    const decision = paidSafety(safety, reported.get(bindingDigest)?.state);
+    const paidOnVeto = decision === "on" || foundPaid(links, live, bindingDigest);
+    return {
+      instanceId,
+      accountKey,
+      status: safety.status,
+      attestationAllowed: safety.status === "unknown" && safety.attestationAllowed,
+      decision: paidOnVeto ? ("on" as const) : decision,
+      paidOnVeto,
+    };
+  });
 }
+
+/** Whether any launcher that may be on this account finds extra usage on right now. */
+const foundPaid = (links: AccountLinks, live: ReadonlyArray<LiveBilling>, key: AccountKey) =>
+  live.some(
+    ({ accountKey, safety }) => safety.status === "on" && mayBeSameAccount(links, accountKey, key),
+  );
 
 export function evaluateRoutingPolicy(input: {
   readonly limits?: readonly ReactiveLimit[];
   readonly billingObservations?: readonly BillingObservation[];
   readonly reportedBilling?: ReportedBillingByAccount;
+  readonly links?: AccountLinks;
   readonly family: ProviderDriverKind;
   readonly policy?: FamilyRoutingPolicy;
   readonly traits?: FamilyRoutingTraits;
@@ -282,34 +298,28 @@ export function evaluateRoutingPolicy(input: {
   const policy = input.policy?.family === family ? input.policy : undefined;
   const excluded = new Set(policy?.exclude);
   const traits = input.traits ?? {};
+  const links = input.links ?? NO_ACCOUNT_LINKS;
+  const reportedBilling: ReportedBillingByAccount = input.reportedBilling ?? new Map();
+  const billingObservations = input.billingObservations ?? [];
   const checked = input.candidates.map((candidate) => {
-    const accountKey = candidate.accountIdentityDigest;
-    const safety = accountKey === undefined ? undefined : candidate.billingSafety?.(now);
-    return { candidate, accountKey, safety: safety ?? UNOBSERVED };
+    const key = candidate.bindingDigest ?? candidate.accountIdentityDigest;
+    const live = key === undefined ? undefined : candidate.billingSafety?.(now);
+    return { candidate, key, live: live ?? UNOBSERVED };
   });
-  const reportedBilling = reconciledBilling(input.reportedBilling ?? new Map(), [
-    ...(input.billingObservations ?? []).map(({ accountKey, observe }) => ({
-      accountKey,
-      safety: observe?.(now) ?? UNOBSERVED,
-    })),
-    ...checked.flatMap(({ accountKey, safety }) =>
-      accountKey === undefined ? [] : [{ accountKey, safety }],
+  const live = [
+    ...liveBilling(billingObservations, now),
+    ...checked.flatMap(({ key, live }) =>
+      key === undefined ? [] : [{ accountKey: key, safety: live }],
     ),
-  ]);
-  const observed = checked.map(({ candidate, accountKey, safety }) => ({
+  ];
+  const observed = checked.map(({ candidate, key, live: safety }) => ({
     candidate,
-    safety: paidSafety(
-      safety,
-      accountKey === undefined ? undefined : reportedBilling.get(accountKey)?.state,
-    ),
+    safety:
+      key !== undefined && foundPaid(links, live, key)
+        ? ("on" as const)
+        : paidSafety(safety, key === undefined ? undefined : reportedBilling.get(key)?.state),
   }));
-  const paidAccounts = new Set(
-    observed.flatMap(({ candidate, safety }) =>
-      safety === "on" ? [candidate.accountIdentityDigest] : [],
-    ),
-  );
-  const billingSafety = billingSnapshot(input.billingObservations ?? [], now, reportedBilling);
-  for (const alias of billingSafety) if (alias.paidOnVeto) paidAccounts.add(alias.accountKey);
+  const billingSafety = billingSnapshot(billingObservations, now, reportedBilling, links);
   const billingDrops = new Map<
     ProviderInstanceId,
     "billingSafetyUnverified" | "paidUsageEnabled"
@@ -319,7 +329,7 @@ export function evaluateRoutingPolicy(input: {
       const key = candidate.accountIdentityDigest;
       if (key && excluded.has(key)) return [];
       if (!traits.requiresPaidSafety) return [candidate];
-      if (paidAccounts.has(key) || safety === "reported_limited") {
+      if (safety === "on" || safety === "reported_limited") {
         billingDrops.set(candidate.instanceId, "paidUsageEnabled");
         return [];
       }
