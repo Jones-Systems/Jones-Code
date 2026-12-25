@@ -35,6 +35,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
+import { floatHostsOf, showPopupWhereOpenerIs } from "../../jones/previewHandoff/shownTabs";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { deviceEnvironment } from "../../state/device";
 import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
@@ -44,7 +45,7 @@ import { environmentServerConfigsAtom } from "../../state/server";
 /**
  * Shows browsers an agent or another client revealed for a thread: floating
  * over chat unless the open panel already has the tab, or focusing an existing
- * panel tab when the reveal is forced.
+ * panel tab when the reveal is forced. A popup takes the place its opener is shown in.
  */
 export function revealServerTabs(
   threadRef: ScopedThreadRef,
@@ -55,6 +56,7 @@ export function revealServerTabs(
   const hostRef = rightPanelHostRef(threadRef);
   for (const session of sessions) {
     const force = session.revealRequest?.force === true;
+    if (force && showPopupWhereOpenerIs(threadRef, session)) continue;
     if (!options.autoShowFloatingPreview && !force) continue;
     if (hostRef !== threadRef) {
       // The host's panel cannot hold another thread's browser, so the tab floats over its chat.
@@ -139,8 +141,7 @@ export function followPreviewSessions(
     if (next?.kind === "preview" && next.resourceId)
       setActivePreviewTab(threadRef, next.resourceId);
   }
-  const hostRef = rightPanelHostRef(threadRef);
-  for (const floatRef of hostRef === threadRef ? [threadRef] : [threadRef, hostRef]) {
+  for (const floatRef of floatHostsOf(threadRef)) {
     const miniPlayer = usePreviewMiniPlayerStore.getState();
     const source = miniPlayer.byThreadKey[scopedThreadKey(floatRef)]?.source;
     if (source?.kind !== "browser") continue;

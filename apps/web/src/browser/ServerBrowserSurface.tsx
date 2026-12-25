@@ -93,6 +93,16 @@ interface PagePoint {
   readonly scale: number;
 }
 
+interface TakingPress {
+  readonly pointerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly time: number;
+  released: boolean;
+  /** Whether the press also clicks the page once control arrives. */
+  click: boolean;
+}
+
 interface TouchGesture {
   readonly pointerId: number;
   readonly startX: number;
@@ -205,6 +215,7 @@ export function ServerBrowserSurface(props: {
   readonly onPopup?: (tabId: string) => void;
   readonly className?: string;
   readonly pdfUrl?: string | null;
+  readonly privateSignIn?: boolean;
   readonly ref?: Ref<ServerBrowserHandle>;
 }) {
   const {
@@ -221,6 +232,7 @@ export function ServerBrowserSurface(props: {
     onPopup,
     className,
     pdfUrl = null,
+    privateSignIn = false,
     ref,
   } = props;
   const gt = useGT();
@@ -233,6 +245,8 @@ export function ServerBrowserSurface(props: {
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
+  // Jones: the press that asked for control; see `takeControlOnPress`.
+  const takingPressRef = useRef<TakingPress | null>(null);
   // Persists across reconnects so an open dialog keeps its draft only for the same instance.
   const dialogIdentityRef = useRef<DialogIdentity | null>(null);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
@@ -329,6 +343,7 @@ export function ServerBrowserSurface(props: {
     lastMousePointRef.current = null;
     lastClickRef.current = null;
     touchRef.current = probeRef.current = lastProbeRef.current = null;
+    takingPressRef.current = null;
     pressedKeysRef.current.clear();
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
@@ -441,6 +456,23 @@ export function ServerBrowserSurface(props: {
       field.focus({ preventScroll: true });
     }
   });
+
+  /** Runs once the server has given control and the press has ended, in either order. */
+  const finishTakingPress = () => {
+    const press = takingPressRef.current;
+    if (!press || controlRef.current?.controller !== "you") return;
+    if (!press.released) return;
+    takingPressRef.current = null;
+    // The textarea is enabled by the render that shows the new control.
+    requestAnimationFrame(focusInput);
+    const point = press.click ? pagePoint(press.x, press.y, false) : null;
+    if (!point) return;
+    const clickCount = countClick("left", press.x, press.y, press.time);
+    const at = { x: point.x, y: point.y, modifiers: 0 };
+    send({ type: "mouse", action: "move", ...at, button: "none", buttons: 0, clickCount: 0 });
+    send({ type: "mouse", action: "down", ...at, button: "left", buttons: 1, clickCount });
+    send({ type: "mouse", action: "up", ...at, button: "left", buttons: 0, clickCount });
+  };
 
   useImperativeHandle(
     ref,
@@ -604,6 +636,7 @@ export function ServerBrowserSurface(props: {
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
             if (followSize && size) client.send({ type: "resize", ...size });
+            finishTakingPress();
           }
         },
         onConnectedChange: (connected) => {
@@ -654,6 +687,7 @@ export function ServerBrowserSurface(props: {
     capGeneration,
     clearInput,
     environmentId,
+    finishTakingPress,
     followSize,
     hostSetup,
     tabId,
@@ -701,8 +735,47 @@ export function ServerBrowserSurface(props: {
     [],
   );
 
+  /** Whether taking control leaves the page the size it is. */
+  const fitsPanel = () => {
+    const page = viewportRef.current;
+    const panel = sizeRef.current;
+    return !followSize || (page?.width === panel?.width && page?.height === panel?.height);
+  };
+
+  /**
+   * Jones: pressing the page takes control; looking at it does not. In a tab no agent owns, the
+   * press then also reaches the page, so returning to your own tab costs no extra click. In an
+   * agent's tab, or one that taking control will resize, the first press only takes over, as the
+   * page changes under the pointer.
+   */
+  const takeControlOnPress = (event: PointerEvent<HTMLCanvasElement>) => {
+    const press = takingPressRef.current;
+    if (event.type === "pointerdown") {
+      const current = controlRef.current;
+      if (!event.isPrimary || event.button !== 0 || !hasFrameRef.current) return;
+      if (!current?.canOperate || current.controller === "another-viewer") return;
+      takingPressRef.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        time: event.timeStamp,
+        released: false,
+        click: current.controller === "unclaimed" && fitsPanel(),
+      };
+      send({ type: "takeControl" });
+    } else if (press?.pointerId === event.pointerId) {
+      const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) >= TAP_SLOP_PX;
+      if (event.type === "pointercancel" || moved) press.click = false;
+      if (event.type !== "pointermove") press.released = true;
+      finishTakingPress();
+    }
+  };
+
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (controlRef.current?.controller !== "you") return;
+    if (takingPressRef.current || controlRef.current?.controller !== "you") {
+      takeControlOnPress(event);
+      return;
+    }
     // Thumb buttons drive this tab's history in handleMouseUp, never the page.
     if (historyDeltaOf(event.button) !== null) return;
     const { type, pointerId, clientX, clientY } = event;
@@ -971,7 +1044,8 @@ export function ServerBrowserSurface(props: {
         <span role="status" className="text-xs text-muted-foreground">
           {previewStreamControlLabel(control, resolve)}
         </span>
-        {control?.canOperate ? (
+        {/* Jones: ending private sign-in has its own button, which also releases control. */}
+        {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
           <Button
             variant="outline"
             size="xs"
