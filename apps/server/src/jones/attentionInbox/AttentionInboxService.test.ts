@@ -780,6 +780,29 @@ describe("guarded inbox read", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect.each([
+    { name: "pauses after a slow read is interrupted", seconds: 3, paused: true },
+    { name: "does not pause after a quick read is interrupted", seconds: 0, paused: false },
+  ])("$name", ({ seconds, paused }) =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const get = yield* makeGuardedRead({
+        name: "test",
+        minAgeMillis: 0,
+        read: Effect.suspend(() => {
+          starts += 1;
+          return starts === 2 ? Effect.never : Effect.succeed(`read ${starts}`);
+        }),
+      });
+      yield* get("explicit");
+      const leader = yield* Effect.forkChild(get("explicit"));
+      yield* TestClock.adjust(`${seconds} seconds`);
+      yield* Fiber.interrupt(leader);
+      yield* Effect.yieldNow;
+      assert.strictEqual(yield* get("periodic"), paused ? "read 1" : "read 3");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("spaces out refreshes while reads fail, lets a request through, and recovers", () =>
     Effect.gen(function* () {
       let failing = false;

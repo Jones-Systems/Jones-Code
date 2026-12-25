@@ -64,25 +64,26 @@ export const makeGuardedRead = Effect.fnUntraced(function* <A>(options: {
     const now = yield* Clock.currentTimeMillis;
     const durationMs = now - current.startedAt;
     inFlight = undefined;
-    // An abandoned read says nothing about the database; whoever still waits starts another.
-    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
-      yield* Deferred.succeed(current.done, { _tag: "retry" });
-      return;
-    }
+    const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
     if (Exit.isSuccess(exit)) latest = { value: exit.value, readAt: now };
     if (Exit.isSuccess(exit) && durationMs < SLOW_READ_MILLIS) {
       troubled = 0;
       pausedUntil = Number.NEGATIVE_INFINITY;
-    } else {
+    } else if (!interrupted || durationMs >= SLOW_READ_MILLIS) {
+      // A quickly abandoned read says nothing about the database. A slow one does, and the reader
+      // pool's watchdog also ends a hung statement by interrupting it.
       troubled += 1;
       pausedUntil = now + refreshDelayMillis(troubled);
     }
     yield* Deferred.done(
       current.done,
-      Exit.map(exit, (value): Outcome<A> => ({ _tag: "ok", value })),
+      // Whoever still waits for an interrupted read starts another.
+      interrupted
+        ? Exit.succeed<Outcome<A>>({ _tag: "retry" })
+        : Exit.map(exit, (value): Outcome<A> => ({ _tag: "ok", value })),
     );
     // Once for each run of slow or failed reads.
-    if (troubled === 1)
+    if (troubled === 1 && pausedUntil > now)
       yield* Effect.logWarning("Attention inbox refresh is slow or failing; refreshing less", {
         read: options.name,
         durationMs,
