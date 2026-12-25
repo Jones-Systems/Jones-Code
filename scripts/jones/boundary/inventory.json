@@ -1455,7 +1455,6 @@
     "apps/server/src/orchestration-v2/ProjectionStore.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/ProviderCommitBatch.test.ts": "jones-tests-in-upstream",
-    "apps/server/src/orchestration-v2/TurnStartReads.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/ProviderCommitBatch.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/ProviderEventIngestor.ts": "accepted-shared",
