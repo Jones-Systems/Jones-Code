@@ -124,6 +124,13 @@ async function waitUntilPaused() {
   expect(harness.open).toBe(0);
 }
 
+/** Browser actions advance the fake clock while they settle, so the hold may already have begun. */
+async function waitUntilPausedAfterAction() {
+  expect(harness.open).toBe(1);
+  await pollsOver(HELD_CHECKS_PAUSE_DELAY_MS);
+  expect(harness.open).toBe(0);
+}
+
 describe("a held pane's background checks", () => {
   it("stop while nobody attends to it, and resume with one refresh on hover", async () => {
     using _timers = fakeTimers();
@@ -146,7 +153,7 @@ describe("a held pane's background checks", () => {
 
     // A short pause resubscribes without another refresh.
     await userEvent.hover(screen.getByRole("button", { name: "Elsewhere" }));
-    await waitUntilPaused();
+    await waitUntilPausedAfterAction();
     await userEvent.hover(screen.getByTestId("check"));
     await expect.poll(() => harness.open).toBe(1);
     expect(harness.refreshes).toHaveLength(1);
@@ -158,7 +165,7 @@ describe("a held pane's background checks", () => {
     const draft = screen.getByRole("textbox", { name: "Draft" });
     await userEvent.fill(draft, "not sent yet");
     await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
-    await waitUntilPaused();
+    await waitUntilPausedAfterAction();
     await expect.element(draft).toHaveValue("not sent yet");
 
     await act(() => (draft.element() as HTMLTextAreaElement).focus());
