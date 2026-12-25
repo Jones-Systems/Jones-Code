@@ -851,6 +851,15 @@ export class JonesActionsClient {
           rejections.installedSource++;
           continue;
         }
+        // Remembered ancestry rules a source out for good; the run read below is never remembered.
+        if (
+          typeof listed.head_sha === "string" &&
+          SHA.test(listed.head_sha) &&
+          !(await descends(input.installedSource, listed.head_sha))
+        ) {
+          rejections.noncanonicalOrWrongTarget++;
+          continue;
+        }
         context.operation = "producer-detail";
         const run = record(
           await read("producer-detail", `${API_ROOT}/actions/runs/${positive(listed.id)}`),
