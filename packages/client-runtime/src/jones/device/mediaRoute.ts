@@ -45,12 +45,12 @@ function parseGrant(value: unknown, now: number): DirectGrant {
     typeof grant.grant !== "string" ||
     !grant.grant ||
     typeof grant.expiresAt !== "number" ||
-    !Number.isFinite(grant.expiresAt) ||
-    grant.expiresAt > now + 300_000
+    !Number.isFinite(grant.expiresAt)
   )
     throw new DirectUnavailable("Invalid direct access");
   if (grant.expiresAt! <= now) throw new AccessDenied();
-  return grant as DirectGrant;
+  // Use at most one grant lifetime on the client clock, even when it lags the server.
+  return { ...(grant as DirectGrant), expiresAt: Math.min(grant.expiresAt, now + 300_000) };
 }
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
