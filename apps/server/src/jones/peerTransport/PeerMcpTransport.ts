@@ -32,6 +32,7 @@ import {
   requestHeaderBytes,
   UNCONTROLLED_HEADER_ALLOWANCE,
 } from "./LinkedRequestContext.ts";
+import { recordLinkRenewal } from "./linkRenewal.ts";
 
 export interface SendReceiptLookupInput<S extends Schema.Decoder<unknown>> {
   readonly environmentId: EnvironmentId;
@@ -418,7 +419,10 @@ export const make = Effect.gen(function* () {
           code: "orchestration_error",
           message: `The linked environment refused MCP initialization (HTTP ${notified.status}).`,
         });
-      return { id: sessionId };
+      return {
+        id: sessionId,
+        linkExpiresAt: initialized.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER],
+      };
     },
     // Only the handshake is bounded by the route's probe time: a tool call keeps its own
     // per-request deadline, which covers a supported remote wait.
@@ -483,6 +487,7 @@ export const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     resolved: PeerLinks.ResolvedPeerLink,
     limitHeader: Record<string, string>,
+    recordRenewal: (linkExpiresAt: string | undefined) => Effect.Effect<void>,
   ) {
     const current = yield* retireObsolete(environmentId);
     yield* checkGeneration(environmentId, resolved.generation, current);
@@ -504,11 +509,17 @@ export const make = Effect.gen(function* () {
         key,
         Effect.gen(function* () {
           if (own.session !== undefined) return own.session;
-          const opened = yield* openSession(resolved.url, resolved.token, limitHeader);
+          const { id, linkExpiresAt } = yield* openSession(
+            resolved.url,
+            resolved.token,
+            limitHeader,
+          );
+          // Kept even if the call that follows is lost, and outside the handshake's deadline.
+          yield* recordRenewal(linkExpiresAt);
           yield* requireCurrent(environmentId, resolved.generation);
           if (sessions.get(key) !== own) return yield* changed();
-          own.session = opened;
-          return opened;
+          own.session = { id };
+          return own.session;
         }).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
@@ -543,6 +554,9 @@ export const make = Effect.gen(function* () {
           return yield* changed();
         }
         if (recordLinkMetadata) outcomeGeneration = resolved.generation;
+        // A lookup leaves the stored link as it is; the next ordinary call keeps the later end.
+        const recordRenewal = (linkExpiresAt: string | undefined) =>
+          recordLinkMetadata ? recordLinkRenewal(links, resolved, linkExpiresAt) : Effect.void;
         const limitHeader = {
           [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
         };
@@ -550,7 +564,7 @@ export const make = Effect.gen(function* () {
           key: sessionKey,
           entry,
           session,
-        } = yield* sessionFor(input.environmentId, resolved, limitHeader);
+        } = yield* sessionFor(input.environmentId, resolved, limitHeader, recordRenewal);
         const id = yield* nextId;
         yield* requireCurrent(input.environmentId, resolved.generation);
         const headers: Record<string, string> = {
@@ -610,6 +624,7 @@ export const make = Effect.gen(function* () {
           headers,
           "tool",
         );
+        yield* recordRenewal(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]);
         if (response.status === 404) {
           yield* Effect.sync(() => {
             if (sessions.get(sessionKey) === entry && entry.session === session) {

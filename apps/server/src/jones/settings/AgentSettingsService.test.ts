@@ -381,7 +381,7 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(88);
+        expect(list.entries).toHaveLength(89);
         expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(82);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;

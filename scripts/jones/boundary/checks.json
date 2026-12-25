@@ -4291,7 +4291,6 @@
         "apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts",
         "apps/server/src/jones/peerTransport/LinkedRequestContext.http.test.ts",
         "apps/server/src/jones/peerTransport/RequestContextSender.test.ts",
-        "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts"
       ],
       "commands": [
@@ -4300,7 +4299,7 @@
         "vp run --filter t3 typecheck",
         "knip --workspace apps/server --exports --preprocessor ./scripts/knip-schemas.ts --no-config-hints",
         "node scripts/jones/check-boundary.ts --strict",
-        "vp test run apps/server/src/jones/peerTransport/RequestContextSender.test.ts apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts apps/server/src/peer/PeerForwarding.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/peerTransport/RequestContextSender.test.ts apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts apps/server/src/peer/PeerForwarding.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -8349,10 +8348,42 @@
       ]
     },
     {
+      "id": "jones-preview-tab-handoff",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/server/src/preview/ServerBrowser.test.ts apps/server/src/mcp/PreviewAutomationBroker.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run --root apps/web --config vite.config.ts --project unit src/components/preview/agentOpenedPreviews.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/browser/ServerBrowserSurface.browser.test.tsx src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-antigravity-mcp-discovery-parity",
       "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
       "commands": [
         "vp test run apps/server/src/provider/antigravityAuthSupport.test.ts apps/server/src/mcp/AgentMcpServers.test.ts --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
+      "id": "jones-browser-engine",
+      "tests": [
+        "apps/server/src/preview/ServerBrowserContexts.test.ts",
+        "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
+        "apps/server/src/preview/Manager.test.ts",
+        "apps/server/src/policy/ManagedPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/preview/ServerBrowserContexts.test.ts apps/server/src/preview/Manager.test.ts apps/server/src/policy/ManagedPolicy.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     }
   ]

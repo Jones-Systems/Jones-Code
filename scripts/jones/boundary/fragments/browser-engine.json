@@ -1,0 +1,41 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "browser-engine",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/browserEngine/BrowserEngine.ts",
+    "apps/server/src/jones/browserEngine/EngineContexts.ts",
+    "apps/server/src/jones/browserEngine/firstPaint.ts",
+    "apps/server/src/jones/browserEngine/installedChrome.ts",
+    "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
+    "apps/web/src/jones/browserEngine/BrowserEngineSettings.tsx",
+    "apps/web/src/jones/browserEngine/BrowserEngineTooltip.tsx"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/preview/ServerBrowserContexts.test.ts",
+      "to": "apps/server/src/jones/browserEngine/EngineContexts.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowserContexts.test.ts",
+      "to": "apps/server/src/jones/browserEngine/installedChrome.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/browserEngine.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/browserEngine/BrowserEngine.ts"
+    },
+    {
+      "from": "apps/web/src/components/RightPanelTabs.tsx",
+      "to": "apps/web/src/jones/browserEngine/BrowserEngineTooltip.tsx"
+    },
+    {
+      "from": "apps/web/src/routes/_chat.settings.jones-code.tsx",
+      "to": "apps/web/src/jones/browserEngine/BrowserEngineSettings.tsx"
+    }
+  ]
+}
