@@ -69,6 +69,16 @@ Paths under `apps/server/src/`.
 One pass over the `jones/orchestration` files the earlier reports list as not read (19 files, by reading only). Nothing worth
 fixing in a free file. The worktree launch above is the only thing it turned up. No further sweep is planned.
 
+## CI failures that these pull requests did not cause
+
+Both tests are on `main` and fail now and then. Both were reproduced on `main` at `3f4d686a5` and explained on the pull request.
+
+- `jones/runtime/RuntimeCensus.test.ts` "a routine span that fails is still recorded" (seen on PR 2116). The helper `traced` drops
+  records whose random span ID ends in `00`, so about 1 run in 256 fails. PR 1993 changes the file.
+- `jones/persistence/migrationTemplateStore.test.ts` "never shows a reader a partial file ..." (seen on PR 2115). All readers can
+  finish before the first writer has saved anything. Saving one value before the processes start would fix it. No open pull
+  request changes the file.
+
 ## Next
 
 1. Watch CI on PRs 2115, 2116, 2118 and 2122, and fix failures they caused.
