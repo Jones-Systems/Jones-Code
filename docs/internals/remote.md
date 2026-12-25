@@ -217,7 +217,9 @@ Upgrading only the receiver preserves that operation's whole-thread behavior.
 A held follow-up that arrives after cancellation is withdrawn by its exact
 admission ID and binding digest. Receipt lookup can prove a refusal from a
 matching admission that ended before dispatch. An unknown outcome keeps the
-original reservation open.
+original reservation open while the link that sent it remains. Removing or
+replacing that link takes the receipt with it, so the reservation then ends as
+unconfirmed and is not sent again. One that never left is cancelled.
 
 The receiving wait selects a linked result from the original run, its restart
 continuations, and wakes tied to those runs by delegated completion records.
