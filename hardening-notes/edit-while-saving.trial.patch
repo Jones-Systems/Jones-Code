@@ -1,0 +1,31 @@
+diff --git a/apps/web/src/jones/installStatus/InstallStatusPanel.tsx b/apps/web/src/jones/installStatus/InstallStatusPanel.tsx
+index 52ca29071e..5769f4a277 100644
+--- a/apps/web/src/jones/installStatus/InstallStatusPanel.tsx
++++ b/apps/web/src/jones/installStatus/InstallStatusPanel.tsx
+@@ -1995,6 +1995,7 @@ function InstallStatusPlan({
+                       <Button
+                         variant="ghost-muted"
+                         size="micro"
++                        disabled={pending.has("edit")}
+                         onClick={() =>
+                           setDraft({
+                             ...draft!,
+@@ -2015,6 +2016,7 @@ function InstallStatusPlan({
+                       <Button
+                         variant="ghost-muted"
+                         size="micro"
++                        disabled={pending.has("edit")}
+                         onClick={() => {
+                           const nextSelected = new Set(
+                             choices
+@@ -2127,7 +2129,9 @@ function InstallStatusPlan({
+               const focusedAttempt =
+                 view.archived && open && !rowMatchesAttempt && operation !== undefined;
+               const checkboxDisabled =
+-                choice.locked || (!included && choice.selection === undefined);
++                pending.has("edit") ||
++                choice.locked ||
++                (!included && choice.selection === undefined);
+               const shownSummary: StatusSummary = focusedAttempt
+                 ? { tone: "warning", headline: gt`Needs review`, detail: gt`Recovery pending` }
+                 : rowSummary;

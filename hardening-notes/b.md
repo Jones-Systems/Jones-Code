@@ -106,3 +106,29 @@ remoteAdmission browser tests 12 files / 196 passed (b/ra/browser-after.txt); un
 - RT-5 STANDS, proposed `.catch(() => undefined)` DISPROVED: warning gone, old held list stays (rt5-swallow-variant.txt). Fixed `6264ae08ea`: repeated reads with backoff, warning stays. Before 3 failed / 18 passed (rt5-before.txt), after 21 passed, 8 runs in a row.
 - Final: client-runtime remoteAdmission 43 passed, web remoteAdmission 12 files / 207 passed, fmt, lint, both typechecks, strict boundary, caps (no FAIL; web 1.631, client-runtime 2.317).
 - Not done: translation catalogs (six open PRs change them); `node scripts/i18n-check.ts` cannot run on main here (GT CLI cannot load TypeScript).
+
+## Last sweep: InstallStatusPanel markup and scripts/jones/pr-visuals (base 37517e1898)
+
+Read in full: InstallStatusPanel.tsx 300-3615, checkPanel/refreshDeviceEvidence/stop/cleanup handlers in actions.ts;
+all 11 source files of scripts/jones/pr-visuals plus registry.json and the workflow. Tests only searched.
+
+Committed (branch cloud/harden-20261225-jace-jones-code-clients-b-last-sweep):
+- jones-pr-visuals.yml passes --keep-scratch: the runner deleted two installed copies before it was discarded.
+  Real CLI with a stand-in browser step, 4 unchanged frames: last capture -> done 15.8 s before, 1.7 s after, same bundle.
+  CI, 13 runs: gap 21.7-54.1 s; 4 unchanged frames 21.7-34.6 s. No text test added (nothing to assert but the flag).
+
+Report only, InstallStatusPanel.tsx is changed by #2041:
+- LS-1 refreshAll (1152): each check overwrites the one message line, so a failed computer is replaced by the next
+  success ("Could not refresh VPS" -> "Refreshed Mini." -> "Refreshed Test."). Proof: b/ls/panel-proof-tests.patch.
+- LS-2 while Done is saving, the Include boxes (2129), All (1995) and None (2016) stay enabled; a change made then is
+  dropped without a message by setDraft(null) (791). Proof same patch; trial b/ls/edit-while-saving.trial.patch
+  (72 existing + 1 new pass, b/ls/zz2.log).
+
+Report only, pr-visuals:
+- LS-3 time limits stop only vp (export-tree.mjs 61-66, runner-tier2.mjs 94-99): vitest survives and keeps the pipe
+  open, 'close' never comes, the command hangs and clean-up never runs. Shown with the real vp test run (b/ls/spawn-timeout.mjs).
+- LS-4 Ctrl-C leaves the scratch copies in the temp folder (no signal handling; 661 MB after the first export, before install).
+- small: --camera export unpacks 661 MB for 160 KB (3 s against 0.1 s).
+
+Dropped: "Edit devices" from a detail view shows no Done (tested flow: Back to all devices, Done); tier 2 ignores the e2e
+exit code (no state found with a passed report and clean cleanup but a failing exit).

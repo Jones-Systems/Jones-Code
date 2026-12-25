@@ -1,0 +1,49 @@
+From c2b218213fa192a7c26593950382d0c959c82c0d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 13:13:58 +0000
+Subject: [PATCH] ci(visuals): do not delete the installed copies before the
+ runner is discarded
+
+The screenshot job installs a full copy of the repository for the base and
+one for the head. After the last picture was taken, the capture command
+deleted both copies file by file, about 400,000 files each, before it
+reported its result. The runner is discarded right after the job, so the
+deletion only made the check slower.
+
+In 13 recent runs the time from the last capture to the finished bundle was
+22 to 54 seconds, and 22 to 35 seconds in runs with only four unchanged
+frames, which need almost no picture work.
+
+Pass the existing --keep-scratch option in this workflow. Local captures
+still clean up after themselves. The bundle and its upload are unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .github/workflows/jones-pr-visuals.yml | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/.github/workflows/jones-pr-visuals.yml b/.github/workflows/jones-pr-visuals.yml
+index b44ab75b40..6ae4243327 100644
+--- a/.github/workflows/jones-pr-visuals.yml
++++ b/.github/workflows/jones-pr-visuals.yml
+@@ -204,6 +204,7 @@ jobs:
+         run: node scripts/jones/ci/chromium-setup.mjs apps/web
+ 
+       - name: Capture real renderer frames
++        # The runner is discarded after this job, so deleting both installed copies only costs time.
+         env:
+           BEFORE_SHA: ${{ needs.plan.outputs.before_sha }}
+           AFTER_SHA: ${{ needs.plan.outputs.after_sha }}
+@@ -213,7 +214,7 @@ jobs:
+         run: |
+           node scripts/jones/pr-visuals/cli.mjs capture --before "$BEFORE_SHA" --after "$AFTER_SHA" \
+             --camera "$CAMERA_SHA" --scenarios "$SCENARIOS" --themes "$THEMES" \
+-            --out "$RUNNER_TEMP/pr-visuals-bundle"
++            --out "$RUNNER_TEMP/pr-visuals-bundle" --keep-scratch
+ 
+       - name: Upload PR screenshot bundle
+         id: upload
+-- 
+2.43.0
+

@@ -128,7 +128,21 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 - Last sweep, A, finished: all 119 source files of `packages/contracts/src/jones` read in full, no proved fault. One low
   lead, not proved: a machine name over 64 characters would make an install plan refuse (`installPlan.ts` label limit,
   `apps/web/src/jones/installStatus/entrypoints.ts` `selectionFor` sends it uncut).
-- Last sweep, B, running: `InstallStatusPanel.tsx` 1300-2895 and `scripts/jones/pr-visuals`.
+- Last sweep, B, finished: `InstallStatusPanel.tsx` 300-3615 and all of `scripts/jones/pr-visuals`.
+  - Done, added to `-ci-changed-paths` as `8f2e548add`: the screenshot job deleted two installed copies just before its
+    runner is thrown away. 15.8 s before, 1.7 s after with real installs and a stand-in browser step, one run each.
+  - Report only, #2041 changes the panel. Medium: `refreshAll` (line 1152) overwrites the message of a computer that failed.
+    Low: Include, All and None (1995, 2016, 2129) stay enabled while "Done" saves, and a change made then is lost.
+    Proof `panel-proof-tests.patch`, tried fix for the second `edit-while-saving.trial.patch`, both below.
+  - Report only, low: `export-tree.mjs:61-66` and `runner-tier2.mjs:94-99`, the time limit does not end a hung local capture;
+    Ctrl-C leaves the copies (661 MB or more) in the temp folder.
+
+## FINAL STATE, 25 Dec
+
+- Merged: #2113, #2114, #2119, #2123, #2126. Waiting for the overseer, no pull request: `-app-fixes` (`ab4fcbbfbd`),
+  `-requests-page` (`6264ae08ea`), `-ci-changed-paths` (`8f2e548add`). All three merge together into `main` `2b402e1565`:
+  no conflict, caps hold (mobile exactly at 1.81), strict boundary, web and mobile typecheck pass.
+- Both sub-agents are finished and nothing is running. `-web-next` is replaced by `-app-fixes`.
 - MOB-3 decided by the lead: STANDS, low. An ordinary request leaves the list "Other dispatcher requests and drafts" once
   the Dispatcher accepted it, so the list was never the way back to a working Dispatcher; an accepted answer stays there
   for good and cannot be dismissed. One-line fix in `MobileOrchestratorScreen.tsx:232`, saved as
