@@ -1,0 +1,38 @@
+diff --git a/apps/web/src/jones/updates/productionReview.browser.test.tsx b/apps/web/src/jones/updates/productionReview.browser.test.tsx
+index a8233425ab..71f86b24b2 100644
+--- a/apps/web/src/jones/updates/productionReview.browser.test.tsx
++++ b/apps/web/src/jones/updates/productionReview.browser.test.tsx
+@@ -598,6 +598,33 @@ describe("production web review authority", () => {
+     expect(h.native).not.toHaveBeenCalled();
+   });
+ 
++  it("DUMP", async () => {
++    await using _fixture = await fixture();
++    const { a } = hosts();
++    const { stagedHandle: _stage, ...unstaged } = state(a, true);
++    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
++    await draw("connections", a);
++    await click("Download");
++    const dump = () => container.textContent + " || ALERT: " + [...container.querySelectorAll('[role=alert]')].map((n) => n.textContent + " " + n.className).join("|");
++    const out = [dump()];
++    h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
++    await draw("connections", a);
++    out.push(dump());
++    h.observations.set(a, { state: state(a, true), freshness: "fresh" });
++    await draw("connections", a);
++    out.push(dump());
++    h.canRead.add(a);
++    h.operation.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("offline")) });
++    await click("Read operation status");
++    out.push("READ FAILED: " + dump());
++    const b = hosts().a;
++    await draw("connections", b);
++    await click("Install");
++    await act(async () => h.confirmations.at(-1)!(false));
++    out.push("CANCEL: " + dump());
++    throw new Error("OUT\n" + out.join("\n"));
++  });
++
+   it.each(["running", "already settled"] as const)(
+     "reconciles legacy unsupported in Connections with a %s download",
+     async (outcome) => {

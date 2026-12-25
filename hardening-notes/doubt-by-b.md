@@ -95,3 +95,26 @@ So a client time limit would not leave a decision that can be repeated. `Effect.
 **Strongest counter-argument: is it worth it at all?** It is low. When the network changes, browsers usually fail the open request themselves; the limit matters for a host that sleeps or a route that silently drops packets. It is small and matches every other caller, so yes.
 
 **New, found here (medium, server, not ours to fix without your word):** the same thing happens today without any client limit. Closing or reloading the Requests page while a publish is being pushed interrupts the handler and leaves the request "executing" until the server restarts. Cause: `apps/server/src/jones/worktreePublish/http.ts`, routes DECIDE, RECLAIM and PEER_RELEASE are registered without `{ uninterruptible: true }` (the option exists, `HttpRouter.ts:616`). One line per route; no open pull request changes `http.ts`, but the test file `WorktreePublish.test.ts` is in #1957 #1980 #1986 #2051 #2057 #2087 #2105. Proved at the service level by the test above; the HTTP step is from reading `NodeHttpServer.ts:383` and `HttpRouter.ts:269`. None of those pull requests makes the decision uninterruptible. If that is fixed, a decision limit becomes safe for new servers, never for old ones.
+
+## SH-1: STANDS WITH CHANGES. The patch is right as it is; only the stated impact is too large.
+
+Evidence in `/tmp/claude-0/s/442583327566/scratchpad/b/sh1/` (fuzz.mjs, fuzz.txt, fuzz2.txt, capacity.txt, before.txt, after.txt). Patch reverted, worktree clean.
+
+1. Can the skip hide a build or change what is shown? Not when a run's list row and its own page agree.
+   - The old code rejects the same run on the same question (`descends(installed, head_sha)`), only one request later, into the same counter `noncanonicalOrWrongTarget`. `rejections` has no reader outside the tests; `classifyJonesActionsCheck` does not use it.
+   - Differential fuzz, old against patched client, same memory over 3 rounds, main moving, latest and exact target, Linux and Mac: 34,434 checks with agreeing rows (consistent, nothing ready, comparison errors, long lists): 0 differences in the full evidence, state, offer and `listQualifiedBuilds`, and never more requests.
+   - Exact target: the target's ancestry is proved before the loop and the list is filtered to it, so the skip never fires.
+   - `listQualifiedBuilds`: the budget of 24 is spent before the skip, so the same rows are inspected; fewer requests inside its 15 s.
+   - List says success, own page says otherwise (a rerun): 11,262 checks, state and offer never differ. In 943 the shown classification differs, because an older build's rerun no longer counts as failed, cancelled or unknown. That is better: that build could never be offered.
+   - A different commit on the page than in the list does change offers (270 of 11,226), always towards offering less. A GitHub run keeps its commit, so this does not occur.
+   - Own page cannot be read (404) for an older run: the old code fails the whole check, the patched one does not.
+2. Can the earlier ancestry request fail a check that used to pass? Only if two rare things meet on one run: the list says success, its page does not, AND the comparison fails (205 of 11,154 checks in a fuzz that forces both, 6 of them with an offer). Otherwise the old code asks the same question for the same run and fails in the same way. The next check repairs it. No change needed.
+3. Is it real on a host? Yes.
+   - Service: one `JonesUpdater` per server layer (`apps/server/src/jones/updates/service.ts:1075`), which holds one client from its constructor (`JonesUpdater.ts:313-319`). Desktop: one `#client` per controller (`JonesDesktopUpdatesCore.ts:689`), one controller in the update layer. The memory lives until the process ends.
+   - Enrolled followers are not affected (`JonesUpdater.ts:580-587`), as A says.
+   - But the state is short. With a newer build ready, the walk stops at it after a few requests. It needs an up-to-date host while main's next build is unfinished. In A's own list of the Linux workflow that is about 7 % of the time (9.6 of 146 hours) for a host that always runs the newest build, so about one to three checks per push. An installed update also restarts the server, so the memory starts empty then: first check 221 -> 113, later ones 112 -> 4.
+   - So "1,300 requests an hour" holds only inside that state, not all day, and "checks end as rate-limited" is not shown. Leave both out of the pull request.
+4. A's weak point 2 (256 remembered pairs): never worse than today. Mac list with 450 rows, requests per later check, before -> after: 150 commits 455 -> 10, 255 commits 456 -> 10, 300 commits 756 -> 310, 450 commits 905 -> 458.
+5. Test: 1 failed / 227 passed without the fix, 228 passed with it (repeated here).
+
+Not checked: real requests to GitHub, and the time of one check on a host.

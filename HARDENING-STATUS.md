@@ -34,6 +34,12 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   read cleared the error. WEB-7 test: 1 failed / 14 passed before, 15 passed after. No open pull request, #2105
   included, changes any of the 17 files. This was the last of the four allowed pull requests.
 
+- SH-1 (found by A, B's second check: stands, impact smaller than first written) added to #2119 as commit `186313bc6d`:
+  update checks re-read every older build while the next one is unfinished, 112 requests per repeated check before, 4
+  after (first check 221 and 113). True only for an up-to-date host that is not an enrolled follower, about 7% of the
+  time in the Linux list. Test 1 failed / 227 passed before, 228 passed after; fuzz of 34,434 checks without a
+  difference when list and run page agree. Verdict in `hardening-notes/doubt-by-b.md`.
+
 ## Report only (file taken, another group's part, or not worth a change now)
 
 - High: CI-1 `scripts/jones/ci/linux-changes.cjs` `changedPaths` (#1993 changes the file). MOB-1
@@ -52,13 +58,6 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 
 ## In progress
 
-- SH-1 (medium, found by A, fix ready, waits for B's second check): `packages/shared/src/jones/jonesActions.ts`
-  `observe()` ~850-854. While `main` is ahead and nothing newer than the installed build is ready, every update check
-  reads each older successful run from GitHub again, only to drop it. Replaying the real Linux list: 221 requests for the
-  first check and 112 for each later one; with the fix 113 and 4. Hosts that are not enrolled followers check every
-  4 minutes, the desktop hourly. Patch with test: `hardening-notes/SH-1.patch`. The lead read it: listed runs are already
-  checked as `main` builds before that line, the run is still read before a build is chosen, and the server and desktop
-  keep one client for their lifetime. If it stands it goes to #2119 as one more commit.
 - B: one bounded sweep of web installer/update status, Requests pages, work queue, mobile checklist row, mobile-nitro.
 - Lead: watches CI of #2113, #2114, #2119 and #2123.
 - Read with nothing more worth fixing. Lead: web usage, fleetUpdates, historyMirror settings and state, worktreePublish

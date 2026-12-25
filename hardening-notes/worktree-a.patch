@@ -1,7 +1,7 @@
 From 7619b80a1f7c5d59608bbf9b5b40aa75d4276623 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:51:50 +0000
-Subject: [PATCH 1/5] fix(client-runtime): opening the app retries a long
+Subject: [PATCH 1/6] fix(client-runtime): opening the app retries a long
  outage at once
 
 After a few minutes without a server, the pause between connection attempts
@@ -160,7 +160,7 @@ index be528a2ee7..6585fe56db 100644
 From 882d70729b2112e4ee9330b8eb64b9a3993777f0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:57:14 +0000
-Subject: [PATCH 2/5] fix(client-runtime): keep asking for permissions while a
+Subject: [PATCH 2/6] fix(client-runtime): keep asking for permissions while a
  host is failing
 
 A computer whose permission check failed four times in a row, over about 22
@@ -233,7 +233,7 @@ index d8adf9388c..0498132c70 100644
 From 5e0998abe5044fa14117b366316c8d21dbdad2dc Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:58:17 +0000
-Subject: [PATCH 3/5] fix(client-runtime): correct a host's clock again on
+Subject: [PATCH 3/6] fix(client-runtime): correct a host's clock again on
  every connection check
 
 The server still sends its time with each connection check, but the client threw
@@ -336,7 +336,7 @@ index 5b70b5659c..bef1effc80 100644
 From 7ebb74745e297084ebd5693e041b7e584081a2a9 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 09:05:07 +0000
-Subject: [PATCH 4/5] fix(client-runtime): Workstreams and profiles recover
+Subject: [PATCH 4/6] fix(client-runtime): Workstreams and profiles recover
  from a failed read
 
 Workstreams and sidebar profiles each follow the server over one subscription.
@@ -895,7 +895,7 @@ index 0cff8d6bc3..cdcca5cbb3 100644
 From a661da17d25723a9e8ab7f8b5acc08eac13626aa Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 09:08:16 +0000
-Subject: [PATCH 5/5] fix(client-runtime): publish requests stop waiting for a
+Subject: [PATCH 5/6] fix(client-runtime): publish requests stop waiting for a
  silent computer
 
 Reading a linked computer's worktree publish requests had no time limit. When
@@ -1074,6 +1074,103 @@ index 23d12e8793..4830918697 100644
  
  export const updateWorktreePublishPolicy = (
    prepared: Pick<
+-- 
+2.43.0
+
+
+From 186313bc6d06f95444dcfe8c3f6985be6c81e859 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:26:06 +0000
+Subject: [PATCH 6/6] perf(shared): stop re-reading older builds in every
+ update check
+
+While main is ahead and no build newer than the installed one is ready, an
+update check walks the whole list of builds. It read every older successful run
+from GitHub, only to drop it as older than the installed build. The client
+remembers which commits are older, but not the run it had read.
+
+Ask that remembered question first and skip the read. Replaying the real Linux
+build list, the first check goes from 221 requests to 113 and each later one
+from 112 to 4. The run is still read before any build is offered.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../shared/src/jones/jonesActions.test.ts     | 40 +++++++++++++++++++
+ packages/shared/src/jones/jonesActions.ts     |  9 +++++
+ 2 files changed, 49 insertions(+)
+
+diff --git a/packages/shared/src/jones/jonesActions.test.ts b/packages/shared/src/jones/jonesActions.test.ts
+index e4417a46ff..a65130d5fd 100644
+--- a/packages/shared/src/jones/jonesActions.test.ts
++++ b/packages/shared/src/jones/jonesActions.test.ts
+@@ -2305,6 +2305,46 @@ describe("Jones Actions ancestry memo", () => {
+     expect(compareOf(unparsable.calls)).toHaveLength(2);
+   });
+ 
++  it("reads no run whose source the installed build already contains", async () => {
++    const older = ["1", "2", "3"].map((digit) => digit.repeat(40));
++    const f = fixture({ run: { status: "in_progress", conclusion: null } });
++    const built = [OLD, ...older].map((head_sha, index) => ({
++      ...f.run,
++      id: 100 - index,
++      head_sha,
++      status: "completed",
++      conclusion: "success",
++    }));
++    const calls: string[] = [];
++    const client = new JonesActionsClient({
++      now: () => NOW,
++      transport: {
++        ...f.transport,
++        async api(endpoint) {
++          calls.push(endpoint);
++          if (endpoint.includes("/actions/workflows/artifact-cli-linux.yml/runs?"))
++            return { workflow_runs: [f.run, ...built] };
++          const listed = built.find((run) => endpoint === `${ROOT}/actions/runs/${run.id}`);
++          if (listed !== undefined) return listed;
++          const sha = older.find((head) => endpoint.includes(`/compare/${OLD}...${head}?`));
++          if (sha === undefined) return f.transport.api(endpoint);
++          return {
++            status: "behind",
++            base_commit: { sha: OLD },
++            merge_base_commit: { sha },
++            ahead_by: 0,
++            behind_by: 1,
++          };
++        },
++      },
++    });
++    // Main is ahead and its build is unfinished, so every scheduled check walks the older builds.
++    for (let round = 0; round < 2; round++)
++      expect(await check(client)).toMatchObject({ state: "building" });
++    expect(compareOf(calls)).toHaveLength(1 + older.length);
++    expect(calls.filter((call) => call.startsWith(`${ROOT}/actions/runs/`))).toEqual([]);
++  });
++
+   it("bounds the memo and evicts the oldest exact pair first", async () => {
+     const sha = (index: number) => index.toString(16).padStart(40, "0");
+     let main = sha(1);
+diff --git a/packages/shared/src/jones/jonesActions.ts b/packages/shared/src/jones/jonesActions.ts
+index bcbb2c4311..0f7bff39ed 100644
+--- a/packages/shared/src/jones/jonesActions.ts
++++ b/packages/shared/src/jones/jonesActions.ts
+@@ -851,6 +851,15 @@ export class JonesActionsClient {
+           rejections.installedSource++;
+           continue;
+         }
++        // Remembered ancestry rules a source out for good; the run read below is never remembered.
++        if (
++          typeof listed.head_sha === "string" &&
++          SHA.test(listed.head_sha) &&
++          !(await descends(input.installedSource, listed.head_sha))
++        ) {
++          rejections.noncanonicalOrWrongTarget++;
++          continue;
++        }
+         context.operation = "producer-detail";
+         const run = record(
+           await read("producer-detail", `${API_ROOT}/actions/runs/${positive(listed.id)}`),
 -- 
 2.43.0
 
