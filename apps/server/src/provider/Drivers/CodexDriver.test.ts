@@ -1366,9 +1366,19 @@ it.layer(layerTest)("CodexDriver", (it) => {
           config: { ...CodexDriver.defaultConfig(), homePath },
         });
         yield* instance.snapshot.refresh;
-        return instance.consumeResetCredit!(undefined).pipe(
-          Effect.match({ onSuccess: String, onFailure: (error) => error.detail }),
+        const unconfirmed = instance.snapshot.getSnapshot.pipe(
+          Effect.map(({ usageLimits }) => usageLimits?.resetCredits?.unconfirmed ?? false),
         );
+        return {
+          use: instance.consumeResetCredit!(undefined).pipe(
+            Effect.match({ onSuccess: String, onFailure: (error) => error.detail }),
+          ),
+          unconfirmed,
+          unconfirmedAfterLimitsCheck: Effect.andThen(
+            instance.snapshot.refreshUsage!(),
+            unconfirmed,
+          ),
+        };
       }).pipe(
         Effect.provideServiceEffect(
           ResetCreditCoordinator.ResetCreditCoordinator,
@@ -1379,9 +1389,15 @@ it.layer(layerTest)("CodexDriver", (it) => {
       );
 
       state.codex = "loses the answer";
-      const lost = yield* yield* startServer;
+      const first = yield* startServer;
+      expect(yield* first.unconfirmed).toBe(false);
+      const lost = yield* first.use;
+      expect(yield* first.unconfirmed).toBe(true);
       state.codex = "answers";
-      expect(yield* yield* startServer).toBe("reset");
+      const restarted = yield* startServer;
+      expect(yield* restarted.unconfirmedAfterLimitsCheck).toBe(true);
+      expect(yield* restarted.use).toBe("reset");
+      expect(yield* restarted.unconfirmed).toBe(false);
       expect(spent()).toEqual(["credit-soon"]);
       expect(lost).toContain("may or may not have been used");
     }).pipe(TestClock.withLive, Effect.scoped),

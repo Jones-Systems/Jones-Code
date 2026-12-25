@@ -32,6 +32,8 @@ type CodexAnswer =
   | "never gets it"
   | "exits"
   | "answers something new"
+  | "has nothing to reset"
+  | "has none left"
   | "refuses";
 
 /**
@@ -134,6 +136,10 @@ export const makeCodexResets = (codexHome = "/codex-home") => {
         if (codex === "never gets it") {
           return yield* write({ id, error: { code: -32603, message: "failed to consume" } });
         }
+        if (codex === "has nothing to reset" || codex === "has none left") {
+          const outcome = codex === "has none left" ? "noCredit" : "nothingToReset";
+          return yield* write({ id, result: { outcome } });
+        }
         const outcome = use(requestId, creditId);
         if (codex === "exits") return yield* exit;
         if (codex === "loses the answer") {
@@ -168,5 +174,5 @@ export const makeCodexResets = (codexHome = "/codex-home") => {
       });
     }),
   );
-  return { state, spawner, requests, spent: () => [...spentBy.values()] };
+  return { state, spawner, requests, available, spent: () => [...spentBy.values()] };
 };

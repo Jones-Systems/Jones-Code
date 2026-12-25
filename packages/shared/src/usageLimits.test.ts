@@ -640,6 +640,61 @@ describe("pools", () => {
     expect(account?.redeem).toEqual({ environmentId: "env-b", input: { instanceId: "codex" } });
   });
 
+  it("sends people back to the computer that holds an unconfirmed reset", () => {
+    const account = (
+      checkedAt: string,
+      resetCredits: NonNullable<ServerProviderUsageLimits["resetCredits"]>,
+    ) => ({
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: { checkedAt, windows: [window], resetCredits },
+    });
+    const auth = { status: "authenticated", email: "same@example.com" } as const;
+    const holder = {
+      ...laptop,
+      serverConfig: {
+        providers: [
+          provider({ auth, ...account(checkedAt, { availableCount: 1, unconfirmed: true }) }),
+        ],
+      },
+    };
+    const fresher = {
+      entry: { target: { label: "Desktop" } },
+      serverConfig: {
+        providers: [
+          provider({ auth, ...account("2026-09-03T11:30:00.000Z", { availableCount: 2 }) }),
+        ],
+        usageLimitSources: [
+          {
+            ...source,
+            accounts: [
+              {
+                id: "codex-same@example.com.json",
+                email: "same@example.com",
+                ...account("2026-09-03T11:45:00.000Z", {
+                  availableCount: 2,
+                  nextCreditId: "hub-credit",
+                }),
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const computers = [
+      [EnvironmentId.make("env-a"), holder],
+      [EnvironmentId.make("env-b"), fresher],
+    ] as const;
+    for (const order of [computers, computers.toReversed()]) {
+      const accounts = collectLimitAccounts(new Map(order));
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.limits.resetCredits).toEqual({ availableCount: 1, unconfirmed: true });
+      expect(accounts[0]?.redeem).toEqual({
+        environmentId: "env-a",
+        input: { instanceId: "codex" },
+      });
+    }
+  });
+
   it("keeps one email in two workspaces apart while merging each workspace's duplicates", () => {
     const login = (instanceId: string, workspaceId: string, usedPercent: number) =>
       provider({
@@ -1369,6 +1424,25 @@ describe("/usage-limits", () => {
       accountId: "oss",
       creditId: "oss-credit",
     });
+  });
+
+  it("asks here about an unconfirmed reset instead of using one through a hub", () => {
+    const hubs = sources.map((source) => ({
+      ...source,
+      accounts: source.accounts.map((account) => ({
+        ...account,
+        usageLimits: {
+          ...account.usageLimits,
+          checkedAt: "2026-09-03T11:59:00.000Z",
+          resetCredits: { availableCount: 2, nextCreditId: `${account.id}-credit` },
+        },
+      })),
+    }));
+    const resetCredits = { availableCount: 1, unconfirmed: true };
+    const here = { ...selected, usageLimits: { ...limits, resetCredits } };
+    const report = collectProviderUsageLimits(selected.instanceId, [here], hubs, now);
+    expect(report?.accounts[0]?.limits.resetCredits).toEqual(resetCredits);
+    expect(report?.accounts[0]?.resetCreditInput).toEqual({ instanceId: "codex" });
   });
 
   it("keeps unidentified custom instances separate, filtering by driver", () => {

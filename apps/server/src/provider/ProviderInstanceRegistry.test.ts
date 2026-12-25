@@ -835,7 +835,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  const makeClaudeResetRegistry = (usageAccess: "allowed" | undefined) =>
+  const makeClaudeResetRegistry = (usageAccess: "allowed" | undefined, claimStatus = 200) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -867,7 +867,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           }
           if (request.url.endsWith("/reset_rate_limits")) {
             yield* fs.writeFileString(marker, "redeemed").pipe(Effect.orDie);
-            return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({ result: "reset" }, { status: claimStatus }),
+            );
           }
           return HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }));
         }),
@@ -937,6 +940,24 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provide(layerTest),
     ),
+  );
+
+  it.live.skipIf(windowsHost)("shows a Claude reset that nobody confirmed", () =>
+    Effect.gen(function* () {
+      const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed", 504);
+      const instance = yield* registry.getInstance(instanceId);
+      const before = yield* instance!.snapshot.refresh;
+      expect(before.usageLimits?.resetCredits?.availableCount).toBe(1);
+      expect(before.usageLimits?.resetCredits?.unconfirmed).toBeUndefined();
+      const failure = yield* instance!.consumeResetCredit!("grant_a").pipe(Effect.flip);
+      expect(failure.detail).toContain("Claude did not confirm it");
+      const after = yield* instance!.snapshot.getSnapshot;
+      expect(after.usageLimits?.resetCredits).toMatchObject({
+        availableCount: 1,
+        unconfirmed: true,
+        options: [{ creditId: "grant_a" }, { creditId: expect.stringMatching(/^after:/) }],
+      });
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (

@@ -249,6 +249,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.provideService(Path.Path, path),
       );
 
+    const resetOwner = {
+      provider: "Claude" as const,
+      stateDir,
+      account: withProbeServices(claudeResetAccount({ configDir, accountConfigPath })),
+    };
     const companionUsage = yield* makeClaudeCompanionUsage({
       settings: effectiveConfig,
       environment: processEnv,
@@ -276,7 +281,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       ),
       readResetCredits: (version: string) =>
-        withProbeServices(ClaudeResetCredits.readClaudeResetCredits(configDir, version)),
+        withProbeServices(
+          ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+            Effect.flatMap((credits) => resetCreditCoordinator.resets.show(resetOwner, credits)),
+          ),
+        ),
     };
     const fullProbe = yield* makeClaudeFullCapabilitiesProbe({
       ...probeIdentity,
@@ -387,14 +396,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (creditId) =>
       resetCreditCoordinator.resets
         .use({
-          provider: "Claude",
-          stateDir,
+          ...resetOwner,
           usageAccess,
-          account: claudeResetAccount({ configDir, accountConfigPath }).pipe(
-            Effect.provideService(HttpClient.HttpClient, httpClient),
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-          ),
           requested: creditId,
           getSnapshot: snapshot.getSnapshot,
           refresh: (outcome) =>

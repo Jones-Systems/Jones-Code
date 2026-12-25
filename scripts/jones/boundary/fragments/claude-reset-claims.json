@@ -8,6 +8,7 @@
     "apps/server/src/jones/provider/resetClaims.ts"
   ],
   "hookPaths": [
+    "packages/contracts/src/providerUsageLimits.ts",
     "apps/server/src/provider/claudeResetCredits.ts",
     "apps/server/src/provider/claudeResetCredits.test.ts",
     "apps/server/src/provider/resetCreditCoordinator.ts"

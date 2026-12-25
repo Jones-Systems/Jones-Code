@@ -438,6 +438,19 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
   }));
 }
 
+/** An unconfirmed reset wins over a fresher read: any other computer or hub could use a second one. */
+const hasBetterCredits = (
+  next: ServerProviderUsageLimits,
+  previous: ServerProviderUsageLimits | undefined,
+) => {
+  if (!next.resetCredits) return false;
+  if (!previous) return true;
+  const isUnconfirmed = Boolean(next.resetCredits.unconfirmed);
+  return isUnconfirmed === Boolean(previous.resetCredits?.unconfirmed)
+    ? Date.parse(next.checkedAt) > Date.parse(previous.checkedAt)
+    : isUnconfirmed;
+};
+
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
@@ -453,14 +466,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     ) {
       hubRedeems.set(key, next);
     }
-    const previousCredit = creditSources.get(key);
-    if (
-      next.limits.resetCredits &&
-      (!previousCredit ||
-        Date.parse(next.limits.checkedAt) > Date.parse(previousCredit.limits.checkedAt))
-    ) {
-      creditSources.set(key, next);
-    }
+    if (hasBetterCredits(next.limits, creditSources.get(key)?.limits)) creditSources.set(key, next);
     const previousPlan = planSources.get(key);
     if (
       next.plan &&
@@ -520,7 +526,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       environments,
       sourceLabel: environments.length > 0 ? null : (previous.sourceLabel ?? next.sourceLabel),
       redeem:
-        hubRedeems.get(key)?.redeem ??
+        (creditSource?.limits.resetCredits?.unconfirmed ? null : hubRedeems.get(key)?.redeem) ??
         (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
       ...(windowSamples ? { windowSamples } : {}),
       limits: {
@@ -1274,13 +1280,9 @@ export function collectProviderUsageLimits(
       (usable && !previousUsable) ||
       (usable === previousUsable &&
         Date.parse(snapshot.limits.checkedAt) > Date.parse(previous.usage.limits.checkedAt));
-    const previousCredit = previous?.credits;
-    const credits =
-      snapshot.limits.resetCredits &&
-      (!previousCredit ||
-        Date.parse(snapshot.limits.checkedAt) > Date.parse(previousCredit.limits.checkedAt))
-        ? snapshot
-        : (previousCredit ?? null);
+    const credits = hasBetterCredits(snapshot.limits, previous?.credits?.limits)
+      ? snapshot
+      : (previous?.credits ?? null);
     nativeByAccount.set(key, {
       usage: providerWins ? snapshot : previous.usage,
       credits,
@@ -1314,12 +1316,11 @@ export function collectProviderUsageLimits(
         (a, b) =>
           Date.parse(b.account.usageLimits.checkedAt) - Date.parse(a.account.usageLimits.checkedAt),
       )[0];
-    const hubCreditId = hubCredits?.account.usageLimits.resetCredits?.nextCreditId;
+    const hubCreditId = credits?.limits.resetCredits?.unconfirmed
+      ? undefined
+      : hubCredits?.account.usageLimits.resetCredits?.nextCreditId;
     const showHubCredits =
-      hubCredits &&
-      (!credits ||
-        Date.parse(hubCredits.account.usageLimits.checkedAt) >
-          Date.parse(credits.limits.checkedAt));
+      hubCredits && hasBetterCredits(hubCredits.account.usageLimits, credits?.limits);
     const shownCredits = showHubCredits
       ? hubCredits.account.usageLimits.resetCredits
       : credits?.limits.resetCredits;
