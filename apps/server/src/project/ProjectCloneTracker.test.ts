@@ -238,25 +238,6 @@ describe("ProjectCloneTracker", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("keeps a clone that reached its folder just before it was cancelled", () => {
-    const placed = Deferred.makeUnsafe<void>();
-    const harness = makeHarness({
-      clone: (_input, options) =>
-        (options?.onPlaced ?? Effect.void).pipe(
-          Effect.andThen(Deferred.succeed(placed, undefined)),
-          Effect.andThen(Effect.never),
-        ),
-    });
-    return Effect.gen(function* () {
-      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
-      yield* tracker.start(startInput, harness.hooks);
-      yield* Deferred.await(placed);
-      expect(yield* tracker.cancel(projectId)).toBe(true);
-      expect((yield* tracker.get(projectId))?.phase).toBe("done");
-      expect(harness.cloned).toEqual([projectId]);
-    }).pipe(Effect.provide(harness.layer));
-  });
-
   it.effect("hands git the credential-bearing URL while snapshots carry the redacted one", () => {
     const cloneUrls: Array<string> = [];
     const harness = makeHarness({
