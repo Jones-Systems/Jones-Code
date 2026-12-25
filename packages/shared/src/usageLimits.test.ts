@@ -1,6 +1,9 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ServerProviderResetCredits,
+  ServerProviderUsageLimits,
+} from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
@@ -17,6 +20,7 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  isResetStillOffered,
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
@@ -638,6 +642,199 @@ describe("pools", () => {
     const [account] = collectLimitAccounts(input);
     expect(account?.limits.resetCredits?.availableCount).toBe(2);
     expect(account?.redeem).toEqual({ environmentId: "env-b", input: { instanceId: "codex" } });
+  });
+
+  it.each([
+    [
+      "whose limits were read",
+      {
+        auth: { status: "authenticated", email: "same@example.com" },
+        usageLimits: { checkedAt, windows: [window] },
+      },
+    ],
+    [
+      "whose last check failed, so it names no account",
+      {
+        auth: { status: "unknown" },
+        usageLimits: { checkedAt, windows: [], unavailable: { reason: "probeFailed" } },
+      },
+    ],
+  ] as const)(
+    "sends people back to the computer that holds an unconfirmed reset, %s",
+    (_case, { auth, usageLimits }) => {
+      const resetCredits = {
+        availableCount: 1,
+        unconfirmed: { email: "Same@example.com" },
+        binding: "holder",
+      };
+      const holder = {
+        ...laptop,
+        serverConfig: {
+          providers: [provider({ auth, usageLimits: { ...usageLimits, resetCredits } })],
+        },
+      };
+      const readable = (checkedAt: string, resetCredits: ServerProviderResetCredits) => ({
+        email: "same@example.com",
+        driver: ProviderDriverKind.make("codex"),
+        usageLimits: { checkedAt, windows: [window], resetCredits },
+      });
+      const { email, ...native } = readable("2026-09-03T11:30:00.000Z", {
+        availableCount: 2,
+        binding: "desktop",
+      });
+      const hub = readable("2026-09-03T11:45:00.000Z", {
+        availableCount: 2,
+        nextCreditId: "hub-credit",
+        binding: "hub",
+      });
+      const fresher = {
+        entry: { target: { label: "Desktop" } },
+        serverConfig: {
+          providers: [provider({ auth: { status: "authenticated", email }, ...native })],
+          usageLimitSources: [{ ...source, accounts: [{ id: "codex-same.json", ...hub }] }],
+        },
+      };
+      const computers = [
+        [EnvironmentId.make("env-a"), holder],
+        [EnvironmentId.make("env-b"), fresher],
+      ] as const;
+      const everywhere = new Map(computers);
+      for (const accounts of [
+        collectLimitAccounts(everywhere),
+        collectLimitAccounts(new Map(computers.toReversed())),
+        // The person looks at the other computer only.
+        collectLimitAccounts(new Map([computers[1]]), everywhere),
+      ]) {
+        expect(accounts).toHaveLength(1);
+        expect(accounts[0]?.limits.windows).toEqual([window]);
+        expect(accounts[0]?.limits.resetCredits).toEqual(resetCredits);
+        expect(accounts[0]?.redeem).toEqual({
+          environmentId: "env-a",
+          input: { instanceId: "codex", binding: "holder" },
+        });
+      }
+    },
+  );
+
+  describe("while a person is asked whether to use a reset", () => {
+    const [here, there] = [EnvironmentId.make("env-here"), EnvironmentId.make("env-there")];
+    const person = { status: "authenticated", email: "same@example.com" } as const;
+    const signedIn = (
+      resetCredits: ServerProviderResetCredits,
+      overrides: Partial<ServerProvider> = {},
+    ) => provider({ auth: person, usageLimits: limits({ resetCredits }), ...overrides });
+    const limits = (more: Partial<ServerProviderUsageLimits>) => ({
+      checkedAt,
+      windows: [window],
+      ...more,
+    });
+    const computer = (
+      providers: ReadonlyArray<ServerProvider>,
+      hubCredits?: ServerProviderResetCredits,
+    ) => ({
+      entry: { target: { label: "Computer" } },
+      serverConfig: {
+        providers,
+        usageLimitSources: hubCredits
+          ? [
+              {
+                ...source,
+                accounts: [
+                  {
+                    id: "codex-same.json",
+                    driver: ProviderDriverKind.make("codex"),
+                    email: person.email,
+                    usageLimits: limits({ resetCredits: hubCredits }),
+                  },
+                ],
+              },
+            ]
+          : [],
+      },
+    });
+    const native = { availableCount: 2, binding: "here-1" };
+    const hub = { availableCount: 2, nextCreditId: "credit", binding: "hub-1" };
+    const other = signedIn({ availableCount: 2, binding: "there-1" });
+    const unconfirmed = (account: { readonly email?: string }) => ({
+      availableCount: 1,
+      unconfirmed: account,
+      binding: "there-2",
+    });
+    const nobody = { auth: { status: "unknown" } } as const;
+
+    it.each([
+      ["this computer", [signedIn(native)], undefined],
+      ["its hub", [], hub],
+    ] as const)(
+      "only uses it if nothing changed on any computer, for %s",
+      (_name, mine, credits) => {
+        const at = (
+          mineNow: ReadonlyArray<ServerProvider>,
+          creditsNow: ServerProviderResetCredits | undefined,
+          theirs: ReadonlyArray<ServerProvider>,
+        ) =>
+          new Map([
+            [here, computer(mineNow, creditsNow)],
+            [there, computer(theirs)],
+          ]);
+        const [asked] = collectLimitAccounts(new Map([[here, computer(mine, credits)]]));
+        const target = asked!.redeem!;
+        expect(target.input.binding).toBe(credits ? "hub-1" : "here-1");
+        const offered = (everywhere: ReturnType<typeof at>) =>
+          isResetStillOffered(everywhere, target);
+
+        expect(offered(at(mine, credits, [other]))).toBe(true);
+        const colleague = { auth: { ...person, email: "colleague@example.com" } };
+        expect(
+          offered(
+            at(mine, credits, [
+              signedIn(unconfirmed({ email: "colleague@example.com" }), colleague),
+            ]),
+          ),
+        ).toBe(true);
+
+        // Another computer lost the answer, or can't tell what it used.
+        for (const theirs of [
+          signedIn(unconfirmed(person)),
+          signedIn(unconfirmed({ email: person.email }), nobody),
+          signedIn(unconfirmed({}), nobody),
+        ]) {
+          const now = at(mine, credits, [theirs]);
+          expect(offered(now)).toBe(false);
+          // The question about that one can be answered.
+          const redeem = collectLimitAccounts(now)[0]?.redeem;
+          if (theirs.auth.email) {
+            expect(redeem).toEqual({
+              environmentId: there,
+              input: { instanceId: "codex", binding: "there-2" },
+            });
+          }
+          expect(isResetStillOffered(now, redeem!)).toBe(true);
+        }
+
+        // Here, a reset was used or someone else signed in.
+        expect(
+          offered(
+            at(
+              mine.map(() => signedIn({ ...native, binding: "here-2" })),
+              credits && { ...hub, binding: "hub-2" },
+              [other],
+            ),
+          ),
+        ).toBe(false);
+        expect(
+          offered(
+            at(
+              mine.map((each) => ({ ...each, enabled: false })),
+              undefined,
+              [other],
+            ),
+          ),
+        ).toBe(false);
+        expect(offered(at([], undefined, [other]))).toBe(false);
+        expect(offered(new Map([[there, computer([other])]]))).toBe(false);
+      },
+    );
   });
 
   it("keeps one email in two workspaces apart while merging each workspace's duplicates", () => {
@@ -1368,6 +1565,74 @@ describe("/usage-limits", () => {
       sourceId: "hub",
       accountId: "oss",
       creditId: "oss-credit",
+    });
+  });
+
+  it("asks the computer that holds an unconfirmed reset, not this one or its hub", () => {
+    const hubs = sources.map((source) => ({
+      ...source,
+      accounts: source.accounts.map((account) => ({
+        ...account,
+        usageLimits: {
+          ...account.usageLimits,
+          checkedAt: "2026-09-03T11:59:00.000Z",
+          resetCredits: {
+            availableCount: 2,
+            nextCreditId: `${account.id}-credit`,
+            binding: `${account.id}-seen`,
+          },
+        },
+      })),
+    }));
+    const computer = (
+      label: string,
+      providers: ReadonlyArray<ServerProvider>,
+      usageLimitSources: typeof hubs = [],
+    ) => ({ entry: { target: { label } }, serverConfig: { providers, usageLimitSources } });
+    const resetCredits = {
+      availableCount: 1,
+      unconfirmed: { email: "same@example.com" },
+      binding: "held",
+    };
+    const holding = { ...selected, usageLimits: { ...limits, resetCredits } };
+    const here = { ...selected, usageLimits: { ...limits, resetCredits: { availableCount: 2 } } };
+    const [hereId, otherId] = [EnvironmentId.make("here"), EnvironmentId.make("other")];
+    const shown = (
+      providers: ReadonlyArray<ServerProvider>,
+      others: ReadonlyArray<ServerProvider>,
+    ) =>
+      collectProviderUsageLimits(
+        selected.instanceId,
+        providers,
+        hubs,
+        now,
+        null,
+        new Map([
+          [hereId, computer("Here", providers, hubs)],
+          [otherId, computer("Other", others)],
+        ]),
+      )?.accounts;
+    for (const [environmentId, accounts] of [
+      [hereId, shown([holding], [here])],
+      [otherId, shown([here], [holding])],
+    ] as const) {
+      expect(accounts?.[0]).toMatchObject({
+        limits: { resetCredits },
+        resetCreditInput: { instanceId: "codex", binding: "held" },
+        resetCreditEnvironmentId: environmentId,
+      });
+    }
+    // The hub is the only one here that reports the account.
+    const other = { ...here, auth: { status: "authenticated", email: "two@example.com" } } as const;
+    expect(shown([other], [holding])?.find(({ id }) => id === "hub:duplicate")).toMatchObject({
+      limits: { windows: [window], resetCredits },
+      resetCreditInput: { instanceId: "codex", binding: "held" },
+      resetCreditEnvironmentId: otherId,
+    });
+    // Without one, the hub is still used.
+    expect(shown([here], [here])?.[0]?.resetCreditInput).toMatchObject({
+      sourceId: "hub",
+      binding: expect.stringMatching(/-seen$/),
     });
   });
 

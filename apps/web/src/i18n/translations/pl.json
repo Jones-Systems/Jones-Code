@@ -2930,6 +2930,7 @@
   "6b8d559d76312da4": [["count", "plural", { "few": [["count"], " zgromadzone kredyty resetu"], "many": [["count"], " zgromadzonych kredytów resetu"], "one": [["count"], " zgromadzony kredyt resetu"], "other": [["count"], " zgromadzonych kredytów resetu"] }]],
   "c654435483563cc5": "Wykorzystaj reset",
   "6db8626a6ba79629": "To wykorzystuje jeden kredyt na Twoim koncie i czyści bieżące okna limitów szybkości. Nie można tego cofnąć.",
+  "f6813b944ba5adc8": "Od czasu pytania coś się zmieniło, więc nic nie zostało użyte. Sprawdź ponownie limity, zanim użyjesz resetu.",
   "83f1507db48c66df": "resetuje się teraz",
   "f7824e97228dad3e": "Resetuje się za chwilę",
   "39adbae8d6cc5a6e": ["za ", ["duration"]],
