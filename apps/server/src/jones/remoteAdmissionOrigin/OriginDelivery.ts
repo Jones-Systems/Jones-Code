@@ -1,6 +1,8 @@
 import { ClientLaunchSuccess } from "@t3tools/contracts/jones/clientLaunch";
 import type { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { OrchestratorMcpThreadWaitResult } from "@t3tools/contracts/orchestratorMcp";
+import * as Schedule from "effect/Schedule";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,6 +27,16 @@ import {
   type ObservationRow,
   type ReturnBinding,
 } from "./OriginStore.ts";
+
+export const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
+export const waitForRemoteLaunchCompletion = <E, R>(
+  wait: Effect.Effect<OrchestratorMcpThreadWaitResult, E, R>,
+) =>
+  wait.pipe(
+    Effect.repeat({ while: (result) => result.timedOut, schedule: Schedule.spaced("1 second") }),
+    Effect.timeoutOption(NOTICE_WAIT_MS),
+    Effect.map(Option.getOrUndefined),
+  );
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 const replayedAtOrigin = Symbol("replayedAtOrigin");
@@ -120,6 +132,7 @@ export class OriginDelivery extends Context.Service<
       readonly fingerprint: string;
       readonly limits?: import("../../peer/PeerMcpClient.ts").PeerCallLimits;
       readonly legacyWire?: boolean;
+      readonly notifyOnCompletion?: boolean;
       readonly localKey?: { readonly caller: Caller; readonly clientRequestId: string };
     }) => Effect.Effect<
       ObservationRow & { readonly transmit: boolean },
@@ -226,6 +239,7 @@ const make = Effect.gen(function* () {
               registered: !input.legacyWire,
               acknowledged: false,
               ...(input.legacyWire ? { legacyWire: true } : {}),
+              ...(input.notifyOnCompletion ? { notifyOnCompletion: true } : {}),
               limits: input.limits ?? peer.limits,
             }),
             result_json: null,
