@@ -125,10 +125,15 @@ background work that close was holding. The next run waits for that
 closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 
-A failed restart holds its thread. When no retirement was captured at that
-moment, each later start looks again: a recorded Stop of that exact runtime,
-proof that its generation closed, or a receipt captured since. Elapsed time or
-proof for another runtime keeps the hold.
+A failed restart holds its thread. Each later start looks again: a recorded Stop
+of that exact runtime, proof that its generation closed, or a retirement
+receipt. Elapsed time or proof for another runtime keeps the hold.
+
+`jones_restart_holds` saves each hold until it clears, and `RestartPreparation`
+loads the rows before recovery or any start runs. A new server process cannot
+observe the old runtime, so a restored hold clears only on a recorded Stop of
+that runtime. Startup recovery closes leftover provider turns itself, so their
+status counts only on the first load, before recovery has run.
 
 A closed session is proof only when its adapter sets `closeProvesNativeExit`,
 which promises that a turn still running makes the close fail. Only Cursor sets
