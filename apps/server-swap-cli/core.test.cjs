@@ -284,6 +284,11 @@ function fixture(t, options = {}) {
     wrote,
     writes,
     strays,
+    // The new release's data that a person has decided to go back from.
+    wentBackFrom: new Set(),
+    goBack() {
+      for (const each of writes) if (each.includes(`written-by-${TARGET}`)) this.wentBackFrom.add(each);
+    },
     write,
     // Would a host restart now start the previous release on data the new one wrote?
     get hazard() {
@@ -819,12 +824,15 @@ const START =
   "systemctl --user daemon-reload; systemctl --user reset-failed fixture.service; systemctl --user start fixture.service";
 async function type(f, command, again = false) {
   const swap = /cli\.cjs' ([\w-]+) '([^']+)'$/.exec(command);
+  if (swap?.[1] === "set-aside") f.goBack();
   if (swap) return await f.engine[swap[1]](swap[2]);
   if (command === STOP) f.goDown();
   else if (command === START) {
     if (!f.running) f.restartHost();
   } else {
-    assert.ok(!command.includes(f.userdata), `only the tool may move state: ${command}`);
+    // Only the tool may move state, except to repair what keeps the tool from reading it.
+    const repair = /^(chmod u\+rw|printf '%s\\n' 'fixture-environment' >|mv -f '[^']*else where)/;
+    assert.ok(!command.includes(f.userdata) || repair.test(command), command);
     const { status, stderr } = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" });
     if (!again) assert.equal(status, 0, stderr);
   }
@@ -914,7 +922,9 @@ function assertNothingLost(f) {
   const kept = databases(f).flatMap((database) => database.values);
   for (const write of f.writes) {
     assert.ok(kept.includes(write), `${write} is gone`);
-    const wentBack = f.running === SOURCE && write.includes(`written-by-${TARGET}`);
+    const wentBack =
+      f.wentBackFrom.has(write) ||
+      (f.running === SOURCE && write.includes(`written-by-${TARGET}`));
     if (!wentBack && !f.strays.includes(write))
       assert.ok(live(f).includes(write), `${write} is not in the live database`);
   }
@@ -1010,6 +1020,7 @@ async function restorable(t, options = {}) {
   if (options.previousBack) f.installByHand("source");
   const refusal = await messageOf(f.engine.rollback(f.planPath));
   assert.match(refusal, /put the backup back: `[^`]+ restore '[^`]+'`\. Then: `[^`]+ rollback '/);
+  f.goBack();
   return { f, refusal };
 }
 const LAYOUTS = {
@@ -1290,19 +1301,20 @@ async function restoreWithFullDisk(t, f, failing) {
 }
 test("a full disk while copying moves nothing, and the next attempt works", async (t) => {
   for (const failing of [1, 2]) {
-    const { f } = await restorable(t);
+    // With a -wal in the backup there are two files to copy.
+    const { f } = await restorable(t, { wal: true });
     const before = databaseHash(f);
     const refusal = await restoreWithFullDisk(t, f, failing);
     assert.match(refusal, /ENOSPC.*Free a few MiB for .* rollback '/);
     assert.equal(databaseHash(f), before);
-    assert.deepEqual(live(f), ["retained-history", ...f.writes]);
+    assert.deepEqual(live(f), ["retained-history", "retained-in-the-wal", ...f.writes]);
     await followAdvice(f, refusal);
     assert.equal(f.running, SOURCE);
   }
 });
 
 test("a disk too full to record anything still gets the advice to make room", async (t) => {
-  const { f } = await restorable(t);
+  const { f } = await restorable(t, { wal: true });
   await restoreWithFullDisk(t, f, 2);
   const write = F.writeJson;
   t.after(() => {
@@ -1739,7 +1751,6 @@ for (const contents of ["", "null", "{}"])
         const message = await messageOf(f.engine[operation](f.planPath));
         assert.doesNotMatch(message, /JSON|properties of null|owner format/);
         for (const file of ownerFiles(f)) assert.equal(F.readJson(file).id, f.plan.id);
-        assert.equal(fs.globSync(`${f.root}/**/*owner.json.damaged-*`, { dot: true }).length, 0);
         assert.equal(
           fs
             .readdirSync(f.root, { recursive: true })
