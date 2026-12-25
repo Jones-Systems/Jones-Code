@@ -1,0 +1,10 @@
+// Idle cost split. mode: none = live worker, no finder (guardian timers + 1/s resources); status = finder open, supervisor polls 1/s.
+import { readFileSync } from "node:fs"; import { Worker } from "node:worker_threads"; import { spawn } from "node:child_process";
+const cpu = (p) => { const s = readFileSync(`/proc/${p}/stat`, "utf8"); const f = s.slice(s.lastIndexOf(")") + 2).split(" "); return (+f[11] + +f[12]) * 10; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const mode = process.argv[2];
+if (mode === "thread") { const every = +process.argv[3]; new Worker(`const t=${every}; if(t) setInterval(()=>{ performance.now(); }, t); setInterval(()=>process.memoryUsage.rss(),1000);`, { eval: true }); setInterval(() => {}, 1e6); }
+else {
+  const rows = []; for (const t of [0, 20, 100, 250]) rows.push([t, spawn(process.execPath, [import.meta.filename, "thread", String(t)], { stdio: "inherit" })]);
+  await sleep(3000); const a = rows.map(([, c]) => cpu(c.pid)); await sleep(40000);
+  rows.forEach(([t, c], i) => { console.log(`guardian-like thread, check timer ${t ? t + "ms" : "off"}: ${((cpu(c.pid) - a[i]) / 400).toFixed(3)}% of a core`); c.kill("SIGKILL"); }); process.exit(0);
+}

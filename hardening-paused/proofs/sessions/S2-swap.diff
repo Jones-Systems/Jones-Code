@@ -1,0 +1,16 @@
+444,448d443
+<     SELECT 1 FROM orchestration_events AS birth
+<     WHERE birth.stream_id = ${task}.thread_id AND birth.aggregate_kind = 'thread'
+<       AND birth.application_event_version = 2 AND birth.event_type = 'subagent.updated'
+<       AND birth.sequence <= ${cutoff} AND json_extract(birth.payload_json, '$.id') = ${task}.subagent_id
+<   ) OR EXISTS (
+467,468c462,467
+<   ))`;
+< }
+---
+>   ) OR EXISTS (
+>     SELECT 1 FROM orchestration_events AS birth
+>     WHERE birth.stream_id = ${task}.thread_id AND birth.aggregate_kind = 'thread'
+>       AND birth.application_event_version = 2 AND birth.event_type = 'subagent.updated'
+>       AND birth.sequence <= ${cutoff} AND json_extract(birth.payload_json, '$.id') = ${task}.subagent_id
+>   ))`;}

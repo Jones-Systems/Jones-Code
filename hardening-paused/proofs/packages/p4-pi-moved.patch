@@ -1,0 +1,91 @@
+diff --git a/packages/provider-pi/src/server/jones/adapterSuite.test.ts b/packages/provider-pi/src/server/jones/adapterSuite.test.ts
+index 1542a29b1..87b28f439 100644
+--- a/packages/provider-pi/src/server/jones/adapterSuite.test.ts
++++ b/packages/provider-pi/src/server/jones/adapterSuite.test.ts
+@@ -2038,6 +2038,86 @@ describe("PiAdapter", () => {
+       }).pipe(Effect.scoped, Effect.provide(layerTest)),
+   );
+ 
++  it.effect("P4: a managed Pi thread resumes after its thread moved to another checkout", () =>
++    Effect.gen(function* () {
++      const host = yield* ProviderHost.ProviderHost;
++      const fileSystem = yield* FileSystem.FileSystem;
++      const fake = yield* makeFakePi;
++      const forkFake = yield* makeFakePi;
++      const generation = "pi-moved-generation";
++      const lifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
++        reserve: () => Effect.succeed(generation),
++        admit: () => Effect.void,
++        bind: (value) =>
++          Effect.succeed({
++            ...value.providerThread,
++            runtimeIdentity: {
++              runtimeGeneration: value.runtimeGeneration,
++              requested: value.requested,
++              observed: value.observed,
++            },
++          }),
++        abandon: () => Effect.void,
++        invalidate: () => Effect.void,
++      };
++      const dir = yield* fileSystem.makeTempDirectoryScoped();
++      const file = `${dir}/moved.jsonl`;
++      yield* fileSystem.writeFileString(
++        file,
++        `${JSON.stringify({ type: "session", version: 3, id: "s", cwd: `${host.paths.cwd}-original-checkout` })}\n{}\n`,
++      );
++      const adapter = yield* makeAdapter(fake, "", forkFake);
++      const now = yield* DateTime.now;
++      const stored: OrchestrationV2ProviderThread = {
++        id: ProviderThreadId.make("pi-moved-provider-row"),
++        driver: PI_PROVIDER,
++        providerInstanceId: PI_INSTANCE_ID,
++        providerSessionId: SESSION_ID,
++        appThreadId: THREAD_ID,
++        ownerNodeId: null,
++        nativeThreadRef: { driver: PI_PROVIDER, nativeId: file, strength: "strong" },
++        nativeConversationHeadRef: null,
++        status: "idle",
++        firstRunOrdinal: 1,
++        lastRunOrdinal: 1,
++        handoffIds: [],
++        forkedFrom: null,
++        createdAt: now,
++        updatedAt: now,
++      };
++      const outcomes: Array<string> = [];
++      // Two turns: a refusal that depends only on the stored row repeats on every later run.
++      for (const _run of [1, 2]) {
++        const attempt = yield* Effect.scoped(
++          Effect.gen(function* () {
++            const runtime = yield* adapter.openSession({
++              threadId: THREAD_ID,
++              providerSessionId: SESSION_ID,
++              modelSelection: modelSelection("default"),
++              runtimePolicy,
++              runtimeLifecycle: lifecycle,
++              initialNativeThreadId: file,
++            });
++            forkFake.queueState({ sessionFile: "/fake/forked-into-worktree.jsonl" });
++            fake.queueState({ sessionFile: FAKE_SESSION_FILE });
++            fake.queueState({ sessionFile: "/fake/forked-into-worktree.jsonl" });
++            return yield* Effect.result(runtime.resumeThread({ providerThread: stored }));
++          }),
++        );
++        outcomes.push(
++          attempt._tag === "Success"
++            ? "resumed"
++            : `${attempt.failure._tag} recoverable=${ProviderAdapter.isUnappliedSourceResume(attempt.failure, stored)} cause=${String((attempt.failure as { cause?: { detail?: string } }).cause?.detail)}`,
++        );
++      }
++      // Either outcome lets the thread go on: the fork, or a refusal the caller may recover from.
++      assert.isTrue(
++        outcomes.every((outcome) => outcome === "resumed" || outcome.includes("recoverable=true")),
++        outcomes.join("\n"),
++      );
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++  );
++
+   it.effect("adopts the run's provider thread identity instead of minting a second row", () =>
+     Effect.gen(function* () {
+       const fake = yield* makeFakePi;

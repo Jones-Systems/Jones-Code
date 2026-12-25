@@ -1,0 +1,55 @@
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+const W = new URL("./src", import.meta.url).pathname;
+const { claudeLaunchFixture } = await import(`${W}/jones/accountRouting/claudeLaunch.testkit.ts`);
+const RC = await import(`${W}/jones/accountRouting/AccountRoutingControlService.ts`);
+const { layer: policyLayer } = await import(`${W}/jones/accountRouting/routingPolicyStore.ts`);
+const { registerFamilyAdapter, familyAdapterFor } = await import(`${W}/jones/accountRouting/accountObservation.ts`);
+const { accountIdentityDigest } = await import(`${W}/jones/accountRouting/accountBinding.ts`);
+const { makeAccountBindingStore } = await import(`${W}/jones/accountRouting/accountBindingStore.ts`);
+const { makeJonesTablePresence } = await import(`${W}/jones/persistence/JonesTablePresence.ts`);
+const ServerSettings = await import(`${W}/serverSettings.ts`);
+const Registry = await import(`${W}/provider/ProviderInstanceRegistry.ts`);
+const mig = async (n: string) => (await import(`${W}/jones/persistence/Migrations/${n}.ts`)).default;
+const migs = [await mig("112_JonesClientLaunchRequests"), await mig("176_JonesAutoAccountBindings"), await mig("187_JonesAccountRoutingPolicies"), await mig("188_JonesAccountRoutingProvenance")];
+const model = "synthetic";
+const scenario = (label: string, body: (h: any) => Effect.Effect<any, any, any>) => {
+  const f = claudeLaunchFixture(process.cwd(), model, undefined, ["old-login", "other-login"]);
+  const st: any = { login: "old-login", fails: new Set<string>() };
+  const program = Effect.gen(function* () {
+    for (const m of migs) yield* m;
+    const reg = yield* Registry.ProviderInstanceRegistry;
+    for (const inst of yield* reg.listInstances) {
+      const a = familyAdapterFor(inst);
+      registerFamilyAdapter(inst.orchestrationAdapter, { ...a, observe: (...args: any[]) => st.fails.has(inst.instanceId) ? Effect.succeed("probeError") : a.observe(...args).pipe(Effect.map((o: any) => inst.instanceId === f.instanceId ? { ...o, accountIdentity: st.login } : o)) });
+    }
+    const name = (d: string) => ["old-login", "new-login", "other-login"].find((n) => accountIdentityDigest(f.driver, n) === d) ?? d.slice(0, 8);
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeAccountBindingStore(sql, makeJonesTablePresence(sql));
+    let n = 0;
+    const bind = (instanceId: string, login: string) => { const t = { id: ThreadId.make("t" + ++n), modelSelection: { instanceId, model } }; return store.commit({ instanceId, digest: accountIdentityDigest(f.driver, login) }, [{ threadId: t.id, payload: t }]); };
+    const control = yield* RC.AccountRoutingControlService;
+    const context = { projectId: ProjectId.make("p"), model };
+    const up = (action: any, ctx = false) => control.update({ family: "claudeAgent", expectedRevision: 0, action, ...(ctx ? { context } : {}) }).pipe(
+      Effect.map((s: any) => "saved exclude=" + JSON.stringify(s.policy.exclude.map(name)) + " phases=" + JSON.stringify(s.policy.rules.map((r: any) => r.phases.map((p: any) => p.accounts.map(name))))),
+      Effect.catch((e: any) => Effect.succeed("REFUSED: " + e.message.slice(0, 70))));
+    const ids = (yield* reg.listInstances).map((i: any) => i.instanceId);
+    console.log(label, "->", yield* body({ st, f, bind, up, ids, digest: (l: string) => accountIdentityDigest(f.driver, l) }));
+  }).pipe(Effect.provide(RC.layer.pipe(
+    Layer.provideMerge(Layer.mergeAll(f.layer, ServerSettings.layerTest({ providerInstances: f.providerInstances }), policyLayer)),
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })), Layer.provideMerge(NodeServices.layer))));
+  return Effect.runPromise(program as any);
+};
+const phase = (accounts: string[]) => ({ id: "p1", accounts, strategy: "ordered", drainTo: "zero", until: "allHitWeeklyZero", whenStalled: "wait" });
+await scenario("a. login changed, nothing launched since; exclude id, no context", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.login = "new-login"; return yield* h.up({ type: "exclude", accounts: [h.ids[0]] }); }));
+await scenario("b. login changed AND one Auto launch committed since; same edit", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.login = "new-login"; yield* h.bind(h.ids[0], "new-login"); return yield* h.up({ type: "exclude", accounts: [h.ids[0]] }); }));
+await scenario("c. login changed; exclude id, with context, probe ok", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.login = "new-login"; return yield* h.up({ type: "exclude", accounts: [h.ids[0]] }, true); }));
+await scenario("d. login changed; with context, its probe fails", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.login = "new-login"; h.st.fails.add(h.ids[0]); return yield* h.up({ type: "exclude", accounts: [h.ids[0]] }, true); }));
+await scenario("e. login UNCHANGED; exclude id with context, its probe fails", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.fails.add(h.ids[0]); return yield* h.up({ type: "exclude", accounts: [h.ids[0]] }, true); }));
+await scenario("f. login UNCHANGED; phases [both ids] with context, one probe fails", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); yield* h.bind(h.ids[1], "other-login"); h.st.fails.add(h.ids[0]); return yield* h.up({ type: "phases", label: "x", onComplete: "baseline", phases: [phase([h.ids[0], h.ids[1]])] }, true); }));
+await scenario("g. as e, but naming the exact account key", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.fails.add(h.ids[0]); return yield* h.up({ type: "exclude", accounts: [h.digest("old-login")] }, true); }));
+await scenario("h. login UNCHANGED; exclude id, no context, probe fails", (h) => Effect.gen(function* () { yield* h.bind(h.ids[0], "old-login"); h.st.fails.add(h.ids[0]); return yield* h.up({ type: "exclude", accounts: [h.ids[0]] }); }));

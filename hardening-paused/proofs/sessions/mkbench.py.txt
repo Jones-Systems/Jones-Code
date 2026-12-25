@@ -1,0 +1,35 @@
+S="/tmp/claude-0/s/770697517476/scratchpad/sessions"
+src=open("/home/user/wt/sessions/apps/server/src/jones/remoteDelegation/StopScope.ts").read()
+i=src.index("  return sql`(EXISTS (\n    SELECT 1 FROM orchestration_events AS birth"); j=src.index("  ))`;\n}",i)+len("  ))`;\n}")
+old=src[i:j]
+a_start=old.index("    SELECT 1 FROM orchestration_events"); a_end=old.index("  ) OR EXISTS (\n"); b_start=a_end+len("  ) OR EXISTS (\n"); b_end=old.rindex("  ))`;")
+new="  return sql`(EXISTS (\n"+old[b_start:b_end]+"  ) OR EXISTS (\n"+old[a_start:a_end]+"  ))`;\n}"
+import json
+open(S+"/swap.json","w").write(json.dumps([[old,new]]))
+cfg='''import { patchPlugin } from "%s/patch-plugin.mjs"; import fs from "node:fs";
+const edits = JSON.parse(fs.readFileSync("%s/swap.json", "utf8"));
+export default { cacheDir: "%s/cache", plugins: process.env.SWAP ? [patchPlugin([{ file: "jones/remoteDelegation/StopScope.ts", edits }])] : [], test: { fsModuleCache: false, experimental: { fsModuleCache: false }, fileParallelism: false, testTimeout: 90000, silent: true, reporters: ["dot"], include: ["apps/server/src/**/scratch*.test.ts"] }, server: { fs: { strict: false } } };
+'''%(S,S,S)
+open(S+"/mirror/bench2.config.ts","w").write(cfg)
+t=open(S+"/S2-start-admission-bench.test.ts").read()
+head=t[:t.index('it.effect("bench"')].replace("bench.log","bench2.log")
+body='''import { DatabaseSync } from "node:sqlite";
+for (const stops of [0, 1, 3, 20]) it.effect("bench" + stops, () => Effect.gen(function* () {
+  const path = `${"%s"}/work-${stops}.sqlite`;
+  for (const x of ["", "-wal", "-shm"]) NodeFS.rmSync(path + x, { force: true });
+  NodeFS.copyFileSync("%s/big.sqlite", path);
+  const db = new DatabaseSync(path); db.exec(`delete from orchestration_v2_effect_outbox where effect_type='delegated-tasks.stop-owned' and cast(substr(command_id, length('command:stop:')+1) as integer) >= ${stops}`);
+  db.exec(`update orchestration_v2_effect_outbox set status='running', lease_owner='w', completed_at=null where effect_id='effect:command:bg3:4:provider-turn.start:run:thread:bg3:4'`); db.close();
+  yield* Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2; const { ProjectionStoreV2 } = yield* Effect.promise(() => import("./ProjectionStore.ts")) as any;
+    for (const [name, eid, att] of [["child", `effect:${meta.key}:provider-turn.start:${meta.run}`, meta.att], ["root thread", "effect:command:bg3:4:provider-turn.start:run:thread:bg3:4", "att:run:thread:bg3:4"]] as const) {
+      const claim = Option.getOrThrow(yield* outbox.get(eid as never));
+      const captured = claim.payloadIdentity === undefined ? { ...claim, payloadIdentity: JSON.stringify(claim.request) } : claim;
+      yield* time(`${process.env.SWAP ? "swapped" : "current"} stops=${stops} ${name} allowsClaimedTaskStart`, outbox.allowsClaimedTaskStart(captured, RunAttemptId.make(att)), 7);
+    }
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(Sqlite.layerFromPath(path)), Layer.provideMerge(NodeServices.layer))));
+  for (const x of ["", "-wal", "-shm"]) NodeFS.rmSync(path + x, { force: true });
+}), 90000);
+'''%(S,S)
+body=body.replace(' const { ProjectionStoreV2 } = yield* Effect.promise(() => import("./ProjectionStore.ts")) as any;','')
+open(S+"/mirror/apps/server/src/orchestration-v2/scratchBench2.test.ts","w").write(head+body)

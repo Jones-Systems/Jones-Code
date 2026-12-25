@@ -1,0 +1,30 @@
+diff --git a/apps/server/src/jones/provider/providerAutoUpdater.test.ts b/apps/server/src/jones/provider/providerAutoUpdater.test.ts
+index a023d72ce..47ccae3aa 100644
+--- a/apps/server/src/jones/provider/providerAutoUpdater.test.ts
++++ b/apps/server/src/jones/provider/providerAutoUpdater.test.ts
+@@ -23,6 +23,7 @@ import * as HostResources from "../../resourceTelemetry/HostResources.ts";
+ import { ServerActivation } from "../../serverActivation.ts";
+ import { ServerSettingsService } from "../../serverSettings.ts";
+ import * as TerminalManager from "../../terminal/Manager.ts";
++import { machineHasWork, workLease } from "../../provider/providerMaintenanceCommandCoordinator.ts";
+ import * as Fence from "../updates/UpdateAdmissionFence.ts";
+ import * as ProviderAutoUpdater from "./providerAutoUpdater.ts";
+ 
+@@ -390,3 +391,17 @@ it.layer(Sqlite.layerMemory)("background provider updates and inherited interrup
+     }),
+   );
+ });
++
++it.layer(Sqlite.layerMemory)("background provider updates and other servers", (it) => {
++  it.effect("waits while another T3 server on this machine has work", () =>
++    Effect.gen(function* () {
++      yield* workLease();
++      assert.isTrue(yield* machineHasWork());
++      const f = yield* fixture({ run: () => Effect.succeed({ providers: [] }) });
++      yield* f.activate;
++      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 200)));
++      yield* drain;
++      assert.deepEqual(f.calls, []);
++    }),
++  );
++});

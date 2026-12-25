@@ -1,0 +1,61 @@
+diff --git a/apps/server/src/jones/accountRouting/AccountRoutingControlService.ts b/apps/server/src/jones/accountRouting/AccountRoutingControlService.ts
+index fa26ef180..65c404c89 100644
+--- a/apps/server/src/jones/accountRouting/AccountRoutingControlService.ts
++++ b/apps/server/src/jones/accountRouting/AccountRoutingControlService.ts
+@@ -10,7 +10,7 @@ import {
+   type FamilyRoutingPolicy,
+ } from "@t3tools/contracts/jones/accountRouting";
+ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
++import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+ import * as Clock from "effect/Clock";
+ import * as Context from "effect/Context";
+@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
+ import * as SqlClient from "effect/sql/SqlClient";
+ import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
++import { accountIdentityDigest } from "./accountBinding.ts";
+ import { makeAccountBindingStore } from "./accountBindingStore.ts";
+ import { matchingLimit } from "./reactiveAccountLimits.ts";
+ import {
+@@ -283,15 +284,22 @@ const make = Effect.gen(function* () {
+             modelSelection: { family: input.family, model: input.context.model },
+             runtimeMode: input.context.runtimeMode ?? "approval-required",
+           }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable))).accounts;
+-    const liveIds = new Set(live.map(({ instanceId }) => instanceId));
+-    const accounts = [...live, ...bound.filter(({ instanceId }) => !liveIds.has(instanceId))];
+-    const labels = new Map(
+-      yield* Effect.forEach(instances, (instance) =>
+-        instance.snapshot.getSnapshot.pipe(
+-          Effect.map((snapshot) => [instance.instanceId, snapshot.displayName] as const),
+-        ),
+-      ),
+-    );
++    const labels = new Map<ProviderInstanceId, string | undefined>();
++    const signedIn = new Map<ProviderInstanceId, string>();
++    for (const instance of instances) {
++      const { auth, displayName } = yield* instance.snapshot.getSnapshot;
++      labels.set(instance.instanceId, displayName);
++      const account = input.family === "codex" ? auth.workspaceId?.trim() : undefined;
++      if (account)
++        signedIn.set(instance.instanceId, accountIdentityDigest(instance.driverKind, account));
++    }
++    // A stored key names the login at launch. The instance may have signed in to another since.
++    const accounts =
++      input.context === undefined
++        ? bound.filter(
++            ({ instanceId, digest }) => (signedIn.get(instanceId) ?? digest) === digest,
++          )
++        : live;
+     const aliases = new Map<string, Set<string>>();
+     const add = (alias: string, digest: string) => {
+       const keys = aliases.get(alias) ?? new Set();
+@@ -306,6 +314,7 @@ const make = Effect.gen(function* () {
+     }
+     // A saved rule may contain an identity whose instance has since been disabled or removed.
+     for (const key of [
++      ...bound.map(({ digest }) => digest),
+       ...(previous?.exclude ?? []),
+       ...(previous?.rules.flatMap(({ phases }) => phases.flatMap(({ accounts }) => accounts)) ??
+         []),

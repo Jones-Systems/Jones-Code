@@ -1,0 +1,14 @@
+#!/bin/bash
+# bootcase.sh <state> <port> <label>: start, wait up to 40s for listen or exit, report, then SIGKILL own pid
+cd /tmp/claude-0/s/770697517476/scratchpad/processes
+./serve.sh $1 $2 > boot-$3.log 2>&1 &
+P=$!
+R=timeout
+for i in $(seq 1 80); do
+  sleep 0.5
+  if ! kill -0 $P 2>/dev/null; then wait $P; R="EXITED code=$?"; break; fi
+  if grep -q "T3 Code server is ready" boot-$3.log; then R="READY"; break; fi
+done
+echo "[$3] pid=$P result=$R"
+ls stateA/userdata/server-compute | tr '\n' ' '; echo
+if kill -0 $P 2>/dev/null; then kill -9 $P; wait $P 2>/dev/null; fi

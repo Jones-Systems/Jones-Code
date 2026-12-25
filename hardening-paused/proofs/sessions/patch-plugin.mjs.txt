@@ -1,0 +1,6 @@
+import fs from "node:fs";
+// patches: [{file: suffix, edits: [[old,new],...], prepend}]
+export const patchPlugin = (patches) => ({ name: "scratch-patch", enforce: "pre", transform(code, id) {
+  const clean = id.split("?")[0]; const p = patches.find((x) => clean.endsWith(x.file)); if (!p) return;
+  for (const [a, b] of p.edits ?? []) { if (code.split(a).length !== 2) throw new Error("patch anchor count " + (code.split(a).length - 1) + " in " + p.file + ": " + a.slice(0, 60)); code = code.replace(a, () => b); }
+  return (p.prepend ?? "") + code; } });

@@ -1,0 +1,50 @@
+ ❯ |root| packages/effect-codex-app-server/src/zzP2.test.ts (2 tests | 2 failed) 4033ms
+   × pending caller in another scope settles when the client scope closes 2025ms
+   × request made after the client scope closed settles 2006ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |root| packages/effect-codex-app-server/src/zzP2.test.ts > pending caller in another scope settles when the client scope closes
+AssertionError: expected false to be true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ packages/effect-codex-app-server/src/zzP2.test.ts:23:12
+     21|     yield* Queue.take(output);
+     22|     yield* Scope.close(scope, Exit.void);
+     23|     assert.isTrue(Option.isSome(yield* Fiber.join(caller).pipe(Effect.…
+       |            ^
+     24|   }),
+     25| );
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |root| packages/effect-codex-app-server/src/zzP2.test.ts > request made after the client scope closed settles
+AssertionError: expected false to be true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ packages/effect-codex-app-server/src/zzP2.test.ts:30:12
+     28|     const { scope, protocol } = yield* setup;
+     29|     yield* Scope.close(scope, Exit.void);
+     30|     assert.isTrue(Option.isSome(yield* protocol.request("turn/interrup…
+       |            ^
+     31|   }),
+     32| );
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed (2)
+   Start at  07:32:08
+   Duration  4.59s (tests 91%, import 4%, transform 3%, setup 2%)
+

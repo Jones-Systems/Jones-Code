@@ -1,0 +1,11 @@
+--- payloadIdentity {"type":"provider-turn.start","runId":"run:thread:delegated-task:command%3Amcp%3Atask-40:1"}
+claimNext(idle) ms first/median: 15.13 3.52 {"_id":"Option","_tag":"None"}
+claimNext(foreground) ms first/median: 2.29 2.29 "Cause([Die(TypeError: Cannot read properties of undefined (reading 'length'))])"
+allowsClaimedTaskStart(child) ms first/median: 59.41 35.48 true
+allowsClaimedRecoveryStart(child) ms first/median: 6.02 2.03 true
+allowsClaimedContinuationStart(child) ms first/median: 4.98 2.42 true
+listByThreadId(parent) ms first/median: 7.89 8.05 120
+readStopStartEffectIds(parent) ms first/median: 1.14 0.41 [{"effect_id":"effect:command:parent:90:provider-turn.start:run:thread:parent:90"}]
+readPreparedStopBirth(parent) ms first/median: 35.82 30.99 {"commandId":"command:parent:90","sequence":196869,"prunedThrough":0}
+readStopAfterRemoteReservation(parent) ms first/median: 1.27 0.52 []
+assertStartAllowed ms first/median: 2.49 1.48 null

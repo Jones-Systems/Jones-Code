@@ -1,0 +1,8 @@
+#!/bin/bash
+# serve.sh <state-name> <port> : isolated server, no outbound network, prints pid
+S=/tmp/claude-0/s/770697517476/scratchpad/processes
+. /tmp/claude-0/s/770697517476/scratchpad/env.sh
+mkdir -p $S/home $S/$1
+exec env -i PATH=$(dirname $(command -v node)):/usr/bin:/bin HOME=$S/home TMPDIR=/tmp LANG=C.UTF-8 \
+  T3CODE_TELEMETRY_ENABLED=false HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost \
+  node /home/user/wt/processes/apps/server/src/bin.ts serve --base-dir $S/$1 --host 127.0.0.1 --port $2 --no-browser

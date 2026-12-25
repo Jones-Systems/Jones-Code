@@ -1,0 +1,30 @@
+#!/bin/bash
+# runs inside `unshare -m`; the tmpfs below is private to this namespace
+P=$1; cd $P; mount -t tmpfs none /sys/fs/cgroup; R=/sys/fs/cgroup
+echo max > $R/cpu.max; : > $R/cgroup.procs; mkdir $R/w; echo max > $R/w/cpu.max; : > $R/w/cgroup.procs; ln -s w $R/link; mkdir $R/nocpu; : > $R/nocpu/cgroup.procs; mkdir $R/noprocs; echo max > $R/noprocs/cpu.max; mkdir $R/full; echo max > $R/full/cpu.max; : > $R/full/cgroup.procs; mount --bind /dev/full $R/full/cgroup.procs
+H=${H:-$P/helper}; SHA=$(sha256sum $H | cut -d' ' -f1); ID="--helper-path $H --helper-sha256 $SHA --helper-device $(stat -c %d $H) --helper-inode $(stat -c %i $H)"
+g() { echo "--cgroup $1 --device $(stat -L -c %d $1) --inode $(stat -L -c %i $1)"; }
+t() { local l=$1; shift; local o; o=$("$@" 2>&1); echo "[$l] exit=$? ${o:0:150}"; }
+S="env LD_PRELOAD=$P/shim.so"
+t "no args" $H; t "bad sha" $H ${ID/$SHA/$(printf '0%.0s' {1..64})} --role workload $(g $R/) -- /bin/true
+t "not cgroup2 (no shim)" $H $ID --role workload $(g $R/) -- /bin/true
+t "missing group" $S $H $ID --role workload --cgroup $R/none --device 1 --inode 1 -- /bin/true
+t "symlink group" $S $H $ID --role workload $(g $R/link) -- /bin/true
+t "dotdot" $S $H $ID --role workload --cgroup $R/w/../w --device 1 --inode 1 -- /bin/true
+t "stale inode" $S $H $ID --role workload --cgroup $R/w --device $(stat -c %d $R/w) --inode 999999 -- /bin/true
+t "no cpu.max" $S $H $ID --role workload $(g $R/nocpu) -- /bin/true
+t "no cgroup.procs" $S $H $ID --role workload $(g $R/noprocs) -- /bin/true
+t "procs write refused" $S $H $ID --role workload $(g $R/full) -- /bin/true
+t "membership elsewhere" $S $H $ID --role workload $(g $R/w) -- /bin/true
+t "descendant, not a member" $S $H $ID --role workload $(g $R/w) --verify-descendant -- /bin/true
+OK="$S $H $ID --role workload $(g $R/) --"
+t "exec ok" $OK /bin/sh -c 'exit 7'; t "exec missing" $OK /nonexistent; printf 'x' > $R/ne; chmod 644 $R/ne; t "exec not executable" $OK $R/ne
+t "signal kept" $OK /bin/sh -c 'kill -TERM $$'
+t "args+env" $OK env -i "A=b c" /bin/sh -c 'printf "%s|" "$A" "$@"' x "" "a b" '$HOME'
+exec 7</dev/zero; t "fds: only inherited 0-2 and 7" $OK /bin/sh -c 'ls /proc/$$/fd | tr "\n" " "'; exec 7<&-
+t "pid kept" bash -c 'echo -n "$$ "; exec '"$OK"' /bin/sh -c "echo \$\$"'
+t "caps dropped, nice reset" nice -n 5 $OK /bin/sh -c 'grep -E "CapEff|CapAmb" /proc/self/status | tr -s "\t\n" " "; nice'
+U=/tmp/plh.$$; cp $H $U; chown 65534 $U; chmod 755 $U; chmod 666 $R/cgroup.procs; IU="--helper-path $U --helper-sha256 $SHA --helper-device $(stat -c %d $U) --helper-inode $(stat -c %i $U)"
+t "non-root, server at nice 0" setpriv --reuid 65534 --clear-groups $S $U $IU --role workload $(g $R/) -- /bin/true
+t "non-root, server at nice 5" nice -n 5 setpriv --reuid 65534 --clear-groups $S $U $IU --role workload $(g $R/) -- /bin/true
+rm -f $U

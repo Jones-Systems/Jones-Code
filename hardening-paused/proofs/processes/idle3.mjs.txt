@@ -1,0 +1,8 @@
+import { readFileSync } from "node:fs";
+const R = "file:///home/user/wt/processes/apps/server/src/"; const imp = (p) => import(R + p); process.argv[1] = "/home/user/wt/processes/apps/server/src/bin.ts";
+const { ProcessSlot } = await imp("jones/serverCompute/processSlot.ts"); const { resolveWorkerCommand } = await imp("jones/serverCompute/workerCommand.ts");
+const cpu = (p) => { const s = readFileSync(`/proc/${p}/stat`, "utf8"); const f = s.slice(s.lastIndexOf(")") + 2).split(" "); return (+f[11] + +f[12]) * 10; };
+const command = await resolveWorkerCommand(); const boot = { version: 1, build: command.build, authorityId: "a", slotId: 0, slotGeneration: 1, nonce: "n" };
+const c = await ProcessSlot.start(command, boot, async () => {}, () => {}); await new Promise((r) => setTimeout(r, 3000));
+const a = cpu(c.pid), pa = process.cpuUsage(); await new Promise((r) => setTimeout(r, 30000)); const pc = process.cpuUsage(pa);
+console.log(`real worker, no finder, no status polls: worker ${((cpu(c.pid) - a) / 300).toFixed(2)}%, parent ${((pc.user + pc.system) / 3e5).toFixed(2)}%`); await c.retire(); process.exit(0);

@@ -1,0 +1,7 @@
+import { makeCodexRoutingQuota, codexAllowance } from "/home/user/wt/accounts/apps/server/src/jones/accountRouting/codexEvidence.ts";
+const at = "2026-12-25T00:00:00.000Z", now = Date.parse(at), s = now/1000;
+const base = { limitId: "codex", primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: s + 3600 }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: s + 5 * 86400 } };
+const q = (individualLimit: any) => { const snap = { ...base, individualLimit }; return JSON.stringify(codexAllowance(makeCodexRoutingQuota({ instanceId: "b", probeId: "p", attemptedAt: at, probeCompletedAt: at, quotaReceivedAt: at, accountId: "acct", ordinaryUsageAllowed: true, rateLimitsByLimitId: { codex: snap }, legacyRateLimit: snap } as any), "m", now)); };
+console.log("no credit limit   ", q(null));
+console.log("credits 80% left  ", q({ limit: "100", used: "20", remainingPercent: 80, resetsAt: s + 7 * 86400 }));
+console.log("credits 0% left   ", q({ limit: "100", used: "100", remainingPercent: 0, resetsAt: s + 7 * 86400 }));

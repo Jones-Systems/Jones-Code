@@ -1,0 +1,11 @@
+[07:31:33.834] INFO (#28): Agent scopes are off: XDG_RUNTIME_DIR is not set
+[07:31:34.158] ERROR (#1): ComputeFailure: Workspace computation failed.
+    at computeFailure (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/failure.ts:33:7)
+    at file:///home/user/wt/processes/apps/server/src/jones/serverCompute/ServerCompute.ts:77:17
+    at async try (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/ServerCompute.ts:72:25) {
+  [cause]: Error: EEXIST: file already exists, open '/tmp/claude-0/s/770697517476/scratchpad/processes/stateA/userdata/server-compute/recovery.claim'
+      at async Module.open (node:internal/fs/promises:1474:25)
+      at async exclusive (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/journal.ts:102:14)
+      at async GenerationJournal.acquire (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/journal.ts:172:30)
+      at async try (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/ServerCompute.ts:72:25)
+}

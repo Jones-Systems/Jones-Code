@@ -1,0 +1,54 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/packages
+
+stdout | packages/provider-pi/src/server/jones/adapterSuite.test.ts > PiAdapter > P4: a managed Pi thread resumes after its thread moved to another checkout
+[07:35:19.562] ERROR (#163): Error [AssertionError]: ProviderAdapterResumeThreadError recoverable=false cause=Pi cannot publish a replacement for a native session in a different workspace.
+ProviderAdapterResumeThreadError recoverable=false cause=Pi cannot publish a replacement for a native session in a different workspace.: expected false to be true
+    at /home/user/wt/packages/packages/provider-pi/src/server/jones/adapterSuite.test.ts:2114:14 {
+  actual: false,
+  expected: true,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |root| packages/provider-pi/src/server/jones/adapterSuite.test.ts (133 tests | 1 failed | 131 skipped) 106ms
+   ❯ PiAdapter (131)
+     × P4: a managed Pi thread resumes after its thread moved to another checkout 33ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |root| packages/provider-pi/src/server/jones/adapterSuite.test.ts > PiAdapter > P4: a managed Pi thread resumes after its thread moved to another checkout
+AssertionError: ProviderAdapterResumeThreadError recoverable=false cause=Pi cannot publish a replacement for a native session in a different workspace.
+ProviderAdapterResumeThreadError recoverable=false cause=Pi cannot publish a replacement for a native session in a different workspace.: expected false to be true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ packages/provider-pi/src/server/jones/adapterSuite.test.ts:2114:14
+    2112|       }
+    2113|       // Either outcome lets the thread go on: the fork, or a refusal …
+    2114|       assert.isTrue(
+       |              ^
+    2115|         outcomes.every((outcome) => outcome === "resumed" || outcome.i…
+    2116|         outcomes.join("\n"),
+ ❯ ~effect/Effect/successCont node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed | 131 skipped (133)
+   Start at  07:35:16
+   Duration  3.02s (transform 68%, import 25%, tests 4%, setup 2%)
+

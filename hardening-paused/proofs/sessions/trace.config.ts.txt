@@ -1,0 +1,6 @@
+import { patchPlugin } from "/tmp/claude-0/s/770697517476/scratchpad/sessions/patch-plugin.mjs";
+const log = 'import * as NodeFSScratch from "node:fs";\n';
+export default { cacheDir: "/tmp/claude-0/s/770697517476/scratchpad/sessions/cache", plugins: [patchPlugin([{ file: "jones/nativeCreation/NativeStartAdmission.ts", prepend: log, edits: [[
+"        const revalidate = Effect.gen(function* () {\n",
+"        const revalidate = Effect.gen(function* () {\n          const scratchChain: string[] = []; { let s: any = yield* Effect.currentSpan.pipe(Effect.orElseSucceed(() => undefined)); while (s !== undefined && scratchChain.length < 7) { if (s.name !== 'NativeStartAdmission.revalidate') scratchChain.push(s.name); s = s.parent?._tag === 'Some' ? s.parent.value : s.parent?.name !== undefined ? s.parent : undefined; } }\n          NodeFSScratch.appendFileSync('/tmp/claude-0/s/770697517476/scratchpad/sessions/chain.log', performance.now().toFixed(1) + ' ' + String(input.run.id).slice(-12) + ' ' + scratchChain.join(' < ') + '\\n');\n"]] }])],
+ test: { fsModuleCache: false, experimental: { fsModuleCache: false }, fileParallelism: false, testTimeout: 60000, silent: true, reporters: ["dot"], setupFiles: ["/tmp/claude-0/s/770697517476/scratchpad/sessions/mirror/perstart.setup.ts"], include: ["apps/server/src/**/*.test.ts"] }, server: { fs: { strict: false } } };

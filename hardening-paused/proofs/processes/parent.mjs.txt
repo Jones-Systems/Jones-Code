@@ -1,0 +1,24 @@
+// Real journal + supervisor + worker. Prints marks; the driver SIGKILLs this process (its own child).
+import { pathToFileURL } from "node:url";
+const R = "/home/user/wt/processes/apps/server/src/";
+const imp = (p) => import(pathToFileURL(R + p).href);
+const dir = process.argv[2], ws = process.argv[3];
+process.argv[1] = R + "bin.ts";
+const { GenerationJournal } = await imp("jones/serverCompute/journal.ts");
+const { ComputeSupervisor } = await imp("jones/serverCompute/supervisor.ts");
+const { ProcessSlot } = await imp("jones/serverCompute/processSlot.ts");
+const { resolveWorkerCommand } = await imp("jones/serverCompute/workerCommand.ts");
+const { probePortStub } = await import("./stub.mjs");
+const command = await resolveWorkerCommand();
+const journal = await GenerationJournal.acquire(dir, 2);
+const t0 = performance.now();
+const mark = (m) => process.stdout.write(`${m} ${(performance.now() - t0).toFixed(0)}\n`);
+const j = new Proxy(journal, { get(t, k) {
+  if (k === "reserve") return async (...a) => { await t.reserve(...a); mark("reserved"); };
+  if (k === "registered") return async (...a) => { await t.registered(...a); mark(`registered pid=${a[3]}`); };
+  const v = t[k]; return typeof v === "function" ? v.bind(t) : v; } });
+const pool = new ComputeSupervisor({ count: 2, build: command.build, journal: j,
+  start: (b, r, x) => ProcessSlot.start(command, b, r, x, undefined, (c) => mark(`spawned pid=${c.pid}`), undefined, probePortStub) });
+const h = pool.register({ cwd: ws, variant: "paths" });
+pool.ensure(h).then(() => mark("open-ready"), (e) => mark("open-failed " + e.reason));
+setInterval(() => {}, 1000);

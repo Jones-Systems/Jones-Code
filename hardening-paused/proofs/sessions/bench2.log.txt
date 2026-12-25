@@ -1,0 +1,8 @@
+swapped stops=0 child allowsClaimedTaskStart ms first/median: 6.89 4.00 true
+swapped stops=0 root thread allowsClaimedTaskStart ms first/median: 2.93 2.93 true
+swapped stops=1 child allowsClaimedTaskStart ms first/median: 8.63 6.00 true
+swapped stops=1 root thread allowsClaimedTaskStart ms first/median: 2.35 2.47 true
+swapped stops=3 child allowsClaimedTaskStart ms first/median: 16.63 8.81 true
+swapped stops=3 root thread allowsClaimedTaskStart ms first/median: 2.87 2.82 true
+swapped stops=20 child allowsClaimedTaskStart ms first/median: 37.55 35.37 true
+swapped stops=20 root thread allowsClaimedTaskStart ms first/median: 3.07 2.98 true

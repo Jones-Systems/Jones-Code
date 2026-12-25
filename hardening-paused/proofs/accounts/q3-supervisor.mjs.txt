@@ -1,0 +1,9 @@
+// real journal + supervisor + ProcessSlot: a spawn that THROWS (ETXTBSY) instead of returning without a pid
+import * as fs from "node:fs"; const R = "file:///home/user/wt/accounts/apps/server/src/jones/serverCompute/"; const d = `${import.meta.dirname}/q3sup`; fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d);
+const { GenerationJournal } = await import(R + "journal.ts"); const { ComputeSupervisor } = await import(R + "supervisor.ts"); const { ProcessSlot } = await import(R + "processSlot.ts");
+fs.copyFileSync("/usr/bin/sleep", `${d}/bin`); fs.chmodSync(`${d}/bin`, 0o755); const fd = fs.openSync(`${d}/bin`, "r+");
+const journal = await GenerationJournal.acquire(`${d}/pool`, 2); const command = { file: `${d}/bin`, args: ["1"], env: {}, build: "0".repeat(64) }; let why;
+const pool = new ComputeSupervisor({ count: 2, build: command.build, journal, start: (b, r, x) => ProcessSlot.start(command, b, r, x).catch((e) => { why = e.code ?? e.reason; throw e; }) });
+console.log("first search:", await pool.ensure(pool.register({ cwd: process.cwd(), variant: "paths" })).then(() => "ok", (e) => e.reason), "| spawn:", why); fs.closeSync(fd);
+try { pool.register({ cwd: "/tmp", variant: "paths" }); console.log("later search accepted"); } catch (e) { console.log("later search refused:", e.reason); }
+console.log("graceful shutdown:", await pool.shutdown().then(() => "ok", (e) => "FAILED " + e.reason), "|", fs.readFileSync(`${d}/pool/slot-0.json`, "utf8")); process.exit(0);

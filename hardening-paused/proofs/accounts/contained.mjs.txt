@@ -1,0 +1,4 @@
+import { boot, say, files, compute } from "./boot.mjs"; import * as fs from "node:fs";
+const tree = `${import.meta.dirname}/tree`;
+for (let i = 1; i <= 2; i++) { const h = await boot("c1", { tree }); say(`contained, stuck folder, start ${i}`, h, "c1"); console.log(h.log.split("\n").filter((l) => /search is off|retirement|EEXIST/.test(l)).slice(0, 4).join("\n")); console.log("  SIGTERM", JSON.stringify(await h.kill("SIGTERM"))); }
+fs.rmSync(compute("c1"), { recursive: true }); const h = await boot("c1", { tree }); say("contained, folder cleared", h, "c1"); console.log("  SIGTERM", JSON.stringify(await h.kill("SIGTERM")), files("c1"));

@@ -1,0 +1,8 @@
+#!/bin/bash
+cd /tmp/claude-0/s/770697517476/scratchpad/processes
+for n in 1 2 3; do
+  unshare --pid --fork --mount-proc --kill-child ./serve.sh $1 $2 > $1-ns$n.log 2>&1 & U=$!; R=timeout
+  for i in $(seq 1 70); do sleep 0.25; kill -0 $U 2>/dev/null || { wait $U; R="EXITED code=$?"; break; }; grep -q "T3 Code server is ready" $1-ns$n.log && { R=READY; break; }; done
+  echo "  container start $n: $R claim=$(grep -o '"parentPid":[0-9]*' $1/userdata/server-compute/pool.claim) $(grep -m1 -o 'journal.ts:[0-9]*' $1-ns$n.log)"
+  if kill -0 $U 2>/dev/null; then K=$(cat /proc/$U/task/$U/children | cut -d" " -f1); kill -9 $K; wait $U 2>/dev/null; fi
+done

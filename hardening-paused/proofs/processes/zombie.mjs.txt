@@ -1,0 +1,10 @@
+import { spawn } from "node:child_process"; import { readFileSync } from "node:fs";
+const here = import.meta.dirname; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const st = (p) => { try { return /^State:\s+(\S)/m.exec(readFileSync(`/proc/${p}/status`, "utf8"))[1]; } catch { return "-"; } };
+const probe = (p) => { try { process.kill(p, 0); return "present"; } catch (e) { return e.code; } };
+const dir = process.argv[2];
+const p = spawn(process.execPath, [`${here}/parent.mjs`, dir, `${here}/ws`], { stdio: ["ignore", "pipe", "inherit"] });
+let w, text = ""; await new Promise((r) => p.stdout.on("data", (d) => { text += d; const m = /registered pid=(\d+)/.exec(text); if (m && !w) { w = +m[1]; r(); } }));
+console.log("worker", w, "state", st(w)); const gone = new Promise((r) => p.once("exit", r)); p.kill("SIGKILL"); await gone; const t = performance.now(); let last = "";
+if (process.argv[3] === "watch") while (performance.now() - t < 6000) { const s = `${st(w)} kill0=${probe(w)}`; if (s !== last) { console.log(`  +${(performance.now() - t).toFixed(0)}ms state=${s}`); last = s; } if (s.startsWith("-")) break; await sleep(1); }
+console.log(readFileSync(`${dir}/slot-0.json`, "utf8"));

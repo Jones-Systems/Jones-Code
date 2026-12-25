@@ -1,0 +1,106 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/packages
+
+stdout | packages/provider-muse/src/server/adapter.test.ts > MuseAdapter > HARDEN-P5 proves that a missing native session was never resumed
+[07:47:41.787] ERROR (#1): Error [AssertionError]: expected { …(2) } to deeply equal { …(2) }
+    at /home/user/wt/packages/packages/provider-muse/src/server/adapter.test.ts:317:14 {
+  actual: { tag: 'ProviderAdapterResumeThreadError', proven: false },
+  expected: { tag: 'ProviderAdapterResumeThreadError', proven: true },
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |root| packages/provider-muse/src/server/adapter.test.ts (33 tests | 1 failed | 32 skipped) 40ms
+   ❯ MuseAdapter (33)
+     × HARDEN-P5 proves that a missing native session was never resumed 38ms
+stdout | src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts > OpenCode2 adapter > HARDEN-P5 proves that a deleted session was never resumed
+[07:47:46.363] ERROR (#23): Error [AssertionError]: expected { …(3) } to deeply equal { …(3) }
+    at /home/user/wt/packages/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts:1768:14 {
+  actual: {
+    tag: 'ProviderAdapterResumeThreadError',
+    cause: 'SessionNotFoundError',
+    proven: false
+  },
+  expected: {
+    tag: 'ProviderAdapterResumeThreadError',
+    cause: 'SessionNotFoundError',
+    proven: true
+  },
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts (106 tests | 1 failed | 105 skipped) 98ms
+   ❯ OpenCode2 adapter (106)
+     × HARDEN-P5 proves that a deleted session was never resumed 66ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts > OpenCode2 adapter > HARDEN-P5 proves that a deleted session was never resumed
+AssertionError: expected { …(3) } to deeply equal { …(3) }
+
+- Expected
++ Received
+
+  {
+    "cause": "SessionNotFoundError",
+-   "proven": true,
++   "proven": false,
+    "tag": "ProviderAdapterResumeThreadError",
+  }
+
+ ❯ src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts:1768:14
+    1766|       const source = baseProviderThread(yield* DateTime.now);
+    1767|       const error = yield* runtime.resumeThread({ providerThread: sour…
+    1768|       assert.deepEqual(
+       |              ^
+    1769|         {
+    1770|           tag: error._tag,
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ Array.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |root| packages/provider-muse/src/server/adapter.test.ts > MuseAdapter > HARDEN-P5 proves that a missing native session was never resumed
+AssertionError: expected { …(2) } to deeply equal { …(2) }
+
+- Expected
++ Received
+
+  {
+-   "proven": true,
++   "proven": false,
+    "tag": "ProviderAdapterResumeThreadError",
+  }
+
+ ❯ packages/provider-muse/src/server/adapter.test.ts:317:14
+    315|       );
+    316|       const error = yield* runtime.resumeThread({ providerThread: sour…
+    317|       assert.deepEqual(
+       |              ^
+    318|         { tag: error._tag, proven: ProviderAdapterModule.isUnappliedSo…
+    319|         { tag: "ProviderAdapterResumeThreadError", proven: true },
+ ❯ ~effect/Effect/successCont node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 137 skipped (139)
+   Start at  07:47:40
+   Duration  5.94s (transform 49%, import 46%, setup 3%, tests 2%)
+

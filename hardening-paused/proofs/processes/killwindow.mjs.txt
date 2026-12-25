@@ -1,0 +1,12 @@
+import { spawn } from "node:child_process"; import { rmSync, readFileSync, readdirSync, existsSync } from "node:fs";
+const here = import.meta.dirname; const out = [];
+for (const delay of [0, 50, 100, 200, 400]) {
+  const dir = `${here}/jk${delay}`; rmSync(dir, { recursive: true, force: true });
+  const p = spawn(process.execPath, [`${here}/parent.mjs`, dir, `${here}/ws`], { stdio: ["ignore", "pipe", "inherit"] });
+  let text = ""; let worker;
+  await new Promise((res) => p.stdout.on("data", (d) => { text += d; const m = /spawned pid=(\d+)/.exec(text); if (m && !worker) { worker = +m[1]; setTimeout(() => { p.kill("SIGKILL"); }, delay); } }) && p.once("exit", res));
+  const slot = JSON.parse(readFileSync(`${dir}/slot-0.json`, "utf8"));
+  const alive = () => { try { process.kill(worker, 0); return !/^State:\s+Z/m.test(readFileSync(`/proc/${worker}/status`, "utf8")); } catch { return false; } };
+  const t = performance.now(); let gone; while (performance.now() - t < 15000) { if (!alive()) { gone = performance.now() - t; break; } await new Promise((r) => setTimeout(r, 5)); }
+  console.log(`kill parent ${delay}ms after spawn: slot state=${slot.state} pid=${slot.pid ?? "none"}; worker ${worker} gone after ${gone?.toFixed(0) ?? "NEVER(15s)"}ms; files=${readdirSync(dir)}`);
+}

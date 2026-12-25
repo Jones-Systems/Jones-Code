@@ -1,0 +1,119 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+index a2ec5c518..5ad420597 100644
+--- a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+@@ -1,3 +1,4 @@
++import * as ProviderAdapterModule from "@t3tools/provider-core/server/ProviderAdapter";
+ import * as NodeURL from "node:url";
+ import { assert, it } from "@effect/vitest";
+ import {
+@@ -1739,6 +1740,42 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+     }),
+   );
+ 
++  it.effect("HARDEN-P5 proves that a deleted session was never resumed", () =>
++    Effect.gen(function* () {
++      const adapter = yield* openCode2ReplayAdapter([
++        ...opening,
++        ...req(
++          "session.get",
++          { sessionID: SESSION },
++          {
++            status: 404,
++            body: {
++              _tag: "SessionNotFoundError",
++              sessionID: SESSION,
++              message: `Session not found: ${SESSION}`,
++            },
++          },
++        ),
++      ]);
++      const runtime = yield* adapter.openSession({
++        threadId,
++        providerSessionId,
++        modelSelection: bigPickle,
++        runtimePolicy: policy(),
++      } as never);
++      const source = baseProviderThread(yield* DateTime.now);
++      const error = yield* runtime.resumeThread({ providerThread: source }).pipe(Effect.flip);
++      assert.deepEqual(
++        {
++          tag: error._tag,
++          cause: String((error as { cause?: { _tag?: string } }).cause?._tag),
++          proven: ProviderAdapterModule.isUnappliedSourceResume(error, source),
++        },
++        { tag: "ProviderAdapterResumeThreadError", cause: "SessionNotFoundError", proven: true },
++      );
++    }),
++  );
++
+   it.effect("moves session on worktree change and forgets thread when deleted outside T3", () =>
+     Effect.gen(function* () {
+       const target = "/work/opencode2-feature";
+diff --git a/packages/provider-muse/src/server/adapter.test.ts b/packages/provider-muse/src/server/adapter.test.ts
+index 926822735..5fab0ab9e 100644
+--- a/packages/provider-muse/src/server/adapter.test.ts
++++ b/packages/provider-muse/src/server/adapter.test.ts
+@@ -1,3 +1,4 @@
++import * as ProviderAdapterModule from "@t3tools/provider-core/server/ProviderAdapter";
+ import { assert, describe, it } from "@effect/vitest";
+ import { MspError } from "@muse-code/sdk";
+ import {
+@@ -269,6 +270,57 @@ describe("MuseAdapter", () => {
+     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+   );
+ 
++  it.effect("HARDEN-P5 proves that a missing native session was never resumed", () =>
++    Effect.gen(function* () {
++      const now = yield* DateTime.now;
++      const providerSessionId = ProviderSessionId.make("missing-proof");
++      const source: OrchestrationV2ProviderThread = {
++        id: ProviderThreadId.make("missing-proof-thread"),
++        driver: MUSE_DRIVER,
++        providerInstanceId: INSTANCE_ID,
++        providerSessionId,
++        appThreadId: THREAD_ID,
++        ownerNodeId: null,
++        nativeThreadRef: { driver: MUSE_DRIVER, nativeId: "missing-session", strength: "strong" },
++        nativeConversationHeadRef: null,
++        status: "idle",
++        firstRunOrdinal: null,
++        lastRunOrdinal: null,
++        handoffIds: [],
++        forkedFrom: null,
++        createdAt: now,
++        updatedAt: now,
++      };
++      const fake = yield* makeMuse();
++      const adapter = yield* makeMuseAdapter({
++        instanceId: INSTANCE_ID,
++        settings: ENABLED_MUSE_SETTINGS,
++        environment: { PATH: "/fake/bin" },
++        createHost: async () => fake.host,
++      });
++      const runtime = yield* adapter.openSession({
++        threadId: THREAD_ID,
++        providerSessionId,
++        modelSelection: MODEL_SELECTION,
++        runtimePolicy: { runtimeMode: "full-access", cwd: null },
++        initialNativeThreadId: "missing-session",
++      } as never);
++      fake.queueResponse(
++        "session/resume",
++        new MspError({
++          code: -32000,
++          message: "Saved session is absent",
++          data: { kind: "sessionNotFound" },
++        }),
++      );
++      const error = yield* runtime.resumeThread({ providerThread: source }).pipe(Effect.flip);
++      assert.deepEqual(
++        { tag: error._tag, proven: ProviderAdapterModule.isUnappliedSourceResume(error, source) },
++        { tag: "ProviderAdapterResumeThreadError", proven: true },
++      );
++    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
++  );
++
+   it.effect("pins Windows turns to Muse's verbatim root and starts Muse in the plain path", () =>
+     Effect.gen(function* () {
+       const fake = yield* makeMuse();

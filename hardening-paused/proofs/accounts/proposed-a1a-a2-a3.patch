@@ -1,0 +1,71 @@
+diff --git a/apps/server/src/jones/codexFailover/CodexFailoverAdmission.ts b/apps/server/src/jones/codexFailover/CodexFailoverAdmission.ts
+index 37f1fd896..df8461deb 100644
+--- a/apps/server/src/jones/codexFailover/CodexFailoverAdmission.ts
++++ b/apps/server/src/jones/codexFailover/CodexFailoverAdmission.ts
+@@ -2,6 +2,7 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+ import type { ServerProvider } from "@t3tools/contracts/server";
+ import type { ServerSettings } from "@t3tools/contracts/settings";
++import { planUsageWindows } from "@t3tools/shared/usageLimits";
+ import * as Effect from "effect/Effect";
+ import * as Option from "effect/Option";
+ 
+@@ -45,7 +46,7 @@ function selectionsAdmitted<E, R>(input: CodexFailoverAdmissionInput<E, R>): boo
+     provider?.driver !== "codex" ||
+     provider.auth.status === "unauthenticated" ||
+     provider.availability === "unavailable" ||
+-    provider.usageLimits?.windows.some(
++    planUsageWindows(provider.driver, provider.usageLimits?.windows ?? []).some(
+       (window) =>
+         window.usedPercent >= 100 &&
+         window.resetsAt !== undefined &&
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index dab3a3cba..90260a8dc 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -5395,13 +5395,14 @@ const make = Effect.gen(function* () {
+         input.childProgressForRunId === undefined
+           ? undefined
+           : yield* readObservation(scope, input.threadId, input.childProgressForRunId);
++      const advisory = yield* routingAdvisory(target.thread);
+       // All fallible preparation and final wire sizing precede result acknowledgement.
+       // Dependency rosters and negotiated observations count toward evidence's envelope too.
+       if (
+         input.contentEvidence !== undefined &&
+         jsonBytes({
+           thread: { ...thread, ...dependencyRoster },
+-          ...(yield* routingAdvisory(target.thread)),
++          ...advisory,
+           recentRuns,
+           items,
+           remoteMessagePolicy: ObservationSupport.linkedMessagePolicy,
+@@ -5490,7 +5491,7 @@ const make = Effect.gen(function* () {
+       if (!readPastEnd) observe?.(view === "messages" ? "agentMessages" : "agentActivity", page);
+       return {
+         thread: { ...thread, ...dependencyRoster },
+-        ...(yield* routingAdvisory(target.thread)),
++        ...advisory,
+         recentRuns,
+         items,
+         remoteMessagePolicy: ObservationSupport.linkedMessagePolicy,
+diff --git a/apps/server/src/provider/Drivers/ClaudeDriver.ts b/apps/server/src/provider/Drivers/ClaudeDriver.ts
+index 0cb51d693..943bfa69b 100644
+--- a/apps/server/src/provider/Drivers/ClaudeDriver.ts
++++ b/apps/server/src/provider/Drivers/ClaudeDriver.ts
+@@ -74,6 +74,7 @@ import {
+   mergeClaudeProcessEnvironment,
+   resolveClaudeHomePath,
+   resolveClaudeUserHome,
++  usesClaudeHostConfig,
+ } from "./ClaudeHome.ts";
+ import { makeClaudeAuth } from "../ClaudeAuth.ts";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+@@ -179,7 +180,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
+     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
+     const customHome =
+       effectiveConfig.homePath.trim().length > 0 ||
+-      processEnv.CLAUDE_CONFIG_DIR !== (yield* HostProcess.Environment).CLAUDE_CONFIG_DIR;
++      !(yield* usesClaudeHostConfig(processEnv));
+     // Only a successful probe records routes, so a failed one never sends turns back to slugs
+     // the backend rejects.
+     const modelRoutes = yield* makeClaudeCodeModelRoutes(

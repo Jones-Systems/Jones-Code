@@ -1,0 +1,15 @@
+import { claudeRateLimitEventToUpdate } from "/home/user/wt/accounts/apps/server/src/provider/claudeUsageLimits.ts";
+import { applyUsageLimitsUpdate, resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+const unsupported = (checkedAt: string) => ({ checkedAt, windows: [], unavailable: { reason: "unsupported" as const } });
+const t0 = "2026-12-01T00:00:00.000Z";
+const names = { overageIncluded: undefined };
+// A rejection without a reset time (the SDK marks resetsAt optional), then an allowed event without a percentage.
+const rejected = claudeRateLimitEventToUpdate({ status: "rejected", rateLimitType: "five_hour" } as any, names)!;
+let limits: any = applyUsageLimitsUpdate({ previous: unsupported(t0), update: rejected, checkedAt: t0 });
+console.log("allowed event produces:", claudeRateLimitEventToUpdate({ status: "allowed", rateLimitType: "five_hour", resetsAt: 1796083200 } as any, names));
+for (const at of ["2026-12-01T06:00:00.000Z", "2026-12-08T00:00:00.000Z", "2026-12-31T00:00:00.000Z"]) {
+  limits = resolveUsageLimitsAfterProbe({ published: limits, probed: unsupported(at) });
+  const provider: any = { driver: "claudeAgent", instanceId: "c", usageLimits: limits };
+  console.log(at, JSON.stringify(limits.windows), "exhausted:", exhaustedUsageWindow(provider, Date.parse(at), "claude-opus-5-5")?.id ?? null);
+}

@@ -1,0 +1,7 @@
+file name search: FAILED WorkspaceSearchIndexCreateFailed: Failed to create the workspace search index for '/tmp/A16a76'. reason=retirement-unknown
+content search: FAILED WorkspaceSearchIndexCreateFailed: Failed to create the workspace search index for '/tmp/A16a76'. reason=retirement-unknown
+whole tree list: FAILED WorkspaceSearchIndexCreateFailed: Failed to create the workspace search index for '/tmp/A16a76'. reason=retirement-unknown
+one folder list: ok {"entries":[{"path":"a.txt","kind":"file"}],"truncated":false}
+browse: ok {"parentPath":"/tmp/A16a76","entries":[]}
+refresh after new file: ok undefined
+refresh after overwrite: ok undefined

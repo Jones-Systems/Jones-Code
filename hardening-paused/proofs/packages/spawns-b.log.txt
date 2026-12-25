@@ -1,0 +1,24 @@
+1798185100675 start codex 5294 4718 --version
+1798185100724 end codex 5294 0
+1798185100757 start codex 5328 4718 app-server --help
+1798185100806 end codex 5328 0
+1798185101938 start claude 5499 4718 --version
+1798185101991 start codex 5513 4718 app-server -c thread_unload_delay_secs=0
+1798185101996 rpc codex 5513 initialize
+1798185102013 start claude 5521 4718 --output-format stream-json --verbose --input-format stream-json --setting-sources=user,project,local --strict-mcp-config --no-session-persistence --settings {"disableAllHooks":true}
+1798185102022 rpc claude 5521 initialize
+1798185102030 rpc claude 5521 get_usage
+1798185102030 rpc claude 5521 get_settings
+1798185102045 end claude 5521
+1798185102298 rpc codex 5513 initialized
+1798185102301 rpc codex 5513 account/read
+1798185102394 start codex 5684 4718 app-server -c thread_unload_delay_secs=0
+1798185102397 rpc codex 5684 initialize
+1798185102541 rpc codex 5684 initialized
+1798185102541 rpc codex 5684 account/read
+1798185152664 TERM server
+1798185152720 SIGTERM codex 5684
+1798185152727 end codex 5684 0
+1798185152735 SIGTERM codex 5513
+1798185152742 end codex 5513 0
+1798185153667 server gone

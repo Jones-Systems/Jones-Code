@@ -1,0 +1,61 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/packages
+
+stdout | packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts > CursorAgentSdkProcessRunner > HARDEN-P3 one silent run leaves a progressing peer thread alone
+[07:45:06.163] ERROR (#1): Error [AssertionError]: expected { launches: 1, peerAlive: false, …(1) } to deeply equal { launches: 1, peerAlive: true, …(1) }
+    at /home/user/wt/packages/packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts:404:14 {
+  actual: {
+    launches: 1,
+    peerAlive: false,
+    peerRun: 'Error: Cursor SDK worker exited unexpectedly.'
+  },
+  expected: { launches: 1, peerAlive: true, peerRun: 'running' },
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |root| packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts (23 tests | 1 failed | 22 skipped) 73ms
+   ❯ CursorAgentSdkProcessRunner (22)
+     × HARDEN-P3 one silent run leaves a progressing peer thread alone 72ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |root| packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts > CursorAgentSdkProcessRunner > HARDEN-P3 one silent run leaves a progressing peer thread alone
+AssertionError: expected { launches: 1, peerAlive: false, …(1) } to deeply equal { launches: 1, peerAlive: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "launches": 1,
+-   "peerAlive": true,
+-   "peerRun": "running",
++   "peerAlive": false,
++   "peerRun": "Error: Cursor SDK worker exited unexpectedly.",
+  }
+
+ ❯ packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts:404:14
+    402|       assert.instanceOf((yield* Fiber.join(silentWait).pipe(Effect.fli…
+    403|       const peerExit = peerWait.pollUnsafe();
+    404|       assert.deepEqual(
+       |              ^
+    405|         {
+    406|           launches,
+ ❯ ~effect/Effect/successCont node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ Array.<anonymous> node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 22 skipped (23)
+   Start at  07:45:05
+   Duration  629ms (transform 36%, import 35%, tests 15%, setup 13%, worker 1%)
+

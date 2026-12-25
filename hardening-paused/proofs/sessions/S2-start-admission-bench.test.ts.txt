@@ -1,0 +1,38 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as NodeFS from "node:fs";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import { ThreadId, RunId, RunAttemptId, CommandId, NodeId } from "@t3tools/contracts/baseSchemas";
+import { readStopAfterRemoteReservation } from "../jones/provider/RecoveryStartParentStop.ts";
+import { readStopStartEffectIds, readPreparedStopBirth, makeRuntimeStopMethods } from "../jones/runtime/RuntimeStopSqlite.ts";
+const log = (...a: unknown[]) => NodeFS.appendFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/bench.log", a.join(" ") + "\n");
+const meta = JSON.parse(NodeFS.readFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/big.json", "utf8"));
+const time = (label: string, eff: Effect.Effect<any, any, any>, n = 5) => Effect.gen(function* () {
+  const ts: number[] = []; let last: unknown;
+  for (let i = 0; i < n; i++) { const t = performance.now(); last = yield* Effect.exit(eff); ts.push(performance.now() - t); }
+  log(label, "ms first/median:", ts[0]!.toFixed(2), [...ts].sort((a, b) => a - b)[n >> 1]!.toFixed(2), JSON.stringify((last as any)._tag === "Success" ? (last as any).value ?? null : String((last as any).cause)).slice(0, 160));
+});
+it.effect("bench", () => Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const tid = ThreadId.make(meta.child), rid = RunId.make(meta.run);
+  const claim = Option.getOrThrow(yield* outbox.get(`effect:${meta.key}:provider-turn.start:${meta.run}`));
+  log("--- payloadIdentity", claim.payloadIdentity);
+  const captured = claim.payloadIdentity === undefined ? { ...claim, payloadIdentity: JSON.stringify(claim.request) } : claim;
+  yield* time("claimNext(idle)", outbox.claimNext({ workerId: "w" }));
+  yield* time("claimNext(foreground)", outbox.claimNext({ workerId: "w", lane: "foreground" as never }));
+  yield* time("allowsClaimedTaskStart(child)", outbox.allowsClaimedTaskStart(captured, RunAttemptId.make(meta.att)));
+  yield* time("allowsClaimedRecoveryStart(child)", outbox.allowsClaimedRecoveryStart(captured, { activeAttemptId: RunAttemptId.make(meta.att), delegatedTaskId: null } as never));
+  yield* time("allowsClaimedContinuationStart(child)", outbox.allowsClaimedContinuationStart(captured));
+  yield* time("listByThreadId(parent)", outbox.listByThreadId(ThreadId.make("thread:parent")).pipe(Effect.map((x) => x.length)));
+  yield* time("readStopStartEffectIds(parent)", readStopStartEffectIds(sql, ThreadId.make("thread:parent"), RunId.make("run:thread:parent:90")));
+  yield* time("readPreparedStopBirth(parent)", readPreparedStopBirth(sql, ThreadId.make("thread:parent"), RunId.make("run:thread:parent:90"), meta.events));
+  yield* time("readStopAfterRemoteReservation(parent)", readStopAfterRemoteReservation(sql, ThreadId.make("thread:parent"), CommandId.make("command:x"), NodeId.make("n"), RunId.make("run:thread:parent:90")));
+  const m = makeRuntimeStopMethods(sql);
+  yield* time("assertStartAllowed", m.assertStartAllowed({ threadId: tid, runId: rid, providerThreadId: "x", runtimeGeneration: "g" }));
+}).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(Sqlite.layerFromPath("/tmp/claude-0/s/770697517476/scratchpad/sessions/big.sqlite")), Layer.provideMerge(NodeServices.layer)))), 120000);

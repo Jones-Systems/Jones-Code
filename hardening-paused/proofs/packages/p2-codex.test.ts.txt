@@ -1,0 +1,32 @@
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Protocol from "./protocol.ts";
+import { makeInMemoryStdio } from "./_internal/stdio.ts";
+
+const setup = Effect.gen(function* () {
+  const { stdio, output } = yield* makeInMemoryStdio();
+  const scope = yield* Scope.make();
+  const protocol = yield* Protocol.makeCodexAppServerPatchedProtocol({ stdio }).pipe(Scope.provide(scope));
+  return { output, scope, protocol };
+});
+it.live("pending caller in another scope settles when the client scope closes", () =>
+  Effect.gen(function* () {
+    const { output, scope, protocol } = yield* setup;
+    const caller = yield* Effect.forkChild(protocol.request("turn/interrupt", {}).pipe(Effect.exit));
+    yield* Queue.take(output);
+    yield* Scope.close(scope, Exit.void);
+    assert.isTrue(Option.isSome(yield* Fiber.join(caller).pipe(Effect.timeoutOption("2 seconds"))));
+  }),
+);
+it.live("request made after the client scope closed settles", () =>
+  Effect.gen(function* () {
+    const { scope, protocol } = yield* setup;
+    yield* Scope.close(scope, Exit.void);
+    assert.isTrue(Option.isSome(yield* protocol.request("turn/interrupt", {}).pipe(Effect.exit, Effect.timeoutOption("2 seconds"))));
+  }),
+);

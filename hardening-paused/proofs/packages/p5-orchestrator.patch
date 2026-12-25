@@ -1,0 +1,83 @@
+diff --git a/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts b/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts
+index 47d684798..639f715bc 100644
+--- a/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts
++++ b/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts
+@@ -112,6 +112,7 @@ function makeTestAdapter(input: {
+   readonly failInjectionOnce?: Ref.Ref<boolean>;
+   readonly nativeThreadGeneration?: Ref.Ref<number>;
+   readonly failResume?: boolean;
++  readonly missingWithoutProof?: string;
+   readonly failResumeOnce?: Ref.Ref<boolean>;
+   /** Like a replacement runtime whose initialize timed out. */
+   readonly failForcedNativeThreadOnce?: Ref.Ref<boolean>;
+@@ -281,10 +282,11 @@ function makeTestAdapter(input: {
+                   driver: input.driver,
+                   providerSessionId: sessionInput.providerSessionId,
+                   providerThreadId: providerThread.id,
+-                  ...(providerThread.nativeThreadRef?.nativeId == null
++                  ...(providerThread.nativeThreadRef?.nativeId == null ||
++                  input.missingWithoutProof !== undefined
+                     ? {}
+                     : { unappliedSourceNativeId: providerThread.nativeThreadRef.nativeId }),
+-                  cause: "Synthetic source unavailable before native resume.",
++                  cause: input.missingWithoutProof ?? "Synthetic source unavailable before native resume.",
+                 });
+               return providerThread;
+             }),
+@@ -1601,6 +1603,56 @@ describe("orchestration v2 provider switching", () => {
+       }),
+   );
+ 
++  it.live.each([
++    { proof: true, expected: ["completed", "completed", "completed"] },
++    { proof: false, expected: ["completed", "completed", "completed"] },
++  ])("HARDEN-P5 deleted native session, adapter proof $proof", ({ proof, expected }) =>
++    Effect.gen(function* () {
++      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
++      yield* unverifiedReplacementHarness(
++        `deleted-native-session-${proof}`,
++        [
++          makeTestAdapter({
++            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
++            driver: CLAUDE_DRIVER,
++            capabilities: ClaudeProviderCapabilities,
++            modelSelection: CLAUDE_MODEL_SELECTION,
++            responseByRunOrdinal: {},
++            capturedTurns,
++            failResume: true,
++            ...(proof ? {} : { missingWithoutProof: "Session not found: ses_deleted" }),
++            nativeThreadGeneration: yield* Ref.make(0),
++          }),
++        ],
++        ({ orchestrator, worker, dispatchRequest, awaitSettled }) =>
++          Effect.gen(function* () {
++            yield* dispatchRequest(1, CLAUDE_MODEL_SELECTION);
++            yield* awaitSettled(1);
++            for (const ordinal of [2, 3]) {
++              const current = (yield* orchestrator.getThreadProjection(threadId)).providerThreads[0]!;
++              yield* orchestrator.dispatch({
++                type: "provider-session.detach",
++                commandId: CommandId.make(`deleted-native:detach:${ordinal}`),
++                threadId,
++                providerSessionId: current.providerSessionId!,
++              });
++              yield* worker.drain();
++              yield* dispatchRequest(ordinal, CLAUDE_MODEL_SELECTION);
++              yield* awaitSettled(ordinal);
++            }
++            const final = yield* orchestrator.getThreadProjection(threadId);
++            assert.deepEqual(
++              final.runs.map((run) => run.status),
++              expected,
++              JSON.stringify(
++                final.turnItems.flatMap((item) => (item.type === "error" ? [item.failure] : [])),
++              ),
++            );
++          }),
++      );
++    }),
++  );
++
+   // A generic open failure provides no proof that the attempted replacement was unapplied.
+   it.live("holds an unverified replacement after its session fails to open", () =>
+     Effect.gen(function* () {

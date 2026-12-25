@@ -1,0 +1,5 @@
+#!/bin/bash
+# usage: vt.sh <filter> [args]
+S=/tmp/claude-0/s/770697517476/scratchpad/sessions; W=/home/user/wt/sessions; M=$S/mirror
+. /tmp/claude-0/s/770697517476/scratchpad/env.sh; cd $M
+timeout ${VT_TIMEOUT:-300} /tmp/claude-0/s/770697517476/scratchpad/heavy.sh $W/node_modules/.bin/vp test run --root $M --config $M/vitest.config.ts "$@" 2>&1

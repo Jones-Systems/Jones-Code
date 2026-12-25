@@ -1,0 +1,15 @@
+#!/bin/bash
+# fastboot.sh <new-state-name> <port>: kill a parent with a registered worker, start the real server at once on its files.
+cd /tmp/claude-0/s/770697517476/scratchpad/processes; . ../env.sh
+[ -e "$1" ] && { echo "state $1 exists"; exit 1; }
+mkdir -p $1/userdata; chmod 700 $1/userdata; C=$1/userdata/server-compute
+node zombie.mjs $PWD/$C now > /dev/null
+W=$(sed 's/.*"pid":\([0-9]*\).*/\1/' $C/slot-0.json)
+echo "at start: worker $W state=$(awk '/^State/{print $2}' /proc/$W/status 2>/dev/null || echo gone)"
+for n in 1 2; do
+  ./serve.sh $1 $2 > $1-boot$n.log 2>&1 & P=$!; R=timeout
+  for i in $(seq 1 60); do sleep 0.25; kill -0 $P 2>/dev/null || { wait $P; R="EXITED code=$?"; break; }; grep -q "T3 Code server is ready" $1-boot$n.log && { R=READY; break; }; done
+  echo "  start $n: $R; worker now=$(awk '/^State/{print $2}' /proc/$W/status 2>/dev/null || echo gone); files: $(ls $C | tr '\n' ' ')$(grep -m1 -o 'journal.ts:[0-9]*' $1-boot$n.log)"
+  if kill -0 $P 2>/dev/null; then kill -9 $P; wait $P 2>/dev/null; break; fi
+  sleep 3
+done

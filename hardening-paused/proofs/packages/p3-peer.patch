@@ -1,0 +1,46 @@
+diff --git a/packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts b/packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts
+index abd47f5ea..504672cee 100644
+--- a/packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts
++++ b/packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts
+@@ -377,6 +377,41 @@ describe("CursorAgentSdkProcessRunner", () => {
+       }).pipe(Effect.provide(NodeServices.layer)),
+   );
+ 
++  it.effect("HARDEN-P3 one silent run leaves a progressing peer thread alone", () =>
++    Effect.gen(function* () {
++      const scriptPath = yield* writeFakeWorker;
++      const executable = yield* HostProcess.ExecutablePath;
++      let launches = 0;
++      const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
++        resolveLaunch: Effect.sync(() => {
++          launches += 1;
++          return { command: executable, args: [scriptPath], env: { FAKE_WORKER_MODE: "silent-run" } };
++        }),
++        protocolLoggerFor: () => undefined,
++      });
++      const silentSession = yield* runner.open(openInput);
++      const peerSession = yield* runner.open({ ...openInput, threadId: ThreadId.make("peer") });
++      const silent = yield* silentSession.send({ message: "silent" });
++      const peer = yield* peerSession.send({ message: "busy" });
++      const silentWait = yield* Effect.forkChild(silent.wait);
++      const peerWait = yield* Effect.forkChild(peer.wait);
++      yield* TestClock.adjust("9 minutes");
++      // The peer reports progress right before the silent run's deadline.
++      assert.equal(yield* peer.steer!("keep going"), "complete_delivered");
++      yield* TestClock.adjust("1 minute");
++      assert.instanceOf((yield* Fiber.join(silentWait).pipe(Effect.flip)).cause, CursorWorkerTimeout);
++      const peerExit = peerWait.pollUnsafe();
++      assert.deepEqual(
++        {
++          launches,
++          peerAlive: peerSession.isAlive?.(),
++          peerRun: peerExit === undefined ? "running" : String((yield* Fiber.join(peerWait).pipe(Effect.flip)).cause),
++        },
++        { launches: 1, peerAlive: true, peerRun: "running" },
++      );
++    }).pipe(Effect.provide(NodeServices.layer)),
++  );
++
+   it.effect("drains a peer's received terminal frames after a stalled send kills the worker", () =>
+     Effect.gen(function* () {
+       const scriptPath = yield* writeFakeWorker;

@@ -1,0 +1,33 @@
+import { describe, expect, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+import * as Effect from "effect/Effect";
+import { selectCodexFailoverTarget } from "/home/user/wt/accounts/apps/server/src/jones/codexFailover/CodexFailoverAdmission.ts";
+import { codexRateLimitsToLimits } from "/home/user/wt/accounts/apps/server/src/provider/codexUsageLimits.ts";
+import { makeCodexRoutingQuota, codexAllowance } from "/home/user/wt/accounts/apps/server/src/jones/accountRouting/codexEvidence.ts";
+const now = Date.parse("2026-12-25T00:00:00.000Z"), s = now / 1000, checkedAt = "2026-12-25T00:00:00.000Z";
+// A seat plan with 90% of its weekly window left and no monthly credits left.
+const snapshot = { limitId: "codex", planType: "business", primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: s + 3600 },
+  secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: s + 5 * 86400 }, individualLimit: { limit: "100", used: "100", remainingPercent: 0, resetsAt: s + 7 * 86400 } };
+const model = { slug: "m", name: "m", isCustom: false, capabilities: { optionDescriptors: [] } };
+const provider = (id: string, usageLimits?: any): any => ({ instanceId: ProviderInstanceId.make(id), driver: ProviderDriverKind.make("codex"), enabled: true, installed: true,
+  version: null, status: "ready", auth: { status: "authenticated", workspaceId: id }, checkedAt, models: [model], slashCommands: [], skills: [], ...(usageLimits ? { usageLimits } : {}) });
+describe("A3", () => {
+  it.effect("fails over to a seat plan whose windows have room although its credits are spent", () => Effect.gen(function* () {
+    const target = provider("codex_B", codexRateLimitsToLimits({ snapshot: snapshot as any, checkedAt }));
+    expect(exhaustedUsageWindow(target, now, "m")).toBeUndefined();
+    const selection = { instanceId: ProviderInstanceId.make("codex_A"), model: "m" };
+    const meta = (id: string): any => ({ instanceId: ProviderInstanceId.make(id), driver: "codex", continuationKey: "shared", enabled: true });
+    const result = yield* selectCodexFailoverTarget({ savedSelection: selection, continuationSelection: selection, providers: [provider("codex_A"), target], metadata: [meta("codex_A"), meta("codex_B")],
+      settings: { projectSettingsOverrides: {}, providerModelPreferences: null } as any, projectId: ProjectId.make("p"), now, visited: new Set(), plan: () => Effect.succeed({ transition: { type: "restart_and_resume" } } as any) });
+    expect(result?.savedSelection.instanceId ?? null).toBe("codex_B");
+  }));
+  it("reports what Auto routing does with the same account", () => {
+    const quota = (snap: any) => makeCodexRoutingQuota({ instanceId: ProviderInstanceId.make("codex_B"), probeId: "p", attemptedAt: checkedAt, probeCompletedAt: checkedAt, quotaReceivedAt: checkedAt, accountId: "acct", ordinaryUsageAllowed: true,
+      rateLimitsByLimitId: { codex: snap }, legacyRateLimit: snap } as any);
+    console.log("Auto, credits 0% left:", JSON.stringify(codexAllowance(quota(snapshot), "m", now)));
+    console.log("Auto, credits 80% left:", JSON.stringify(codexAllowance(quota({ ...snapshot, individualLimit: { ...snapshot.individualLimit, remainingPercent: 80 } }), "m", now)));
+    console.log("Auto, no credit limit:", JSON.stringify(codexAllowance(quota({ ...snapshot, individualLimit: null }), "m", now)));
+  });
+});

@@ -1,0 +1,21 @@
+import { spawn } from "node:child_process"; import { readFileSync } from "node:fs"; import { createInterface } from "node:readline";
+const BIN = `${import.meta.dirname}/rm-target/release/t3-resource-monitor`; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (p) => { try { process.kill(p, 0); return !/^State:\s+Z/m.test(readFileSync(`/proc/${p}/status`, "utf8")); } catch { return false; } };
+const cpuMs = (p) => { const s = readFileSync(`/proc/${p}/stat`, "utf8"); const f = s.slice(s.lastIndexOf(")") + 2).split(" "); return (+f[11] + +f[12]) * 10; };
+const open = () => { const c = spawn(BIN, [], { stdio: ["pipe", "pipe", "inherit"] }); const ev = []; createInterface({ input: c.stdout }).on("line", (l) => ev.push(JSON.parse(l))); c.send1 = (o) => c.stdin.write((typeof o === "string" ? o : JSON.stringify({ version: 3, ...o })) + "\n"); return { c, ev }; };
+if (process.argv[2] === "parent") { const { c } = open(); c.send1({ type: "configure", rootPid: process.pid, sampleIntervalMs: 1000 }); console.log(c.pid); setInterval(() => {}, 1e3); }
+else {
+  { const p = spawn(process.execPath, [import.meta.filename, "parent"], { stdio: ["ignore", "pipe", "inherit"] });
+    const pid = +(await new Promise((r) => p.stdout.once("data", (d) => r(String(d))))); await sleep(500); console.log("monitor alive before:", alive(pid)); p.kill("SIGKILL"); const t = performance.now(); while (alive(pid) && performance.now() - t < 15000) await sleep(5); console.log(`parent SIGKILL: monitor alive=${alive(pid)} after ${(performance.now() - t).toFixed(0)}ms`); }
+  { const { c } = open(); c.stdin.end(); const code = await new Promise((r) => c.once("exit", (code, s) => r(s ?? code))); console.log("stdin close: exit", code); }
+  { const { c, ev } = open(); c.send1("{not json"); c.send1({ type: "nope" }); c.send1({ type: "configure", version: 99, rootPid: 1, sampleIntervalMs: 0 }); c.send1({ type: "configure", rootPid: 4194303, sampleIntervalMs: 0 }); c.send1({ type: "sampleNow", requestId: "a" }); await sleep(800); console.log("malformed:", ev.slice(1).map((e) => e.code ?? `${e.type}:${e.processes.length}`).join(" "), "alive", alive(c.pid)); c.kill("SIGKILL"); }
+  const kids = []; for (let i = 0; i < 400; i++) kids.push(spawn("/bin/sleep", ["120"], { stdio: "ignore" }));
+  await sleep(500);
+  const { c, ev } = open(); c.send1({ type: "configure", rootPid: process.pid, sampleIntervalMs: 0 }); await sleep(400); const n = 40; const c0 = cpuMs(c.pid);
+  for (let i = 0; i < n; i++) { c.send1({ type: "sampleNow", requestId: `r${i}` }); if (i === 20) for (const k of kids.splice(0, 200)) k.kill("SIGKILL"); while (ev.filter((e) => e.type === "snapshot").length <= i) await sleep(5); await sleep(20); }
+  const s = ev.filter((e) => e.type === "snapshot"); const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  console.log(`samples=${s.length} scanned=${s[5].scannedProcessCount}->${s.at(-1).scannedProcessCount} tracked=${s[5].retainedProcessCount}->${s.at(-1).retainedProcessCount} cpu/sample=${((cpuMs(c.pid) - c0) / n).toFixed(1)}ms collect=${(mean(s.map((e) => e.collectionDurationMicros)) / 1000).toFixed(1)}ms maxCpu%=${Math.max(...s.flatMap((e) => e.processes.map((p) => p.cpuPercent))).toFixed(0)}`);
+  const c1 = cpuMs(c.pid); for (let i = 0; i < 100; i++) { c.send1({ type: "processTable", requestId: `t${i}` }); while (ev.filter((e) => e.type === "processTable").length <= i) await sleep(2); }
+  console.log(`processTable cpu/call=${((cpuMs(c.pid) - c1) / 100).toFixed(1)}ms rows=${ev.at(-1).processes.length}`);
+  for (const k of kids) k.kill("SIGKILL"); c.stdin.end(); process.exit(0);
+}

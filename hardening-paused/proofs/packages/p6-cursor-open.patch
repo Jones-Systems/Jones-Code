@@ -1,0 +1,139 @@
+diff --git a/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts b/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts
+index 47d684798..362f32b2d 100644
+--- a/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts
++++ b/apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts
+@@ -2,6 +2,12 @@
+ // deleted in fe5a0bc67c. Upstream-unchanged cases moved to orchestration-v2/story; the cases
+ // here assert Jones behavior.
+ import { vi } from "vite-plus/test";
++import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
++import { CURSOR_DEFAULT_INSTANCE_ID, makeCursorAdapter } from "@t3tools/provider-cursor/testing";
++import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
++import * as TestIdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+ import { assert, describe, it } from "@effect/vitest";
+ import {
+@@ -1601,6 +1607,121 @@ describe("orchestration v2 provider switching", () => {
+       }),
+   );
+ 
++  const HARDEN_CURSOR_SELECTION = {
++    instanceId: CURSOR_DEFAULT_INSTANCE_ID,
++    model: "composer-2.5",
++  } satisfies ModelSelection;
++
++  it.live("HARDEN-P6 one failed Cursor open does not lock the thread", () =>
++    Effect.gen(function* () {
++      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
++      const opens: Array<string> = [];
++      let failing = false;
++      let sends = 0;
++      const runner = CursorAgentSdk.CursorAgentSdkRunner.of({
++        assertComplete: Effect.void,
++        open: (openInput) =>
++          Effect.suspend(() => {
++            opens.push(`${openInput.operation}:${failing ? "rejected" : "ok"}`);
++            if (failing)
++              return Effect.fail(
++                new CursorAgentSdk.CursorAgentSdkRunnerError({
++                  method: "agent.resume",
++                  cause: Object.assign(new Error(`Agent ${openInput.agentId} not found`), {
++                    name: "AgentNotFoundError",
++                    code: "agent_not_found",
++                  }),
++                }),
++              );
++            const agentId = openInput.agentId ?? `agent-${opens.length}`;
++            return Effect.succeed({
++              agentId,
++              listMessages: Effect.succeed([]),
++              close: Effect.void,
++              send: (sendInput: CursorAgentSdk.CursorAgentSdkSendInput<unknown>) =>
++                Effect.gen(function* () {
++                  if (sendInput.onPromptReady !== undefined)
++                    yield* sendInput.onPromptReady.pipe(Effect.orDie);
++                  const result = {
++                    id: `run-${++sends}`,
++                    requestId: "synthetic",
++                    status: "finished" as const,
++                    model: { id: "composer-2.5" },
++                    durationMs: 1,
++                  };
++                  return {
++                    agentId,
++                    runId: result.id,
++                    wait: Effect.succeed(result),
++                    nativeWait: Effect.succeed(result),
++                    cancel: Effect.void,
++                  };
++                }),
++            } as never);
++          }),
++      });
++      const cursor = yield* makeCursorAdapter({
++        instanceId: CURSOR_DEFAULT_INSTANCE_ID,
++        environment: { HOME: "/nonexistent-harden-p6" },
++      }).pipe(
++        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, runner),
++        Effect.provide(
++          Layer.mergeAll(TestProviderHost.layer(), TestIdAllocator.layer).pipe(
++            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++          ),
++        ),
++      );
++      yield* unverifiedReplacementHarness(
++        "failed-cursor-open",
++        [
++          cursor,
++          makeTestAdapter({
++            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
++            driver: CLAUDE_DRIVER,
++            capabilities: ClaudeProviderCapabilities,
++            modelSelection: CLAUDE_MODEL_SELECTION,
++            responseByRunOrdinal: {},
++            capturedTurns,
++            nativeThreadGeneration: yield* Ref.make(0),
++          }),
++        ],
++        ({ orchestrator, worker, dispatchRequest, awaitSettled }) =>
++          Effect.gen(function* () {
++            yield* dispatchRequest(1, HARDEN_CURSOR_SELECTION);
++            yield* awaitSettled(1);
++            const current = (yield* orchestrator.getThreadProjection(threadId)).providerThreads[0]!;
++            yield* orchestrator.dispatch({
++              type: "provider-session.detach",
++              commandId: CommandId.make("harden-p6:detach"),
++              threadId,
++              providerSessionId: current.providerSessionId!,
++            });
++            yield* worker.drain();
++            // The SDK rejects one resume without starting anything, then works again.
++            failing = true;
++            yield* dispatchRequest(2, HARDEN_CURSOR_SELECTION);
++            yield* awaitSettled(2);
++            failing = false;
++            yield* dispatchRequest(3, HARDEN_CURSOR_SELECTION);
++            yield* awaitSettled(3);
++            yield* dispatchRequest(4, CLAUDE_MODEL_SELECTION);
++            yield* awaitSettled(4);
++            const final = yield* orchestrator.getThreadProjection(threadId);
++            assert.deepEqual(
++              { runs: final.runs.map((run) => run.status), opens },
++              {
++                runs: ["completed", "failed", "completed", "completed"],
++                opens: ["create:ok", "resume:rejected", "resume:ok"],
++              },
++              JSON.stringify(
++                final.turnItems.flatMap((item) => (item.type === "error" ? [item.failure] : [])),
++              ),
++            );
++          }),
++      );
++    }),
++  );
++
+   // A generic open failure provides no proof that the attempted replacement was unapplied.
+   it.live("holds an unverified replacement after its session fails to open", () =>
+     Effect.gen(function* () {

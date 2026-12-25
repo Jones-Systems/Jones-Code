@@ -1,0 +1,3 @@
+import { patchPlugin } from "/tmp/claude-0/s/770697517476/scratchpad/sessions/patch-plugin.mjs"; import fs from "node:fs";
+const edits = JSON.parse(fs.readFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/swap.json", "utf8"));
+export default { cacheDir: "/tmp/claude-0/s/770697517476/scratchpad/sessions/cache", plugins: process.env.SWAP ? [patchPlugin([{ file: "jones/remoteDelegation/StopScope.ts", edits }])] : [], test: { fsModuleCache: false, experimental: { fsModuleCache: false }, fileParallelism: false, testTimeout: 90000, silent: true, reporters: ["dot"], include: ["apps/server/src/**/scratch*.test.ts"] }, server: { fs: { strict: false } } };

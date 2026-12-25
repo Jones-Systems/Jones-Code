@@ -1,0 +1,15 @@
+#!/bin/bash
+# run.sh <tag> <seconds> [keep]
+[ "$3" = keep ] || { rm -rf /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/t3-$1 /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/home-$1; mkdir -p /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/t3-$1/userdata /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/home-$1; 
+echo '{"providers":{"claudeAgent":{"binaryPath":"/tmp/claude-0/s/770697517476/scratchpad/packages/spawn/bin/claude"},"codex":{"binaryPath":"/tmp/claude-0/s/770697517476/scratchpad/packages/spawn/bin/codex"},"opencode":{"binaryPath":"/tmp/claude-0/s/770697517476/scratchpad/packages/spawn/bin/opencode"},"pi":{"binaryPath":"/tmp/claude-0/s/770697517476/scratchpad/packages/spawn/bin/pi"}}}' > /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/t3-$1/userdata/settings.json; }
+: > /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/spawns.log
+cd /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/home-$1
+date +%s%3N > /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/t0
+env -i PATH=/tmp/claude-0/s/770697517476/scratchpad/packages/spawn/bin:/tmp/claude-0/s/770697517476/scratchpad/tool/node-v26.15.1-linux-x64/bin:/tmp/claude-0/s/770697517476/scratchpad/tool/pnpm/node_modules/.bin:/root/.claude/rm-guard/8969940d61c253ba3b2d001a4768779b/refuse:/nix/var/nix/profiles/default/bin:/root/.local/bin:/root/.cargo/bin:/usr/local/go/bin:/opt/node22/bin:/opt/maven/bin:/opt/gradle/bin:/opt/rbenv/bin:/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/tmp/claude-0/s/770697517476/scratchpad/packages/spawn/home-$1 T3CODE_NO_BROWSER=1 T3CODE_TELEMETRY_HOST=http://127.0.0.1:9 LANG=C.UTF-8 node /home/user/wt/packages/apps/server/src/bin.ts serve --port 47811 --host 127.0.0.1 --base-dir /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/t3-$1 --log-level debug > /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/server-$1.log 2>&1 &
+pid=$!
+sleep $2
+echo "$(date +%s%3N) TERM server" >> /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/spawns.log
+kill -TERM $pid; for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $pid 2>/dev/null || break; sleep 1; done
+kill -0 $pid 2>/dev/null && { echo "still alive after 10s"; kill -KILL $pid; }
+echo "$(date +%s%3N) server gone" >> /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/spawns.log
+cp /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/spawns.log /tmp/claude-0/s/770697517476/scratchpad/packages/spawn/spawns-$1.log

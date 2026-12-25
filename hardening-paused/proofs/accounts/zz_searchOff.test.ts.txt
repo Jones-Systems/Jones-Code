@@ -1,0 +1,36 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import { ServerCompute } from "../serverCompute/ServerCompute.ts";
+import { computeFailure } from "../serverCompute/failure.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as Entries from "../../workspace/WorkspaceEntries.ts";
+import * as Paths from "../../workspace/WorkspacePaths.ts";
+
+const failure = computeFailure("retirement-unknown");
+const off = Layer.succeed(ServerCompute, ServerCompute.of({ acquireLogical: () => Effect.fail(failure), run: () => Effect.fail(failure) }));
+const layer = Entries.layer.pipe(Layer.provideMerge(Paths.WorkspacePaths ? Paths.layer : Layer.empty), Layer.provide(off), Layer.provideMerge(VcsProcess.layer), Layer.provideMerge(NodeServices.layer));
+
+it.live("shows what a user gets with search off", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    yield* fs.writeFileString(`${cwd}/a.txt`, "hello");
+    const entries = yield* Entries.WorkspaceEntries;
+    const show = (name: string, effect: Effect.Effect<any, any, any>) =>
+      effect.pipe(Effect.match({ onFailure: (e: any) => `FAILED ${e._tag}: ${e.message} reason=${e.reason}`, onSuccess: (v) => `ok ${JSON.stringify(v)?.slice(0, 90)}` }), Effect.map((r) => `${name}: ${r}`));
+    const out = [
+      yield* show("file name search", entries.search({ cwd, query: "a", limit: 5 } as any)),
+      yield* show("content search", entries.searchContents({ cwd, query: "hello", limit: 5 } as any)),
+      yield* show("whole tree list", entries.list({ cwd } as any)),
+      yield* show("one folder list", entries.list({ cwd, directoryPath: "" } as any)),
+      yield* show("browse", entries.browse({ cwd, partialPath: `${cwd}/` } as any)),
+      yield* show("refresh after new file", entries.refresh(cwd)),
+      yield* show("refresh after overwrite", entries.refreshContentAfterWrite(cwd)),
+    ];
+    yield* fs.writeFileString("/tmp/claude-0/s/770697517476/scratchpad/accounts/searchoff.txt", out.join("\n"));
+    expect(out).toHaveLength(7);
+  }).pipe(Effect.scoped, Effect.provide(layer as any)) as any,
+);

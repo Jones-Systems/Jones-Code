@@ -1,0 +1,49 @@
+import { DatabaseSync } from "node:sqlite"; import fs from "node:fs";
+const S="/tmp/claude-0/s/770697517476/scratchpad/sessions";
+const out=`${S}/big.sqlite`; for (const x of ["","-wal","-shm"]) fs.rmSync(out+x,{force:true}); fs.copyFileSync(`${S}/base.sqlite`, out);
+const db=new DatabaseSync(out); db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA foreign_keys=OFF");
+for (const t of db.prepare("select name from sqlite_master where type='trigger' and tbl_name like 'orchestration_%'").all()) db.exec(`DROP TRIGGER "${t.name}"`);
+db.exec("BEGIN");
+const T="2026-12-20T00:00:00.000Z"; let seq=0; const vers=new Map();
+const ev=db.prepare("insert into orchestration_events(sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json,application_event_version) values(?,?,?,?,?,?,?,?,?,?,?,2)");
+const event=(stream,type,payload,cmd)=>{seq++; const v=(vers.get(stream)??0)+1; vers.set(stream,v); ev.run(seq,"e"+seq,"thread",stream,v,type,T,cmd??null,"client",JSON.stringify(payload),"{}"); return seq;};
+const rc=db.prepare("insert into orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,accepted_at,result_sequence,status,error,command_type) values(?,?,?,?,?,'accepted',null,?)");
+const receipt=(cmd,agg,type)=>rc.run(cmd,"thread",agg,T,seq,type);
+const th=db.prepare("insert into orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) values(?,?,?,?,?,?,?,?,?)");
+const thread=(id,lineage,forkedFrom=null)=>{const p={id,projectId:"p",title:id,lineage,forkedFrom,createdAt:T,archivedAt:null,deletedAt:null,worktreePath:null,branch:null}; th.run(id,"p",id,"codex","full-access","default",T,T,JSON.stringify(p)); return p;};
+const rn=db.prepare("insert into orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json) values(?,?,?,?,?,?,?)");
+const at=db.prepare("insert into orchestration_v2_projection_run_attempts(attempt_id,thread_id,run_id,attempt_ordinal,root_node_id,provider,provider_thread_id,status,payload_json) values(?,?,?,?,?,?,?,?,?)");
+const ms=db.prepare("insert into orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) values(?,?,?,?,0,?,?,?)");
+const sa=db.prepare("insert into orchestration_v2_projection_subagents(subagent_id,thread_id,run_id,parent_node_id,provider,child_thread_id,origin,status,updated_at,payload_json) values(?,?,?,?,?,?,'app_owned',?,?,?)");
+const ob=db.prepare("insert into orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,created_at,updated_at,completed_at) values(?,?,?,?,?,?,?,?,?,?,?)");
+const filler="x".repeat(900);
+const run=(threadId,ord,cmd,extra={},status="completed",msgId,msgExtra={})=>{ const id=`run:${threadId}:${ord}`; const att=`att:${id}`; const m=msgId??`msg:${id}`;
+  const p={id,threadId,ordinal:ord,status,activeAttemptId:att,rootNodeId:`node:${id}`,userMessageId:m,providerThreadId:"pt:"+threadId,startedAt:null,completedAt:null,...extra};
+  event(threadId,"message.updated",{id:m,text:"hi "+filler,role:"user",...msgExtra},cmd); event(threadId,"run.created",p,cmd); event(threadId,"run-attempt.created",{id:att,runId:id,rootNodeId:p.rootNodeId,reason:"initial",attemptOrdinal:1},cmd);
+  rn.run(id,threadId,ord,"codex",status,T,JSON.stringify(p)); at.run(att,threadId,id,1,p.rootNodeId,"codex","pt:"+threadId,"completed",JSON.stringify({id:att,runId:id,rootNodeId:p.rootNodeId,reason:"initial"}));
+  ms.run(m,threadId,id,"user",T,T,JSON.stringify({id:m,text:"hi",role:"user",...msgExtra})); return p; };
+const outbox=(id,cmd,t,type,payload,status="succeeded")=>ob.run(id,cmd,t,type,JSON.stringify({type,...payload}),status,1,T,T,T,status==="pending"||status==="running"?null:T);
+// background threads
+const NT=+(process.argv[2]??1500), PE=+(process.argv[3]??60000), CE=+(process.argv[4]??5000), STOPS=+(process.argv[5]??20), TASKS=+(process.argv[6]??40);
+db.exec(`insert into projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) values('p','p','/tmp/p','[]','${T}','${T}')`);
+for (let i=0;i<NT;i++){ const id="thread:bg"+i; thread(id,{parentThreadId:null,relationshipToParent:null,rootThreadId:id}); for(let r=1;r<=4;r++){ const c=`command:bg${i}:${r}`; const p=run(id,r,c); for(let k=0;k<20;k++) event(id,"turn-item.updated",{id:`it${k}`,runId:p.id,text:filler}); receipt(c,id,"message.dispatch"); outbox(`effect:${c}:provider-turn.start:${p.id}`,c,id,"provider-turn.start",{runId:p.id}); outbox(`effect:${c}:checkpoint.capture:${p.id}`,c,id,"checkpoint.capture",{runId:p.id}); } }
+// parent
+const P="thread:parent"; thread(P,{parentThreadId:null,relationshipToParent:null,rootThreadId:P}); const parentRuns=[]; 
+const runs=100; const per=Math.floor(PE/runs); const childIds=[];
+for (let r=1;r<=runs;r++){ const c=`command:parent:${r}`; const p=run(P,r,c); parentRuns.push(p); receipt(c,P,"message.dispatch"); outbox(`effect:${c}:provider-turn.start:${p.id}`,c,P,"provider-turn.start",{runId:p.id});
+  const doTask = r<=TASKS;
+  if (doTask){ const key=`command:mcp:task-${r}`; const task=`node:delegated-task:${encodeURIComponent(key)}`; const child=`thread:delegated-task:${encodeURIComponent(key)}`; childIds.push({key,task,child,run:p}); const lineage={parentThreadId:P,relationshipToParent:"subagent",rootThreadId:P}; const ff={type:"node",nodeId:task};
+    const tp=thread(child,lineage,ff); const sp={id:task,threadId:P,runId:p.id,childThreadId:child,parentNodeId:p.rootNodeId,origin:"app_owned",prompt:"hi",result:null};
+    event(P,"subagent.updated",sp,key); event(child,"thread.created",tp,key);
+    const cr=run(child,1,key,{},r===TASKS?"starting":"completed",`message:delegated-task:${encodeURIComponent(key)}`,{senderThreadId:P,creationSource:"mcp",createdBy:"agent"}); receipt(key,P,"delegated_task.request");
+    sa.run(task,P,p.id,p.rootNodeId,"codex",child,"running",T,JSON.stringify(sp));
+    if (r===TASKS) { for(let k=0;k<CE;k++) event(child,"turn-item.updated",{id:`c${k}`,text:filler}); outbox(`effect:${key}:provider-turn.start:${cr.id}`,key,child,"provider-turn.start",{runId:cr.id},"running"); }
+    else outbox(`effect:${key}:provider-turn.start:${cr.id}`,key,child,"provider-turn.start",{runId:cr.id}); }
+  for(let k=0;k<per;k++) event(P,"turn-item.updated",{id:`i${r}:${k}`,runId:p.id,text:filler}); }
+// stops after everything (user stopped tasks)
+const taskStopType=process.argv[7]??"thread.task-owned.stop";
+for (let s=0;s<STOPS;s++){ const c=`command:stop:${s}`; const root=childIds[s%childIds.length]; event(P,"turn-item.updated",{id:"s"+s},c); receipt(c,P,taskStopType); outbox(`effect:${c}:delegated-tasks.stop-owned`,c,P,"delegated-tasks.stop-owned",{taskIds:childIds.slice(0,20).map(x=>x.task),rootStop:{commandId:c,threadId:P}}); }
+const last=childIds.at(-1);
+db.exec("update orchestration_v2_effect_outbox set lease_owner='w' where status='running'"); db.exec("COMMIT"); db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+fs.writeFileSync(`${S}/big.json`,JSON.stringify({child:last.child,run:`run:${last.child}:1`,att:`att:run:${last.child}:1`,key:last.key,task:last.task,events:seq}));
+console.log("events",seq,"size",(fs.statSync(out).size/1e6).toFixed(0)+"MB");

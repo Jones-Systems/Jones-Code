@@ -1,0 +1,13 @@
+// Real supervisor, fake children that always serve and then crash once per simulated day.
+let skew = 0; const real = performance.now.bind(performance); performance.now = () => real() + skew;
+const R = "file:///home/user/wt/processes/apps/server/src/jones/serverCompute/"; const { ComputeSupervisor } = await import(R + "supervisor.ts"); const { computeFailure } = await import(R + "failure.ts");
+let crash, pid = 1000; const journal = { claim: { authorityId: "a" }, reserve: async () => {}, registered: async () => {}, retired: async () => {}, release: async () => {} };
+const done = { items: [], final: { type: "done", truncated: false, status: { scanning: false, warmupComplete: true } } };
+const pool = new ComputeSupervisor({ count: 2, build: "a".repeat(64), journal, start: async (b, reg, onExit) => { crash = () => onExit(computeFailure("worker-exit")); await reg(++pid); return { pid, bootstrap: b, request: async () => done, retire: async () => {} }; } });
+const h = pool.register({ cwd: "/w", variant: "paths" }); const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const out = [];
+for (let day = 1; day <= 8; day++) {
+  skew += 40_000; await pool.ensure(h); const slot = pool.slots.find((s) => s.child);
+  for (let i = 0; i < 50; i++) await pool.run(h, "list", undefined);
+  skew += 60_000; crash(); await sleep(20); out.push(`${day}:slot${slot.id} ${Math.round((slot.cooldownUntil - performance.now()) / 1000)}s`);
+}
+console.log("cooldown after the nth crash, 50 good jobs and 100 s between crashes:", out.join("  ")); await pool.shutdown(); process.exit(0);

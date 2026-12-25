@@ -1,0 +1,8 @@
+import * as NodeSqlite from "node:sqlite"; import * as NodeFS from "node:fs"; import { afterEach, beforeEach, expect } from "vite-plus/test";
+const proto = NodeSqlite.StatementSync.prototype as any; let fences: Array<[number, string]> = []; let stmts: Array<[number, number, string]> = [];
+for (const m of ["all","get","run","iterate"]) { const o = proto[m]; if (o.__p) continue; proto[m] = function (...a: unknown[]) { const s: string = this.sourceSQL; const t = performance.now(); if (s.includes("FROM jones_runtime_stop_fences WHERE thread_id")) fences.push([t, String(a[1])]); const r = o.apply(this, a); stmts.push([t, performance.now() - t, s.replace(/\s+/g, " ").trim().slice(0, 90)]); return r; }; proto[m].__p = true; }
+beforeEach(() => { fences = []; stmts = []; });
+afterEach(() => { const by = new Map<string, number[]>(); for (const [t, r] of fences) by.set(r, [...(by.get(r) ?? []), t]);
+  let out = "#### " + expect.getState().currentTestName + "\n";
+  for (const [r, ts] of by) { const a = ts[0]!, b = ts.at(-1)!; const inside = stmts.filter(([t]) => t >= a && t <= b); out += "  run " + r + " revalidations " + ts.length + " wall " + (b - a).toFixed(0) + "ms statements " + inside.length + " sqlite time " + inside.reduce((x, y) => x + y[1], 0).toFixed(0) + "ms BEGIN " + inside.filter(([, , s]) => s.startsWith("BEGIN")).length + "\n"; }
+  NodeFS.appendFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/perstart.log", out); });

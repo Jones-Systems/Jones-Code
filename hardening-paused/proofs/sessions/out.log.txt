@@ -1,0 +1,14 @@
+  [mgr] waiting for sessionStatus
+  [mgr] registered live
+  [mgr] past registration
+  [mgr] waiting for sessionStatus
+live before release status landed: false
+reopen exit: InterruptError: All fibers interrupted without error
+    at ProviderSessionManag
+open/close counts: 2 2
+session still live after Stop: false
+live after 10x the idle timeout: false closeCount 2
+  [mgr] waiting for sessionStatus
+  [mgr] registered live
+  [mgr] past registration
+openCount after next prompt: 3 event delivered: true

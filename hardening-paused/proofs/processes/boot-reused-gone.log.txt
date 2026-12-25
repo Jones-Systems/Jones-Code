@@ -1,0 +1,17 @@
+[07:30:45.497] INFO (#28): Agent scopes are off: XDG_RUNTIME_DIR is not set
+[07:30:46.091] INFO (#751): Qualified startup timing
+  { step: 'receipt', durationMs: 0 }
+[07:30:46.453] INFO (#751): Listening on http://127.0.0.1:45731
+[07:30:46.480] INFO (#746): agent activity publishing standby; waiting for T3 Connect link reconciliation
+[07:30:46.480] INFO (#746): V2 orchestration recovery completed
+  {
+    terminalizedRuns: 0,
+    stoppedSessions: 0,
+    closedRequests: 0,
+    retiredEffects: 0,
+    requeuedEffects: 0
+  }
+T3 Code server is ready.
+Connection string: http://127.0.0.1:45731
+Run `t3 pair` on this host (add --base-dir for a non-default home) to print a pairing link.
+

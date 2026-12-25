@@ -1,0 +1,25 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
+index 686df1f69..fc1035bcc 100644
+--- a/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
+@@ -1,3 +1,4 @@
++import * as ProviderAdapterModule from "@t3tools/provider-core/server/ProviderAdapter";
+ // oxlint-disable effecttsgo/node-builtin-import -- Stop SSE test runs a loopback HTTP server.
+ import * as NodeHttp from "node:http";
+ import * as NodePath from "node:path";
+@@ -748,6 +749,15 @@ describe("AcpAdapter", () => {
+         resumed._tag === "Failure" ? resumed.failure._tag : null,
+         "ProviderAdapterResumeThreadError",
+       );
++      assert.equal(
++        resumed._tag === "Failure" &&
++          ProviderAdapterModule.isUnappliedSourceResume(resumed.failure, {
++            ...acp.thread.currentProviderThread(),
++            status: "error",
++          }),
++        true,
++        "HARDEN-P5 the refused broken history is proven unapplied",
++      );
+ 
+       const t4 = yield* acp.thread.startTurn("turn 4");
+       yield* Deferred.await(checking);

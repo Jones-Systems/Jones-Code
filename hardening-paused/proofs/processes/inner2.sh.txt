@@ -1,0 +1,5 @@
+#!/bin/bash
+mount -t tmpfs none /sys/fs/cgroup; R=/sys/fs/cgroup; echo max > $R/cpu.max; : > $R/cgroup.procs; chmod 666 $R/cgroup.procs
+cp $1/helper $R/helper; cp $1/shim.so $R/shim.so; chown 65534 $R/helper; chmod 755 $R/helper $R/shim.so
+SHA=$(sha256sum $R/helper | cut -d' ' -f1); ID="--helper-path $R/helper --helper-sha256 $SHA --helper-device $(stat -c %d $R/helper) --helper-inode $(stat -c %i $R/helper)"
+for role in workload control; do for n in 0 5; do echo "[non-root $role, parent nice $n] $(nice -n $n setpriv --reuid 65534 --clear-groups env LD_PRELOAD=$R/shim.so $R/helper $ID --role $role --cgroup $R/ --device $(stat -c %d $R/) --inode $(stat -c %i $R/) -- /bin/sh -c 'echo started at nice $(nice)' 2>&1) exit=$?"; done; done

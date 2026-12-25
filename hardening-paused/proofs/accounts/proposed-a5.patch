@@ -1,0 +1,28 @@
+diff --git a/packages/provider-core/src/server/usageLimits.ts b/packages/provider-core/src/server/usageLimits.ts
+index b8312a874..613c95608 100644
+--- a/packages/provider-core/src/server/usageLimits.ts
++++ b/packages/provider-core/src/server/usageLimits.ts
+@@ -183,12 +183,17 @@ export function resolveUsageLimitsAfterProbe(input: {
+     published &&
+     !published.needsUsageAccess
+   ) {
+-    const windows = published.windows.filter(
+-      (window) =>
+-        (published.unavailable || updateTimes.has(window)) &&
+-        (window.resetsAt === undefined ||
+-          Date.parse(window.resetsAt) > Date.parse(probed.checkedAt)),
+-    );
++    const windows = published.windows.filter((window) => {
++      const seenAt = updateTimes.get(window);
++      if (!published.unavailable && seenAt === undefined) return false;
++      // Without a stated reset, a window can last no longer than its own length.
++      const endsAt =
++        window.resetsAt !== undefined
++          ? Date.parse(window.resetsAt)
++          : Date.parse(seenAt ?? published.checkedAt) +
++            (window.windowDurationMins ?? Infinity) * 60_000;
++      return endsAt > Date.parse(probed.checkedAt);
++    });
+     if (windows.length) {
+       probes.set(windows, probed);
+       return { ...probed, checkedAt: published.checkedAt, windows };

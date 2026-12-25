@@ -1,0 +1,3 @@
+import { readdirSync } from "node:fs";
+const { GenerationJournal } = await import("file:///home/user/wt/processes/apps/server/src/jones/serverCompute/journal.ts");
+try { await GenerationJournal.acquire(process.argv[2], 2); console.log("  acquire: ok"); } catch (e) { console.log("  acquire: REFUSED", e.reason ?? e.code, "files:", readdirSync(process.argv[2]).join(",")); }

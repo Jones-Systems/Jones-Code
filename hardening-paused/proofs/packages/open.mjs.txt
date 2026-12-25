@@ -1,0 +1,12 @@
+const { Agent, createAgentPlatform } = await import(process.env.SDK);
+const cwd = process.env.WS;
+const attempt = async (name, f) => { const t = Date.now(); try { const a = await f(); console.log(name, "OPENED", a.agentId, Date.now()-t, "ms"); await a.close?.(); } catch (e) { console.log(name, "FAILED", Date.now()-t, "ms", e?.name, e?.code, String(e?.message).slice(0,200)); } };
+const opts = { model: { id: "auto" }, local: { cwd } };
+await attempt("create, no key", () => Agent.create(opts));
+await attempt("create, dummy key", () => Agent.create({ ...opts, apiKey: "key_dummy" }));
+await attempt("resume missing agent, dummy key", () => Agent.resume("agent-00000000-0000-4000-8000-000000000000", { ...opts, apiKey: "key_dummy" }));
+const p = await createAgentPlatform({ workspaceRef: cwd });
+await attempt("platform resume missing agent, dummy key", () => p.resumeAgent("agent-00000000-0000-4000-8000-000000000000", { ...opts, apiKey: "key_dummy" }));
+await attempt("resume missing agent, no key", () => Agent.resume("agent-00000000-0000-4000-8000-000000000000", opts));
+await attempt("create in missing folder", () => Agent.create({ model:{id:"auto"}, apiKey: "key_dummy", local: { cwd: cwd + "/gone" } }));
+process.exit(0);

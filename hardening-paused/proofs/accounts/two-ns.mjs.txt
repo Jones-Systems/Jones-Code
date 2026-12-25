@@ -1,0 +1,9 @@
+// two servers, each PID 1 of its own pid namespace, same state folder, both alive.
+import { spawn } from "node:child_process"; import * as fs from "node:fs"; import * as path from "node:path"; import { B, sleep, files } from "./boot.mjs";
+const S = "twons"; fs.mkdirSync(`${B}/${S}-home`, { recursive: true });
+const run = (port) => { const c = spawn("unshare", ["--pid", "--fork", "--mount-proc", "--kill-child", process.execPath, "/home/user/wt/accounts/apps/server/src/bin.ts", "serve", "--base-dir", `${B}/${S}`, "--host", "127.0.0.1", "--port", String(port), "--no-browser"], { cwd: B, stdio: ["ignore", "pipe", "pipe"], env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: `${B}/${S}-home`, LANG: "C.UTF-8", T3CODE_TELEMETRY_ENABLED: "false", HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost" } });
+  const h = { c, log: "", exit: undefined }; c.stdout.on("data", (d) => (h.log += d)); c.stderr.on("data", (d) => (h.log += d)); h.gone = new Promise((r) => c.once("exit", (code) => { h.exit = { code }; r(); })); return h; };
+const wait = async (h) => { for (let i = 0; i < 600 && !h.exit && !h.log.includes("server is ready"); i++) await sleep(100); return h.exit ? `EXITED ${h.exit.code}` : "READY"; };
+const a = run(24801); console.log("A (pid 1 in ns):", await wait(a), fs.readFileSync(`${B}/${S}/userdata/server-compute/pool.claim`, "utf8"));
+const b = run(24802); console.log("B (pid 1 in ns), A live:", await wait(b)); console.log("  ", b.log.split("\n").find((l) => /ERROR|already/.test(l))?.slice(0, 200));
+for (const h of [b, a]) { if (!h.exit) h.c.kill("SIGKILL"); await h.gone; } console.log("files", files(S));

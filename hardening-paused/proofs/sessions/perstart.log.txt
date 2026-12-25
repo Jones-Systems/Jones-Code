@@ -1,0 +1,3 @@
+#### Codex inline handoff rejection recovery > rejoins a stopped conversation without reconstructing its unconfirmed prompt
+  run run:thread:rejoin-after-stopped-start:ordinal:1 revalidations 110 wall 573ms statements 3024 sqlite time 147ms BEGIN 222
+  run run:thread:rejoin-after-stopped-start:ordinal:2 revalidations 107 wall 445ms statements 2971 sqlite time 149ms BEGIN 217

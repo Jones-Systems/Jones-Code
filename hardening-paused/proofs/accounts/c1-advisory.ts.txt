@@ -1,0 +1,47 @@
+// Counts native account probes started by repeated thread_read/task_status routing advisories.
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+const W = "/home/user/wt/accounts/apps/server/src";
+const { claudeLaunchFixture } = await import(`${W}/jones/accountRouting/claudeLaunch.testkit.ts`);
+const RC = await import(`${W}/jones/accountRouting/AccountRoutingControlService.ts`);
+const { layer: policyLayer } = await import(`${W}/jones/accountRouting/routingPolicyStore.ts`);
+const { registerFamilyAdapter, familyAdapterFor } = await import(`${W}/jones/accountRouting/accountObservation.ts`);
+const { accountIdentityDigest } = await import(`${W}/jones/accountRouting/accountBinding.ts`);
+const { makeAccountBindingStore } = await import(`${W}/jones/accountRouting/accountBindingStore.ts`);
+const { makeJonesTablePresence } = await import(`${W}/jones/persistence/JonesTablePresence.ts`);
+const ServerSettings = await import(`${W}/serverSettings.ts`);
+const Registry = await import(`${W}/provider/ProviderInstanceRegistry.ts`);
+const m112 = (await import(`${W}/jones/persistence/Migrations/112_JonesClientLaunchRequests.ts`)).default;
+const m176 = (await import(`${W}/jones/persistence/Migrations/176_JonesAutoAccountBindings.ts`)).default;
+const accounts = Number(process.argv[2] ?? 4), probeMs = Number(process.argv[3] ?? 300);
+const model = "synthetic";
+const f = claudeLaunchFixture(process.cwd(), model, undefined, Array.from({ length: accounts }, (_, i) => `acct-${i}`));
+let probes = 0;
+const program = Effect.gen(function* () {
+  yield* m112; yield* m176;
+  const reg = yield* Registry.ProviderInstanceRegistry;
+  for (const inst of yield* reg.listInstances) {
+    const a = familyAdapterFor(inst);
+    registerFamilyAdapter(inst.orchestrationAdapter, { ...a, observe: (...args: any[]) =>
+      Effect.sync(() => { probes++; }).pipe(Effect.andThen(Effect.sleep(probeMs)), Effect.andThen(a.observe(...args))) });
+  }
+  const sql = yield* SqlClient.SqlClient;
+  const thread = { id: ThreadId.make("bound"), projectId: ProjectId.make("p"), modelSelection: { instanceId: f.instanceId, model }, runtimeMode: "approval-required" as const, worktreePath: null };
+  yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit({ instanceId: f.instanceId, digest: accountIdentityDigest(f.driver, "acct-0") }, [{ threadId: thread.id, payload: thread }]);
+  const control = yield* RC.AccountRoutingControlService;
+  for (let i = 1; i <= 5; i++) {
+    const t0 = yield* Clock.currentTimeMillis;
+    const r = yield* control.advisory(thread);
+    console.log(`read ${i}: ${(yield* Clock.currentTimeMillis) - t0} ms, native probes so far ${probes}`, JSON.stringify(r));
+  }
+}).pipe(Effect.provide(RC.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(f.layer, ServerSettings.layerTest({ providerInstances: f.providerInstances }), policyLayer)),
+  Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+  Layer.provideMerge(NodeServices.layer),
+)));
+await Effect.runPromise(program as any);

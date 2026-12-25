@@ -1,0 +1,16 @@
+FAIL  |t3| src/jones/workspace/SearchGitProbe.test.ts > uses real fixed Git operations without repository fsmonitor/textconv helpers
+FAIL  |t3| src/jones/workspace/nativeSearchRuntime.test.ts > selects whole-word Git candidates from the trusted search request before the file cap
+FAIL  |t3| src/workspace/TaskFolders.test.ts > starts each repository from the base branch where it has one
+FAIL  |t3| src/workspace/WorkspaceEntries.test.ts > WorkspaceEntries > search > excludes gitignored paths for git repositories
+FAIL  |t3| src/workspace/WorkspaceEntries.test.ts > WorkspaceEntries > search > filters symlinked files by glob, exclusion, and multi-word queries like fff
+FAIL  |t3| src/workspace/WorkspaceEntries.test.ts > WorkspaceEntries > search > indexes symlinked files and directories inside the workspace
+FAIL  |t3| src/workspace/WorkspaceEntries.test.ts > WorkspaceEntries > search > keeps a short bang word as text for symlinked files like fff
+FAIL  |t3| src/workspace/WorkspaceEntries.test.ts > WorkspaceEntries > searchContents > honors case sensitivity and gitignore rules
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > answers content searches with git grep while a slow content index builds
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > answers from the last symlink scan while a slow rescan runs
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > content search reports a file past the per-file match cap as truncated in both backends
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > finds symlinks in folders past the first page of the index
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > finds the whole word needle past many longer words in one file while the content index builds
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > finds the whole word wörld past many longer words in one file while the content index builds
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > keeps symlinks once the watcher subscribes after starting late
+FAIL  |t3| src/workspace/WorkspaceSearchIndex.test.ts > reads symlinks again after the watcher reports a change

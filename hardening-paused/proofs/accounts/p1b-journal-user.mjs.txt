@@ -1,0 +1,16 @@
+// journal only, as a normal user: recorded parent pid now belongs to (1) an own live process, (2) root's process. Then that pid is gone.
+import * as fs from "node:fs"; import { spawn } from "node:child_process";
+const [src, dir, foreignPid] = process.argv.slice(2);
+const { GenerationJournal } = await import(src + "/journal.ts");
+fs.mkdirSync(dir, { recursive: true }); fs.chownSync(dir + "/..", 1000, 1000); fs.rmdirSync(dir);
+process.setgid(1000); process.setuid(1000); console.log("uid", process.getuid());
+const own = spawn("/bin/sleep", ["60"], { cwd: "/" });
+for (const [label, pid] of [["own user's process", own.pid], ["another user's process", +foreignPid]]) {
+  fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { mode: 0o700 });
+  const claim = (p) => fs.writeFileSync(`${dir}/pool.claim`, JSON.stringify({ version: 1, authorityId: "a", parentPid: p, count: 2 }), { mode: 0o600 });
+  claim(pid); const go = () => GenerationJournal.acquire(dir, 2).then((j) => j.release().then(() => "ADMITTED"), (e) => "REFUSED " + (e.reason ?? e.code));
+  let probe; try { process.kill(pid, 0); probe = "alive"; } catch (e) { probe = e.code; }
+  console.log(`${label}: kill0=${probe}; start 1 ${await go()}; files ${fs.readdirSync(dir)}`);
+  claim(2 ** 22 - 7); console.log(`   pid free again: start 2 ${await go()}; files ${fs.readdirSync(dir)}`);
+}
+own.kill();

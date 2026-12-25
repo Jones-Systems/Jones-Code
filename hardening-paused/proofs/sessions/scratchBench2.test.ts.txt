@@ -1,0 +1,36 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as NodeFS from "node:fs";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import { ThreadId, RunId, RunAttemptId, CommandId, NodeId } from "@t3tools/contracts/baseSchemas";
+import { readStopAfterRemoteReservation } from "../jones/provider/RecoveryStartParentStop.ts";
+import { readStopStartEffectIds, readPreparedStopBirth, makeRuntimeStopMethods } from "../jones/runtime/RuntimeStopSqlite.ts";
+const log = (...a: unknown[]) => NodeFS.appendFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/bench2.log", a.join(" ") + "\n");
+const meta = JSON.parse(NodeFS.readFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/big.json", "utf8"));
+const time = (label: string, eff: Effect.Effect<any, any, any>, n = 5) => Effect.gen(function* () {
+  const ts: number[] = []; let last: unknown;
+  for (let i = 0; i < n; i++) { const t = performance.now(); last = yield* Effect.exit(eff); ts.push(performance.now() - t); }
+  log(label, "ms first/median:", ts[0]!.toFixed(2), [...ts].sort((a, b) => a - b)[n >> 1]!.toFixed(2), JSON.stringify((last as any)._tag === "Success" ? (last as any).value ?? null : String((last as any).cause)).slice(0, 160));
+});
+import { DatabaseSync } from "node:sqlite";
+for (const stops of [0, 1, 3, 20]) it.effect("bench" + stops, () => Effect.gen(function* () {
+  const path = `${"/tmp/claude-0/s/770697517476/scratchpad/sessions"}/work-${stops}.sqlite`;
+  for (const x of ["", "-wal", "-shm"]) NodeFS.rmSync(path + x, { force: true });
+  NodeFS.copyFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/big.sqlite", path);
+  const db = new DatabaseSync(path); db.exec(`delete from orchestration_v2_effect_outbox where effect_type='delegated-tasks.stop-owned' and cast(substr(command_id, length('command:stop:')+1) as integer) >= ${stops}`);
+  db.exec(`update orchestration_v2_effect_outbox set status='running', lease_owner='w', completed_at=null where effect_id='effect:command:bg3:4:provider-turn.start:run:thread:bg3:4'`); db.close();
+  yield* Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    for (const [name, eid, att] of [["child", `effect:${meta.key}:provider-turn.start:${meta.run}`, meta.att], ["root thread", "effect:command:bg3:4:provider-turn.start:run:thread:bg3:4", "att:run:thread:bg3:4"]] as const) {
+      const claim = Option.getOrThrow(yield* outbox.get(eid as never));
+      const captured = claim.payloadIdentity === undefined ? { ...claim, payloadIdentity: JSON.stringify(claim.request) } : claim;
+      yield* time(`${process.env.SWAP ? "swapped" : "current"} stops=${stops} ${name} allowsClaimedTaskStart`, outbox.allowsClaimedTaskStart(captured, RunAttemptId.make(att)), 7);
+    }
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(Sqlite.layerFromPath(path)), Layer.provideMerge(NodeServices.layer))));
+  for (const x of ["", "-wal", "-shm"]) NodeFS.rmSync(path + x, { force: true });
+}), 90000);

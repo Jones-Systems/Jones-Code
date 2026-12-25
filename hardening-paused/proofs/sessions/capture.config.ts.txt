@@ -1,0 +1,1 @@
+export default { cacheDir: "/tmp/claude-0/s/770697517476/scratchpad/sessions/cache", test: { fsModuleCache: false, fileParallelism: false, testTimeout: 60000, silent: true, reporters: ["dot"], setupFiles: ["/tmp/claude-0/s/770697517476/scratchpad/sessions/mirror/capture.setup.ts"], include: ["apps/server/src/**/*.test.ts"] }, server: { fs: { strict: false } } };

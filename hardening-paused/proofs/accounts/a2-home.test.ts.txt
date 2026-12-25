@@ -1,0 +1,107 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import { createModelSelection } from "@t3tools/shared/model";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as HttpClient from "effect/http/HttpClient";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { expect, vi } from "vite-plus/test";
+
+import * as ServerSecretStore from "/home/user/wt/accounts/apps/server/src/auth/ServerSecretStore.ts";
+import * as BackgroundPolicy from "/home/user/wt/accounts/apps/server/src/background/BackgroundPolicy.ts";
+import * as ServerConfig from "/home/user/wt/accounts/apps/server/src/config.ts";
+import { probeClaudeDriverRouting } from "/home/user/wt/accounts/apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts";
+import * as ClaudeAdapter from "/home/user/wt/accounts/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as ServerSettings from "/home/user/wt/accounts/apps/server/src/serverSettings.ts";
+import * as ModelManifest from "/home/user/wt/accounts/apps/server/src/provider/ModelManifest.ts";
+import * as ProviderHostLive from "/home/user/wt/accounts/apps/server/src/provider/ProviderHostLive.ts";
+import * as ProviderInstallationGate from "/home/user/wt/accounts/apps/server/src/provider/ProviderInstallationGate.ts";
+import * as ResetCreditCoordinator from "/home/user/wt/accounts/apps/server/src/provider/resetCreditCoordinator.ts";
+import { ClaudeDriver } from "/home/user/wt/accounts/apps/server/src/provider/Drivers/ClaudeDriver.ts";
+
+
+const layerDeps = ServerConfig.layerTest(process.cwd(), {
+  prefix: "claude-driver-evaluator-capability-",
+}).pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(IdAllocator.layer),
+  Layer.provideMerge(NodeCrypto.layer),
+  Layer.provideMerge(McpProviderSessions.layer),
+  Layer.provideMerge(Layer.mock(ClaudeAdapter.ClaudeAgentSdkQueryRunner)({})),
+  Layer.provideMerge(Layer.mock(ServerSecretStore.ServerSecretStore)({})),
+  Layer.provideMerge(
+    Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+      shouldRunScopeWork: () => Effect.succeed(false),
+    }),
+  ),
+  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(ModelManifest.layerTest),
+  Layer.provideMerge(ResetCreditCoordinator.layerTest),
+  Layer.provideMerge(ProviderInstallationGate.layer),
+  Layer.provideMerge(ProviderLatestVersions.layer),
+  Layer.provideMerge(
+    Layer.succeed(
+      ProviderEventLoggers.ProviderEventLoggers,
+      ProviderEventLoggers.NoOpProviderEventLoggers,
+    ),
+  ),
+  Layer.provideMerge(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("Capability classification must not make HTTP requests")),
+    ),
+  ),
+);
+const layerTest = ProviderHostLive.layer.pipe(Layer.provideMerge(layerDeps));
+
+import { familyAdapterFor } from "/home/user/wt/accounts/apps/server/src/jones/accountRouting/accountObservation.ts";
+it.layer(layerTest)("A2 provider HOME", (it) => {
+  it.effect.each([
+    { name: "own HOME", via: "HOME" as const },
+    { name: "own homePath (control)", via: "homePath" as const },
+  ])("reads the instance's own Claude settings, not the server user's: $name", ({ via }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const host = dir + "/host", provider = dir + "/provider", cwd = dir + "/work";
+      for (const d of [host + "/.claude", provider + "/.claude", cwd]) yield* fs.makeDirectory(d, { recursive: true });
+      const saved = { HOME: process.env.HOME, C: process.env.CLAUDE_CONFIG_DIR };
+      process.env.HOME = host; delete process.env.CLAUDE_CONFIG_DIR;
+      yield* Effect.addFinalizer(() => Effect.sync(() => { process.env.HOME = saved.HOME; if (saved.C) process.env.CLAUDE_CONFIG_DIR = saved.C; }));
+      const instance = yield* ClaudeDriver.create({
+        instanceId: ProviderInstanceId.make("claude_second"), displayName: "Second", enabled: true,
+        environment: via === "HOME" ? [{ name: "HOME", value: provider, sensitive: false }] : [],
+        config: { ...ClaudeDriver.defaultConfig(), homePath: via === "HOME" ? "" : provider + "/.claude", binaryPath: dir + "/missing-claude" },
+        usageAccess: Effect.succeed(true),
+      });
+      const observe = (mode: "approval-required" | "full-access") => Effect.gen(function* () {
+        const snapshot = yield* instance.snapshot.getSnapshot;
+        return yield* familyAdapterFor(instance)!.observe(cwd, mode, snapshot, () => {});
+      });
+      const limits = () => instance.runtimeModeLimitsForCwd!(cwd);
+      const out: Record<string, unknown> = {};
+      // 1. The server user's own settings route through a gateway; this account's do not.
+      yield* fs.writeFileString(host + "/.claude/settings.json", JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example" }, permissions: { disableAutoMode: "disable", disableBypassPermissionsMode: "disable" } }));
+      out.hostSettingsOnly = { route: yield* observe("approval-required"), fullAccess: yield* observe("full-access"), limits: yield* limits() };
+      // 2. The account's own settings turn auto mode and bypass off; the server user's do not.
+      yield* fs.writeFileString(host + "/.claude/settings.json", "{}");
+      yield* fs.writeFileString(provider + "/.claude/settings.json", JSON.stringify({ permissions: { disableAutoMode: "disable", disableBypassPermissionsMode: "disable" } }));
+      out.accountSettingsOnly = { fullAccess: yield* observe("full-access"), limits: yield* limits() };
+      expect(out).toEqual({
+        // No saved sign-in in this fixture, so a route that is not refused stops at identityMissing.
+        hostSettingsOnly: { route: "identityMissing", fullAccess: "identityMissing", limits: [] },
+        accountSettingsOnly: { fullAccess: "modeUnsupported", limits: [{ mode: "auto", reason: "user-settings" }] },
+      });
+    }).pipe(Effect.scoped),
+  );
+});

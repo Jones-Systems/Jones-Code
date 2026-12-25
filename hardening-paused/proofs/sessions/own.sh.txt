@@ -1,0 +1,4 @@
+#!/bin/bash
+# own.sh <rel file>: replace a symlinked file in the mirror by a private copy
+S=/tmp/claude-0/s/770697517476/scratchpad/sessions; M=$S/mirror; W=/home/user/wt/sessions
+rm "$M/$1"; cp "$W/$1" "$M/$1"

@@ -1,0 +1,5 @@
+[07:30:49.499] INFO (#28): Agent scopes are off: XDG_RUNTIME_DIR is not set
+[07:30:49.770] ERROR (#1): ComputeFailure: Workspace computation failed.
+    at computeFailure (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/failure.ts:33:7)
+    at GenerationJournal.acquire (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/journal.ts:220:19)
+    at async try (file:///home/user/wt/processes/apps/server/src/jones/serverCompute/ServerCompute.ts:72:25)

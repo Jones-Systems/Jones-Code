@@ -1,0 +1,296 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Independently verify raw fragment bytes in the synchronous synthetic consumer fixture.
+import * as NodeCrypto from "node:crypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it, expect } from "@effect/vitest";
+import {
+  ContextTransferId,
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  THREAD_CONTENT_EVIDENCE_CAPABILITY,
+  THREAD_CONTENT_EVIDENCE_VERSION,
+} from "@t3tools/contracts/jones/threadContentEvidence";
+import type {
+  OrchestrationV2TurnItem,
+  OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpThreadReadInput,
+  OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadTimelineItem,
+} from "@t3tools/contracts/orchestratorMcp";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as ServerConfig from "/home/user/wt/accounts/apps/server/src/config.ts";
+import * as OrchestratorMcpService from "/home/user/wt/accounts/apps/server/src/mcp/OrchestratorMcpService.ts";
+import { OrchestratorToolkit } from "/home/user/wt/accounts/apps/server/src/mcp/toolkits/orchestrator/tools.ts";
+import { liveThreadShell } from "/home/user/wt/accounts/apps/server/src/mcp/McpToolAccess.testkit.ts";
+import * as ThreadManagementService from "/home/user/wt/accounts/apps/server/src/orchestration-v2/ThreadManagementService.ts";
+import * as ThreadLaunchService from "/home/user/wt/accounts/apps/server/src/orchestration-v2/ThreadLaunchService.ts";
+import * as ProviderAdapterRegistry from "/home/user/wt/accounts/apps/server/src/orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "/home/user/wt/accounts/apps/server/src/provider/ProviderRegistry.ts";
+import * as ProjectService from "/home/user/wt/accounts/apps/server/src/project/ProjectService.ts";
+import * as RemoteDelegation from "/home/user/wt/accounts/apps/server/src/peer/RemoteDelegation.ts";
+import * as ScheduledTaskService from "/home/user/wt/accounts/apps/server/src/scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "/home/user/wt/accounts/apps/server/src/secrets/SecretRequests.ts";
+import * as ServerSettings from "/home/user/wt/accounts/apps/server/src/serverSettings.ts";
+import * as GitVcsDriver from "/home/user/wt/accounts/apps/server/src/vcs/GitVcsDriver.ts";
+import { fixture } from "/home/user/wt/accounts/apps/server/src/jones/taskContinuation/testkit.ts";
+import { admitThreadEvidencePage, prepareThreadContentEvidence } from "/home/user/wt/accounts/apps/server/src/jones/mcp/threadContentEvidence.ts";
+
+const decodeRead = Schema.decodeUnknownSync(OrchestratorMcpThreadReadInput);
+const encodeResult = Schema.encodeSync(OrchestratorMcpThreadReadResult);
+const decodeResult = Schema.decodeUnknownSync(OrchestratorMcpThreadReadResult);
+const decodeToolRead = Schema.decodeUnknownSync(
+  OrchestratorToolkit.tools.t3_thread_read.parametersSchema,
+);
+
+const optIn = { version: THREAD_CONTENT_EVIDENCE_VERSION } as const;
+const environmentId = EnvironmentId.make("env");
+const threadId = ThreadId.make("thread");
+const itemId = TurnItemId.make("item");
+const item = (text: string | null): OrchestratorMcpThreadTimelineItem => ({
+  position: 0,
+  visibility: "local",
+  sourceThreadId: ThreadId.make("source"),
+  itemId,
+  runId: null,
+  messageId: null,
+  createdBy: null,
+  creationSource: null,
+  type: "reasoning",
+  status: "completed",
+  title: null,
+  text,
+  textTruncated: false,
+  nextTextOffset: null,
+  updatedAt: "2026-11-01T00:00:00.000Z",
+});
+const prepare = (
+  items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+  request: Partial<OrchestratorMcpThreadReadInput> = {},
+  maxChars = 2,
+  hasMore = false,
+) =>
+  prepareThreadContentEvidence({
+    items,
+    request: { threadId, contentEvidence: optIn, ...request },
+    environmentId,
+    maxChars,
+    hasMore,
+  });
+const success = (result: ReturnType<typeof prepare>) => {
+  if (Result.isFailure(result)) throw result.failure;
+  return result.success;
+};
+const available = (value: OrchestratorMcpThreadTimelineItem) => {
+  const evidence = value.contentEvidence;
+  if (evidence?.availability !== "available") throw new Error("Expected available evidence");
+  return evidence;
+};
+const failureCode = (result: ReturnType<typeof prepare>) => {
+  if (Result.isSuccess(result)) throw new Error("Expected refusal");
+  return result.failure.code;
+};
+
+// Golden hashes generated independently with Python hashlib/struct and surrogatepass.
+const vectors = [
+  [
+    "",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "faee29b6f26b111a56283edeeab67719fe8fe3a78adfea5e7c891aec346f5f24",
+  ],
+  [
+    "ASCII",
+    "161638584b9de08ac08753c210432cd71e38e9d81e8fbbe27d277334b86627a4",
+    "b6b6d344f172a8ad1d906f016a370d9a6e8163f491c2b7b7772e59f8365c7dc4",
+  ],
+  [
+    "café\r\n\0",
+    "97be82a6181758bb931c3b4dcecb58ccc8e08150c95d88d816141af1242d7012",
+    "b9436f0d99ab07692f57b28f47d4889dfbd50695ce033e0b9cc9fcaf8c842c89",
+  ],
+  [
+    "😀",
+    "81c96284b596ed3155a3f0f11da0dd13494dc91618323a3bff4c9701229015cc",
+    "13b4e9fed3b572769756a8ca80e40468f7b1c6f39ff539432eadcbab70d24c73",
+  ],
+  [
+    "\ud800x\udfff",
+    "0b32ba6db9cd83f6ecd561f760d680baf3cba0cae52d350c42cfd93bd460f4b7",
+    "10cb17520750bbef92563fbc090a24177e55b40726ef73d72467375707a26c50",
+  ],
+  [
+    "A😀B\ud800\r\n\0",
+    "ad21214d514d054443a280dda6806811950b2c215563d41514c03b79d9a58548",
+    "aa096be45ecaef15069b32573ee7a638536a57cc578d5c13e34f6822764f666f",
+  ],
+] as const;
+
+function assertCoverage(fragments: ReadonlyArray<OrchestratorMcpThreadTimelineItem>) {
+  assert.isAbove(fragments.length, 0);
+  const first = available(fragments[0]!);
+  let offset = 0;
+  const bytes: Array<Buffer> = [];
+  for (const [index, fragment] of fragments.entries()) {
+    const evidence = available(fragment);
+    assert.equal(evidence.contentRevision, first.contentRevision);
+    assert.equal(evidence.totalUtf16Length, first.totalUtf16Length);
+    assert.equal(evidence.contentSha256, first.contentSha256);
+    assert.equal(evidence.startOffset, offset);
+    assert.equal(fragment.text?.length, evidence.endOffset - offset);
+    offset = evidence.endOffset;
+    const final = index === fragments.length - 1;
+    assert.equal(fragment.nextTextOffset, final ? null : offset);
+    assert.equal(fragment.textTruncated, !final);
+    if (!final) assert.isAbove(evidence.endOffset, evidence.startOffset);
+    bytes.push(Buffer.from(fragment.text!, "utf16le"));
+  }
+  assert.equal(offset, first.totalUtf16Length);
+  assert.equal(
+    NodeCrypto.createHash("sha256").update(Buffer.concat(bytes)).digest("hex"),
+    first.contentSha256,
+  );
+}
+
+const serviceLayer = (
+  management: Partial<ThreadManagementService.ThreadManagementService["Service"]>,
+) =>
+  OrchestratorMcpService.layer.pipe(
+    Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-content-evidence-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+    Layer.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCryptoServices.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
+          readRemoteTaskObservation: () => Effect.undefined,
+          ...management,
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        }),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      ),
+    ),
+  );
+
+function readFixture() {
+  const f = fixture();
+  const primary: OrchestrationV2TurnItem = {
+    id: itemId,
+    threadId: f.child.thread.id,
+    runId: f.run.id,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: f.now,
+    completedAt: f.now,
+    updatedAt: f.now,
+    type: "assistant_message",
+    messageId: MessageId.make("result"),
+    text: "aa-middle-zz",
+    streaming: false,
+  };
+  const child = {
+    ...f.child,
+    turnItems: [primary],
+    contextTransfers: [
+      ...f.child.contextTransfers,
+      {
+        ...f.child.contextTransfers[0]!,
+        id: ContextTransferId.make("source-result"),
+        type: "subagent_result" as const,
+        sourceThreadId: f.child.thread.id,
+        targetThreadId: f.parent.thread.id,
+        sourcePoint: { threadId: f.child.thread.id, runId: f.run.id },
+      },
+    ],
+  };
+  let rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem> = [
+    {
+      position: 7,
+      visibility: "local",
+      sourceThreadId: f.child.thread.id,
+      sourceItemId: itemId,
+      item: primary,
+    },
+  ];
+  let hasMore = false;
+  let acknowledgements = 0;
+  const selections: Array<unknown> = [];
+  const layer = serviceLayer({
+    getRunCount: (id) => Effect.succeed((id === f.parent.thread.id ? f.parent : child).runs.length),
+    getThreadRecords: (id) => Effect.succeed(id === f.parent.thread.id ? f.parent : child),
+    getThreadShell: () => Effect.succeed(liveThreadShell(child.thread.id, { activeRunId: null })),
+    getProjectThreadRecords: () => Effect.succeed(child),
+    getTimelinePage: (_id, selection) =>
+      Effect.sync(() => {
+        selections.push(selection);
+        return { items: rows, hasMore, hasEarlier: false, totalItems: 9 };
+      }),
+    dispatch: (command) =>
+      Effect.sync(() => {
+        assert.equal(command.type, "delegated_task.completion-delivery.acknowledge");
+        acknowledgements++;
+        return { sequence: 1, storedEvents: [] };
+      }),
+  });
+  return {
+    ...f,
+    layer,
+    primary,
+    selections,
+    get acknowledgements() {
+      return acknowledgements;
+    },
+    setRows(value: typeof rows) {
+      rows = value;
+    },
+    setHasMore(value: boolean) {
+      hasMore = value;
+    },
+    row: () => rows[0]!,
+  };
+}
+
+import { AccountRoutingControlService } from "/home/user/wt/accounts/apps/server/src/jones/accountRouting/AccountRoutingControlService.ts";
+describe("candidate 1", () => {
+  it.effect("asks for the routing advisory once per read", () => {
+    const f = readFixture();
+    let advisories = 0;
+    return Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* service.readThread(f.scope, { threadId: f.child.thread.id, maxCharsPerItem: 50 });
+      const plain = advisories; advisories = 0;
+      yield* service.readThread(f.scope, { threadId: f.child.thread.id, itemId, maxCharsPerItem: 50, contentEvidence: optIn });
+      expect({ plain, contentEvidence: advisories }).toEqual({ plain: 1, contentEvidence: 1 });
+    }).pipe(Effect.provide(f.layer.pipe(Layer.provide(Layer.mock(AccountRoutingControlService)({
+      advisory: () => Effect.sync(() => { advisories++; return { routingStale: false }; }),
+    })))));
+  });
+});

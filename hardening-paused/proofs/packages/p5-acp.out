@@ -1,0 +1,52 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/packages
+
+stdout | src/orchestration-v2/Adapters/AcpAdapter.test.ts > AcpAdapter > fails an end_turn the outcome check rejects and restarts before the next turn
+[07:50:28.957] ERROR (#1): Error [AssertionError]: HARDEN-P5 the refused broken history is proven unapplied: expected false to equal true
+    at /home/user/wt/packages/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts:752:14 {
+  actual: false,
+  expected: true,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/orchestration-v2/Adapters/AcpAdapter.test.ts (97 tests | 1 failed | 96 skipped) 78ms
+   ❯ AcpAdapter (95)
+     × fails an end_turn the outcome check rejects and restarts before the next turn 76ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/orchestration-v2/Adapters/AcpAdapter.test.ts > AcpAdapter > fails an end_turn the outcome check rejects and restarts before the next turn
+AssertionError: HARDEN-P5 the refused broken history is proven unapplied: expected false to equal true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/orchestration-v2/Adapters/AcpAdapter.test.ts:752:14
+    750|         "ProviderAdapterResumeThreadError",
+    751|       );
+    752|       assert.equal(
+       |              ^
+    753|         resumed._tag === "Failure" &&
+    754|           ProviderAdapterModule.isUnappliedSourceResume(resumed.failur…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ MatchImpl.~effect/Effect/failureCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:3748:16
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/core.ts:657:20
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 96 skipped (97)
+   Start at  07:50:27
+   Duration  1.75s (transform 48%, import 42%, tests 5%, setup 5%)
+

@@ -1,0 +1,24 @@
+--- a/apps/server/src/jones/serverCompute/ServerCompute.ts
++++ b/apps/server/src/jones/serverCompute/ServerCompute.ts
+@@ -124,4 +124,20 @@
+   });
+ });
+ /** Root must provide this same layer object to every workspace consumer. */
+-export const layer = Layer.effect(ServerCompute, make);
++export const layer = Layer.effect(
++  ServerCompute,
++  make.pipe(
++    Effect.catch((cause) =>
++      Effect.logError("Workspace search is off: its worker state could not be recovered.", {
++        cause,
++      }).pipe(
++        Effect.as(
++          ServerCompute.of({
++            acquireLogical: () => Effect.fail(cause),
++            run: () => Effect.fail(cause),
++          }),
++        ),
++      ),
++    ),
++  ),
++);

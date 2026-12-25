@@ -1,0 +1,54 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/packages
+
+stdout | src/jones/provider/providerAutoUpdater.test.ts > background provider updates and other servers > waits while another T3 server on this machine has work
+[07:30:47.351] ERROR (#3765): Error [AssertionError]: expected [ 'personal' ] to deeply equal []
+    at /home/user/wt/packages/apps/server/src/jones/provider/providerAutoUpdater.test.ts:404:14 {
+  actual: [ 'personal' ],
+  expected: [],
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/jones/provider/providerAutoUpdater.test.ts (13 tests | 1 failed) 2377ms
+   ❯ background provider updates and other servers (1)
+     × waits while another T3 server on this machine has work 219ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/jones/provider/providerAutoUpdater.test.ts > background provider updates and other servers > waits while another T3 server on this machine has work
+AssertionError: expected [ 'personal' ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   "personal",
++ ]
+
+ ❯ src/jones/provider/providerAutoUpdater.test.ts:404:14
+    402|       yield* Effect.promise(() => new Promise((resolve) => setTimeout(…
+    403|       yield* drain;
+    404|       assert.deepEqual(f.calls, []);
+       |              ^
+    405|     }),
+    406|   );
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ Array.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:815:12
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 12 passed (13)
+   Start at  07:30:38
+   Duration  8.66s (transform 57%, tests 28%, import 14%, setup 1%)
+

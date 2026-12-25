@@ -1,0 +1,7 @@
+import { patchPlugin } from "/tmp/claude-0/s/770697517476/scratchpad/sessions/patch-plugin.mjs";
+const log = 'import * as NodeFSScratch from "node:fs";\n';
+export default { cacheDir: "/tmp/claude-0/s/770697517476/scratchpad/sessions/cache", plugins: [patchPlugin([{ file: "orchestration-v2/ProviderTurnStartService.ts", prepend: log + "let scratchAdm = { n: 0, ms: 0, depth: 0 };\n", edits: [[
+"            yield* revalidateCapturedAdmission();\n            if (input.nativeCreationGuard !== undefined)",
+"            const scratchT0 = performance.now(); yield* Effect.addFinalizer(() => Effect.sync(() => { scratchAdm.n++; scratchAdm.ms += performance.now() - scratchT0; NodeFSScratch.appendFileSync('/tmp/claude-0/s/770697517476/scratchpad/sessions/adm.log', String(runId).slice(-12) + ' ' + scratchT0.toFixed(1) + ' ' + performance.now().toFixed(1) + '\\n'); }));\n            yield* revalidateCapturedAdmission();\n            if (input.nativeCreationGuard !== undefined)"],
+["              admittedSuccessors.set(expected.id, currentBinding);\n          }).pipe(Effect.mapError(admissionError)),", "              admittedSuccessors.set(expected.id, currentBinding);\n          }).pipe(Effect.scoped, Effect.mapError(admissionError)),"]] }])],
+ test: { fsModuleCache: false, experimental: { fsModuleCache: false }, fileParallelism: false, testTimeout: 60000, silent: true, reporters: ["dot"], setupFiles: ["/tmp/claude-0/s/770697517476/scratchpad/sessions/mirror/perstart.setup.ts"], include: ["apps/server/src/**/*.test.ts"] }, server: { fs: { strict: false } } };

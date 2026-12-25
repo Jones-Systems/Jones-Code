@@ -1,0 +1,10 @@
+import { boot, compute, files, say, sleep, B } from "./boot.mjs"; import * as fs from "node:fs"; import { spawn } from "node:child_process";
+const S = "p1";
+let h = await boot(S); say("1 first start", h, S); console.log("  SIGTERM ->", JSON.stringify(await h.kill("SIGTERM")), "files:", files(S));
+h = await boot(S); await h.kill(); console.log("  SIGKILL, files:", files(S));
+h = await boot(S); say("2 start after SIGKILL", h, S); await h.kill();
+// (a) starting slot, no pid, written with the dead owner's own authority id
+const claim = JSON.parse(fs.readFileSync(`${compute(S)}/pool.claim`, "utf8"));
+fs.writeFileSync(`${compute(S)}/slot-0.json`, JSON.stringify({ version: 1, authorityId: claim.authorityId, slotId: 0, generation: 1, nonce: "n", state: "starting" }), { mode: 0o600 });
+for (let i = 1; i <= 6; i++) { h = await boot(S); say(`3.${i} start with a 'starting' slot`, h, S); if (i === 1) console.log(h.log.split("\n").filter((l) => /ERROR|Error|server-compute/.test(l)).slice(-6).join("\n")); await h.kill(); }
+console.log("message shown to a user names the folder:", /server-compute/.test(h.log), "| first line:", h.log.split("\n").find((l) => l.includes("ERROR")));

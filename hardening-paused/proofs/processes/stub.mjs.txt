@@ -1,0 +1,3 @@
+const ok = Promise.resolve();
+const service = new Proxy({}, { get: (_t, k) => (...a) => ({ k, a }) });
+export const probePortStub = { service, run: async () => undefined };

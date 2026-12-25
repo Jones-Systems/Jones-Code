@@ -1,0 +1,34 @@
+diff --git a/apps/server/src/jones/serverCompute/journal.ts b/apps/server/src/jones/serverCompute/journal.ts
+index ea9e26c37..e0dc490c5 100644
+--- a/apps/server/src/jones/serverCompute/journal.ts
++++ b/apps/server/src/jones/serverCompute/journal.ts
+@@ -117,6 +117,9 @@ async function exclusive(path: string, value: unknown): Promise<Snapshot> {
+   }
+ }
+ 
++/** Claims this process made. A claim with this pid that is not among them is from an earlier process. */
++const ownAuthorities = new Set<string>();
++
+ /** One owner mutates these files; a failed/partial mutation deliberately leaves admission closed. */
+ export class GenerationJournal {
+   private readonly records = new Map<number, Snapshot>();
+@@ -184,7 +187,10 @@ export class GenerationJournal {
+       }
+       const prior = old === undefined ? undefined : { snapshot: old, claim: claimValue(old.text) };
+       if (prior) {
+-        const parent = presence(prior.claim.parentPid);
++        const parent =
++          prior.claim.parentPid === process.pid && !ownAuthorities.has(prior.claim.authorityId)
++            ? "absent"
++            : presence(prior.claim.parentPid);
+         if (parent !== "absent") {
+           if (parent === "present") {
+             await unchanged(path, prior.snapshot);
+@@ -244,6 +250,7 @@ export class GenerationJournal {
+         parentPid: process.pid,
+         count,
+       };
++      ownAuthorities.add(claim.authorityId);
+       await exclusive(path, claim);
+       await syncDir(directory);
+       const result = new GenerationJournal(directory, claim, await snapshot(path), dir);

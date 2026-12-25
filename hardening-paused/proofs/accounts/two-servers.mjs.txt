@@ -1,0 +1,9 @@
+// (1) two live servers, same folder, lock intact. (2) ownership lock file deleted under a live server, then a second server.
+import { boot, say, files, B, sleep } from "./boot.mjs"; import * as fs from "node:fs";
+const tree = process.argv[2] ?? "/home/user/wt/accounts", S = process.argv[3] ?? "two";
+const a = await boot(S, { tree }); say("A", a, S);
+let b = await boot(S, { tree }); say("B with A live", b, S); console.log("   ", b.log.split("\n").find((l) => /ERROR|already/.test(l))?.slice(0, 160)); await b.kill();
+for (const f of fs.readdirSync(`${B}/${S}/userdata`).filter((f) => f.startsWith("server-owner.sqlite"))) fs.unlinkSync(`${B}/${S}/userdata/${f}`);
+b = await boot(S, { tree }); say("B after server-owner.sqlite was deleted, A still live", b, S); console.log("   A alive:", !a.exit); console.log("   ", b.log.split("\n").filter((l) => /ERROR|WARN/.test(l)).map((l) => l.slice(0, 200)).join("\n    "));
+await sleep(6000); console.log("   A log says lost:", /was deleted or replaced/.test(a.log), "A alive:", !a.exit, "B alive:", !b.exit);
+await b.kill(); await a.kill("SIGTERM"); console.log("done", files(S));

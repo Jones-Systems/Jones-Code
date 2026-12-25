@@ -1,0 +1,12 @@
+import * as NodeSqlite from "node:sqlite";
+import * as NodeFS from "node:fs";
+const seen = new Set<string>();
+const proto = NodeSqlite.DatabaseSync.prototype as any;
+if (!proto.__patched) {
+  proto.__patched = true;
+  const original = proto.prepare;
+  proto.prepare = function (sql: string, ...rest: unknown[]) {
+    if (!seen.has(sql)) { seen.add(sql); NodeFS.appendFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/captured.jsonl", JSON.stringify(sql) + "\n"); }
+    return original.call(this, sql, ...rest);
+  };
+}

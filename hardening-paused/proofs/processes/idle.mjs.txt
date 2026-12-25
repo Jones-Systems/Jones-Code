@@ -1,0 +1,12 @@
+import { readFileSync } from "node:fs";
+const R = "file:///home/user/wt/processes/apps/server/src/"; const imp = (p) => import(R + p); process.argv[1] = "/home/user/wt/processes/apps/server/src/bin.ts";
+const { ProcessSlot } = await imp("jones/serverCompute/processSlot.ts"); const { ComputeSupervisor } = await imp("jones/serverCompute/supervisor.ts"); const { GenerationJournal } = await imp("jones/serverCompute/journal.ts"); const { resolveWorkerCommand } = await imp("jones/serverCompute/workerCommand.ts");
+const service = new Proxy({}, { get: (_t, k) => () => k }); const port = { service, run: async (k) => k === "run" ? { exitCode: 128, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false } : undefined };
+const command = await resolveWorkerCommand(); const [dir, ws] = process.argv.slice(2); const journal = await GenerationJournal.acquire(dir, 2); let child;
+const pool = new ComputeSupervisor({ count: 2, build: command.build, journal, start: async (b, r, x) => (child = await ProcessSlot.start(command, b, r, x, undefined, undefined, undefined, port)) });
+const h = pool.register({ cwd: ws, variant: "paths" }); console.log("open:", await pool.ensure(h).then(() => "ok", (e) => e.reason + " " + (e.cause ?? "")));
+const cpu = (p) => { const s = readFileSync(`/proc/${p}/stat`, "utf8"); const f = s.slice(s.lastIndexOf(")") + 2).split(" "); return (+f[11] + +f[12]) * 10; };
+const sw = (p) => [...readFileSync(`/proc/${p}/status`, "utf8").matchAll(/ctxt_switches:\s+(\d+)/g)].reduce((n, m) => n + +m[1], 0);
+await new Promise((r) => setTimeout(r, 3000)); const a = cpu(child.pid), pa = process.cpuUsage(), t = performance.now(); await new Promise((r) => setTimeout(r, 30000));
+const s = (performance.now() - t) / 1000, pc = process.cpuUsage(pa); console.log(`idle ${s.toFixed(0)}s: worker cpu ${(cpu(child.pid) - a)}ms (${((cpu(child.pid) - a) / s / 10).toFixed(2)}% of a core), parent cpu ${((pc.user + pc.system) / 1000).toFixed(0)}ms (${((pc.user + pc.system) / 1e4 / s).toFixed(2)}%), worker rss ${/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${child.pid}/status`, "utf8"))[1] / 1024 | 0}MB`);
+console.log("shutdown:", await pool.shutdown().then(() => "ok", (e) => e.reason)); process.exit(0);

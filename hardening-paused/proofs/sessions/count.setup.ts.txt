@@ -1,0 +1,5 @@
+import * as NodeSqlite from "node:sqlite"; import * as NodeFS from "node:fs"; import { afterEach, beforeEach, expect } from "vite-plus/test";
+const proto = NodeSqlite.StatementSync.prototype as any; const counts = new Map<string, number>();
+for (const m of ["all","get","run","iterate"]) { const o = proto[m]; if (o.__p) continue; proto[m] = function (...a: unknown[]) { const s: string = this.sourceSQL; const k = s.replace(/\s+/g," ").trim().slice(0, 110) + (s.includes("owned_ancestry") ? " [owned_ancestry]" : ""); counts.set(k, (counts.get(k) ?? 0) + 1); return o.apply(this, a); }; proto[m].__p = true; }
+beforeEach(() => counts.clear());
+afterEach(() => { const total = [...counts.values()].reduce((a, b) => a + b, 0); NodeFS.appendFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/count.log", "#### " + expect.getState().currentTestName + " total " + total + "\n" + [...counts].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => "  " + v + "  " + k).join("\n") + "\n"); });

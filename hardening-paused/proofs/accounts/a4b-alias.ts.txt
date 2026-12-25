@@ -1,0 +1,70 @@
+// Counts native account probes started by repeated thread_read/task_status routing advisories.
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+const W = "/home/user/wt/accounts/apps/server/src";
+const { claudeLaunchFixture } = await import(`${W}/jones/accountRouting/claudeLaunch.testkit.ts`);
+const RC = await import(`${W}/jones/accountRouting/AccountRoutingControlService.ts`);
+const { layer: policyLayer } = await import(`${W}/jones/accountRouting/routingPolicyStore.ts`);
+const { registerFamilyAdapter, familyAdapterFor } = await import(`${W}/jones/accountRouting/accountObservation.ts`);
+const { accountIdentityDigest } = await import(`${W}/jones/accountRouting/accountBinding.ts`);
+const { makeAccountBindingStore } = await import(`${W}/jones/accountRouting/accountBindingStore.ts`);
+const { makeJonesTablePresence } = await import(`${W}/jones/persistence/JonesTablePresence.ts`);
+const ServerSettings = await import(`${W}/serverSettings.ts`);
+const Registry = await import(`${W}/provider/ProviderInstanceRegistry.ts`);
+const m112 = (await import(`${W}/jones/persistence/Migrations/112_JonesClientLaunchRequests.ts`)).default;
+const m176 = (await import(`${W}/jones/persistence/Migrations/176_JonesAutoAccountBindings.ts`)).default;
+const { selectAutoAccount } = await import(`${W}/jones/accountRouting/selectAutoAccount.ts`);
+const { RoutingPolicyStore } = await import(`${W}/jones/accountRouting/routingPolicyStore.ts`);
+const m187 = (await import(`${W}/jones/persistence/Migrations/187_JonesAccountRoutingPolicies.ts`)).default;
+const m188 = (await import(`${W}/jones/persistence/Migrations/188_JonesAccountRoutingProvenance.ts`)).default;
+const model = "synthetic";
+// claudeAgent = instance the user re-signs in; claudeAgent_1 = a second account.
+const f = claudeLaunchFixture(process.cwd(), model, undefined, ["old-login", "other-login"]);
+let login = "old-login"; let probeFails = false;
+const program = Effect.gen(function* () {
+  yield* m112; yield* m176; yield* m187; yield* m188;
+  const reg = yield* Registry.ProviderInstanceRegistry;
+  for (const inst of yield* reg.listInstances) {
+    const a = familyAdapterFor(inst);
+    if (inst.instanceId === f.instanceId)
+      registerFamilyAdapter(inst.orchestrationAdapter, { ...a, observe: (...args: any[]) => (probeFails ? Effect.undefined : a.observe(...args).pipe(Effect.map((o: any) => ({ ...o, accountIdentity: login })))) });
+  }
+  const name = (digest: string) => ["old-login", "new-login", "other-login"].find((n) => accountIdentityDigest(f.driver, n) === digest) ?? digest;
+  const sql = yield* SqlClient.SqlClient;
+  const projectId = ProjectId.make("p");
+  const store = yield* RoutingPolicyStore;
+  const launch = () => selectAutoAccount({ projectId, modelSelection: { family: "claudeAgent", model }, runtimeMode: "approval-required", preferredInstanceId: f.instanceId, routingPolicyStore: store }).pipe(
+    Effect.map((r: any) => `${r.binding.instanceId} (${name(r.binding.digest)})`), Effect.catch((e: any) => Effect.succeed(`refused: ${e.code}`)));
+  const thread = { id: ThreadId.make("bound"), modelSelection: { instanceId: f.instanceId, model } };
+  yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit({ instanceId: f.instanceId, digest: accountIdentityDigest(f.driver, "old-login") }, [{ threadId: thread.id, payload: thread }]);
+  console.log("1. first Auto launch:", yield* launch());
+  login = "new-login";
+  console.log("2. instance signs in to new-login; Auto launch:", yield* launch());
+  const control = yield* RC.AccountRoutingControlService;
+  const show = (s: any) => JSON.stringify({ exclude: s.policy.exclude.map(name), phases: s.policy.rules.filter((r: any) => r.enabled).map((r: any) => r.phases.map((p: any) => p.accounts.map(name))) });
+  let s = yield* control.update({ family: "claudeAgent", expectedRevision: 0, action: { type: "exclude", accounts: [f.instanceId] } });
+  console.log(`3. "exclude ${f.instanceId}" (no project/model) saved:`, show(s));
+  console.log("   Auto launch now:", yield* launch());
+  s = yield* control.update({ family: "claudeAgent", expectedRevision: s.revision, action: { type: "exclude", accounts: [] } });
+  s = yield* control.update({ family: "claudeAgent", expectedRevision: s.revision, action: { type: "burn", label: "use it up", account: f.instanceId } });
+  console.log(`4. "burn ${f.instanceId}" (no project/model) saved:`, show(s));
+  console.log("   Auto launch now:", yield* launch());
+  s = yield* control.update({ family: "claudeAgent", expectedRevision: s.revision, action: { type: "off" } });
+  s = yield* control.update({ family: "claudeAgent", expectedRevision: s.revision, context: { projectId, model }, action: { type: "exclude", accounts: [f.instanceId] } });
+  console.log("5. control, exclude with project/model saved:", show(s), "->", yield* launch());
+  s = yield* control.update({ family: "claudeAgent", expectedRevision: s.revision, action: { type: "exclude", accounts: [] } });
+  probeFails = true;
+  s = yield* control.update({ family: "claudeAgent", expectedRevision: s.revision, context: { projectId, model }, action: { type: "exclude", accounts: [f.instanceId] } });
+  probeFails = false;
+  console.log("6. exclude with project/model while that instance's probe fails saved:", show(s), "-> next launch", yield* launch());
+}).pipe(Effect.provide(RC.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(f.layer, ServerSettings.layerTest({ providerInstances: f.providerInstances }), policyLayer)),
+  Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+  Layer.provideMerge(NodeServices.layer),
+)));
+await Effect.runPromise(program as any);

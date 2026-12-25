@@ -1,0 +1,16 @@
+// Real journal + supervisor + ProcessSlot. The worker binary cannot be spawned; then a GRACEFUL shutdown.
+import { readFileSync, readdirSync, openSync } from "node:fs"; import { probePortStub } from "./stub.mjs";
+const R = "file:///home/user/wt/processes/apps/server/src/jones/serverCompute/"; const [dir, mode] = process.argv.slice(2);
+const { GenerationJournal } = await import(R + "journal.ts"); const { ComputeSupervisor } = await import(R + "supervisor.ts"); const { ProcessSlot } = await import(R + "processSlot.ts");
+const journal = await GenerationJournal.acquire(dir, 2);
+const command = { file: mode === "enoent" ? "/nonexistent/replaced-by-update/node" : process.execPath, args: ["-e", "setInterval(()=>{},1e3)"], env: {}, build: "0".repeat(64) };
+let spawnError; let fail = true;
+const start = (b, r, x) => { if (mode === "emfile" && fail) { try { for (;;) openSync("/dev/null", "r"); } catch (e) { spawnError = e.code; } } return ProcessSlot.start(command, b, r, x, undefined, undefined, undefined, probePortStub); };
+const pool = new ComputeSupervisor({ count: 2, build: command.build, journal, start });
+const h = pool.register({ cwd: process.cwd(), variant: "paths" });
+const go = (hh) => pool.ensure(hh).then(() => "ok", (e) => e.reason);
+console.log("  first search:", await go(h), spawnError ? `(fd table full: ${spawnError})` : "");
+fail = false; await new Promise((r) => setTimeout(r, 1500));
+let again; try { again = await go(pool.register({ cwd: "/tmp", variant: "paths" })); } catch (e) { again = "register refused: " + e.reason; } console.log("  later search, other project:", again);
+console.log("  graceful shutdown:", await pool.shutdown().then(() => "ok", (e) => "FAILED " + e.reason));
+process.stdout.write("", () => process.exit(0));

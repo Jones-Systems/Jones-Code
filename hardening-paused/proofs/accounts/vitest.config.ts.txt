@@ -1,0 +1,2 @@
+import { defineConfig } from "vite-plus";
+export default defineConfig({ root: "/tmp/claude-0/s/770697517476/scratchpad/accounts/t", server: { fs: { strict: false } }, test: { include: ["**/*.test.ts"], server: { deps: { inline: [/@effect\/vitest/] } } } });

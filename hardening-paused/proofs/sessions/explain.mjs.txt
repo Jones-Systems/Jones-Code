@@ -1,0 +1,17 @@
+import { DatabaseSync } from "node:sqlite"; import fs from "node:fs";
+const db = new DatabaseSync(process.argv[2] ?? "/tmp/claude-0/s/770697517476/scratchpad/sessions/base.sqlite");
+const uniq = [...new Set(fs.readFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/captured.jsonl","utf8").trim().split("\n"))].map(l=>JSON.parse(l)).filter(s=>/^\s*(select|with|update|delete|insert)/i.test(s));
+console.log("unique statements", uniq.length);
+const big = /^(SCAN|SEARCH) (\S+)/;
+const out = new Map(); let failed=0;
+for (const sql of uniq) {
+  let rows; try { rows = db.prepare("EXPLAIN QUERY PLAN "+sql).all(); } catch (e) { failed++; continue; }
+  const scans = rows.map(r=>r.detail).filter(d=>/^SCAN /.test(d) && !/SCAN (CONSTANT|json_each|.*VIRTUAL TABLE)/.test(d));
+  const auto = rows.map(r=>r.detail).filter(d=>/AUTOMATIC/.test(d));
+  if (!scans.length && !auto.length) continue;
+  const key = scans.concat(auto).join(" | ");
+  const e = out.get(key) ?? []; e.push(sql); out.set(key,e);
+}
+console.log("failed", failed);
+for (const [k, v] of [...out].sort((a,b)=>b[1].length-a[1].length)) console.log(v.length, k);
+fs.writeFileSync("/tmp/claude-0/s/770697517476/scratchpad/sessions/scans.json", JSON.stringify([...out], null, 1));
