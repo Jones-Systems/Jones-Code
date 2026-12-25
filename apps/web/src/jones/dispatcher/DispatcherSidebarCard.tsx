@@ -10,7 +10,10 @@ import { Button } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
-import { useEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  useEnvironmentProvidersIgnoringCheckedAt,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
 import {
   dispatcherPresentation,
   dispatcherReadinessLabel,
@@ -46,7 +49,7 @@ export function DispatcherSidebarCard({
   const rowRef = useRef<HTMLDivElement>(null);
   const { hosts, isReady } = useDispatcherHosts();
   const primary = usePrimaryEnvironmentId();
-  const providers = useEnvironmentProviders();
+  const providers = useEnvironmentProvidersIgnoringCheckedAt();
   const rotation = useDispatcherRotation(onOpenThread);
   const { order: preference, setOrder: setPreference } = useDispatcherFailoverOrder(hosts);
   const [inspection, setInspection] = useState<EnvironmentId | null>(null);

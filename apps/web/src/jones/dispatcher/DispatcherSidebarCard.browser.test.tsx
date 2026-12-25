@@ -65,6 +65,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   usePrimaryEnvironmentId: () => null,
   useEnvironmentProviders: () => new Map(),
+  useEnvironmentProvidersIgnoringCheckedAt: () => new Map(),
 }));
 
 const laptop = EnvironmentId.make("laptop");

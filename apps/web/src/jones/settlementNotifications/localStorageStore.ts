@@ -77,6 +77,15 @@ export function createLocalStorageSettlementStore(
   events: Pick<Window, "addEventListener" | "removeEventListener"> = window,
 ): SettlementNotificationStore {
   let clearedDismissed = false;
+  const lastBaselineByKey = new Map<
+    string,
+    {
+      readonly raw: string;
+      readonly version: unknown;
+      readonly snapshotSequence: unknown;
+      readonly confirmedAtMs: unknown;
+    }
+  >();
   const keys = (storage: Storage) => {
     const result: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
@@ -182,12 +191,27 @@ export function createLocalStorageSettlementStore(
     saveBaseline(environmentId, json) {
       const storage = getStorage();
       const key = BASELINE_PREFIX + encodeURIComponent(environmentId);
-      const previous = parse(storage.getItem(key)) as {
-        version?: unknown;
-        snapshotSequence?: unknown;
-        confirmedAtMs?: unknown;
-      } | null;
-      const next = parse(json) as { snapshotSequence?: unknown; confirmedAtMs?: unknown } | null;
+      const previousRaw = storage.getItem(key);
+      if (previousRaw === json) return;
+      const cachedPrevious = lastBaselineByKey.get(key);
+      const previous =
+        previousRaw === null
+          ? null
+          : cachedPrevious?.raw === previousRaw
+            ? cachedPrevious
+            : (parse(previousRaw) as {
+                version?: unknown;
+                snapshotSequence?: unknown;
+                confirmedAtMs?: unknown;
+              } | null);
+      const next =
+        previous?.version === 1 && typeof previous.snapshotSequence === "number"
+          ? (parse(json) as {
+              version?: unknown;
+              snapshotSequence?: unknown;
+              confirmedAtMs?: unknown;
+            } | null)
+          : null;
       if (
         previous?.version === 1 &&
         typeof previous.snapshotSequence === "number" &&
@@ -199,9 +223,21 @@ export function createLocalStorageSettlementStore(
       )
         return;
       storage.setItem(key, json);
+      if (next !== null) {
+        lastBaselineByKey.set(key, {
+          raw: json,
+          version: next.version,
+          snapshotSequence: next.snapshotSequence,
+          confirmedAtMs: next.confirmedAtMs,
+        });
+      } else {
+        lastBaselineByKey.delete(key);
+      }
     },
     removeBaseline(environmentId) {
-      getStorage().removeItem(BASELINE_PREFIX + encodeURIComponent(environmentId));
+      const key = BASELINE_PREFIX + encodeURIComponent(environmentId);
+      lastBaselineByKey.delete(key);
+      getStorage().removeItem(key);
     },
     listBaselineEnvironmentIds() {
       return keys(getStorage())
