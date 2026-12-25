@@ -1638,6 +1638,37 @@ export const captureThreadReads = (
   return { reads, fetch };
 };
 
+/** As `captureThreadReads`, for a box from before `beforePosition`, which refuses such a read. */
+export const captureOlderBoxReads = (nativeFetch: typeof globalThis.fetch) => {
+  const { reads, fetch: served } = captureThreadReads(nativeFetch);
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+    if (body?.startsWith("{")) {
+      const rpc: {
+        id?: unknown;
+        params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
+      } = JSON.parse(body);
+      if (
+        rpc.params?.name === "t3_thread_read" &&
+        rpc.params.arguments?.beforePosition !== undefined
+      ) {
+        return Promise.resolve(
+          Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            error: {
+              code: -32602,
+              message: `Invalid parameters for tool 't3_thread_read': Unknown argument "beforePosition". Accepted arguments: afterPosition, limit, view.`,
+            },
+          }),
+        );
+      }
+    }
+    return served(input, init);
+  };
+  return { reads, fetch };
+};
+
 /**
  * Upstream's laptop: its links from before a restart, and an effect each follow
  * attempt here runs first, on its follower's fiber.

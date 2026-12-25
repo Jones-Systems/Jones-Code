@@ -61,6 +61,7 @@ import {
   seedParent,
   delegateToBox,
   taskResult,
+  captureOlderBoxReads,
   captureThreadReads,
   setupDelegation,
 } from "../jones/remoteDelegation/RemoteDelegationHarness.testkit.ts";
@@ -598,7 +599,7 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
   "reads a failed task through full activity pages (%s)",
   (scenario) =>
     Effect.gen(function* () {
-      const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+      const { reads, fetch } = captureOlderBoxReads(yield* FetchHttpClient.Fetch);
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const { thread, a } = yield* setupDelegation();
@@ -684,7 +685,7 @@ it.effect.each([
   "interrupted",
 ] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
   Effect.gen(function* () {
-    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    const { reads, fetch } = captureOlderBoxReads(yield* FetchHttpClient.Fetch);
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const { thread, a } = yield* setupDelegation();
