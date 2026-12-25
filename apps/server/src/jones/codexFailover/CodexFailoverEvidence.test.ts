@@ -214,7 +214,7 @@ it.effect("absent Jones table is harmless and is observed when created later", (
   }).pipe(Effect.provide(memory)),
 );
 
-it.effect("write failure rolls back, never escapes, and permits a later successful record", () =>
+it.live("write failure rolls back, never escapes, and permits a later successful record", () =>
   Effect.gen(function* () {
     const recorder = yield* setup;
     const sql = yield* SqlClient.SqlClient;

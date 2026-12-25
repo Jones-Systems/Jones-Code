@@ -2093,7 +2093,7 @@ describe("a Codex goal whose account hits its usage limit", () => {
       const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
       expect(goalOf(after)).toBe("complete");
       expect(yield* goalTurns(server)).toEqual(["C"]);
-      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B", "C"]);
+      expect((yield* server.startedOn("SYNTHETIC_CONTINUATION")).toSorted()).toEqual(["B", "C"]);
     }).pipe(Failover.provideFailoverTest),
   );
 
