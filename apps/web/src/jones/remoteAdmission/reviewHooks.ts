@@ -13,6 +13,7 @@ import {
   refreshPinnedRows,
   type ReviewState,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import { observeResize } from "../../lib/observeResize";
 import { retainedReviewControllerFor, useReviewController } from "./reviewRuntime";
 
 const noSubscription = () => () => {};
@@ -68,9 +69,7 @@ export function useDecidedRowHeight(rowRef: RefObject<HTMLElement | null>, decid
       undecidedHeight.current = getComputedStyle(element).height;
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeResize(element, measure);
   }, [rowRef, decided]);
 }
 
