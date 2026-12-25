@@ -220,7 +220,7 @@ const pendingItem: WorktreePublishOwnerItem = {
     remoteVisibility: "unknown",
     remoteTipSha: null,
     unpushedCount: 2,
-    unpushedSubjects: ["abc1234 feat: initial work"],
+    unpushedSubjects: ["abc1234 feat: initial work", "def5678 fix: follow-up"],
     isFastForward: true,
     isDefaultBranch: false,
     hasDirtyTracked: true,
@@ -268,6 +268,71 @@ describe("WorktreePublish UI", () => {
     expect(mockState.decisions.map(({ input }) => input.decision)).toEqual(["deny"]);
     expect(screen.container.textContent).not.toContain("failed");
   });
+
+  it("lets the owner open every file and commit that is sent", async () => {
+    const files = Array.from({ length: 13 }, (_, index) => `src/file-${index + 1}.ts`);
+    const commits = Array.from({ length: 9 }, (_, index) => `abc000${index + 1} change`);
+    mockState.listResult = {
+      revision: 1,
+      pendingCount: 1,
+      items: [
+        {
+          ...pendingItem,
+          preflight: {
+            ...pendingItem.preflight!,
+            unpushedCount: commits.length,
+            unpushedSubjects: commits,
+            stagedFiles: files.map((path) => ({ path, status: "added", sizeBytes: null })),
+            stagedCount: files.length,
+            unstagedFiles: [],
+            unstagedCount: 0,
+          },
+        },
+      ],
+      activeFences: [],
+    };
+    await using screen = await render(
+      <WorktreePublishSection environmentId={laptop} label="MacBook Pro" />,
+    );
+
+    const lastFile = screen.getByText("[added] src/file-13.ts");
+    const lastCommit = screen.getByText("abc0009 change");
+    await expect.element(screen.getByText("[added] src/file-12.ts")).toBeVisible();
+    await expect.element(lastFile).not.toBeInTheDocument();
+    await expect.element(lastCommit).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Show all" }).first().click();
+    await expect.element(lastCommit).toBeVisible();
+    await screen.getByRole("button", { name: "Show all" }).click();
+    await expect.element(lastFile).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Push WIP snapshot" })).toBeEnabled();
+  });
+
+  it.each([
+    ["files", { stagedCount: 501 }, /changed files are missing/, true],
+    ["commits", { unpushedCount: 21 }, /commits are missing/, false],
+  ] as const)(
+    "does not publish when a list of %s was cut short",
+    async (_list, cut, notice, canPushBranch) => {
+      mockState.listResult = {
+        revision: 1,
+        pendingCount: 1,
+        items: [{ ...pendingItem, preflight: { ...pendingItem.preflight!, ...cut } }],
+        activeFences: [],
+      };
+      await using screen = await render(
+        <WorktreePublishSection environmentId={laptop} label="MacBook Pro" />,
+      );
+
+      await expect.element(screen.getByText(notice)).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Push WIP snapshot" }))
+        .toBeDisabled();
+      expect(screen.getByRole("button", { name: "Push branch" }).element()).toHaveProperty(
+        "disabled",
+        !canPushBranch,
+      );
+    },
+  );
 
   it("renders approval card with manifest, lets owner opt in safe untracked file, and submits Push WIP snapshot", async () => {
     mockState.decisions.length = 0;

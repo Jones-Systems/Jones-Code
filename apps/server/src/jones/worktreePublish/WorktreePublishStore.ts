@@ -690,6 +690,29 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     },
   );
 
+  /** Takes back an execution that sent nothing, so its owner can review the request again. */
+  const returnToPending = Effect.fn("WorktreePublishStore.returnToPending")(function* (
+    requestId: string,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    // A request has one fence at most, so the unused one goes and a new approval can add its own.
+    yield* sql`
+      DELETE FROM jones_worktree_takeover_fences
+      WHERE request_id = ${requestId} AND state = 'preparing'
+    `;
+    yield* sql`
+      UPDATE jones_worktree_publish_requests
+      SET status = 'pending',
+          decision = NULL,
+          decided_by = NULL,
+          approved_untracked_json = '[]',
+          revision = revision + 1,
+          updated_at = ${now}
+      WHERE request_id = ${requestId} AND status = 'executing'
+    `;
+    bumpChange();
+  }, sql.withTransaction);
+
   const markDenied = Effect.fn("WorktreePublishStore.markDenied")(function* (input: {
     readonly requestId: string;
     readonly denyReason: string | null;
@@ -890,6 +913,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     markPublished,
     markFailed,
     finalizeFailedExecution,
+    returnToPending,
     markDenied,
     markCancelled,
     listOwnerRequests,
