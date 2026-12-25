@@ -1,0 +1,210 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  RunId,
+  RunAttemptId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { RemoteTaskObservation } from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
+  OrchestrationV2ProviderThread,
+  type OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Fixture from "../jones/threadResultDependencies/testkit.ts";
+import { DependencyCommit } from "../jones/threadResultDependencies/DependencyCommit.ts";
+import * as Planned from "../jones/updates/PlannedUpdateContinuityService.ts";
+import * as RemoteReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Registry from "./ProviderAdapterRegistry.ts";
+import * as Replay from "../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as Sessions from "./ProviderSessionManager.ts";
+
+const decodeProviderThread = Schema.decodeEffect(OrchestrationV2ProviderThread);
+const instanceId = ProviderInstanceId.make("codex");
+const adapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("Core recovery tests never execute a provider"),
+} as Adapter.ProviderAdapter["Service"];
+const runtime = Replay.layerWithRegistry(
+  { name: "core-command-recovery" },
+  Registry.layerFromAdapters([adapter]),
+  { databaseLayer: Sqlite.layerMemory, runEffectWorker: false, runContinuationWorker: false },
+).pipe(Layer.provideMerge(Fixture.layer));
+const seedQueuedDispatchTarget = Effect.gen(function* () {
+  const f = yield* Fixture.seed;
+  const providerThreadId = ProviderThreadId.make("core-recovery-queued-target");
+  const provider = yield* decodeProviderThread({
+    id: providerThreadId,
+    appThreadId: f.receiver.id,
+    ownerNodeId: null,
+    driver: adapter.driver,
+    providerInstanceId: instanceId,
+    providerSessionId: null,
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status: "active",
+    firstRunOrdinal: f.receiverRun.ordinal,
+    lastRunOrdinal: f.receiverRun.ordinal,
+    handoffIds: [],
+    forkedFrom: null,
+    createdAt: Fixture.time,
+    updatedAt: Fixture.time,
+  });
+  const receiverRun = { ...f.receiverRun, providerThreadId };
+  yield* f.sink.write({
+    events: [
+      f.event({ type: "provider-thread.updated", threadId: f.receiver.id, payload: provider }),
+      f.event({
+        type: "run.updated",
+        threadId: f.receiver.id,
+        runId: receiverRun.id,
+        payload: receiverRun,
+      }),
+    ],
+  });
+  return { ...f, receiverRun };
+});
+import * as Startup from "../serverRuntimeStartup.ts";
+import type { OrchestrationV2ThreadHandoff } from "@t3tools/contracts/orchestrationV2";
+
+const withoutProvider = Replay.layerWithRegistry(
+  { name: "core-command-recovery" },
+  Registry.layerFromAdapters([]),
+  { databaseLayer: Sqlite.layerMemory, runEffectWorker: false, runContinuationWorker: false },
+).pipe(Layer.provideMerge(Fixture.layer));
+
+const observation: RemoteTaskObservation = {
+  schemaVersion: "t3.remote-task-observation/v1",
+  environmentId: EnvironmentId.make("remote-core"),
+  threadId: ThreadId.make("remote-child"),
+  originalRunId: RunId.make("remote-original"),
+  blockingQuestions: {
+    resumeToken: "core-question",
+    requests: [
+      { requestId: RuntimeRequestId.make("question-1"), runId: RunId.make("remote-original") },
+    ],
+  },
+};
+const openTask = (threadId: ThreadId, runId: RunId, id: string): OrchestrationV2Subagent => ({
+  id: NodeId.make(id),
+  threadId,
+  runId,
+  parentNodeId: NodeId.make("core-parent-node"),
+  origin: "app_owned",
+  createdBy: "agent",
+  driver: ProviderDriverKind.make("remote"),
+  providerInstanceId: instanceId,
+  providerThreadId: null,
+  childThreadId: null,
+  remoteChild: {
+    environmentId: observation.environmentId,
+    threadId: observation.threadId,
+    runId: observation.originalRunId,
+    label: "Remote",
+  },
+  nativeTaskRef: null,
+  prompt: "Question fixture",
+  title: null,
+  model: null,
+  status: "running",
+  result: null,
+  startedAt: Fixture.time,
+  completedAt: null,
+  updatedAt: Fixture.time,
+});
+
+it.effect.each(["here", "departed", "corrupt", "provider-removed", "rewound"] as const)(
+  "a parent that is %s does not keep the server from starting",
+  (state) =>
+    Effect.gen(function* () {
+      const f = yield* seedQueuedDispatchTarget;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const task = openTask(f.receiver.id, f.receiverRun.id, "node:task-1");
+      const idle = { ...f.receiverRun, status: "completed" as const, completedAt: Fixture.time };
+      yield* f.sink.write({
+        events: [
+          f.event({ type: "subagent.updated", threadId: f.receiver.id, payload: task }),
+          f.event({ type: "run.updated", threadId: f.receiver.id, runId: idle.id, payload: idle }),
+        ],
+      });
+      if (state === "departed") {
+        const move = (expected: null | "departing", handoff: OrchestrationV2ThreadHandoff) =>
+          orchestrator.dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make(`move:${handoff.state}`),
+            threadId: f.receiver.id,
+            expected,
+            handoff,
+          } as never);
+        const base = {
+          handoffId: "move-1",
+          environmentId: EnvironmentId.make("other-computer"),
+          label: "Other computer",
+        };
+        // The same two commands ThreadHandoff.start and departOnce send.
+        yield* move(null, { state: "departing", ...base, projectId: ProjectId.make("p") } as never);
+        yield* move("departing", {
+          state: "departed",
+          ...base,
+          threadId: ThreadId.make("moved-thread"),
+        } as never);
+      }
+      // The follower stores the child's question through the production port.
+      yield* orchestrator.observeRemoteTask({
+        parentThreadId: f.receiver.id,
+        taskId: task.id,
+        observation,
+      });
+      if (state === "corrupt")
+        yield* f.sql`UPDATE jones_remote_task_observations SET observation_json = '{invalid'`;
+      const live = yield* orchestrator
+        .reconcileRemoteTaskQuestions(f.receiver.id, task.id)
+        .pipe(Effect.exit);
+      const reached: string[] = [];
+      const step = (name: string) => Effect.sync(() => void reached.push(name));
+      const boot = () =>
+        Startup.runOrderedV2StartupPhases({
+          importLegacyShells: Effect.void,
+          recover: step("recover"),
+          recoverCodexFailover: orchestrator.recoverCodexFailover,
+          recoverSelfSettlements: orchestrator.recoverSelfSettlements,
+          recoverDelegatedTasks: orchestrator.recoverDelegatedTasks,
+          recoverRemoteTaskQuestions: orchestrator.recoverRemoteTaskQuestions,
+          recoverPlannedUpdateQueues: orchestrator.recoverPlannedUpdateQueues,
+          startEffectWorker: step("effect-worker"),
+          autoBootstrap: step("bootstrap"),
+        }).pipe(Effect.exit);
+      const first = yield* boot();
+      const second = yield* boot();
+      const receipts =
+        yield* f.sql`SELECT command_id, status, error FROM orchestration_command_receipts WHERE command_id LIKE 'server:remote-question:%'`;
+      console.log(
+        "OBSERVED",
+        JSON.stringify({ state, live: live._tag, first: first._tag, second: second._tag, reached, receipts }),
+      );
+      assert.equal(first._tag, "Success");
+      assert.equal(second._tag, "Success");
+    }).pipe(Effect.provide(state === "provider-removed" ? withoutProvider : runtime)),
+);

@@ -1,0 +1,1000 @@
+.github/workflows/ci.yml: #1921
+.github/workflows/server-parallel-qualification.yml: #1921
+apps/desktop/src/ipc/methods/notificationBadge.test.ts: #1995 #2105
+apps/desktop/src/ipc/methods/notificationBadge.ts: #1995 #2105
+apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.test.ts: #2109
+apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.ts: #2109
+apps/desktop/src/jones/superwhisper/metaParser.ts: #2109
+apps/desktop/src/jones/superwhisper/recordingActivity.test.ts: #2109
+apps/desktop/src/jones/superwhisper/recordingActivity.ts: #2109
+apps/desktop/src/jones/superwhisper/retranscription.test.ts: #2109
+apps/desktop/src/jones/superwhisper/retranscription.ts: #2109
+apps/desktop/src/jones/superwhisper/superwhisperSession.test.ts: #2109
+apps/desktop/src/jones/superwhisper/superwhisperTestFiles.ts: #2109
+apps/desktop/src/jones/threadMonitor/host.test.ts: #1995 #2105
+apps/desktop/src/jones/threadMonitor/host.ts: #1995 #2105
+apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts: #1979 #2105
+apps/desktop/src/jones/updates/jonesNativeHelperSource.ts: #1979 #2074 #2105
+apps/desktop/src/jones/updates/jonesNativeRecovery.test.ts: #2074
+apps/desktop/src/jones/updates/jonesNativeStartup.test.ts: #1987 #2074 #2105
+apps/desktop/src/jones/updates/jonesNativeStartup.ts: #1987 #2074 #2105
+apps/mobile-nitro/Modules/T3Platform/android/src/main/java/com/margelo/nitro/app/t3platform/HybridT3Platform.kt: #1976 #2105
+apps/mobile-nitro/Modules/T3Platform/ios/HybridT3Platform.swift: #1976 #2105
+apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts: #1976 #2105
+apps/mobile-nitro/src/App.tsx: #1977 #2105
+apps/mobile-nitro/src/connection/storage.ts: #1977 #2105
+apps/mobile-nitro/src/features/keyboard/CommandPalette.tsx: #2049 #2105
+apps/mobile-nitro/src/features/notifications/pushRegistration.ts: #1976 #2105
+apps/mobile-nitro/src/features/settings/ScheduledTaskPickers.tsx: #2049 #2105
+apps/mobile-nitro/src/features/settings/ScheduledTasksScreen.tsx: #1998 #2105
+apps/mobile-nitro/src/features/thread/Composer.tsx: #1977 #2105
+apps/mobile-nitro/src/features/thread/QueueSheet.tsx: #1978
+apps/mobile-nitro/src/features/thread/git/threadGit.ts: #1971 #1976 #1977 #1982 #2105
+apps/mobile-nitro/src/features/voice/environmentTranscriber.test.ts: #1994 #2105
+apps/mobile-nitro/src/features/voice/voiceSession.ts: #1994 #2105
+apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts: #1977 #2105
+apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts: #1977 #2105
+apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts: #1977 #2105
+apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts: #1977 #2105
+apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile-nitro/src/jones/savedDrafts/savedComputers.test.ts: #1977 #2105
+apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts: #1977 #2105
+apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts: #1971 #1976 #1977 #1982 #2105
+apps/mobile-nitro/src/jones/signOut/signOut.test.ts: #1976 #2105
+apps/mobile-nitro/src/state/cloud.ts: #1976 #2105
+apps/mobile-nitro/src/state/composerAttachments.test.ts: #1978
+apps/mobile-nitro/src/state/composerAttachments.ts: #1977 #2105
+apps/mobile-nitro/src/state/composerDrafts.test.ts: #1978
+apps/mobile-nitro/src/state/composerDrafts.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile-nitro/src/state/newChat.test.ts: #1977 #2105
+apps/mobile-nitro/src/state/newChat.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile-nitro/src/state/reviewComments.test.ts: #1977 #2105
+apps/mobile-nitro/src/state/reviewComments.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile-nitro/src/state/threadList.ts: #2049 #2105
+apps/mobile-nitro/src/state/threadOutbox.ts: #1977 #2105
+apps/mobile-nitro/src/state/threadRun.ts: #1978 #2036
+apps/mobile-nitro/src/state/threads.ts: #1977 #2105
+apps/mobile-nitro/src/state/voice.ts: #1994 #2105
+apps/mobile/src/Stack.tsx: #2070
+apps/mobile/src/features/agent-awareness/notificationNavigation.ts: #1997 #2105
+apps/mobile/src/features/agent-awareness/remoteRegistration.ts: #1976 #2105
+apps/mobile/src/features/cloud/CloudAuthProvider.test.ts: #1976 #2105
+apps/mobile/src/features/cloud/cloudAccountService.ts: #1976 #2105
+apps/mobile/src/features/home/HomeScreen.tsx: #2027 #2105
+apps/mobile/src/features/keyboard/CommandPalette.tsx: #2049 #2105
+apps/mobile/src/features/settings/OpenRouterSignIn.tsx: #2021 #2105
+apps/mobile/src/features/settings/ScheduledTaskPickerScreens.tsx: #2049 #2105
+apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx: #1998 #2049 #2105
+apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx: #1998 #2105
+apps/mobile/src/features/threads/QuestionAttachments.tsx: #2017 #2105
+apps/mobile/src/features/threads/ThreadDetailScreen.tsx: #1955 #2087 #2105
+apps/mobile/src/features/threads/ThreadGitControls.tsx: #1971 #1976 #1977 #1982 #2105
+apps/mobile/src/features/threads/ThreadQueueControl.tsx: #1978 #2036
+apps/mobile/src/features/threads/ThreadSettingsSheet.tsx: #1978 #2036
+apps/mobile/src/features/threads/git/GitConfirmSheet.test.tsx: #1971 #1976 #1977 #1982 #2105
+apps/mobile/src/features/threads/git/GitConfirmSheet.tsx: #1971 #1976 #1977 #1982 #2105
+apps/mobile/src/features/threads/git/GitOverviewSheet.tsx: #1971 #1976 #1977 #1982 #2105
+apps/mobile/src/features/threads/thread-work-log.tsx: #2089
+apps/mobile/src/features/threads/threadQueueControlPresentation.test.ts: #2036
+apps/mobile/src/features/threads/threadQueueControlPresentation.ts: #2036
+apps/mobile/src/features/voice-input/VoiceInputProvider.tsx: #1994 #2105
+apps/mobile/src/features/voice-input/voiceDestination.ts: #1994 #2105
+apps/mobile/src/features/workstreams/useWorkstreams.tsx: #2047 #2105
+apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx: #1943 #2087 #2097 #2105
+apps/mobile/src/jones/mobileOrchestrator/MainsButton.tsx: #2070
+apps/mobile/src/jones/mobileOrchestrator/MobileOrchestratorScreen.tsx: #2103 #2106
+apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx: #1943 #2070 #2087 #2097 #2105
+apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.tsx: #2070 #2097
+apps/mobile/src/jones/mobileOrchestrator/OrchestratorMainsSheet.tsx: #2070
+apps/mobile/src/jones/mobileOrchestrator/ProjectedDispatcherFailure.tsx: #1943 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/RoutingThreadPicker.tsx: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/answerReplyDrafts.test.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2097 #2105
+apps/mobile/src/jones/mobileOrchestrator/clarificationReplyStore.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/dispatcherChoice.test.tsx: #1964
+apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts: #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts: #2103 #2106
+apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.ts: #1943 #2087 #2103 #2105 #2106
+apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts: #1943 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.ts: #1943 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/dispatcherPreamble.ts: #2097
+apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts: #2103 #2106
+apps/mobile/src/jones/mobileOrchestrator/draft.test.ts: #2097
+apps/mobile/src/jones/mobileOrchestrator/draft.ts: #2097
+apps/mobile/src/jones/mobileOrchestrator/queues.test.ts: #2097
+apps/mobile/src/jones/mobileOrchestrator/requestIdentity.test.ts: #2097
+apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts: #2097
+apps/mobile/src/jones/mobileOrchestrator/useDispatcherResend.ts: #1943 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/useDispatcherSelection.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/jones/mobileOrchestrator/useMains.ts: #2070
+apps/mobile/src/jones/mobileOrchestrator/useManualThreadOverride.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/jones/questionAnswer/answers.test.ts: #2017 #2105
+apps/mobile/src/jones/questionAnswer/answers.ts: #2017 #2105
+apps/mobile/src/jones/queue/QueuedSteerBatchAction.tsx: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/jones/savedDrafts/deletedThreadDrafts.ts: #1996 #2105
+apps/mobile/src/jones/settlementNotifications/SettlementNotificationOverlay.tsx: #2054
+apps/mobile/src/jones/settlementNotifications/navigation.test.ts: #1997 #2105
+apps/mobile/src/jones/settlementNotifications/readThreadAlerts.ts: #1997 #2105
+apps/mobile/src/jones/signOut/nativePushes.ts: #1976 #2105
+apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx: #2014 #2105
+apps/mobile/src/jones/threadResultDependencies/presentation.test.ts: #1955 #2087 #2105
+apps/mobile/src/lib/storage.test.ts: #1959 #1964
+apps/mobile/src/persistence/mobile-preferences.ts: #1959 #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/state/composer-attachment-uploads.test.ts: #1996 #2105
+apps/mobile/src/state/composer-attachment-uploads.ts: #1996 #2105
+apps/mobile/src/state/preferences.test.ts: #1971 #1976 #1977 #1982 #2087 #2105
+apps/mobile/src/state/queries.ts: #2049 #2105
+apps/mobile/src/state/queued-run-edit.test.ts: #1978 #2036
+apps/mobile/src/state/queued-run-edit.ts: #1978 #2036
+apps/mobile/src/state/thread-model-selection.ts: #1978 #2036
+apps/mobile/src/state/thread-task-permissions.test.ts: #2017 #2105
+apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts: #2097
+apps/mobile/src/state/use-selected-thread-git-actions.ts: #1971 #1976 #1977 #1982 #2105
+apps/mobile/src/state/use-selected-thread-requests.test.tsx: #2017 #2105
+apps/mobile/src/state/use-selected-thread-requests.ts: #2017 #2105
+apps/mobile/src/state/use-thread-composer-state.ts: #1978 #2036
+apps/server-swap-cli/cli.cjs: #1969
+apps/server-swap-cli/cli.test.cjs: #1969
+apps/server-swap-cli/core.cjs: #1969
+apps/server-swap-cli/core.test.cjs: #1969
+apps/server-swap-cli/files.cjs: #1969
+apps/server-swap-cli/fleet.cjs: #1969
+apps/server-swap-cli/fleet.test.cjs: #1969
+apps/server-swap-cli/moves.cjs: #1969
+apps/server-swap-cli/native.cjs: #1969
+apps/server-swap-cli/native.test.cjs: #1969
+apps/server-swap-cli/transport.cjs: #1969
+apps/server-swap-cli/transport.test.cjs: #1969
+apps/server/scripts/jones/currentFixtures.test.ts: #1459 #1958 #1978 #1981 #2036 #2054 #2070 #2079 #2089 #2104
+apps/server/src/assets/AssetAccess.test.ts: #1785
+apps/server/src/assets/AssetAccess.ts: #1785
+apps/server/src/auth/RpcAuthorization.test.ts: #1982 #2105
+apps/server/src/cli/servicePreflight.ts: #2048 #2105
+apps/server/src/cloud/servicePreflight.ts: #2048 #2105
+apps/server/src/environment/ServerEnvironment.ts: #1459 #2089
+apps/server/src/guest/GuestShareService.test.ts: #1967 #1990 #2003 #2087 #2105
+apps/server/src/guest/GuestShareService.ts: #1967 #1990 #2003 #2087 #2105
+apps/server/src/guest/http.test.ts: #1990 #2105
+apps/server/src/guest/http.ts: #1990 #2105
+apps/server/src/http.ts: #1785
+apps/server/src/jones/accountRouting/AccountRoutingControlService.ts: #2104
+apps/server/src/jones/accountRouting/claudeBilling.ts: #2104
+apps/server/src/jones/accountRouting/claudeEvidence.test.ts: #2104
+apps/server/src/jones/accountRouting/claudeEvidence.ts: #2104
+apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts: #2104
+apps/server/src/jones/accountRouting/policy.test.ts: #2104
+apps/server/src/jones/accountRouting/policy.ts: #2104
+apps/server/src/jones/accountRouting/routingPolicy.ts: #2104
+apps/server/src/jones/accountRouting/routingPolicyStore.ts: #2104
+apps/server/src/jones/accountRouting/selectAutoAccount.test.ts: #2104
+apps/server/src/jones/accountRouting/selectAutoAccount.ts: #2104
+apps/server/src/jones/assets/AssetSessionGrants.ts: #1785
+apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts: #1459
+apps/server/src/jones/attentionInbox/AttentionInboxService.ts: #1459
+apps/server/src/jones/attentionInbox/ws.ts: #1459
+apps/server/src/jones/cleanup/DeletionWorktreeRemoval.ts: #2000 #2105
+apps/server/src/jones/cleanup/RewindSnapshots.ts: #1961 #1967 #2003 #2087 #2105
+apps/server/src/jones/cli/accountRouting.ts: #2104
+apps/server/src/jones/cloud/qualifiedBackup.test.ts: #1979 #2105
+apps/server/src/jones/cloud/qualifiedBackup.ts: #1979 #2105
+apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts: #1979 #2105
+apps/server/src/jones/cloud/qualifiedDarwinRuntime.ts: #1979 #2105
+apps/server/src/jones/cloud/qualifiedRollback.test.ts: #2048 #2105
+apps/server/src/jones/cloud/qualifiedRollback.ts: #2048 #2105
+apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts: #1949 #1978 #2036
+apps/server/src/jones/codexFailover/CodexFailover.test.ts: #1958 #1978 #2036 #2101
+apps/server/src/jones/codexFailover/CodexFailover.testkit.ts: #1949 #1958 #1978 #2036
+apps/server/src/jones/codexFailover/CodexFailover.ts: #1958 #1978 #2036
+apps/server/src/jones/codexFailover/CodexFailoverEvidence.test.ts: #1949 #1958 #1978 #2036
+apps/server/src/jones/codexFailover/CodexFailoverEvidence.ts: #1958 #1978
+apps/server/src/jones/codexFailover/CodexFailoverLineage.ts: #2101
+apps/server/src/jones/codexFailover/CodexFailoverNativeEvidence.test.ts: #1949 #1958 #1978 #2036
+apps/server/src/jones/codexFailover/CodexGoalRestart.ts: #1958 #1978
+apps/server/src/jones/codexFailover/MessageAccountChoice.ts: #1978 #2036
+apps/server/src/jones/destructiveGuardHold/tools.ts: #1459
+apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts: #2106
+apps/server/src/jones/dispatcher/DispatcherRunTelemetry.ts: #2106
+apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts: #2103 #2106
+apps/server/src/jones/dispatcher/DispatcherSlotService.ts: #2103 #2106
+apps/server/src/jones/dispatcher/RecoveryAccounts.ts: #2103 #2106
+apps/server/src/jones/dispatcher/degradationAlerts.ts: #2103 #2106
+apps/server/src/jones/dispatcher/failoverOrderStore.test.ts: #2103 #2106
+apps/server/src/jones/dispatcher/failureRecovery.test.ts: #2103 #2106
+apps/server/src/jones/dispatcher/failureRecovery.ts: #2103 #2106
+apps/server/src/jones/dispatcher/modelSummary.ts: #2106
+apps/server/src/jones/dispatcher/recoveryStore.ts: #2103 #2106
+apps/server/src/jones/dispatcher/retiredThreads.ts: #2103 #2106
+apps/server/src/jones/dispatcher/rotationPolicy.ts: #2103 #2106
+apps/server/src/jones/dispatcher/rotationSafety.ts: #2103 #2106
+apps/server/src/jones/dispatcher/runRecords.ts: #2106
+apps/server/src/jones/dispatcher/slotStore.ts: #2103 #2106
+apps/server/src/jones/dispatcher/tools.ts: #2106
+apps/server/src/jones/dispatcher/unansweredRequests.ts: #2103 #2106
+apps/server/src/jones/externalRequests/ExternalRequestDelivery.test.ts: #1459
+apps/server/src/jones/externalRequests/ExternalRequestDelivery.ts: #1459
+apps/server/src/jones/externalRequests/ExternalRequestService.test.ts: #1459
+apps/server/src/jones/externalRequests/ExternalRequestService.ts: #1459
+apps/server/src/jones/externalRequests/classifier.test.ts: #1459
+apps/server/src/jones/externalRequests/classifier.ts: #1459
+apps/server/src/jones/externalRequests/digest.ts: #1459
+apps/server/src/jones/externalRequests/framing.ts: #1459
+apps/server/src/jones/externalRequests/intake.test.ts: #1459
+apps/server/src/jones/externalRequests/intake.ts: #1459
+apps/server/src/jones/externalRequests/lineageCommit.ts: #1459
+apps/server/src/jones/externalRequests/registration.ts: #1459
+apps/server/src/jones/externalRequests/routing.ts: #1459
+apps/server/src/jones/externalRequests/store.ts: #1459
+apps/server/src/jones/externalRequests/testFixtures.ts: #1459
+apps/server/src/jones/externalRequests/ws.ts: #1459
+apps/server/src/jones/fleetUpdates/quietSignals.ts: #2004 #2105
+apps/server/src/jones/fleetUpdates/service.test.ts: #2041
+apps/server/src/jones/fleetUpdates/service.ts: #2041
+apps/server/src/jones/git/fullClone.test.ts: #1984 #2105
+apps/server/src/jones/git/privateClone.ts: #1984 #2105
+apps/server/src/jones/goals/GoalControl.integration.test.ts: #1958 #1978 #2108
+apps/server/src/jones/historyMirror/HistoryMirror.integration.test.ts: #2090 #2100 #2105
+apps/server/src/jones/historyMirror/HistoryMirror.ts: #2090 #2100 #2105
+apps/server/src/jones/historyMirror/cli.ts: #2100
+apps/server/src/jones/historyMirror/historyMirror.prop.test.ts: #2100
+apps/server/src/jones/historyMirror/http.ts: #2100
+apps/server/src/jones/historyMirror/peerHttp.ts: #2100
+apps/server/src/jones/historyMirror/reads.ts: #2090 #2100 #2105
+apps/server/src/jones/historyMirror/replica.test.ts: #2090 #2100 #2105
+apps/server/src/jones/historyMirror/replica.ts: #2090 #2100 #2105
+apps/server/src/jones/historyMirror/sourceExport.ts: #2100
+apps/server/src/jones/historyMirror/syncLog.ts: #2100
+apps/server/src/jones/historyMirror/syncMeter.ts: #2100
+apps/server/src/jones/historyMirror/syncResponse.ts: #2100
+apps/server/src/jones/historyMirror/windowDigest.ts: #2100
+apps/server/src/jones/historyMirror/wsWiring.test.ts: #2100
+apps/server/src/jones/hostAdmission/HostLoad.ts: #1953
+apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts: #1953
+apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts: #1953
+apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.ts: #1953
+apps/server/src/jones/hostAdmission/tools.ts: #1953
+apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts: #2097
+apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts: #1459
+apps/server/src/jones/ingressProvenance/mcp.test.ts: #1459
+apps/server/src/jones/ingressProvenance/mcp.ts: #1459
+apps/server/src/jones/ingressProvenance/principal.ts: #1459
+apps/server/src/jones/ingressProvenance/store.ts: #1459
+apps/server/src/jones/ingressProvenance/turnOriginNote.ts: #2097
+apps/server/src/jones/launchAdmission/launchAdmission.test.ts: #1953
+apps/server/src/jones/legacyBootstrap/Storage.test.ts: #2072
+apps/server/src/jones/legacyBootstrap/Storage.ts: #2072
+apps/server/src/jones/linkedThreads/LinkedThreads.test.ts: #2079
+apps/server/src/jones/linkedThreads/LinkedThreads.ts: #2079
+apps/server/src/jones/linkedThreads/handoff.test.ts: #1970 #1988 #2079
+apps/server/src/jones/linkedThreads/handoff.ts: #1970 #1988 #2079
+apps/server/src/jones/linkedThreads/repository.ts: #2079
+apps/server/src/jones/liveness/mainThreadActivity.ts: #2100
+apps/server/src/jones/mcp/SelfSettlementCaller.test.ts: #2054
+apps/server/src/jones/mcp/SelfSettlementCaller.ts: #2054
+apps/server/src/jones/mcp/accountRoutingControl.ts: #2104
+apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts: #2102
+apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.ts: #2102
+apps/server/src/jones/mcp/routingIndex/handlers.ts: #2102
+apps/server/src/jones/mcp/routingIndex/lookupWords.ts: #2102
+apps/server/src/jones/mcp/routingIndex/ranking.ts: #2102
+apps/server/src/jones/mcp/routingIndex/reads.ts: #2102
+apps/server/src/jones/mcp/routingIndex/tools.ts: #2102
+apps/server/src/jones/mcp/toolCatalog/golden/PROVENANCE.md: #1786 #1953 #1993 #2054 #2102 #2106
+apps/server/src/jones/mcp/toolCatalog/golden/SHA256SUMS: #1786 #1953 #1993 #2054 #2102 #2106
+apps/server/src/jones/mcp/toolCatalog/golden/tool-catalog.ndjson: #1786 #1953 #1993 #2054 #2102 #2106
+apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts: #2101
+apps/server/src/jones/nativeCreation/NativeStartAdmission.ts: #2101
+apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts: #1950 #1981 #2089
+apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts: #2052 #2105
+apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts: #1970 #1988 #2084 #2088 #2105
+apps/server/src/jones/orchestration-sync-597f909c/AcpAdapterV2.test.ts: #2023 #2105
+apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts: #2104
+apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts: #1970 #1988 #2084 #2088 #2105
+apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts: #1949 #1978 #2036
+apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts: #1935 #2087 #2105
+apps/server/src/jones/orchestration/ControlAdmission.test.ts: #2089
+apps/server/src/jones/orchestration/ControlAdmission.ts: #2089
+apps/server/src/jones/orchestration/LateSteer.test.ts: #1949 #1978
+apps/server/src/jones/orchestration/LateSteer.ts: #1949 #1978 #2036
+apps/server/src/jones/orchestration/ProviderTurnStart.testkit.ts: #2089
+apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts: #1949 #1978 #2052 #2105
+apps/server/src/jones/orchestration/QueuedSteerBatch.ts: #2052 #2105
+apps/server/src/jones/orchestration/RestartHoldRelease.ts: #2089
+apps/server/src/jones/orchestration/RestartHoldStore.ts: #1981 #2089
+apps/server/src/jones/orchestration/RestartPreparation.test.ts: #1950 #1981 #2089
+apps/server/src/jones/orchestration/RestartPreparation.ts: #1950 #1981 #2089
+apps/server/src/jones/orchestration/SteerRecovery.ts: #1949 #1978 #2036
+apps/server/src/jones/orchestration/WaitAlertTime.ts: #1988 #2009 #2105
+apps/server/src/jones/orchestration/WorkspaceHandoffDelegation.testkit.ts: #1935 #2087 #2105
+apps/server/src/jones/orchestration/WorkspaceInterrupt.ts: #1935 #2087 #2105
+apps/server/src/jones/orchestration/deliveryLifecycle.integration.test.ts: #2091 #2105
+apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts: #2054
+apps/server/src/jones/peerPersistence/PeerPersistence.test.ts: #1983 #2105
+apps/server/src/jones/peerTransport/Forwarding.ts: #2072
+apps/server/src/jones/peerTransport/PeerForwardingMocked.test.ts: #2106
+apps/server/src/jones/peerTransport/PeerLinkLifecycle.test.ts: #1983 #2105
+apps/server/src/jones/peerTransport/PeerMcpSessions.test.ts: #2072
+apps/server/src/jones/peerTransport/PeerMcpTransport.ts: #2072
+apps/server/src/jones/peerTransport/linkRenewal.ts: #1983 #2105
+apps/server/src/jones/peerTransport/sessionAnswers.ts: #2072
+apps/server/src/jones/persistence/JonesMigrations.ts: #1459 #1958 #1978 #1981 #2036 #2054 #2070 #2079 #2089 #2103 #2104 #2106
+apps/server/src/jones/persistence/Migrations.test.ts: #1459 #1958 #1978 #1981 #2036 #2054 #2070 #2079 #2089 #2103 #2104 #2106
+apps/server/src/jones/persistence/Migrations/190_JonesExternalRequests.ts: #1459
+apps/server/src/jones/persistence/Migrations/204_JonesMessageAccountChoices.ts: #2036
+apps/server/src/jones/persistence/Migrations/206_JonesDispatcherRecoveries.ts: #2103 #2106
+apps/server/src/jones/persistence/Migrations/206_JonesSelfSettlementAnswers.ts: #2054
+apps/server/src/jones/persistence/Migrations/207_JonesCodexGoalRestarts.ts: #1958 #1978
+apps/server/src/jones/persistence/Migrations/207_JonesDispatcherRuns.ts: #2106
+apps/server/src/jones/persistence/Migrations/208_JonesMessageAccountChoices.ts: #1978
+apps/server/src/jones/persistence/Migrations/208_JonesScheduledTaskMainStatus.ts: #2070
+apps/server/src/jones/persistence/Migrations/209_JonesRestartHolds.ts: #1981 #2089
+apps/server/src/jones/persistence/Migrations/210_JonesRestartHoldReleases.ts: #2089
+apps/server/src/jones/persistence/Migrations/211_JonesThreadHandoffOffers.ts: #2079
+apps/server/src/jones/persistence/Migrations/212_JonesClaudeBillingReadings.ts: #2104
+apps/server/src/jones/persistence/Migrations/SparseLedgerMigrations.test.ts: #2054
+apps/server/src/jones/persistence/UpstreamIsolation.test.ts: #1459 #1958 #1978 #1981 #2036 #2054 #2070 #2079 #2089 #2103 #2104 #2106
+apps/server/src/jones/platformCompatibility/mcp/toolkits/orchestrator/tools.test.ts: #2054
+apps/server/src/jones/previewPrivacy/downloadPromotion.ts: #1786
+apps/server/src/jones/previewPrivacy/mcp.ts: #1786
+apps/server/src/jones/previewPrivacy/privateTakeover.ts: #1786
+apps/server/src/jones/previewPrivacy/secretRefGuard.ts: #1786 #1954 #2087 #2105
+apps/server/src/jones/processPlacement/macWorkloadPriority.ts: #2095
+apps/server/src/jones/processPlacement/processPlacementRuntime.ts: #2095
+apps/server/src/jones/processPlacement/processPlacementSpawner.test.ts: #2095
+apps/server/src/jones/provider/RecoveryStartParentStop.integration.test.ts: #2089
+apps/server/src/jones/provider/UnsentStartRecovery.integration.test.ts: #2089
+apps/server/src/jones/provider/claudeResetAccount.ts: #2011
+apps/server/src/jones/provider/claudeResetClaims.ts: #1989
+apps/server/src/jones/provider/claudeUsageProbe.test.ts: #1989 #2011
+apps/server/src/jones/provider/codex/codexResetAccount.ts: #2011
+apps/server/src/jones/provider/codex/codexResets.testkit.ts: #2011
+apps/server/src/jones/provider/resetClaims.ts: #2011
+apps/server/src/jones/provider/silenceContinuation/admission.ts: #2099
+apps/server/src/jones/provider/silenceContinuation/continuation.integration.test.ts: #2099
+apps/server/src/jones/provider/silenceContinuation/policy.ts: #2099
+apps/server/src/jones/providerRetirement/AccountTransferRetirement.integration.test.ts: #1950 #1981 #2089
+apps/server/src/jones/providerRetirement/RetirementLedger.test.ts: #2089
+apps/server/src/jones/providerRetirement/RetirementLedger.ts: #2089
+apps/server/src/jones/providerRetirement/writerAbsence.test.ts: #1950 #1981 #2089
+apps/server/src/jones/providerRetirement/writerAbsence.ts: #1950 #1981 #2089
+apps/server/src/jones/pullRequestSweep/linkedNumbers.ts: #2072
+apps/server/src/jones/pullRequestSweep/requestedLookup.ts: #2072
+apps/server/src/jones/pullRequestWatch/rateLimitNotice.ts: #2000 #2105
+apps/server/src/jones/pullRequestWatch/wakeSender.ts: #2000 #2105
+apps/server/src/jones/pullRequestWatch/watchSupervision.test.ts: #1967 #2000 #2003 #2087 #2105
+apps/server/src/jones/pullRequestWatch/watchSupervision.testkit.ts: #2000 #2105
+apps/server/src/jones/pullRequestWatch/watchSupervision.ts: #1967 #2003 #2087 #2105
+apps/server/src/jones/remoteAdmission/ReceiverAccess.test.ts: #2092
+apps/server/src/jones/remoteAdmission/ReceiverAccess.ts: #2092
+apps/server/src/jones/remoteAdmission/RemoteAdmission.ts: #2060 #2092 #2105
+apps/server/src/jones/remoteAdmission/ownerOnlyScreening.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.test.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.test.ts: #2060 #2105
+apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts: #2060 #2105
+apps/server/src/jones/remoteAdmissionIntegration/ReviewService.ts: #2060 #2092 #2105
+apps/server/src/jones/remoteAdmissionIntegration/managedAccessLink.test.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/receiverP1.test.ts: #2060 #2092 #2105
+apps/server/src/jones/remoteAdmissionIntegration/receiverP1.testkit.ts: #2092
+apps/server/src/jones/remoteDelegation/FinalText.test.ts: #2110
+apps/server/src/jones/remoteDelegation/FinalText.ts: #1970 #1988 #2110
+apps/server/src/jones/remoteDelegation/FollowUp.test.ts: #1970 #1988 #2053 #2088 #2105
+apps/server/src/jones/remoteDelegation/FollowUp.ts: #1970 #1988 #2053 #2088 #2105
+apps/server/src/jones/remoteDelegation/IntentStore.test.ts: #2108
+apps/server/src/jones/remoteDelegation/Lifecycle.test.ts: #1955 #2087 #2105
+apps/server/src/jones/remoteDelegation/Lifecycle.ts: #1955 #2087 #2105
+apps/server/src/jones/remoteDelegation/LimitResume.ts: #1988
+apps/server/src/jones/remoteDelegation/ObservationHooks.ts: #1988
+apps/server/src/jones/remoteDelegation/OriginLookup.ts: #1993
+apps/server/src/jones/remoteDelegation/PeerMonitor.test.ts: #2025 #2105
+apps/server/src/jones/remoteDelegation/PeerMonitor.ts: #2025 #2072 #2105
+apps/server/src/jones/remoteDelegation/RemoteDelegationHarness.testkit.ts: #1970 #1988 #2110
+apps/server/src/jones/remoteDelegation/RemoteDelegationMocked.test.ts: #1955 #2072 #2087 #2105 #2110
+apps/server/src/jones/remoteDelegation/Runtime.ts: #1955 #1970 #1988 #2072 #2087 #2105
+apps/server/src/jones/remoteDelegation/SendProof.ts: #1970 #1988 #2034 #2084 #2088 #2105
+apps/server/src/jones/resourceTelemetry/DatabaseLog.ts: #1956 #2087 #2105
+apps/server/src/jones/scheduledTasks/mainStatus.ts: #2070
+apps/server/src/jones/scheduledTasks/scheduledTaskEdits.test.ts: #2070
+apps/server/src/jones/scheduledTasks/webhookRunRecovery.test.ts: #1961 #1967 #2003 #2087 #2105
+apps/server/src/jones/scheduledTasks/webhookRunRecovery.ts: #1961 #1967 #2003 #2087 #2105
+apps/server/src/jones/serverParallelism/capturedSampling.ts: #1921
+apps/server/src/jones/serverParallelism/combinedQualification.integration.test.ts: #1921
+apps/server/src/jones/serverParallelism/combinedQualification.ts: #1921
+apps/server/src/jones/serverParallelism/diagnosticObservation.test.ts: #1921
+apps/server/src/jones/serverParallelism/diagnosticObservation.ts: #1921
+apps/server/src/jones/serverParallelism/fixtureSync.ts: #1921
+apps/server/src/jones/serverParallelism/macosNativePoolCensus.ts: #1921
+apps/server/src/jones/serverParallelism/nativeGenerationEvidence.test.ts: #1921
+apps/server/src/jones/serverParallelism/nativeGenerationEvidence.ts: #1921
+apps/server/src/jones/serverParallelism/nativeProcess.integration.test.ts: #1921
+apps/server/src/jones/serverParallelism/nativeQualification.ts: #1921
+apps/server/src/jones/serverParallelism/nativeThreadBudget.test.ts: #1921
+apps/server/src/jones/serverParallelism/nativeThreadBudget.ts: #1921
+apps/server/src/jones/serverParallelism/nativeWorkspace.testkit.ts: #1921
+apps/server/src/jones/serverParallelism/observerSymmetry.ts: #1921
+apps/server/src/jones/serverParallelism/primitives.test.ts: #1921
+apps/server/src/jones/serverParallelism/qualificationComparison.test.ts: #1921
+apps/server/src/jones/serverParallelism/qualificationComparison.ts: #1921
+apps/server/src/jones/serverParallelism/qualificationFixture.test.ts: #1921
+apps/server/src/jones/serverParallelism/qualificationFixture.ts: #1921
+apps/server/src/jones/serverParallelism/qualificationRetention.test.ts: #1921
+apps/server/src/jones/serverParallelism/qualificationRetention.ts: #1921
+apps/server/src/jones/serverParallelism/resourceSamples.test.ts: #1921
+apps/server/src/jones/serverParallelism/resourceSamples.ts: #1921
+apps/server/src/jones/serverParallelism/snapshotQualification.ts: #1921
+apps/server/src/jones/serverParallelism/writerPacing.ts: #1921
+apps/server/src/jones/settingsHealth/ProviderContinuity.test.ts: #2033 #2105
+apps/server/src/jones/settingsHealth/ProviderContinuity.ts: #2033 #2105
+apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts: #2054
+apps/server/src/jones/settlementOrigins/SettlementOrigins.ts: #2054
+apps/server/src/jones/settlementOrigins/projectRemaining.ts: #2054
+apps/server/src/jones/slotPool/SlotPoolLivePorts.ts: #1972 #1993 #2087 #2105
+apps/server/src/jones/slotPool/SlotPoolPorts.ts: #1993
+apps/server/src/jones/slotPool/SlotPoolReconciler.ts: #1993
+apps/server/src/jones/slotPool/SlotPoolService.ts: #1993
+apps/server/src/jones/slotPool/SlotPoolStore.ts: #1993
+apps/server/src/jones/slotPool/census.ts: #1993
+apps/server/src/jones/slotPool/leafEnding.ts: #1993
+apps/server/src/jones/slotPool/slotPool.test.ts: #1953 #1972 #1993 #2087 #2105
+apps/server/src/jones/slotPool/tools.ts: #1993
+apps/server/src/jones/terminal/TerminalHistoryWorker.ts: #1985 #2105
+apps/server/src/jones/terminal/TerminalManagerMocked.test.ts: #1985 #2105
+apps/server/src/jones/testing/SqlReads.testkit.ts: #2101
+apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts: #1950 #1981 #2089
+apps/server/src/jones/threadConfiguration/prepareExecutionSession.ts: #2089
+apps/server/src/jones/threadConfiguration/testkit.ts: #1950 #1981 #2089
+apps/server/src/jones/threadResultDependencies/DependencyReactor.test.ts: #1970 #1988 #2086 #2105
+apps/server/src/jones/threadResultDependencies/DependencyReactor.ts: #1970 #1988 #2086 #2105
+apps/server/src/jones/updates/UpdateAdmissionFence.ts: #2004 #2105
+apps/server/src/jones/updates/followerPolicy.test.ts: #2004 #2105
+apps/server/src/jones/updates/followerPolicy.ts: #2004 #2105
+apps/server/src/jones/updates/installDoctorFleet.test.ts: #1979 #2105
+apps/server/src/jones/updates/installDoctorFleet.ts: #1979 #2105
+apps/server/src/jones/updates/launcherHandoff.test.ts: #2004 #2105
+apps/server/src/jones/updates/migrationPlan.test.ts: #1459 #1958 #1978 #1981 #2036 #2054 #2070 #2079 #2089 #2103 #2104 #2106
+apps/server/src/jones/updates/preparation/lifecycle.test.ts: #1979 #2105
+apps/server/src/jones/updates/preparation/lifecycle.ts: #1979 #2105
+apps/server/src/jones/updates/preparation/nativeEffectsRecovery.test.ts: #1979 #2105
+apps/server/src/jones/updates/preparation/nativeEffectsRecovery.ts: #1979 #2105
+apps/server/src/jones/updates/preparation/protocol.test.ts: #1979 #2105
+apps/server/src/jones/updates/preparation/protocol.ts: #1979 #2105
+apps/server/src/jones/updates/preparation/supervisor.test.ts: #1979 #2105
+apps/server/src/jones/workspace/SearchGitProbe.ts: #2006 #2105
+apps/server/src/jones/workspace/contentSearchWords.ts: #2006 #2105
+apps/server/src/jones/workspace/nativeSearchRuntime.test.ts: #2006 #2105
+apps/server/src/jones/workspace/nativeSearchRuntime.ts: #2006 #2105
+apps/server/src/jones/workspaceInspection/WorkspaceInspection.integration.test.ts: #2096
+apps/server/src/jones/workspaceInspection/snapshotGit.ts: #2051
+apps/server/src/jones/workspaceInspection/tools.ts: #2096
+apps/server/src/jones/workspaceLifecycle/ManagedConsumer.testkit.ts: #2108
+apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts: #2089
+apps/server/src/jones/workspaceRetirement/PreserveBranch.testkit.ts: #2005 #2105
+apps/server/src/jones/workspaceRetirement/PreserveBranch.ts: #2005 #2105
+apps/server/src/jones/workspaceRetirement/Runtime.ts: #1967 #2003 #2087 #2105 #2108
+apps/server/src/jones/workspaceRetirement/SettlementEligibility.test.ts: #1967 #2003 #2087 #2105
+apps/server/src/jones/workspaceRetirement/SettlementLifecycle.test.ts: #2108
+apps/server/src/jones/workstreams/personal/agentService.ts: #1972 #1993 #2087 #2105
+apps/server/src/jones/workstreams/personal/service.test.ts: #1972 #1993 #2087 #2105
+apps/server/src/jones/worktreePublish/WorktreePublish.test.ts: #1957 #1980 #1986 #2051 #2057 #2087 #2105
+apps/server/src/jones/worktreePublish/WorktreePublishService.ts: #1957 #1980 #1986 #2051 #2057 #2087 #2105
+apps/server/src/jones/worktreePublish/WorktreePublishStore.ts: #1980 #1986 #2051 #2057
+apps/server/src/jones/worktreePublish/publishGit.ts: #1980 #1986 #2051 #2057
+apps/server/src/jones/worktreePublish/registration.ts: #2051
+apps/server/src/jones/worktreePublish/secretScan.ts: #1980 #1986 #2051 #2057
+apps/server/src/mcp/AgentMcpServers.ts: #1785
+apps/server/src/mcp/McpDeviceToolkit.test.ts: #1954 #2087 #2105
+apps/server/src/mcp/McpHttpServer.ts: #1954 #2087 #2105
+apps/server/src/mcp/McpToolAccess.ts: #1459
+apps/server/src/mcp/OrchestratorMcpService.ts: #2054
+apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts: #2072
+apps/server/src/mcp/WorktreeMcpService.ts: #1935 #2087 #2105
+apps/server/src/mcp/toolkits/core.test.ts: #2102
+apps/server/src/mcp/toolkits/orchestrator/tools.ts: #2054
+apps/server/src/mcp/toolkits/preview/handlers.test.ts: #1786
+apps/server/src/mcp/toolkits/preview/handlers.ts: #1786
+apps/server/src/mcp/toolkits/preview/tools.ts: #1786
+apps/server/src/mcp/toolkits/previewControls/handlers.ts: #1786
+apps/server/src/mcp/toolkits/project/handlers.test.ts: #1984 #2105
+apps/server/src/mcp/toolkits/thread/handlers.test.ts: #1978
+apps/server/src/mcp/toolkits/thread/handlers.ts: #1978 #2102
+apps/server/src/mcp/toolkits/thread/tools.ts: #2102
+apps/server/src/observability/EventLoopMonitor.ts: #2100
+apps/server/src/observability/RpcInstrumentation.ts: #1459 #2089
+apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapter.test.ts: #2052 #2105
+apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.test.ts: #1975 #2023 #2087 #2105
+apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts: #2099
+apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts: #1949 #1978 #2036 #2099 #2104
+apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts: #1949 #1958 #1978 #2036
+apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts: #1950 #1981 #2089
+apps/server/src/orchestration-v2/CheckpointRestoreSafety.test.ts: #2087 #2105
+apps/server/src/orchestration-v2/CheckpointRollbackService.ts: #1957 #2051 #2087 #2105
+apps/server/src/orchestration-v2/CheckpointService.test.ts: #1957 #2051
+apps/server/src/orchestration-v2/CheckpointService.ts: #1957 #2051 #2087 #2105
+apps/server/src/orchestration-v2/CommandObservation.ts: #2108
+apps/server/src/orchestration-v2/EffectOutbox.ts: #2099
+apps/server/src/orchestration-v2/EffectWorker.ts: #1949 #1950 #1953 #1978 #1981 #2036 #2089
+apps/server/src/orchestration-v2/EventSink.ts: #1459 #2105
+apps/server/src/orchestration-v2/GuestShareDecider.ts: #1990 #2105
+apps/server/src/orchestration-v2/Orchestrator.ts: #1459 #1935 #1949 #1955 #1958 #1978 #2036 #2054 #2087 #2089 #2099 #2105 #2108
+apps/server/src/orchestration-v2/ProjectionStore.ts: #2072
+apps/server/src/orchestration-v2/ProviderRuntimeRecoveryAdmission.test.ts: #2089
+apps/server/src/orchestration-v2/ProviderSessionManager.test.ts: #2089
+apps/server/src/orchestration-v2/ProviderSessionManager.ts: #1950 #1981 #2089
+apps/server/src/orchestration-v2/ProviderTurnControlService.ts: #1949 #1978 #2036
+apps/server/src/orchestration-v2/ProviderTurnStartService.ts: #2089
+apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts: #2061 #2072 #2105
+apps/server/src/orchestration-v2/PullRequestSyncReactor.ts: #2061 #2072 #2105
+apps/server/src/orchestration-v2/PullRequestWatchReactor.ts: #2000 #2105
+apps/server/src/orchestration-v2/QueueCompatibility.test.ts: #2091 #2105
+apps/server/src/orchestration-v2/QueueCompatibility.ts: #2091 #2105
+apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts: #1955 #2087 #2105
+apps/server/src/orchestration-v2/RestartBackgroundNote.ts: #1988
+apps/server/src/orchestration-v2/RestartContinuation.ts: #1935 #2087 #2099 #2105
+apps/server/src/orchestration-v2/RunExecutionService.ts: #2052 #2099 #2105
+apps/server/src/orchestration-v2/ThreadManagementService.test.ts: #2034 #2084 #2088 #2105
+apps/server/src/orchestration-v2/ThreadManagementService.ts: #1970 #1988 #2034 #2084 #2088 #2105
+apps/server/src/orchestration-v2/ThreadMessageIntake.ts: #2091 #2105
+apps/server/src/orchestration-v2/assistantStreaming.ts: #2052 #2105
+apps/server/src/orchestration-v2/runtimeLayer.ts: #2089
+apps/server/src/peer/PeerForwarding.ts: #2072
+apps/server/src/peer/PeerLinks.ts: #1983 #2105
+apps/server/src/peer/PeerMcpClient.ts: #2072
+apps/server/src/peer/RemoteDelegation.test.ts: #1970 #1988 #2072 #2110
+apps/server/src/peer/handoff/HandoffGit.ts: #1967 #2003 #2087 #2105
+apps/server/src/peer/handoff/HandoffScratch.ts: #1967 #2003 #2087 #2105
+apps/server/src/peer/handoff/ThreadHandoff.test.ts: #1967 #2003 #2087 #2105
+apps/server/src/peer/handoff/ThreadHandoff.ts: #1967 #2003 #2087 #2105
+apps/server/src/preview/ServerBrowser.test.ts: #1786
+apps/server/src/preview/ServerBrowser.ts: #1786
+apps/server/src/process/ProcessLauncher.ts: #2095
+apps/server/src/process/launchedChild.ts: #2095
+apps/server/src/project/ProjectCloneTracker.test.ts: #1984 #2105
+apps/server/src/project/ProjectCloneTracker.ts: #1984 #2105
+apps/server/src/provider/Drivers/ClaudeDriver.ts: #1989 #2011
+apps/server/src/provider/Drivers/CodexDriver.test.ts: #2011
+apps/server/src/provider/Drivers/CodexDriver.ts: #2011
+apps/server/src/provider/ProviderInstanceRegistry.test.ts: #1989 #2011
+apps/server/src/provider/agentContextBudget.json: #1786 #1953 #1993 #2054 #2102 #2104
+apps/server/src/provider/antigravityAuthSupport.test.ts: #1785
+apps/server/src/provider/claudeResetCredits.test.ts: #1989 #2011
+apps/server/src/provider/claudeResetCredits.ts: #1989 #2011
+apps/server/src/provider/resetCreditCoordinator.ts: #1989 #2011
+apps/server/src/pullRequest/PullRequestService.test.ts: #2008 #2105
+apps/server/src/pullRequest/PullRequestService.ts: #2008 #2105
+apps/server/src/relay/AgentAwarenessRelay.test.ts: #1988 #2009 #2105
+apps/server/src/relay/AgentAwarenessRelay.ts: #1988 #2009 #2105
+apps/server/src/resourceTelemetry/HostResources.test.ts: #1956 #2087 #2105
+apps/server/src/resourceTelemetry/HostResources.ts: #1953 #1956 #2087 #2105
+apps/server/src/scheduledTasks/ScheduledTaskService.ts: #1459 #2070
+apps/server/src/scheduledTasks/webhookRoute.test.ts: #1459
+apps/server/src/scheduledTasks/webhookRoute.ts: #1459
+apps/server/src/server.ts: #1459 #1785 #1953
+apps/server/src/serverSettings.test.ts: #1982 #2105
+apps/server/src/serverSettings.ts: #2033 #2105
+apps/server/src/sourceControl/SourceControlRepositoryService.test.ts: #1984 #2105
+apps/server/src/sourceControl/SourceControlRepositoryService.ts: #1984 #2004 #2105
+apps/server/src/speech/OpenRouterSignIn.test.ts: #1988 #2021 #2105
+apps/server/src/speech/OpenRouterSignIn.ts: #1988 #2021 #2105
+apps/server/src/storageCleanup.test.ts: #1961 #1967 #2000 #2003 #2087 #2105
+apps/server/src/storageCleanup.ts: #1961 #1967 #2000 #2003 #2087 #2105
+apps/server/src/terminal/Manager.test.ts: #1985 #2105
+apps/server/src/terminal/Manager.ts: #1985 #2105
+apps/server/src/testUtils/shardWeights.json: #1921 #1949 #1958 #1978 #2036 #2103 #2106
+apps/server/src/usage/UsageService.test.ts: #1972 #1993 #2087 #2105
+apps/server/src/usage/UsageService.ts: #1972 #1993 #2087 #2105
+apps/server/src/vcs/VcsStatusBroadcaster.test.ts: #1984 #2105
+apps/server/src/vcs/VcsStatusBroadcaster.ts: #1984 #2105
+apps/server/src/ws.ts: #1459 #1785 #2089
+apps/server/testkit/ProviderReplayHarness.ts: #2089
+apps/web/scripts/build-design-review.mjs: #1166
+apps/web/src/components/ChatView.browser.test.tsx: #2089
+apps/web/src/components/ChatView.tsx: #1978 #2036
+apps/web/src/components/CommandPalette.tsx: #2049 #2105
+apps/web/src/components/CommandPaletteThreadItems.tsx: #2049 #2105
+apps/web/src/components/ConfirmDialogHost.tsx: #2089
+apps/web/src/components/DiffPanel.browser.test.tsx: #1976 #1977 #1982
+apps/web/src/components/DiffPanel.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/components/GitActionsControl.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/components/Sidebar.tsx: #1915
+apps/web/src/components/ThreadLinkPicker.tsx: #2049 #2105
+apps/web/src/components/chat/ChatTerminalDrawers.tsx: #2001 #2105
+apps/web/src/components/chat/ThreadActivityBanners.browser.test.tsx: #1955 #2087 #2105
+apps/web/src/components/chat/ThreadActivityBanners.tsx: #1955 #2087 #2105
+apps/web/src/components/chat/TimelineWorkEntryRow.tsx: #2089
+apps/web/src/components/chat/useComposerSelection.browser.test.tsx: #1978 #2036
+apps/web/src/components/chat/useComposerSelection.ts: #1978 #2036
+apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx: #1978 #2036
+apps/web/src/components/chat/useQueuedRunEdit.ts: #1978 #2036
+apps/web/src/components/diffs/AnnotatableCodeView.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/components/files/fileSaveSessions.ts: #1971 #1976 #1977 #1982 #2105
+apps/web/src/components/files/projectFilesQueryState.ts: #1971 #1976 #1977 #1982 #2105
+apps/web/src/components/guest/GuestPage.browser.test.tsx: #1990 #2105
+apps/web/src/components/guest/GuestPage.tsx: #1990 #2105
+apps/web/src/components/pullRequest/PullRequestCodeTab.tsx: #1982 #2105
+apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx: #1982 #2105
+apps/web/src/components/settings/AddCodexAccountDialog.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx: #2021 #2105
+apps/web/src/components/settings/OpenRouterSignIn.tsx: #2021 #2105
+apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx: #2049 #2105
+apps/web/src/components/settings/ScheduledTasksSettings.tsx: #2049 #2105
+apps/web/src/components/settings/SettingsSidebarNav.tsx: #1915
+apps/web/src/components/settings/settingsSearch.ts: #1915
+apps/web/src/components/sidebar/SidebarChrome.tsx: #1915
+apps/web/src/components/terminal/closingTerminals.test.ts: #1991 #2105
+apps/web/src/components/terminal/closingTerminals.ts: #1991 #2105
+apps/web/src/components/terminal/useThreadTerminalActions.ts: #1991 #2105
+apps/web/src/confirmDialog.ts: #2089
+apps/web/src/hooks/useRightPanelSurfaceClose.browser.test.tsx: #1991 #2105
+apps/web/src/hooks/useSettings.ts: #1971 #1976 #1977 #1982 #2105
+apps/web/src/i18n/translations/de.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/en.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/es.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/fr.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/ja.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/ko.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/pl.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/pt-BR.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/ru.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/sv.json: #1915 #1953 #2041
+apps/web/src/i18n/translations/zh.json: #1915 #1953 #2041
+apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx: #2104
+apps/web/src/jones/accountRouting/ClaudeBillingSafety.tsx: #2104
+apps/web/src/jones/attentionNotifications/AttentionCardChrome.tsx: #2082
+apps/web/src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx: #2082
+apps/web/src/jones/attentionNotifications/AttentionContextDrawer.tsx: #2082
+apps/web/src/jones/attentionNotifications/AttentionInputBody.tsx: #2082
+apps/web/src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx: #2082
+apps/web/src/jones/attentionNotifications/AttentionNotificationDock.tsx: #2082
+apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx: #1924
+apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.tsx: #1924
+apps/web/src/jones/attentionNotifications/askedAt.ts: #2082
+apps/web/src/jones/attentionNotifications/attentionStack.test.ts: #2082
+apps/web/src/jones/attentionNotifications/attentionStack.ts: #1459
+apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx: #1976 #1977 #1982
+apps/web/src/jones/designReview/ReviewSurface.tsx: #1166
+apps/web/src/jones/designReview/ThreadCardBrightnessReview.tsx: #1166
+apps/web/src/jones/designReview/install-isolation.ts: #1166
+apps/web/src/jones/designReview/isolation.ts: #1166
+apps/web/src/jones/designReview/mountDesignReview.tsx: #1166
+apps/web/src/jones/designReview/offline-connection.ts: #1166
+apps/web/src/jones/designReview/reviewSource.ts: #1166
+apps/web/src/jones/designReview/reviewSurface.css: #1166
+apps/web/src/jones/designReview/reviewTheme.ts: #1166
+apps/web/src/jones/designReview/syntheticThreadCard.ts: #1166
+apps/web/src/jones/designReview/thread-card-entry.tsx: #1166
+apps/web/src/jones/dispatcher/DispatcherFailureRecoveryBanner.tsx: #1943 #2087 #2103 #2105 #2106
+apps/web/src/jones/dispatcher/DispatcherModelSettings.browser.test.tsx: #1953 #2090 #2095 #2100 #2107
+apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx: #2090 #2095 #2100 #2103 #2106 #2107
+apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.tsx: #2103 #2106
+apps/web/src/jones/dispatcher/DispatcherSendAgain.browser.test.tsx: #1943
+apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx: #2070
+apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx: #2070
+apps/web/src/jones/dispatcher/MainsIndicator.tsx: #2070
+apps/web/src/jones/dispatcher/model.test.ts: #2103 #2106
+apps/web/src/jones/dispatcher/model.ts: #2103 #2106
+apps/web/src/jones/dispatcher/useMains.ts: #2070
+apps/web/src/jones/environmentFilters/state.ts: #1915
+apps/web/src/jones/environmentFilters/useSidebarEnvironmentFilter.ts: #1915
+apps/web/src/jones/filePreview/workspacePdfSession.browser.test.tsx: #1971 #2105
+apps/web/src/jones/hostStatus/SidebarDatabaseLogWarning.tsx: #1956 #2087 #2105
+apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx: #1956 #2087 #2105
+apps/web/src/jones/installStatus/InstallStatusPanel.browser.test.tsx: #2067 #2105
+apps/web/src/jones/installStatus/InstallStatusPanel.rehearsal.browser.test.tsx: #2041
+apps/web/src/jones/installStatus/InstallStatusPanel.tsx: #2041 #2067 #2105
+apps/web/src/jones/installStatus/StageTimeline.tsx: #2041
+apps/web/src/jones/installStatus/abandonDevice.ts: #2067 #2105
+apps/web/src/jones/installStatus/actions.ts: #2067 #2105
+apps/web/src/jones/installStatus/services.ts: #2067 #2105
+apps/web/src/jones/installStatus/statusSummary.test.ts: #2041
+apps/web/src/jones/installStatus/statusSummary.ts: #2041
+apps/web/src/jones/navigation/JonesSidebarUtilityMenu.tsx: #1956 #2087 #2105
+apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx: #2097 #2102 #2103 #2106
+apps/web/src/jones/navigation/historyShortcutFocus.test.ts: #2097 #2102 #2103 #2106
+apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx: #1915
+apps/web/src/jones/pendingSends/steerHandoff.browser.test.tsx: #2087 #2105
+apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx: #2041 #2054
+apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx: #2001 #2105
+apps/web/src/jones/popoutThreads/gutterTerminals.ts: #2001 #2105
+apps/web/src/jones/popoutThreads/heldPaneChecks.browser.test.tsx: #2041 #2054
+apps/web/src/jones/prVisuals/scenes/dispatcherMains.ts: #2070
+apps/web/src/jones/prVisuals/scenes/index.ts: #2070 #2092
+apps/web/src/jones/prVisuals/scenes/linkedRequests.ts: #2092
+apps/web/src/jones/queue/QueuedSteerBatch.browser.test.tsx: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/web/src/jones/queue/QueuedSteerBatchAction.tsx: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/web/src/jones/queue/useQueuedSteerBatch.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/web/src/jones/remoteAdmission/RemoteAdmissionNotifications.tsx: #2092
+apps/web/src/jones/remoteAdmission/ReviewControls.tsx: #2092
+apps/web/src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx: #2092
+apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx: #2092
+apps/web/src/jones/remoteAdmission/ReviewPage.tsx: #2092
+apps/web/src/jones/remoteAdmission/approvalCard.ts: #2092
+apps/web/src/jones/remoteAdmission/decidedRequests.ts: #2092
+apps/web/src/jones/remoteAdmission/reviewController.test.ts: #1959 #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/web/src/jones/remoteAdmission/reviewHooks.ts: #2092
+apps/web/src/jones/repoFreshness/RepoFreshnessSettings.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/requestEconomy/GitActionsControl.browser.test.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/requestEconomy/gitActionResultToast.ts: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/restartHold/StartAnywayButton.tsx: #2089
+apps/web/src/jones/settings/HostStartAdmissionSettings.tsx: #1953
+apps/web/src/jones/settings/JonesCodeAppearanceSettings.tsx: #1915
+apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/settings/SortableProviderRows.tsx: #1982 #2105
+apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx: #1953
+apps/web/src/jones/settings/providerOrder.ts: #1982 #2105
+apps/web/src/jones/settings/settingsNavigationPersistence.test.ts: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/settlementNotifications/SettlementNotificationCoordinator.browser.test.tsx: #2054
+apps/web/src/jones/settlementNotifications/SettlementNotificationCoordinator.tsx: #2054
+apps/web/src/jones/settlementNotifications/SettlementNotificationToastContent.tsx: #2054
+apps/web/src/jones/settlementNotifications/localStorageStore.test.ts: #1959 #1964 #1971 #1976 #1977 #1982 #2054 #2087 #2105
+apps/web/src/jones/settlementNotifications/localStorageStore.ts: #1959 #1964 #1971 #1976 #1977 #1982 #2054 #2087 #2105
+apps/web/src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx: #1166
+apps/web/src/jones/sidebarAppearance/ThreadTitleBrightnessSlider.tsx: #1166
+apps/web/src/jones/sidebarBottomBar/SidebarBottomBar.tsx: #1915
+apps/web/src/jones/sidebarBottomBar/SidebarRowSettings.tsx: #1915
+apps/web/src/jones/sidebarBottomBar/rows.ts: #1915
+apps/web/src/jones/sidebarProfiles/NewThreadProfilePicker.tsx: #1915
+apps/web/src/jones/sidebarProfiles/SidebarProfileBar.tsx: #1915
+apps/web/src/jones/sidebarProfiles/state.ts: #1915
+apps/web/src/jones/threadMonitor/actions.test.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/web/src/jones/threadMonitor/actions.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+apps/web/src/jones/workMode/SidebarWorkModePill.test.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/workMode/SidebarWorkModePill.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/workMode/WorkButtonSettings.browser.test.tsx: #1915
+apps/web/src/jones/workMode/settingsWriteDenied.ts: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/worktreePublish/WorktreePublishNotifications.tsx: #1971 #1976 #1977 #1982 #2105
+apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx: #1971 #1976 #1977 #1980 #1982 #1986 #2051 #2057 #2105
+apps/web/src/jones/worktreePublish/WorktreePublishSection.tsx: #1980 #1986 #2051 #2057
+apps/web/src/state/queries.ts: #2049 #2105
+apps/web/src/terminalUiStateStore.test.ts: #1991 #2105
+apps/web/src/terminalUiStateStore.ts: #1991 #2105
+docs/internals/environment-auth.md: #1785
+docs/internals/process-placement.md: #2095
+docs/internals/providers.md: #1949 #1950 #1958 #1978 #1981 #2036 #2089 #2099
+docs/internals/remote.md: #1955 #1970 #1988 #2053 #2084 #2087 #2088 #2105
+docs/internals/server-updates.md: #1987 #2074 #2105
+docs/operations/contributor-guidance.md: #1166 #1921 #1932
+docs/operations/design-review.md: #1166
+docs/operations/development.md: #1921 #1932
+docs/operations/mobile-testflight.md: #2097
+docs/operations/observability.md: #1953 #2100
+docs/operations/persistent-hosts.md: #2048 #2105
+docs/operations/server-swap-cli.md: #1969
+docs/operations/upstream-sync.md: #1921
+docs/orchestration-v2/orchestrator-mcp-server.md: #2070 #2102
+docs/ui-map/host-status.md: #1956 #2087 #2105
+docs/ui-map/requests.md: #2092
+docs/ui-map/settings.md: #2104
+docs/ui-map/thread-chat.md: #2054 #2109
+docs/ui-map/workstreams.md: #1915
+docs/user/composer.md: #1949 #1958 #1978 #2036
+docs/user/project-settings.md: #2070 #2103 #2106
+docs/user/providers-claude.md: #2099 #2104
+docs/user/remote-access.md: #2092
+docs/user/sidebar-profiles.md: #1915
+docs/user/subagents.md: #1953
+docs/user/thread-sidebar.md: #2054
+docs/user/updating.md: #1992 #2074 #2105
+docs/user/usage.md: #1989 #2011 #2104
+infra/relay/src/agentActivity/ApnsDeliveries.ts: #1988 #2010 #2105
+infra/relay/src/agentActivity/DeliveryAttempts.ts: #2010 #2105
+infra/relay/src/agentActivity/FcmDeliveryQueueConsumer.ts: #2103 #2106
+infra/relay/src/agentActivity/dispatcherDegradation.ts: #2103 #2106
+infra/relay/src/agentActivity/waitAlertJob.ts: #1988 #2010 #2105
+infra/relay/stories/jones/DispatcherDegradation.story.ts: #2103 #2106
+infra/relay/stories/jones/WaitingAlerts.story.ts: #1988 #2010 #2105
+knip.jsonc: #1166 #1921
+packages/client-runtime/package.json: #2070
+packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts: #1924
+packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.ts: #1924
+packages/client-runtime/src/jones/deliveryEvidence.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+packages/client-runtime/src/jones/dispatcher/deriveDispatcherFailureRecovery.ts: #1943 #2087 #2105
+packages/client-runtime/src/jones/installPlan/presentation.test.ts: #2041
+packages/client-runtime/src/jones/installPlan/presentation.ts: #2041
+packages/client-runtime/src/jones/installPlan/stages.ts: #2041
+packages/client-runtime/src/jones/mains/copy.ts: #2070
+packages/client-runtime/src/jones/mains/index.ts: #2070
+packages/client-runtime/src/jones/mains/mains.ts: #2070
+packages/client-runtime/src/jones/messageOrigins.test.ts: #1943 #2087 #2105
+packages/client-runtime/src/jones/queue/queuedSteerBatch.test.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+packages/client-runtime/src/jones/queue/queuedSteerBatch.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+packages/client-runtime/src/jones/remoteAdmission/adapter.ts: #2092
+packages/client-runtime/src/jones/remoteAdmission/controller.ts: #1959 #1964 #1971 #1976 #1977 #1982 #2087 #2092 #2105
+packages/client-runtime/src/jones/remoteMatchNote.ts: #1955 #2087 #2105
+packages/client-runtime/src/jones/repoFreshness.test.ts: #2070
+packages/client-runtime/src/jones/settlementNotifications/controller.ts: #2054
+packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.test.ts: #2054
+packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.ts: #2054
+packages/client-runtime/src/jones/settlementNotifications/inbox.test.ts: #2054
+packages/client-runtime/src/jones/settlementNotifications/inbox.ts: #2054
+packages/client-runtime/src/jones/settlementNotifications/model.ts: #2054
+packages/client-runtime/src/jones/threadChecklist.test.ts: #2014 #2105
+packages/client-runtime/src/jones/threadChecklist.ts: #2014 #2105
+packages/client-runtime/src/operations/commands.ts: #1978 #2036
+packages/client-runtime/src/platform/threadTriageOutboxStore.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+packages/client-runtime/src/queuedRunEdit.test.ts: #1978 #2036
+packages/client-runtime/src/queuedRunEdit.ts: #1978 #2036
+packages/client-runtime/src/state/threadExecution.ts: #1955 #2087 #2105
+packages/client-runtime/src/state/threadSearch.test.ts: #2049 #2105
+packages/client-runtime/src/state/threadSearch.ts: #2049 #2105
+packages/client-runtime/src/state/threadTriageOutbox.test.ts: #1964 #1971 #1976 #1977 #1982 #2087 #2105
+packages/client-runtime/src/threadLinkPicker.test.ts: #2049 #2105
+packages/client-runtime/src/threadLinkPicker.ts: #2049 #2105
+packages/client-runtime/src/voice-input/environment.test.ts: #2021 #2105
+packages/client-runtime/src/voice-input/environment.ts: #2021 #2105
+packages/client-runtime/src/voice-input/index.ts: #2021 #2105
+packages/contracts/package.json: #2070 #2089
+packages/contracts/src/clientRpcPermissions.ts: #1459 #2089
+packages/contracts/src/environment.ts: #1459 #2089
+packages/contracts/src/guestShare.ts: #1990 #2105
+packages/contracts/src/index.ts: #1459 #1786
+packages/contracts/src/jones/accountRouting.test.ts: #2104
+packages/contracts/src/jones/accountRouting.ts: #2104
+packages/contracts/src/jones/attentionInbox.ts: #1459
+packages/contracts/src/jones/attentionInboxRpc.ts: #1459
+packages/contracts/src/jones/destructiveGuardHold.ts: #1459
+packages/contracts/src/jones/dispatcher.test.ts: #2103 #2106
+packages/contracts/src/jones/dispatcher.ts: #2103 #2106
+packages/contracts/src/jones/externalRequests.test.ts: #1459
+packages/contracts/src/jones/externalRequests.ts: #1459
+packages/contracts/src/jones/externalRequestsRpc.ts: #1459
+packages/contracts/src/jones/fleetUpdates/host.ts: #2041
+packages/contracts/src/jones/historyMirror.ts: #2100
+packages/contracts/src/jones/hostStartAdmission.test.ts: #1953
+packages/contracts/src/jones/hostStartAdmission.ts: #1953
+packages/contracts/src/jones/ingressProvenance.ts: #1459
+packages/contracts/src/jones/jonesUpdateDiagnostics.ts: #2041
+packages/contracts/src/jones/mainStatus.test.ts: #2070
+packages/contracts/src/jones/mainStatus.ts: #2070
+packages/contracts/src/jones/orchestratorMcp.test.ts: #2054
+packages/contracts/src/jones/previewPrivacy.ts: #1786
+packages/contracts/src/jones/remoteAdmissionReview.ts: #2092
+packages/contracts/src/jones/restartHoldRelease.ts: #2089
+packages/contracts/src/jones/routingIndex.test.ts: #2102
+packages/contracts/src/jones/routingIndex.ts: #2102
+packages/contracts/src/jones/settlementOrigins.ts: #2054
+packages/contracts/src/jones/slotPool.ts: #1993
+packages/contracts/src/jones/superwhisper.ts: #2109
+packages/contracts/src/jones/workspaceInspection.ts: #2096
+packages/contracts/src/jones/worktreePublish.ts: #1980 #1986 #2051 #2057
+packages/contracts/src/orchestrationV2.ts: #1955 #1978 #2036 #2087 #2105
+packages/contracts/src/orchestratorMcp.ts: #1993 #2054
+packages/contracts/src/previewAutomation.ts: #1786
+packages/contracts/src/providerUsageLimits.ts: #1989 #2011
+packages/contracts/src/resourceTelemetry.ts: #1956 #2087 #2105
+packages/contracts/src/rpc.ts: #1459 #2089
+packages/contracts/src/scheduledTask.ts: #2070
+packages/contracts/src/settings.ts: #1971 #1976 #1977 #1982 #2105
+packages/provider-acp/src/server/adapter.ts: #1975 #2023 #2087 #2105
+packages/provider-core/src/server/ProviderAdapter.ts: #1949 #1950 #1978 #1981 #2036 #2089
+packages/provider-core/src/server/failure.test.ts: #2104
+packages/provider-core/src/server/jones/startRefusal.ts: #2104
+packages/provider-core/src/server/usageLimits.test.ts: #1972 #1993 #2087 #2105
+packages/provider-core/src/server/usageLimits.ts: #1972 #1993 #2087 #2105
+packages/provider-cursor/src/server/adapter.ts: #1950 #1981 #2089
+packages/provider-kiro/src/server/adapter.ts: #2052 #2105
+packages/provider-kiro/src/testing.ts: #2052 #2105
+packages/provider-opencode/src/server/adapter.test.ts: #1950 #1981 #2089
+packages/provider-opencode/src/server/adapter.ts: #2055 #2105
+packages/provider-opencode/src/server/jones/adapterSuite.test.ts: #2055 #2105
+packages/provider-opencode/src/server/jones/missedEvents.ts: #2055 #2105
+packages/shared/package.json: #1982 #2105
+packages/shared/src/agentAwareness.test.ts: #2103 #2106
+packages/shared/src/agentAwareness.ts: #2009 #2103 #2105 #2106
+packages/shared/src/jones/nativeWriterFence.test.ts: #1979 #2105
+packages/shared/src/jones/nativeWriterFence.ts: #1979 #2074 #2105
+packages/shared/src/jones/providerInstanceOrder.test.ts: #1982 #2105
+packages/shared/src/jones/providerInstanceOrder.ts: #1982 #2105
+packages/shared/src/jones/remoteMatch.ts: #1955 #2087 #2105
+packages/shared/src/jones/repoFreshnessCadence.test.ts: #1971 #1976 #1977 #1982 #2105
+packages/shared/src/jones/repoFreshnessCadence.ts: #1971 #1976 #1977 #1982 #2105
+packages/shared/src/jones/sqliteLostTransaction.test.ts: #1946 #1952 #1956 #2087 #2105
+packages/shared/src/jones/sqliteReaders/admission.ts: #1946 #1956 #2087 #2105
+packages/shared/src/jones/sqliteReaders/outsideReader.test.ts: #1946 #1956 #2087 #2105
+packages/shared/src/jones/sqliteReaders/outsideReader.ts: #1946 #1956 #2087 #2105
+packages/shared/src/jones/threadResultDependencies/pendingTasks.test.ts: #1955 #2087 #2105
+packages/shared/src/nodeSqliteClient.ts: #1946 #1952 #1956 #2087 #2105
+packages/shared/src/orchestrationV2PendingBackgroundWork.ts: #1955 #2087 #2105
+packages/shared/src/serverSettings.ts: #1971 #1976 #1977 #1982 #2105
+packages/shared/src/usageLimits.test.ts: #1989 #2011
+packages/shared/src/usageLimits.ts: #1989 #2011
+packages/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.test.ts: #2063 #2105
+packages/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.ts: #2063 #2105
+packages/source-control-bitbucket/src/server/BitbucketPullRequestApi.test.ts: #2065 #2105
+packages/source-control-bitbucket/src/server/BitbucketPullRequestApi.ts: #2065 #2105
+packages/source-control-core/package.json: #2065 #2105
+packages/source-control-core/src/jones/reviewReplay.ts: #2065 #2105
+packages/source-control-gitlab/src/server/GitLabPullRequestCli.test.ts: #2065 #2105
+packages/source-control-gitlab/src/server/GitLabPullRequestCli.ts: #2065 #2105
+packages/source-control-tanstack-source/src/server/TanStackSourceIssueTracker.test.ts: #2022 #2105
+packages/source-control-tanstack-source/src/server/TanStackSourceIssueTracker.ts: #2022 #2105
+packages/source-control-tanstack-source/src/server/tanStackSourceJson.test.ts: #2064 #2105
+packages/source-control-tanstack-source/src/server/tanStackSourceJson.ts: #2064 #2105
+scripts/jones/boundary/checks.json: #1166 #1459 #1785 #1786 #1915 #1921 #1932 #1935 #1943 #1946 #1949 #1952 #1953 #1954 #1956 #1958 #1964 #1971 #1976 #1977 #1978 #1982 #1992 #2036 #2041 #2054 #2055 #2070 #2072 #2074 #2087 #2089 #2090 #2095 #2097 #2100 #2101 #2102 #2103 #2105 #2106 #2107 #2109
+scripts/jones/boundary/features.json: #1166 #1459 #1785 #1786 #1915 #1921 #1932 #1935 #1943 #1946 #1949 #1952 #1953 #1954 #1956 #1958 #1964 #1971 #1976 #1977 #1978 #1982 #1992 #2036 #2041 #2054 #2055 #2070 #2072 #2074 #2087 #2089 #2090 #2095 #2097 #2100 #2101 #2102 #2103 #2104 #2105 #2106 #2107 #2109
+scripts/jones/boundary/fragments/account-auto-routing.json: #2104
+scripts/jones/boundary/fragments/active-workspace-handoff.json: #1935 #2087 #2105
+scripts/jones/boundary/fragments/asset-url-session-binding.json: #1785
+scripts/jones/boundary/fragments/azure-merge-status.json: #2063 #2105
+scripts/jones/boundary/fragments/bounded-start-reads.json: #2101
+scripts/jones/boundary/fragments/claude-reset-claims.json: #1989 #2011
+scripts/jones/boundary/fragments/codex-failover.json: #1958 #1978 #2036
+scripts/jones/boundary/fragments/database-log-disk-warning.json: #1956 #2087 #2105
+scripts/jones/boundary/fragments/design-review.json: #1166
+scripts/jones/boundary/fragments/environment-sidebar-filters.json: #1915
+scripts/jones/boundary/fragments/external-requests.json: #1459
+scripts/jones/boundary/fragments/full-clone-guard.json: #1984 #2004 #2105
+scripts/jones/boundary/fragments/guest-page-browser-test.json: #1990 #2105
+scripts/jones/boundary/fragments/history-navigation-focus.json: #2097 #2102 #2103 #2106
+scripts/jones/boundary/fragments/jones-popout-threads.json: #2001 #2105
+scripts/jones/boundary/fragments/liveness.json: #2100
+scripts/jones/boundary/fragments/newcrosshostfragment.json: #1983 #2105
+scripts/jones/boundary/fragments/openrouter-sign-in-pending.json: #1988 #2021 #2105
+scripts/jones/boundary/fragments/preview-privacy.json: #1786
+scripts/jones/boundary/fragments/preview-secret-ref-guard.json: #1954 #2087 #2105
+scripts/jones/boundary/fragments/process-placement-extraction.json: #2095
+scripts/jones/boundary/fragments/provider-recovery-deadlines.json: #2055 #2105
+scripts/jones/boundary/fragments/provider-silence-continuation.json: #2099
+scripts/jones/boundary/fragments/pull-request-check-observation.json: #2000 #2105
+scripts/jones/boundary/fragments/pull-request-sweep-lookup.json: #2072
+scripts/jones/boundary/fragments/qualified-updates.json: #2048 #2105
+scripts/jones/boundary/fragments/queued-steer-batch.json: #2036
+scripts/jones/boundary/fragments/restart-hold-release.json: #2089
+scripts/jones/boundary/fragments/review-comments-once.json: #2065 #2105
+scripts/jones/boundary/fragments/routing-index.json: #2102
+scripts/jones/boundary/fragments/server-parallel-workers.json: #1921
+scripts/jones/boundary/fragments/server-swap-cli.json: #1969
+scripts/jones/boundary/fragments/sidebar-bottom-bar.json: #1915
+scripts/jones/boundary/fragments/sidebar-profiles.json: #1915
+scripts/jones/boundary/fragments/storage-cleanup-results.json: #1961 #1967 #2003 #2087 #2105
+scripts/jones/boundary/fragments/tanstack-answers.json: #2064 #2105
+scripts/jones/boundary/fragments/unclosed-terminals.json: #1991 #2105
+scripts/jones/boundary/fragments/unmatched-remote-wait.json: #1955 #2087 #2105
+scripts/jones/boundary/fragments/wait-alert-once.json: #1988 #2010 #2105
+scripts/jones/boundary/fragments/wait-alert-time.json: #2009 #2105
+scripts/jones/boundary/fragments/watched-mains.json: #2070
+scripts/jones/boundary/inventory.json: #1459 #1785 #1915 #1921 #1932 #1946 #1949 #1952 #1953 #1956 #1957 #1958 #1959 #1961 #1964 #1967 #1969 #1971 #1976 #1977 #1978 #1982 #1984 #1994 #1996 #1997 #2003 #2022 #2036 #2049 #2051 #2052 #2087 #2100 #2103 #2105 #2106
+scripts/jones/boundary/resolutions.json: #1459 #1785 #1915 #1953 #1976 #2041 #2105
+scripts/jones/check-boundary.test.ts: #1932
+scripts/jones/check-boundary.ts: #1932
+scripts/jones/ci/server-parallel-observer-control.node-test.mjs: #1921
+scripts/jones/ci/server-parallel-observer-control.py: #1921
+scripts/jones/ci/server-result-inputs.mjs: #2023 #2087 #2105
+scripts/jones/ci/standalone-tests.json: #1921
+scripts/jones/e2e/codex-failover/peer.mjs: #1949 #1950 #1958 #1978 #1981 #2036 #2089
+scripts/jones/pr-visuals/registry.json: #2070 #2092
+scripts/jones/pr-visuals/select.node-test.mjs: #2070
+scripts/jones/serverParallelism/artifact-command.mjs: #1921
+scripts/jones/serverParallelism/baseline.mjs: #1921
+scripts/jones/serverParallelism/calibration.mjs: #1921
+scripts/jones/serverParallelism/calibration.node-test.mjs: #1921
+scripts/jones/serverParallelism/ci-run.mjs: #1921
+scripts/jones/serverParallelism/commandIdentity.mjs: #1921
+scripts/jones/serverParallelism/commandIdentity.node-test.mjs: #1921
+scripts/jones/serverParallelism/macos-native-pool-census.c: #1921
+scripts/jones/serverParallelism/macos-resource-sampler.c: #1921
+scripts/jones/serverParallelism/macos-resource-sampler.mjs: #1921
+scripts/jones/serverParallelism/macos-resource-sampler.node-test.mjs: #1921
+scripts/jones/serverParallelism/native-block-case.mjs: #1921
+scripts/jones/serverParallelism/native-block-observer.mjs: #1921
+scripts/jones/serverParallelism/native-block-parent.mjs: #1921
+scripts/jones/serverParallelism/native-block-proof-fixture.mjs: #1921
+scripts/jones/serverParallelism/native-block-proof.mjs: #1921
+scripts/jones/serverParallelism/native-block-proof.node-test.mjs: #1921
+scripts/jones/serverParallelism/native-block-run.mjs: #1921
+scripts/jones/serverParallelism/native-block-verify.mjs: #1921
+scripts/jones/serverParallelism/observer-diagnostic.mjs: #1921
+scripts/jones/serverParallelism/observer-diagnostic.node-test.mjs: #1921
+scripts/jones/serverParallelism/packaging-smoke.mjs: #1921
+scripts/jones/serverParallelism/parent-loss-fixture.mjs: #1921
+scripts/jones/serverParallelism/qualificationResult.mjs: #1921
+scripts/jones/serverParallelism/qualificationResult.node-test.mjs: #1921
+scripts/jones/serverParallelism/qualify.mjs: #1921
+scripts/jones/serverParallelism/snapshot.mjs: #1921
+scripts/jones/serverParallelism/snapshotDecision.mjs: #1921
+scripts/jones/serverParallelism/snapshotDecision.node-test.mjs: #1921
+scripts/jones/serverParallelism/source-command.mjs: #1921
+scripts/jones/serverParallelism/storage.mjs: #1921
+scripts/jones/serverParallelism/writer-timing-preload.mjs: #1921
+scripts/jones/updates/rehearse-install.ts: #2041
+scripts/jones/updates/rescue-laptop-update-fixture.py: #1992 #2074 #2105
+scripts/jones/updates/rescue-laptop-update.py: #1992 #2074 #2105
+scripts/jones/updates/rescue-laptop-update.test.ts: #1992 #2074 #2105

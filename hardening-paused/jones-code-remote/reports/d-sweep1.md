@@ -114,3 +114,10 @@ Finished: quitcut.mjs, enospc.mjs, zzdleft.test.ts.txt + left.out, zzdjobs.test.
 The _.test.ts.txt files are throwaway evidence, not committable regression tests: copy into apps/desktop/src/jones/updates/ as zzd_.test.ts, run, delete.
 Unfinished: none started for the UNPROVEN items. No regression tests for the fixes are written yet. working-notes-before-pause.md holds my older raw notes.
 No lint, typecheck or boundary check was run.
+
+## RESUME LOG (2026-12-25, worktree 8f3a892bc4; checked against pr/2105 too)
+
+- DROPPED: DesktopRemoteUpdates cancelled Jones download stays prepared. The Jones server path (apps/server/src/jones/updates/service.ts:685) cancels only a token
+  whose request already ended; the generic DesktopAppUpdate.run cancel never reaches the Jones download branch because a request without `action` is refused at once.
+- DROPPED: "committing" never ends. Jones install() returns accepted:true only after the helper was spawned; if it then exits, #nativeActivationBlocked stays true
+  until an app restart anyway, and a restart clears the prepared state. Every refusal returns accepted:false and is recorded as failed, which the next request may replace.

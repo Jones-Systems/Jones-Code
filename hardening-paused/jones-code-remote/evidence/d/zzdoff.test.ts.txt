@@ -1,0 +1,222 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic settings files under the user's cache.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  JonesBackgroundPreparation,
+  fileBackgroundPreparationStore,
+  type BackgroundPreparationController,
+  type BackgroundPreparationRecord,
+  type BackgroundPreparationStore,
+} from "./backgroundPreparation.ts";
+import type {
+  JonesDesktopPreparationState,
+  PreparationHold,
+} from "./backgroundPreparationPolicy.ts";
+import type { JonesSupersedeResult } from "./JonesDesktopUpdates.ts";
+import type { JonesReclaimResult } from "./stagingJobs.ts";
+
+const SETTLE = 10 * 60_000;
+const BACKOFF = 15 * 60_000;
+
+function build(n: number): JonesActionsCandidate {
+  return {
+    schema: 1,
+    repository: "Jones-Systems/Jones-Code",
+    source: String(n).repeat(40),
+    tree: "c".repeat(40),
+    installedSource: "0".repeat(40),
+    workflow: ".github/workflows/artifact-desktop-mac.yml",
+    workflowId: 10,
+    runId: 10 + n,
+    runAttempt: 1,
+    ciRunId: 20 + n,
+    artifactId: 30 + n,
+    artifactName: "qualified-mac",
+    artifactDigest: "d".repeat(64),
+    artifactBytes: 100,
+    expiresAt: "2030-01-01T00:00:00Z",
+    version: `0.0.44-preview.20261020.${n}.1`,
+    platform: "darwin",
+    architecture: "arm64",
+  };
+}
+const handleOf = (candidate: JonesActionsCandidate) => candidate.source.slice(0, 1).repeat(64);
+
+/** The controller surface the scheduler drives, with the published build list as input. */
+class FakeController implements BackgroundPreparationController {
+  busy: string | null = null;
+  latestAvailable: JonesActionsCandidate | undefined;
+  stagedBuild: { handle: string; source: string; version: string } | undefined;
+  preparationHold: PreparationHold | undefined;
+  published: JonesActionsCandidate | undefined;
+  statuses: JonesDesktopPreparationState[] = [];
+  downloads: string[] = [];
+  supersedes: Array<{ handle: string; next: string }> = [];
+  discards: string[] = [];
+  downloadFails = false;
+  supersedeOutcome: JonesSupersedeResult = "replaced";
+
+  get status() {
+    return this.statuses.at(-1);
+  }
+
+  stage(candidate: JonesActionsCandidate) {
+    this.stagedBuild = {
+      handle: handleOf(candidate),
+      source: candidate.source,
+      version: candidate.version,
+    };
+  }
+
+  check = async () => {
+    this.latestAvailable = this.published;
+    return true;
+  };
+
+  download = async (selection: { artifactId: number; sourceSha: string }) => {
+    const target = this.latestAvailable;
+    if (target === undefined || target.source !== selection.sourceSha) throw new Error("Mismatch.");
+    this.downloads.push(target.version);
+    if (this.downloadFails) return { completed: false };
+    this.stage(target);
+    return { completed: true };
+  };
+
+  discard = async (handle: string) => {
+    this.discards.push(handle);
+    if (this.stagedBuild?.handle !== handle) return { accepted: false, completed: false };
+    this.stagedBuild = undefined;
+    return { accepted: true, completed: true };
+  };
+
+  supersede = async (
+    handle: string,
+    next: JonesActionsCandidate,
+    reclaim: (handle: string) => Promise<void>,
+  ) => {
+    this.supersedes.push({ handle, next: next.version });
+    const outcome = this.supersedeOutcome;
+    if (outcome === "refused") return outcome;
+    if (outcome === "uncertain") {
+      this.preparationHold = {
+        kind: "blocked",
+        message: "The discard outcome needs reconciliation.",
+      };
+      return outcome;
+    }
+    this.stagedBuild = undefined;
+    await reclaim(handle).catch(() => undefined);
+    if (outcome === "download-failed") return outcome;
+    this.stage(next);
+    return outcome;
+  };
+
+  reclaimExclusive = async (reclaim: () => Promise<void>) => {
+    if (this.busy !== null) return false;
+    await reclaim();
+    return true;
+  };
+
+  setPreparationStatus = async (status: JonesDesktopPreparationState) => {
+    this.statuses.push(status);
+  };
+}
+
+function memoryStore(initial?: BackgroundPreparationRecord) {
+  const state = {
+    record: initial,
+    writes: [] as BackgroundPreparationRecord[],
+    readFails: false,
+    writeFails: false,
+  };
+  const store: BackgroundPreparationStore = {
+    read: async () => {
+      if (state.readFails) throw new Error("Unreadable.");
+      return state.record ?? { enabled: false, unreclaimed: [] };
+    },
+    write: async (record) => {
+      if (state.writeFails) throw new Error("Read-only.");
+      state.writes.push(record);
+      state.record = record;
+    },
+  };
+  return { state, store };
+}
+
+function harness(
+  initial?: BackgroundPreparationRecord,
+  historicalHandles?: () => Promise<ReadonlyArray<string>>,
+  laptopWorkActive?: () => boolean,
+) {
+  const clock = { now: 1_000_000 };
+  const controller = new FakeController();
+  const { state, store } = memoryStore(initial);
+  const reclaims: string[] = [];
+  const reclaim = {
+    fails: false,
+    result: { status: "reclaimed", bytes: 10 } as JonesReclaimResult,
+  };
+  const background = new JonesBackgroundPreparation({
+    controller,
+    store,
+    now: () => clock.now,
+    settleMs: SETTLE,
+    backoffMs: BACKOFF,
+    ...(historicalHandles === undefined ? {} : { historicalHandles }),
+    ...(laptopWorkActive === undefined ? {} : { laptopWorkActive }),
+    reclaim: async (handle) => {
+      reclaims.push(handle);
+      if (reclaim.fails) throw new Error("Payload removal failed.");
+      return reclaim.result;
+    },
+  });
+  /** A build first seen now, then checked again once it has settled. */
+  const publishSettled = async (candidate: JonesActionsCandidate) => {
+    controller.published = candidate;
+    await background.check();
+    await background.idle();
+    clock.now += SETTLE;
+    await background.check();
+    await background.idle();
+  };
+  return { background, clock, controller, reclaim, reclaims, publishSettled, store: state };
+}
+
+
+describe("zzd off switch", () => {
+  it("keeps Off when a replacement is recorded at the same moment", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "zzd-"));
+    const file = NodePath.join(dir, "jones-desktop-updates.json");
+    const store = fileBackgroundPreparationStore(file);
+    await store.write({ enabled: true, unreclaimed: [] });
+    let lost = 0;
+    const runs = 40;
+    for (let i = 0; i < runs; i++) {
+      await store.write({ enabled: true, unreclaimed: [] });
+      const controller = new FakeController();
+      controller.stage(build(1));
+      controller.published = build(2);
+      const clock = { now: 1_000_000 };
+      const background = new JonesBackgroundPreparation({
+        controller, store, now: () => clock.now, settleMs: SETTLE, backoffMs: BACKOFF,
+        reclaim: async () => ({ status: "reclaimed", bytes: 10 }) as JonesReclaimResult,
+      });
+      await background.start(); await background.idle();
+      await background.check(); await background.idle();
+      clock.now += SETTLE;
+      await background.check();
+      // The person turns the switch off while the replacement is being recorded.
+      await background.setEnabled(false);
+      await background.idle();
+      const saved = JSON.parse(await NodeFSP.readFile(file, "utf8"));
+      if (saved.backgroundPreparation.enabled) lost++;
+    }
+    await NodeFSP.appendFile(process.env.ZZD_OUT!, `real file store: Off lost in ${lost} of ${runs} runs\n`);
+    await NodeFSP.rm(dir, { recursive: true });
+    expect(lost).toBe(0);
+  });
+});

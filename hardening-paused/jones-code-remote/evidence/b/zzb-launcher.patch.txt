@@ -1,0 +1,83 @@
+--- qualifiedLauncher.test.ts	2026-12-25 07:29:09.888091507 +0000
++++ zzb-launcher.test.ts	2026-12-25 08:37:16.068354968 +0000
+@@ -3792,3 +3792,80 @@
+     );
+   }
+ });
++
++// THROWAWAY (agent B): one CLI-like command signs in while the paired snapshot copies the database.
++const zzbWriter = (dbPath: string) => `
++const { DatabaseSync } = require("node:sqlite");
++const db = new DatabaseSync(${JSON.stringify(dbPath)});
++db.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;");
++db.prepare("INSERT INTO auth_sessions VALUES (?,?,?,?,?,?,?)").run(require("node:crypto").randomUUID(), "cli", "[]", "x".repeat(Number(process.argv[1])), "2026-12-25T00:00:00Z", "2027-01-25T00:00:00Z", null);
++db.close();
++`;
++const zzbIntegrity = (file: string) => {
++  const db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
++  try {
++    return db.prepare("PRAGMA integrity_check(3)").all().map((row) => Object.values(row)[0]);
++  } catch (cause) {
++    return [String(cause)];
++  } finally {
++    db.close();
++  }
++};
++serialIt.each([0, 1, 2, 3, 4, 5])("zzb a sign-in during the snapshot, run %s", async (run) => {
++  const report: Record<string, unknown> = { run, control: run === 0 };
++  let child: Promise<number | null> | undefined;
++  let watcher: NodeJS.Timeout | undefined;
++  await runScenario(
++    "rollback",
++    async (base) => {
++      clearInterval(watcher);
++      report.writerExit = await child;
++      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
++      report.update = state.update?.status;
++      report.active = state.activeVersion;
++      report.integrityAfterRollback = zzbIntegrity(NodePath.join(base, "userdata", "statev2.sqlite"));
++      NodeFS.appendFileSync(process.env.ZZB_OUT!, JSON.stringify(report) + "\n");
++    },
++    undefined,
++    {
++      advanceHandoff: true,
++      beforeLaunch: async (base) => {
++        const dbPath = NodePath.join(base, "userdata", "statev2.sqlite");
++        const db = new NodeSqlite.DatabaseSync(dbPath);
++        db.exec(`PRAGMA synchronous=OFF;
++          CREATE TABLE auth_sessions(session_id TEXT PRIMARY KEY, subject TEXT, scopes TEXT, method TEXT, issued_at TEXT, expires_at TEXT, revoked_at TEXT);
++          CREATE INDEX idx_auth_sessions_active ON auth_sessions(revoked_at, expires_at, issued_at);
++          CREATE TABLE events(id INTEGER PRIMARY KEY, body BLOB);`);
++        const add = db.prepare("INSERT INTO auth_sessions VALUES (?,?,?,?,?,?,?)");
++        const event = db.prepare("INSERT INTO events(body) VALUES (zeroblob(1000000))");
++        // Sessions and history grow together, as they do in a used home.
++        for (let step = 0; step < Number(process.env.ZZB_MB ?? "400"); step++) {
++          if (step === 0) db.exec("BEGIN");
++          event.run();
++          if (step % 4 === 0) add.run(NodeCrypto.randomUUID(), "cli", "[]", "y".repeat(300), "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z", null);
++        }
++        db.exec("COMMIT");
++        db.close();
++        report.dbMB = Math.round((await NodeFSP.stat(dbPath)).size / 1e6);
++        report.integrityBefore = zzbIntegrity(dbPath);
++        const root = NodePath.join(base, "runtime", "db-backup");
++        if (run === 0) return;
++        watcher = setInterval(() => {
++          if (child !== undefined || !NodeFS.existsSync(root)) return;
++          const staging = NodeFS.readdirSync(root).find((name) => name.endsWith(".staging"));
++          if (staging === undefined || !NodeFS.existsSync(NodePath.join(root, staging, "database"))) return;
++          clearInterval(watcher);
++          const from = Date.now();
++          child = new Promise((resolve) => {
++            const spawned = NodeChildProcess.spawn(process.execPath, ["-e", zzbWriter(dbPath), "300"], { stdio: "ignore" });
++            spawned.once("exit", (code) => {
++              report.writerMs = Date.now() - from;
++              report.snapshotStillCopying = NodeFS.existsSync(NodePath.join(root, staging)) && !NodeFS.existsSync(NodePath.join(root, staging, "paired-settings.json"));
++              resolve(code);
++            });
++          });
++        }, 1);
++      },
++    },
++  );
++}, 120_000);

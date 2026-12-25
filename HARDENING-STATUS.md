@@ -1,12 +1,47 @@
 # Hardening status: group jones-code-remote (PAUSED, UNFINISHED)
 
-Paused by M Jones on 2026-12-25 at about 08:01 UTC. Nobody continues until M Jones says to resume.
+Paused by M Jones a second time on 2026-12-25 at about 08:37 UTC, until further notice. The first pause was at about 08:01; work ran again only from about 08:32 to 08:37.
+
+## Changed since the first pause
+
+This section is newer than the rest of the page and wins where they disagree.
+
+- **Fixed:** still nothing. No pull request, and no product code changed.
+- **Base:** the four agent worktrees moved to `main` at `8f3a892bc4`. This branch still starts from `5470b56eb5`.
+- **A-G1 is now proven by agent A (high).** The server fails to start when a thread moved to another computer while a linked task was open, and that task then asks a question. The refused notice is saved under a fixed ID, so every later start fails too. #2105 does not change the two files involved.
+  - Evidence: `evidence/a/zzA_G1.test.ts.txt`, for `apps/server/src/orchestration-v2/`. A's log says 2 failed and 1 control passed. The saved file has five cases, so A was still extending it. No second agent has checked it.
+  - A fix may be possible in `serverRuntimeStartup.ts`, which no open pull request changes. `ObservationHooks.ts` belongs to #1988.
+- **New, needs a write-up: the laptop's background download switch can turn itself back on.** Turning it off while a replaced download is being recorded lost the Off choice in 40 of 40 runs. Evidence: `evidence/d/zzdoff.test.ts.txt` and `off.out`. Likely place: `backgroundPreparation.ts`, where two saves overlap.
+- **Dropped by agent D:** both suspicions about a remote desktop update blocking the next one. The reasons are at the end of its report.
+- **Report only:** A-I1 and A-F1 need files that open pull requests change. Whether #2105 already fixes them is not settled; if it does, drop them.
+- **Cross-check:** agent C had started on D's findings but saved no verdict, so every finding still lacks its second check.
+
+New rules from the overseer:
+
+- Leave any file an open pull request touches to that pull request. `tooling/open-pr-files.txt` lists them all.
+- Check every fault against the head of #2105 as well as `main`. #2105 does not change any file the planned fixes need.
+- Leave three topics to other groups: reuse of server test results in CI, search-worker records that stop the server from starting, and Workstreams that stop updating after a failed read.
+- Database steps 206 to 211 are taken.
+- `main` still fails the web test-file limit until #2107 merges. Leave that failure alone.
+
+Where each agent was stopped:
+
+| Agent | Doing                                                                                                                                                                                                                               |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A     | Extending the G1 test. Next: C2 without `Forwarding.ts`, then C5, C6, C3, C7, C8 and the unread files.                                                                                                                              |
+| B     | Reading launcher backup and restore. Testing whether a sign-in during the update snapshot can damage the copy: only the control run finished and it was fine, so this is unproven (`evidence/b/zzb-launcher.patch.txt` and `.out`). |
+| C     | Re-running D's proofs. Nothing decided.                                                                                                                                                                                             |
+| D     | Reading the server side of remote updates. `hashcost.mjs` measures start-up hashing; no result was saved.                                                                                                                           |
+
+On resume, start with step 1 under "Next steps on resume".
 
 - **Branch:** `cloud/harden-20261225-jones-code-remote-paused`, from `main` at `5470b56eb5`.
 - **Fixed so far:** nothing. No product code has changed, on any branch.
 - **Pull requests opened:** none. This branch only stores status and evidence. Never merge it.
 - **Where the work stood:** in the first of up to five sweeps. That sweep finds and proves problems; it does not fix them.
 - **Focus:** several computers, updates and connections.
+
+## State at the first pause
 
 Everything behind this page is in [`hardening-paused/jones-code-remote/`](hardening-paused/jones-code-remote/): full reports, repro tests, scripts and the shared brief.
 

@@ -58,7 +58,7 @@
 - C3: no retention for jones_remote_origin_observations, jones_remote_origin_return_anchors, jones_remote_grant_status_cache; store.list() reads the whole table. Not measured.
 - C7: per-second queries in registration.ts linkSnapshot (1+2N) and drainApproved; json_extract scans in IntentStore. Not measured.
 - C8: runClaim/settleInterrupted bump peer revisions without access.invalidate; unchecked whether long polls wake.
-- One more unproven item is withheld from this public branch. M Jones has it in the reply to the pause request.
+- One more unproven item is withheld from this public branch. M Jones has it in the reply to the first pause request.
 
 ## CHECKED AND REJECTED
 
@@ -96,3 +96,7 @@ Repro tests, all complete and failing on origin/main as described; originals are
 - zzA_C2.test.ts (apps/server/src/jones/remoteAdmissionOrigin/)
 - zzA_C9.test.ts (apps/server/src/jones/remoteDelegation/): proves F1
   Copies must go back to those folders to run (relative imports). They are throwaway: do not merge them as new test files (test-file budget is full). reports/a/raw-notes.md holds the older rough notes.
+
+# RESUMED 2026-12-25 on 8f3a892bc4 (effort xhigh). Running log, will be merged into the final report
+
+- G1 PROVEN (HIGH). apps/server/src/orchestration-v2/zzA_G1.test.ts: 2 failed, 1 control passed. Real orchestrator, real thread.handoff.update commands, real observeRemoteTask. Parent moved to another computer (handoff departed) while a remote task is open, child then asks -> notice refused "This thread moved to Other computer. Continue it there." and the refusal is stored under the fixed id server:remote-question:..., so BOTH boots fail; phases reached = recover only, never effect-worker. Not fixed in pr/2105 (serverRuntimeStartup.ts and ObservationHooks.ts untouched there).

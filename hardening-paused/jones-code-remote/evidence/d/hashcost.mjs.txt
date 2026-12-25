@@ -1,0 +1,9 @@
+// Same loop as hashFile in packages/shared/src/jones/jonesActions.ts, on two 200 MiB files.
+import * as NodeFS from "node:fs";
+import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
+const dir = process.argv[2];
+const hashFile = async (file) => { const h = NodeCrypto.createHash("sha256"); for await (const c of NodeFS.createReadStream(file)) h.update(c); return h.digest("hex"); };
+const files = ["a", "b"].map((n) => NodePath.join(dir, n));
+for (const f of files) { const fd = NodeFS.openSync(f, "w"); for (let i = 0; i < 200; i++) NodeFS.writeSync(fd, NodeCrypto.randomBytes(1 << 20)); NodeFS.closeSync(fd); }
+for (let i = 0; i < 5; i++) { const s = performance.now(); const c = process.cpuUsage(); for (const f of files) await hashFile(f); const u = process.cpuUsage(c); console.log(`400 MiB: ${(performance.now() - s).toFixed(0)} ms wall, ${((u.user + u.system) / 1000).toFixed(0)} ms cpu`); }
