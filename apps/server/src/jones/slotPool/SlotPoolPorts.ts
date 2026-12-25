@@ -170,6 +170,7 @@ export type SlotPoolWakeEvent =
 export class SlotPoolNotifier extends Context.Service<
   SlotPoolNotifier,
   {
-    readonly wakeParent: (event: SlotPoolWakeEvent) => Effect.Effect<void>;
+    /** Fails when the parent was not told; sending the same event again tells it only once. */
+    readonly wakeParent: (event: SlotPoolWakeEvent) => Effect.Effect<void, OrchestratorMcpFailure>;
   }
 >()("t3/jones/slotPool/SlotPoolPorts/SlotPoolNotifier") {}

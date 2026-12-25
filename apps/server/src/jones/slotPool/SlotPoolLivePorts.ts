@@ -72,6 +72,17 @@ const errorMessage = (error: unknown): string => {
   return String(error);
 };
 
+/** Refusals the linked delegation gives before it records a task, so nothing was launched. */
+const REFUSED_BEFORE_LAUNCH: ReadonlySet<OrchestratorMcpFailure["code"]> = new Set([
+  "invalid_request",
+  "runtime_mode_escalation_denied",
+  "interaction_mode_escalation_denied",
+  "parent_not_active",
+  "target_required",
+  "provider_unavailable",
+  "thread_not_found",
+]);
+
 const mergeOptions = (
   inherited: ReadonlyArray<ProviderOptionSelection> | undefined,
   overrides: ReadonlyArray<ProviderOptionSelection> | undefined,
@@ -409,15 +420,17 @@ const makeLauncher = Effect.gen(function* () {
         .pipe(Effect.result);
       if (result._tag === "Failure") {
         const err = result.failure;
-        if (
-          err.code === "invalid_request" ||
-          err.code === "runtime_mode_escalation_denied" ||
-          err.code === "interaction_mode_escalation_denied"
-        ) {
+        const recordedTaskId = err.delegationLookup?.taskId;
+        if (recordedTaskId === undefined && REFUSED_BEFORE_LAUNCH.has(err.code)) {
           return { kind: "failed", error: err.message };
         }
         // Ambiguous remote launch failure (timeout/transport) fences only this slot.
-        return { kind: "unknown", error: err.message, lastEvidenceAt: null };
+        return {
+          kind: "unknown",
+          taskId: recordedTaskId,
+          error: err.message,
+          lastEvidenceAt: null,
+        };
       }
       const nowIso = DateTime.formatIso(yield* DateTime.now) as IsoDateTime;
       return {
@@ -563,6 +576,19 @@ const makeLauncher = Effect.gen(function* () {
         ? undefined
         : parentResult.success.subagents.find((candidate) => candidate.id === taskId);
 
+    if (task === undefined && taskId !== null && slot.taskId === null) {
+      // A local launch records its task in the same step, so without one the leaf never started.
+      return {
+        kind: "terminal",
+        taskId,
+        childThreadId: null,
+        childRunId: null,
+        // UNKNOWN: the launch itself reported an error. LAUNCHING: the server stopped before it.
+        status: slot.state === "UNKNOWN" ? "failed" : "cancelled",
+        error: slot.lastError ?? "The leaf was never launched.",
+        lastEvidenceAt: slot.lastEvidenceAt,
+      };
+    }
     if (task === undefined) {
       return {
         kind: "unknown",
@@ -616,6 +642,10 @@ const makeLauncher = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => null))
           : null;
       const observedAt = remoteRunStatus !== null ? yield* DateTime.now : null;
+      const waitReason =
+        awaitingAdmission && Option.isSome(remoteDelegationOption)
+          ? yield* remoteDelegationOption.value.unboundWaitReason(task)
+          : undefined;
       const { liveness, lastEvidenceAt } = deriveRemoteTaskLiveness({
         task,
         status:
@@ -627,7 +657,7 @@ const makeLauncher = Effect.gen(function* () {
         remoteRunStatus,
         awaitingAdmission,
         hasPendingQuestion: false,
-        waitReason: undefined,
+        waitReason,
         observedAt,
       });
       if (liveness === "unknown") {
@@ -827,9 +857,10 @@ const makeNotifier = Effect.gen(function* () {
   const wakeParent: SlotPoolNotifier["Service"]["wakeParent"] = Effect.fn(
     "SlotPoolNotifier.wakeParent",
   )(function* (event) {
+    const notTold = (error: unknown) => failure("orchestration_error", errorMessage(error));
     const parent = yield* projections
       .findThread(event.parentThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
+      .pipe(Effect.mapError(notTold));
     if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) {
       return;
     }
@@ -860,15 +891,7 @@ const makeNotifier = Effect.gen(function* () {
         createdBy: "agent",
         creationSource: "server",
       })
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Slot pool parent wake dispatch failed", {
-            poolId: event.poolId,
-            kind: event.kind,
-            cause,
-          }),
-        ),
-      );
+      .pipe(Effect.mapError(notTold));
   });
 
   return SlotPoolNotifier.of({ wakeParent });

@@ -6,6 +6,7 @@ import {
   EventId,
   type IsoDateTime,
   NodeId,
+  ProjectId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -16,6 +17,10 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadRun,
+} from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -32,6 +37,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
@@ -78,6 +84,11 @@ const makeCallerScope = (threadId: ThreadId = PARENT_THREAD_ID): McpInvocationSc
 
 interface HarnessOptions {
   readonly onLaunch?: (request: SlotLaunchRequest) => SlotLaunchOutcome;
+  /** Runs while the launch is still in progress. */
+  readonly beforeLaunchReturns?: () => Effect.Effect<void>;
+  readonly storedTemplate?: SlotPoolStore.StoredSlotPoolTemplate;
+  /** Runs for each delivery attempt; a failure means the parent did not get the wake. */
+  readonly onWake?: (event: SlotPoolWakeEvent) => Effect.Effect<void, OrchestratorMcpFailure>;
   readonly onInspect?: (
     pool: SlotPoolStore.SlotPoolRecord,
     slot: SlotPoolStore.SlotPoolSlotRecord,
@@ -122,7 +133,7 @@ const makeTestHarness = (options: HarnessOptions = {}) => {
             parentProviderSessionId: scope.thread.providerSessionId,
             parentEnvironmentId: scope.environmentId,
           },
-          storedTemplate: { template },
+          storedTemplate: options.storedTemplate ?? { template },
         }),
       resolveAdmissionTarget: ({ pool, slotIndex, generation, clientRequestId }) => ({
         skipLocalBroker: false,
@@ -130,10 +141,14 @@ const makeTestHarness = (options: HarnessOptions = {}) => {
         threadId: ThreadId.make(`child-${pool.poolId}-s${slotIndex}-g${generation}`),
       }),
       launchSlot: (request) =>
-        Effect.sync(() => {
-          launches.push(request);
-          return (options.onLaunch ?? defaultLaunch)(request);
-        }),
+        Effect.suspend(() => options.beforeLaunchReturns?.() ?? Effect.void).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              launches.push(request);
+              return (options.onLaunch ?? defaultLaunch)(request);
+            }),
+          ),
+        ),
       inspectSlot: (pool, slot) =>
         Effect.sync(() =>
           options.onInspect !== undefined
@@ -154,9 +169,9 @@ const makeTestHarness = (options: HarnessOptions = {}) => {
     SlotPoolNotifier,
     SlotPoolNotifier.of({
       wakeParent: (event) =>
-        Effect.sync(() => {
-          wakes.push(event);
-        }),
+        (options.onWake?.(event) ?? Effect.void).pipe(
+          Effect.andThen(Effect.sync(() => void wakes.push(event))),
+        ),
     }),
   );
 
@@ -371,7 +386,9 @@ const runReconcilerStartup = (options: {
 // Recovers one durable LIVE slot through the production launcher, whose inspection reads the given
 // task row and child runs. The slot was launched with the child's first run, `run-leaf-1`.
 const recoverLeaf = (input: {
-  readonly taskStatus: OrchestrationV2Subagent["status"];
+  // "never launched": the server stopped after claiming the slot, so it has no task row.
+  readonly taskStatus: OrchestrationV2Subagent["status"] | "never launched";
+  readonly poolState?: "draining";
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status">>;
 }) => {
   const poolId = "recovering" as SlotPoolId;
@@ -381,18 +398,21 @@ const recoverLeaf = (input: {
   const records = {
     [PARENT_THREAD_ID]: {
       thread: { id: PARENT_THREAD_ID },
-      subagents: [
-        {
-          id: taskId,
-          origin: "app_owned",
-          childThreadId,
-          status: input.taskStatus,
-          result: null,
-          startedAt: at,
-          completedAt: null,
-          updatedAt: at,
-        },
-      ],
+      subagents:
+        input.taskStatus === "never launched"
+          ? []
+          : [
+              {
+                id: taskId,
+                origin: "app_owned",
+                childThreadId,
+                status: input.taskStatus,
+                result: null,
+                startedAt: at,
+                completedAt: null,
+                updatedAt: at,
+              },
+            ],
     },
     [childThreadId]: {
       thread: { id: childThreadId, updatedAt: at },
@@ -451,21 +471,33 @@ const recoverLeaf = (input: {
       ceilingC: 1,
       maxUnknown: 1,
       circuitBreakerThreshold: 3,
-      storedTemplate: { template: { task: "Continue after restart" } },
+      storedTemplate: {
+        template: { task: "Continue after restart" },
+        resolved: {
+          kind: "local",
+          modelSelection: { instanceId: PROVIDER_INSTANCE_ID, model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          projectId: ProjectId.make("project-1"),
+        },
+      },
       now: FIXED_ISO,
     });
     const claimed = yield* store.claimEmptySlot({ poolId, slotIndex: 0, now: FIXED_ISO });
-    yield* store.applySlotTransition({
-      poolId,
-      slotIndex: 0,
-      expectedGeneration: claimed!.generation,
-      nextSlotState: "LIVE",
-      taskId,
-      childThreadId,
-      childRunId: RunId.make("run-leaf-1"),
-      lastEvidenceAt: FIXED_ISO,
-      now: FIXED_ISO,
-    });
+    if (input.taskStatus !== "never launched")
+      yield* store.applySlotTransition({
+        poolId,
+        slotIndex: 0,
+        expectedGeneration: claimed!.generation,
+        nextSlotState: "LIVE",
+        taskId,
+        childThreadId,
+        childRunId: RunId.make("run-leaf-1"),
+        lastEvidenceAt: FIXED_ISO,
+        now: FIXED_ISO,
+      });
+    if (input.poolState !== undefined)
+      yield* store.updatePool({ poolId, state: input.poolState, now: FIXED_ISO });
     const pools = yield* SlotPoolService.SlotPoolService;
     yield* pools.recoverPools();
     return yield* pools.getPoolStatus(makeCallerScope(), { poolId });
@@ -1110,6 +1142,411 @@ describe("Server-Side Slot Pool", () => {
         "pool:racing:slot:0:gen:2",
       ]);
       expect(wakes).toEqual([]);
+    }),
+  );
+
+  const unverified = (slot: SlotPoolStore.SlotPoolSlotRecord): SlotInspectionOutcome => ({
+    kind: "unknown",
+    taskId: slot.taskId,
+    childThreadId: slot.childThreadId,
+    childRunId: slot.childRunId,
+    error: "Remote delegated leaf liveness could not be verified.",
+    lastEvidenceAt: slot.lastEvidenceAt,
+  });
+  const running = (slot: SlotPoolStore.SlotPoolSlotRecord): SlotInspectionOutcome => ({
+    kind: "live",
+    taskId: slot.taskId!,
+    childThreadId: slot.childThreadId,
+    childRunId: slot.childRunId,
+    liveness: "active",
+    lastEvidenceAt: FIXED_ISO,
+  });
+
+  it.effect(
+    "keeps a pool going when its leaves' computer is briefly unreachable at startup",
+    () => {
+      let reachable = false;
+      const { launches, wakes, serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) => (reachable ? running(slot) : unverified(slot)),
+      });
+      const poolId = "brief" as SlotPoolId;
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const caller = makeCallerScope();
+        yield* pools.createPool(caller, { poolId, targetN: 2, template: { task: "Work" } });
+        yield* pools.recoverPools();
+        const during = yield* pools.getPoolStatus(caller, { poolId });
+        expect(during.counts.unknown).toBe(2);
+
+        reachable = true;
+        yield* TestClock.adjust("1 minute");
+        const after = yield* pools.getPoolStatus(caller, { poolId });
+        expect(after.state).toBe("active");
+        expect(after.counts).toMatchObject({ live: 2, unknown: 0 });
+        expect(after.slots.map((slot) => slot.lastError)).toEqual([null, null, null]);
+        expect(launches).toHaveLength(2);
+        expect(wakes).toEqual([]);
+      }).pipe(Effect.provide(serviceLayer));
+    },
+  );
+
+  it.effect(
+    "pauses a pool whose leaves stay unreachable, and lets it resume once they answer",
+    () => {
+      let reachable = false;
+      const { wakes, serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) => (reachable ? running(slot) : unverified(slot)),
+      });
+      const poolId = "long-outage" as SlotPoolId;
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const caller = makeCallerScope();
+        yield* pools.createPool(caller, { poolId, targetN: 2, template: { task: "Work" } });
+        yield* pools.recoverPools();
+        yield* TestClock.adjust("20 minutes");
+        const paused = yield* pools.getPoolStatus(caller, { poolId });
+        expect(paused.state).toBe("paused_breaker");
+        expect(wakes.map((wake) => wake.kind)).toEqual(["breaker_tripped"]);
+
+        reachable = true;
+        yield* TestClock.adjust("5 minutes");
+        const resumed = yield* pools.setTarget(caller, { poolId, resumeBreaker: true });
+        expect(resumed.state).toBe("active");
+        expect(resumed.counts).toMatchObject({ live: 2, unknown: 0 });
+      }).pipe(Effect.provide(serviceLayer));
+    },
+  );
+
+  it.effect(
+    "asks again with the same request when a linked computer never confirmed a launch",
+    () => {
+      let reachable = false;
+      const { launches, serviceLayer } = makeTestHarness({
+        storedTemplate: {
+          template: { task: "Work" },
+          resolved: { kind: "remote", environmentId: EnvironmentId.make("env-remote") },
+        },
+        onLaunch: () =>
+          reachable
+            ? {
+                kind: "accepted",
+                taskId: NodeId.make("task-confirmed"),
+                childThreadId: null,
+                childRunId: null,
+                liveness: "starting",
+                lastEvidenceAt: FIXED_ISO,
+              }
+            : { kind: "unknown", error: "Unable to reach the linked environment." },
+        onInspect: (_pool, slot) => unverified(slot),
+      });
+      const poolId = "unconfirmed" as SlotPoolId;
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const caller = makeCallerScope();
+        const created = yield* pools.createPool(caller, {
+          poolId,
+          targetN: 1,
+          ceilingC: 1,
+          maxUnknown: 2,
+          template: { task: "Work" },
+        });
+        expect(created.slots[0]).toMatchObject({ state: "UNKNOWN", taskId: null });
+
+        reachable = true;
+        yield* TestClock.adjust("1 minute");
+        const after = yield* pools.getPoolStatus(caller, { poolId });
+        expect(after.slots[0]).toMatchObject({
+          state: "LAUNCHING",
+          generation: 1,
+          taskId: "task-confirmed",
+        });
+        expect(new Set(launches.map((launch) => launch.clientRequestId)).size).toBe(1);
+      }).pipe(Effect.provide(serviceLayer));
+    },
+  );
+
+  it.effect("frees the slot of a leaf that fails before its launch returns", () => {
+    const taskId = NodeId.make("task-refused");
+    let pools: SlotPoolService.SlotPoolService["Service"];
+    const at = DateTime.makeUnsafe(FIXED_EPOCH_MS);
+    const { wakes, serviceLayer } = makeTestHarness({
+      beforeLaunchReturns: () =>
+        pools.handleDomainEvent({
+          id: EventId.make("evt-refused"),
+          type: "subagent.updated",
+          threadId: PARENT_THREAD_ID,
+          driver: PROVIDER_DRIVER,
+          providerInstanceId: PROVIDER_INSTANCE_ID,
+          occurredAt: at,
+          payload: {
+            id: taskId,
+            threadId: PARENT_THREAD_ID,
+            origin: "app_owned",
+            childThreadId: null,
+            status: "failed",
+            result: "The requested model is unavailable there.",
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+          } as never,
+        }),
+      onLaunch: () => ({
+        kind: "accepted",
+        taskId,
+        childThreadId: null,
+        childRunId: null,
+        liveness: "starting",
+        lastEvidenceAt: FIXED_ISO,
+      }),
+    });
+    return Effect.gen(function* () {
+      pools = yield* SlotPoolService.SlotPoolService;
+      const status = yield* pools.createPool(makeCallerScope(), {
+        poolId: "refused" as SlotPoolId,
+        targetN: 1,
+        ceilingC: 1,
+        template: { task: "Work" },
+      });
+      expect(status.slots[0]).toMatchObject({
+        state: "EMPTY",
+        lastError: "The requested model is unavailable there.",
+      });
+      expect(status.counts.failed).toBe(1);
+      expect(wakes.map((wake) => wake.kind)).toEqual(["slot_failed"]);
+    }).pipe(Effect.provide(serviceLayer));
+  });
+
+  it.effect("tells the parent about a failed leaf even if the first tries fail", () => {
+    let attempts = 0;
+    const { wakes, serviceLayer } = makeTestHarness({
+      onWake: () =>
+        Effect.suspend(() => {
+          attempts += 1;
+          return attempts <= 2
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "database is locked",
+                }),
+              )
+            : Effect.void;
+        }),
+    });
+    const poolId = "quiet" as SlotPoolId;
+    return Effect.gen(function* () {
+      const pools = yield* SlotPoolService.SlotPoolService;
+      yield* pools.createPool(makeCallerScope(), {
+        poolId,
+        targetN: 1,
+        template: { task: "Work" },
+      });
+      yield* pools.onSlotTaskTerminal({
+        poolId,
+        slotIndex: 0,
+        generation: 1,
+        status: "failed",
+        error: "Leaf failed.",
+      });
+      yield* TestClock.adjust("1 minute");
+      expect(attempts).toBe(3);
+      expect(wakes.map((wake) => wake.kind)).toEqual(["slot_failed"]);
+    }).pipe(Effect.provide(serviceLayer));
+  });
+
+  it.effect("tells the parent again after a restart that its pool is paused", () => {
+    const { wakes, serviceLayer } = makeTestHarness({ onInspect: (_pool, slot) => running(slot) });
+    const poolId = "paused-before" as SlotPoolId;
+    return Effect.gen(function* () {
+      const pools = yield* SlotPoolService.SlotPoolService;
+      const store = yield* SlotPoolStore.SlotPoolStore;
+      yield* pools.createPool(makeCallerScope(), {
+        poolId,
+        targetN: 1,
+        template: { task: "Work" },
+      });
+      // The server stopped after pausing the pool and before the parent was told.
+      yield* store.updatePool({
+        poolId,
+        state: "paused_breaker",
+        breakerReason: "Consecutive leaf failures (3) reached circuitBreakerThreshold (3).",
+        breakerTripCount: 1,
+        now: FIXED_ISO,
+      });
+      yield* pools.recoverPools();
+      expect(wakes).toMatchObject([{ kind: "breaker_tripped", poolId, tripCount: 1 }]);
+    }).pipe(Effect.provide(serviceLayer));
+  });
+
+  describe("leaves on a linked computer", () => {
+    // Runs the production launcher against a fake linked environment.
+    const withRemoteLauncher = <A, E>(
+      remote: Partial<RemoteDelegation.RemoteDelegation["Service"]>,
+      task: Partial<OrchestrationV2Subagent>,
+      use: (
+        launcher: SlotPoolLauncher["Service"],
+        pool: SlotPoolStore.SlotPoolRecord,
+        slot: SlotPoolStore.SlotPoolSlotRecord,
+      ) => Effect.Effect<A, E>,
+    ) => {
+      const at = DateTime.makeUnsafe(FIXED_EPOCH_MS);
+      const taskId = NodeId.make("task-remote");
+      const pool: SlotPoolStore.SlotPoolRecord = {
+        poolId: "remote" as SlotPoolId,
+        parentThreadId: PARENT_THREAD_ID,
+        parentRunId: PARENT_RUN_ID,
+        parentNodeId: PARENT_NODE_ID,
+        parentProviderInstanceId: PROVIDER_INSTANCE_ID,
+        parentProviderSessionId: "session-1",
+        parentEnvironmentId: ENVIRONMENT_ID,
+        createClientRequestId: null,
+        state: "active",
+        targetN: 1,
+        ceilingC: 1,
+        maxUnknown: 1,
+        circuitBreakerThreshold: 3,
+        consecutiveFailures: 0,
+        completedCount: 0,
+        failedCount: 0,
+        breakerReason: null,
+        breakerTripCount: 0,
+        storedTemplate: {
+          template: { task: "Work" },
+          resolved: { kind: "remote", environmentId: EnvironmentId.make("env-remote") },
+        },
+        createdAt: FIXED_ISO,
+        updatedAt: FIXED_ISO,
+      };
+      const slot: SlotPoolStore.SlotPoolSlotRecord = {
+        poolId: pool.poolId,
+        slotIndex: 0,
+        state: "LAUNCHING",
+        generation: 1,
+        clientRequestId: "pool:remote:slot:0:gen:1",
+        taskId,
+        childThreadId: null,
+        childRunId: null,
+        lastError: null,
+        lastEvidenceAt: null,
+        updatedAt: FIXED_ISO,
+      };
+      const parent = {
+        thread: { id: PARENT_THREAD_ID },
+        subagents: [
+          {
+            id: taskId,
+            threadId: PARENT_THREAD_ID,
+            origin: "app_owned",
+            childThreadId: null,
+            status: "running",
+            result: null,
+            startedAt: at,
+            completedAt: null,
+            updatedAt: at,
+            ...task,
+          },
+        ],
+      };
+      return Effect.gen(function* () {
+        return yield* use(yield* SlotPoolLauncher, pool, slot);
+      }).pipe(
+        Effect.provide(
+          SlotPoolLivePorts.layerLauncher.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                  getThreadRecords: () => Effect.succeed(parent as never),
+                }),
+                Layer.mock(RemoteDelegation.RemoteDelegation)(remote),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                Layer.mock(ProjectService.ProjectService)({}),
+                Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+                Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+                ServerSettings.layerTest(),
+              ),
+            ),
+          ),
+        ),
+      );
+    };
+
+    it.effect.each([
+      { code: "parent_not_active", kind: "failed" },
+      { code: "target_required", kind: "failed" },
+      { code: "orchestration_error", kind: "unknown" },
+    ] as const)("reports a launch refused with $code as $kind", ({ code, kind }) =>
+      withRemoteLauncher(
+        {
+          delegate: () => Effect.fail(new OrchestratorMcpFailure({ code, message: "Refused." })),
+        },
+        {},
+        (launcher, pool, slot) =>
+          Effect.gen(function* () {
+            const outcome = yield* launcher.launchSlot({
+              pool,
+              slotIndex: slot.slotIndex,
+              generation: slot.generation,
+              clientRequestId: slot.clientRequestId!,
+              prompt: "Work",
+              title: undefined,
+            });
+            expect(outcome).toMatchObject({ kind, error: "Refused." });
+          }),
+      ),
+    );
+
+    it.effect("keeps a leaf that is waiting for approval on the other computer", () =>
+      withRemoteLauncher(
+        {
+          unboundWaitReason: () =>
+            Effect.succeed({
+              kind: "admission",
+              environmentId: EnvironmentId.make("env-remote"),
+            }),
+        },
+        { status: "waiting" },
+        (launcher, pool, slot) =>
+          Effect.gen(function* () {
+            expect(yield* launcher.inspectSlot(pool, slot)).toMatchObject({
+              kind: "live",
+              liveness: "starting",
+            });
+          }),
+      ),
+    );
+
+    it.effect("reads a running leaf as live and an unreachable one as unverified", () =>
+      Effect.gen(function* () {
+        const inspect = (status: OrchestratorMcpThreadRun["status"] | null) =>
+          withRemoteLauncher(
+            { runStatus: () => Effect.succeed(status) },
+            {
+              remoteChild: {
+                environmentId: EnvironmentId.make("env-remote"),
+                threadId: ThreadId.make("thread-remote"),
+                runId: RunId.make("run-remote"),
+                label: "Remote",
+                title: "Work",
+              },
+            },
+            (launcher, pool, slot) => launcher.inspectSlot(pool, slot),
+          );
+        expect(yield* inspect("running")).toMatchObject({ kind: "live", liveness: "active" });
+        expect(yield* inspect(null)).toMatchObject({ kind: "unknown" });
+      }),
+    );
+  });
+
+  it.effect("finishes draining when the server stopped before a leaf was launched", () =>
+    Effect.gen(function* () {
+      const status = yield* recoverLeaf({
+        taskStatus: "never launched",
+        poolState: "draining",
+        runs: [],
+      });
+      expect(status.state).toBe("drained");
+      expect(status.slots[0]?.state).toBe("EMPTY");
+      expect(status.counts).toMatchObject({ completed: 0, failed: 0 });
     }),
   );
 
