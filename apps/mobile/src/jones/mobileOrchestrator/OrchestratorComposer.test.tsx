@@ -962,6 +962,8 @@ vi.mock("./clarificationReplyStore", () => ({
   dismissClarificationReply: async () => {},
 }));
 vi.mock("./dispatcherRecoveryStore", () => ({
+  // The dispatcherFailure tests cover how saved requests follow a replacement.
+  useFollowRecoveredRequests: () => {},
   updateDispatcherRecoveries: async (
     update: (records: readonly DispatcherRecovery[]) => readonly DispatcherRecovery[],
   ) => {
@@ -3884,6 +3886,38 @@ describe("Dispatcher failure and selection", () => {
         using screen = mountScreen();
         expect(screen.container.textContent).toContain("Claude could not authenticate.");
         expect(button(screen.container, "Send again")).toBeUndefined();
+      },
+    );
+
+    it.each([false, true])(
+      "offers it on a replaced Dispatcher unless the server moved the request (moved: %s)",
+      (moved) => {
+        failAfterStart();
+        mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        const threadId = ThreadId.make("replacement-dispatcher");
+        const { issueReason: _issueReason, ...settled } = slot;
+        mocks.dispatcherSlot = {
+          ...settled,
+          revision: 3,
+          status: "ready",
+          binding: { ...slot.binding, threadId },
+          previousThreadId: target.threadId,
+          ...(moved
+            ? {
+                recoveredRequests: [
+                  {
+                    fromThreadId: target.threadId,
+                    fromMessageId: originalFailure.messageId,
+                    threadId,
+                    messageId: MessageId.make("dispatcher-recovered:started-run"),
+                  },
+                ],
+              }
+            : {}),
+        };
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(button(screen.container, "Send again") !== undefined).toBe(!moved);
       },
     );
 
