@@ -7,6 +7,7 @@ const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentP
 const scenario = String.raw`
 import tempfile, ctypes, errno
 from types import SimpleNamespace
+os.umask(0o022)  # The helper refuses folders that others can write to.
 with tempfile.TemporaryDirectory(prefix='jones-recovery-policy-') as scratch:
     root = pathlib.Path(scratch).resolve()
     state, recovery, apps = root / 'userdata', root / 'runtime/jones-updates/transactions', root / 'apps'

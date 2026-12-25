@@ -88,6 +88,43 @@ export async function replacePrivateJson(
   }
 }
 
+/**
+ * Gives a new file its name only once it is complete, so a full disk or a power cut never leaves a
+ * part of it there. Fails with EEXIST when the name is taken.
+ *
+ * The update helper clears away what an interrupted write leaves beside a record. This holds no
+ * activation lock, so that can also happen to a write that is still going on. Then it starts again.
+ */
+export async function publishPrivateFile(
+  file: string,
+  content: string,
+  mode = 0o600,
+  attempts = 3,
+): Promise<void> {
+  const scratch = `${file}.${NodeCrypto.randomBytes(16).toString("hex")}`;
+  try {
+    const output = await NodeFSP.open(scratch, "wx", mode);
+    try {
+      await output.writeFile(content);
+      await output.sync();
+    } finally {
+      await output.close();
+    }
+    await NodeFSP.link(scratch, file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || attempts === 1) throw error;
+    return await publishPrivateFile(file, content, mode, attempts - 1);
+  } finally {
+    await NodeFSP.rm(scratch, { force: true });
+  }
+  const directory = await NodeFSP.open(NodePath.dirname(file), "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
 /** Cross-process CAS guard; no shared enrollment or application database is opened. */
 export async function withPrivateJournalLock<T>(
   directory: string,

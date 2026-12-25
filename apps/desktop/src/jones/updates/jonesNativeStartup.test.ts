@@ -694,11 +694,13 @@ it("clears writes that were cut short, but not while only looking and nothing el
       expect(result.status, result.stderr).toBe(0);
     };
     await leaveScraps(directory);
+    const notes = "my-notes.json." + "a".repeat(32);
+    await NodeFSP.writeFile(NodePath.join(directory, notes), "mine");
     const left = await scraps(directory);
     doctor();
     expect(await scraps(directory)).toEqual(left);
     doctor("--fix");
-    expect(await scraps(directory)).toEqual([]);
+    expect(await scraps(directory)).toEqual([NodePath.join(NodePath.basename(directory), notes)]);
     const unknown = NodePath.join(directory, ".jones-recovery-probe-x1y2z3");
     await NodeFSP.mkdir(unknown);
     await NodeFSP.writeFile(NodePath.join(unknown, "source"), "");
@@ -720,8 +722,29 @@ it.each(["finished", "only begun"])(
         for (const path of [journal, NodePath.join(directory, "intent.json")])
           await NodeFSP.rm(path);
       await leaveScraps(directory);
+      // Every record the helper writes this way, by the helper's own list.
+      const [definitions] = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()");
+      const records = NodeChildProcess.execFileSync("/usr/bin/python3", ["-"], {
+        input: definitions + "\nprint('\\n'.join(UPDATE_RECORDS))",
+        encoding: "utf8",
+      });
+      for (const record of records.trim().split("\n"))
+        await NodeFSP.writeFile(NodePath.join(directory, `${record}.${"c".repeat(32)}`), "");
       const result = run(startApp);
       expect(result.status, result.stderr).toBe(0);
+    }),
+);
+
+it.each(["beside it", "in its folder"])(
+  "does not start with a file %s that only looks like a write that was cut short",
+  async (where) =>
+    interruptedStartupFixture("intent", async ({ directory, journal, run }) => {
+      for (const path of [journal, NodePath.join(directory, "intent.json")]) await NodeFSP.rm(path);
+      const folder = where === "beside it" ? NodePath.dirname(directory) : directory;
+      await NodeFSP.writeFile(NodePath.join(folder, "my-notes.json." + "a".repeat(32)), "mine");
+      const result = run(startApp);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Unknown native transaction requires reconciliation.");
     }),
 );
 

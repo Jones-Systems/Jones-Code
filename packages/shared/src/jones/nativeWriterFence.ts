@@ -579,8 +579,32 @@ function isStartupSettleable(
   );
 }
 
-/** The helper leaves these when it is cut off in the middle of a write, and clears them itself. */
-const interruptedWrite = /\.json\.[0-9a-f]{32}$|^\.jones-recovery-probe-/;
+/** The update helper's UPDATE_RECORDS: every record that is written beside its place first. */
+const updateRecords = new Set([
+  "prepare-intent.json",
+  "prepare-request.json",
+  "prepare-refused.json",
+  "prepare-failure.json",
+  "preparation-retirement.json",
+  "attempt-selection.json",
+  "prepare-dispatched.json",
+  "continuation.json",
+  "activation-request.json",
+  "intent.json",
+  "journal.json",
+  "preparation-withdrawal.json",
+  "trial-descriptor.json",
+  "commit-grant.json",
+  "advanced-state-authority-guard.json",
+  "retirement-intent.json",
+  "retirement-receipt.json",
+  "pair.json",
+  "retained.json",
+]);
+/** What a write that was cut off leaves behind. The helper clears it away. */
+const isInterruptedWrite = (name: string) =>
+  name.startsWith(".jones-recovery-probe-") ||
+  (/\.[0-9a-f]{32}$/.test(name) && updateRecords.has(name.slice(0, -33)));
 
 /** Refuses unresolved native replacement before the caller opens application state. */
 function inspectJonesNativeWriterFence(input: {
@@ -641,7 +665,7 @@ function inspectJonesNativeWriterFence(input: {
         "Native transaction history exceeds its bound.",
       );
     for (const entry of entries) {
-      if (interruptedWrite.test(entry.name)) continue;
+      if (isInterruptedWrite(entry.name)) continue;
       if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name))
         throw new JonesNativeStartupRefusal(
           "ownership-unknown",
@@ -664,7 +688,7 @@ function inspectJonesNativeWriterFence(input: {
                 entry.name,
               );
             }
-          } else if (NodeFS.readdirSync(directory).some((name) => !interruptedWrite.test(name))) {
+          } else if (!NodeFS.readdirSync(directory).every(isInterruptedWrite)) {
             throw new JonesNativeStartupRefusal(
               "ownership-unknown",
               "Unknown native transaction requires reconciliation.",

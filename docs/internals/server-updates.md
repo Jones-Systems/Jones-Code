@@ -630,14 +630,22 @@ withdrawn and retired instead, under the owner lease, so not while another deskt
 holds it. A valid candidate trial or later paired rollback still follows
 its existing path. No automatic broad repair or artifact deletion is implied.
 
-A write that is cut off leaves `<record>.json.<32 hex>` or `.jones-recovery-probe-*`
-beside the records. These are never evidence. The fence passes over them where nothing
-else is unfinished, and otherwise asks the helper as described above. The helper
-deletes them once it holds the activation lock, except when it only looks (startup
-inspection, database retirement, manual settlement, and the install doctor without
-`--fix`). A probe folder that holds anything but its own two files stays, and the helper
-keeps refusing it. The rescue tool clears the same leftovers itself, because the helper
-that is installed on the Mac may be older.
+The helper, the app and its server write a record beside its place first and then link
+it there, so a record under its own name is always complete. A write that is cut off
+leaves `<record>.json.<32 hex>` or `.jones-recovery-probe-*` beside the records. These are
+never evidence. The fence passes over them where nothing else is unfinished, and
+otherwise asks the helper as described above. The helper deletes them once it holds the
+activation lock, except when it only looks (startup inspection, database retirement,
+manual settlement, and the install doctor without `--fix`). The app and its server write
+without that lock, and write a record again if it was cleared away unfinished. Only the
+names in the helper's `UPDATE_RECORDS` count; the fence and the rescue tool list the same
+ones. A file with any other name, or a probe folder that holds anything but its own two
+files, stays, and is refused as before. The rescue tool clears the same leftovers itself,
+because the helper that is installed on the Mac may be older.
+
+Earlier versions wrote six records of a preparation straight into place, so a full disk
+or a power cut could leave one empty. The rescue tool clears such a record away, but only
+while the update has neither an intent nor a journal. The app keeps refusing it.
 
 If the fence still refuses, startup reports **Jones Code could not start safely**
 with the code, optional transaction ID and the

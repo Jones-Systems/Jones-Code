@@ -26,6 +26,13 @@ NEEDED = ('acquire_writer_exclusion', 'app_digest', 'bounded_native_json', 'dura
           'release_writer_exclusion', 'remove_rollback_wrapper', 'require_unretired_pair', 'restore_bundle',
           'restore_pair', 'rollback_wrapper_identity', 'same_binding', 'settle_interrupted_activation', 'sync_parent', 'sync_tree',
           'verify_rollback_signature', 'warm_intent_shape', 'withdrawal_command')
+# Earlier versions wrote these straight into place, so a cut could leave one empty or half written.
+WRITTEN_IN_PLACE = ('prepare-request.json', 'prepare-dispatched.json', 'continuation.json', 'prepare-refused.json', 'prepare-failure.json',
+                    'activation-request.json')
+# Every record that is written beside its place first, as the update helper lists them.
+RECORDS = WRITTEN_IN_PLACE + ('prepare-intent.json', 'preparation-retirement.json', 'attempt-selection.json', 'intent.json', 'journal.json',
+                              'preparation-withdrawal.json', 'trial-descriptor.json', 'commit-grant.json', 'advanced-state-authority-guard.json',
+                              'retirement-intent.json', 'retirement-receipt.json', 'pair.json', 'retained.json')
 
 
 class Stop(Exception):
@@ -61,7 +68,9 @@ class Helper:
 def present(path): return os.path.lexists(path)
 
 
-def cut_short(path): return re.search(r'\.json\.[0-9a-f]{32}$|^\.jones-recovery-probe-', path.name)
+def cut_short(path):
+    record, _, rest = path.name.rpartition('.')
+    return path.name.startswith('.jones-recovery-probe-') or (record in RECORDS and re.fullmatch('[0-9a-f]{32}', rest))
 
 
 def leftovers(root):
@@ -100,6 +109,7 @@ class Rescue:
         if not present(folder / 'intent.json'):
             if present(folder / 'journal.json') or not present(folder / 'prepare-intent.json'): raise Stop('This update has no record of what it was installing.')
             self.outcome = 'The update had only been prepared. Nothing was changed.'
+            if self.half_written(): self.steps.append(('clear away the records it had not finished writing', lambda: [path.unlink() for path in self.half_written()]))
             self.steps.append(('put the unused preparation aside', self.retire_preparation))
             return
         self.intent = helper.bounded_native_json(folder / 'intent.json')[0]
@@ -148,6 +158,15 @@ class Rescue:
     def settle(self):
         answer = self.helper.settle_interrupted_activation(self.folder.name)
         if answer['status'] != 'settled': raise Stop('The update could not be marked undone: ' + str(answer.get('reason', answer['status'])))
+
+    def half_written(self):
+        """Only an update that has replaced nothing yet can spare a record. The helper judges any other fault."""
+        found = []
+        for path in (self.folder / name for name in WRITTEN_IN_PLACE):
+            try: self.helper.bounded_native_json(path)
+            except ValueError: found.append(path)
+            except (OSError, self.helper.SelectionRefused): continue
+        return found
 
     def retire_preparation(self):
         claim, raw, _ = self.helper.bounded_native_json(self.folder / 'prepare-intent.json')

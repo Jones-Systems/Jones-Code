@@ -1,5 +1,6 @@
 # Test support for rescue-laptop-update.py. Appended to the real helper's definitions, it replaces
 # only what needs macOS: the process table, open-file inspection, clonefile and LaunchServices.
+os.umask(0o022)  # The helper refuses an app that others can write to.
 RECOVERY_HEADROOM = 65536
 STARTED = int(time.time()) - 5
 trial_stopped = False

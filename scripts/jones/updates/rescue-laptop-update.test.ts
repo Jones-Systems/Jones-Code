@@ -119,9 +119,18 @@ async function files(home: string): Promise<readonly string[]> {
   );
 }
 
+/** Every record the update helper knows in an update's folder. */
+function knownRecords(): readonly string[] {
+  const [definitions] = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()");
+  const listed = python(definitions + "\nprint(json.dumps(UPDATE_RECORDS))");
+  expect(listed.status, listed.stderr).toBe(0);
+  return JSON.parse(listed.stdout);
+}
+
 /** What the update helper leaves in `folder` when the power goes out in the middle of a write. */
 async function leaveScraps(folder: string) {
-  await NodeFSP.writeFile(NodePath.join(folder, "journal.json." + "a".repeat(32)), '{"phase":');
+  for (const record of knownRecords())
+    await NodeFSP.writeFile(NodePath.join(folder, `${record}.${"a".repeat(32)}`), '{"phase":');
   const probe = NodePath.join(folder, ".jones-recovery-probe-x1y2z3");
   await NodeFSP.mkdir(probe, { mode: 0o700 });
   await NodeFSP.writeFile(NodePath.join(probe, "source"), "probe");
@@ -205,6 +214,91 @@ it("clears away writes that were cut short when no update is unfinished", async 
   expect(await scraps(home)).toEqual([]);
   expect(await state(home)).toEqual(before);
   expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+// Older versions wrote these six straight to their final name. Each comes with what was there before.
+it.each(
+  [
+    { record: "prepare-request.json", beside: [] },
+    { record: "prepare-dispatched.json", beside: [] },
+    { record: "continuation.json", beside: ["prepare-dispatched.json"] },
+    { record: "prepare-refused.json", beside: [] },
+    { record: "prepare-failure.json", beside: ["prepare-dispatched.json"] },
+    {
+      record: "activation-request.json",
+      beside: ["prepare-dispatched.json", "continuation.json"],
+    },
+  ].flatMap((each) => [
+    { ...each, how: "empty", content: "" },
+    { ...each, how: "half written", content: '{"protocol":1,"transac' },
+    { ...each, how: "blank", content: "\0".repeat(200) },
+  ]),
+)("gets the app back when $record was left $how", async ({ record, beside, content }) => {
+  const home = await cutOff("preparation", false);
+  const folder = NodePath.join(home, "runtime/jones-updates/transactions", "e".repeat(64));
+  for (const name of await NodeFSP.readdir(folder))
+    if (!["prepare-intent.json", ...beside].includes(name))
+      await NodeFSP.rm(NodePath.join(folder, name));
+  await NodeFSP.writeFile(NodePath.join(folder, record), content, { mode: 0o600 });
+  expect(await openApp(home)).toBe("refuses");
+  const untouched = await files(home);
+  const shown = rescue(home);
+  expect(shown.status, shown.stderr).toBe(0);
+  expect(shown.stdout).toContain("clear away");
+  expect(await files(home)).toEqual(untouched);
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await state(home)).toEqual(before);
+  expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+it.each(["quiescent", "half upgraded"])(
+  "clears no unreadable record once the update had begun: %s",
+  async (stop) => {
+    const home = await cutOff(stop, false);
+    const folder = NodePath.join(home, "runtime/jones-updates/transactions", "e".repeat(64));
+    const unreadable = NodePath.join(folder, "activation-request.json");
+    await NodeFSP.writeFile(unreadable, "", { mode: 0o600 });
+    expect(rescue(home).stdout).not.toContain("clear away");
+    const applied = rescue(home, "--apply");
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(await NodeFSP.readFile(unreadable, "utf8")).toBe("");
+    expect(await state(home)).toEqual(before);
+  },
+);
+
+it("changes nothing in a prepared update that also holds a file it does not know", async () => {
+  const home = await cutOff("preparation", false);
+  const folder = NodePath.join(home, "runtime/jones-updates/transactions", "e".repeat(64));
+  await NodeFSP.writeFile(NodePath.join(folder, "my-notes.json"), "", { mode: 0o600 });
+  const untouched = await files(folder);
+  const refused = rescue(home, "--apply");
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("The preparation could not be withdrawn: unknown-state");
+  expect(await files(folder)).toEqual(untouched);
+});
+
+it("keeps a file that only looks like a record that was cut short", async () => {
+  const home = await cutOff("half upgraded", false);
+  const updates = NodePath.join(home, "runtime/jones-updates/transactions");
+  const notes = "my-notes.json." + "a".repeat(32);
+  await leaveScraps(NodePath.join(updates, "e".repeat(64)));
+  await NodeFSP.writeFile(NodePath.join(updates, notes), "mine");
+  const untouched = await files(home);
+  const refused = rescue(home, "--apply");
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("Unknown item in the update folder: " + notes);
+  expect(await files(home)).toEqual(untouched);
+  await NodeFSP.rename(
+    NodePath.join(updates, notes),
+    NodePath.join(updates, "e".repeat(64), notes),
+  );
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await scraps(home)).toEqual([
+    NodePath.join("jones-updates", "transactions", "e".repeat(64), notes),
+  ]);
+  expect(await state(home)).toEqual(before);
 });
 
 it("changes nothing when something it does not know looks like such a leftover", async () => {

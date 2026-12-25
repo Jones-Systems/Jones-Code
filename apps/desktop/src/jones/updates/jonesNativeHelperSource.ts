@@ -44,7 +44,8 @@ def durable_scratch(path):
     return stem.endswith('.json') and len(suffix) == 32 and all(c in '0123456789abcdef' for c in suffix)
 
 def clear_interrupted_writes():
-    # Only a holder of the activation lock writes these, so under that lock their writer is gone.
+    # Most writers hold the activation lock, so under that lock they are gone. The app and its server
+    # write some records without it, and write one again when it is cleared away unfinished.
     # Whatever is not exactly such a leftover stays, and every reader still refuses it.
     root = manifest_path.parent / 'jones-updates' / 'transactions'
     if root.is_symlink() or not root.is_dir(): return
@@ -52,7 +53,7 @@ def clear_interrupted_writes():
     for folder in [root] + transactions + [path / name for path in transactions for name in ('previous-pair', 'advanced-state')]:
         if folder.is_symlink() or not folder.is_dir(): continue
         for path in list(folder.iterdir()):
-            if durable_scratch(path) and stat.S_ISREG(path.lstat().st_mode): path.unlink()
+            if durable_scratch(path) and path.name.rpartition('.')[0] in UPDATE_RECORDS and stat.S_ISREG(path.lstat().st_mode): path.unlink()
             elif path.name.startswith('.jones-recovery-probe-') and stat.S_ISDIR(path.lstat().st_mode):
                 files = list(path.iterdir())
                 if any(file.name not in ('source', 'clone') or not stat.S_ISREG(file.lstat().st_mode) for file in files): continue
@@ -1342,6 +1343,9 @@ PREPARATION_RECORDS = ('prepare-intent.json', 'prepare-request.json', 'prepare-r
                        'preparation-retirement.json', 'attempt-selection.json')
 DISPATCHED_RECORDS = ('prepare-dispatched.json', 'continuation.json', 'activation-request.json', 'intent.json', 'journal.json')
 WITHDRAWAL_RECORDS = ('prepare-dispatched.json', 'continuation.json', 'activation-request.json', 'preparation-withdrawal.json')
+# Every record that is written beside its place first. nativeWriterFence.ts and rescue-laptop-update.py list the same ones.
+UPDATE_RECORDS = PREPARATION_RECORDS + DISPATCHED_RECORDS + ('preparation-withdrawal.json', 'trial-descriptor.json', 'commit-grant.json',
+                  'advanced-state-authority-guard.json', 'retirement-intent.json', 'retirement-receipt.json', 'pair.json', 'retained.json')
 
 def reject_withdrawn_preparation(transaction_id):
     updates = manifest_path.parent / 'jones-updates'
