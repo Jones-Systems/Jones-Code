@@ -481,7 +481,6 @@ export const CodexDriver: ProviderDriver<
             binaryPath: effectiveConfig.binaryPath,
             homePath: effectiveConfig.homePath,
             launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
-            cwd: process.cwd(),
             environment: processEnv,
           }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
           requested: creditId,

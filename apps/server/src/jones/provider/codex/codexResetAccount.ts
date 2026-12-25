@@ -27,10 +27,10 @@ const wasNeverAsked = (error: CodexAppServerError | { readonly _tag: "TimeoutErr
 
 /** One Codex process reads the account and uses its reset: a running Codex never changes account. */
 export const codexResetAccount = Effect.fn("codexResetAccount")(function* (
-  launch: Parameters<typeof withCodexAppServerClient>[0],
+  launch: Omit<Parameters<typeof withCodexAppServerClient>[0], "cwd">,
 ) {
   const { client, account, limits } = yield* Effect.gen(function* () {
-    const { client } = yield* withCodexAppServerClient(launch);
+    const { client } = yield* withCodexAppServerClient({ ...launch, cwd: process.cwd() });
     const { account } = yield* client.request("account/read", {});
     return { client, account, limits: yield* client.request("account/rateLimits/read", null) };
   }).pipe(

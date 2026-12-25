@@ -1264,7 +1264,7 @@ describe("using a Codex reset", () => {
             provider: "Codex",
             stateDir,
             usageAccess: Effect.succeed(true),
-            account: codexResetAccount({ binaryPath: "codex", cwd: stateDir }).pipe(
+            account: codexResetAccount({ binaryPath: "codex" }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, codex.spawner),
             ),
             requested,
