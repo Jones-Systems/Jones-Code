@@ -28,6 +28,7 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 import * as Store from "./IntentStore.ts";
 import { runtimeModeRank, interactionModeRank } from "../../mcp/delegatedTaskModes.ts";
 import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.ts";
+import { noEffectFailures } from "../threadResultDependencies/AdmissionObservation.ts";
 
 /** Supplied by the authoritative command owner. The callback owns the SAME
  * parent command lock and SQLite transaction as dispatch, which must not reacquire
@@ -684,7 +685,18 @@ export const make = Effect.gen(function* () {
     const sent = yield* network(intent.envelope.send, intent.envelope.linkGeneration).pipe(
       Effect.tapError(
         Effect.fnUntraced(function* (error) {
-          if (error.remoteAdmission === undefined) return;
+          if (error.remoteAdmission === undefined) {
+            if (noEffectFailures.has(error.code))
+              yield* port.inParentTransaction(
+                intent.envelope.request.parentThreadId,
+                Effect.gen(function* () {
+                  const current = yield* store.get(intent.commandId);
+                  if (current?.status === "pending" && current.launched === null)
+                    yield* finishReservation(current, error.message);
+                }),
+              );
+            return;
+          }
           yield* port.inParentTransaction(
             intent.envelope.request.parentThreadId,
             store.admission(intent.commandId, error.remoteAdmission),

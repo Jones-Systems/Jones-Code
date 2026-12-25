@@ -1122,6 +1122,38 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect.each([
+  "runtime_mode_escalation_denied",
+  "thread_not_sendable",
+  "invalid_request",
+] as const)(
+  "a follow-up refused with %s releases its reservation and lets a corrected follow-up proceed",
+  (code) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      const refusal = new OrchestratorMcpFailure({ code, message: "The peer refused this send." });
+      const send = () => f.network().pipe(Effect.andThen(refusal));
+      assert.equal(yield* f.service.send(intent, send).pipe(Effect.flip), refusal);
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+      assert.deepEqual(f.tasks()[0], f.oldTask);
+      assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.result, refusal.message);
+      yield* f.service.send(intent, send).pipe(Effect.flip);
+      assert.equal(f.counts().sends, 1);
+
+      const corrected = yield* f.service.prepare({
+        ...f.input,
+        capture: {
+          ...f.input.capture,
+          arguments: { ...f.input.capture.arguments, clientRequestId: "corrected-key" },
+        },
+      });
+      assert.isDefined(corrected);
+      yield* f.service.send(corrected!, () => f.network());
+      assert.equal(f.counts().sends, 2);
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "startup cancels a committed unstarted reservation; ended parent or stale session never SENDs",
   () =>
