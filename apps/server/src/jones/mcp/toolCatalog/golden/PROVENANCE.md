@@ -41,6 +41,11 @@ Regenerated on 2026-12-24 EST at `281ad6c26a` on `work/host-start-load-hold`
 (#1953). Only `t3_host_start_admission_set` changed: its `custom` settings gain
 `loadHoldEnabled` and `loadThresholdPercent` for the Linux load hold.
 
+On 2026-12-24 EST, `schedule_task` gained `gateScript`. Only its line changed.
+Its digest was computed from the tool's advertised schema by a standalone
+script that first reproduced the previous digest, because tests do not run on
+the authoring laptop. The catalog test confirms the result in CI.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that

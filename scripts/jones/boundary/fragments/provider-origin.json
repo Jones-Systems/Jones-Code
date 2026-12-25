@@ -5,6 +5,7 @@
     "packages/provider-core/src/server/jones/runtimeTypes.ts",
     "packages/provider-core/src/server/jones/ProviderEventOrigin.ts",
     "packages/provider-core/src/server/jones/ProviderRuntimeBindingDiagnostics.ts",
+    "packages/provider-core/src/server/jones/nativeStartFailure.test.ts",
     "apps/server/src/jones/provider/claudeQueryExitObserver.ts",
     "apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts",
     "packages/provider-acp/src/jones/adapterOriginComposition.test.ts",

@@ -48,6 +48,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 
 import { observeServerTime } from "../clock.ts";
+import { downloadWhileAllowed, PageSaveConnections } from "../jones/idlePageSaves/connection.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
@@ -350,11 +351,17 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   const config = yield* Effect.option(session.value.initialConfig);
   // A server that does not page snapshots would answer with the whole thread.
   if (!Option.exists(config, (value) => value.threadSnapshotPagination === true)) return;
-  const result = yield* services.snapshotLoader.load(
-    prepared.value,
-    threadId,
-    services.historyGap ? { historyGap: true } : undefined,
+  // Jones: a connection that is or becomes metered refuses the download and keeps it for later.
+  const downloaded = yield* downloadWhileAllowed(
+    { environmentId: supervisor.target.environmentId, threadId },
+    services.snapshotLoader.load(
+      prepared.value,
+      threadId,
+      services.historyGap ? { historyGap: true } : undefined,
+    ),
   );
+  if (Option.isNone(downloaded)) return;
+  const result = downloaded.value;
   if (result._tag !== "present" || result.history === undefined) return;
   const history = historyMetaFromSnapshot({ ...result.snapshot, ...result.history });
   if (!shouldPersistThread(result.snapshot.projection, history)) return;
@@ -2067,6 +2074,7 @@ const make = Effect.gen(function* () {
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
+  const pageSaveConnection = yield* PageSaveConnections;
   const activeResumes = new Map<EnvironmentIdType, Map<string, ThreadResumeCache>>();
   const activeStateKeys = new Set<string>();
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
@@ -2187,7 +2195,9 @@ const make = Effect.gen(function* () {
       yield* registry
         .run(
           ref.environmentId,
-          saveLatestThreadPage(ref.threadId, unheld, { cache, snapshotLoader, historyGap }),
+          saveLatestThreadPage(ref.threadId, unheld, { cache, snapshotLoader, historyGap }).pipe(
+            Effect.provideService(PageSaveConnections, pageSaveConnection),
+          ),
         )
         .pipe(
           Effect.catch((error) =>
