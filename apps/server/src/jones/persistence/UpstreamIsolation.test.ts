@@ -496,6 +496,7 @@ it.effect(
         [202, "SidebarProfiles"],
         [205, "RemoteDelegationKeyIndexes"],
         [206, "DispatcherRecoveries"],
+        [207, "DispatcherRuns"],
         [212, "ClaudeBillingReadings"],
       ]);
       assert.deepStrictEqual(

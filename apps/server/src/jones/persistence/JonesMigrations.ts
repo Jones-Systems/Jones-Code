@@ -133,6 +133,7 @@ import JonesMigration0201 from "./Migrations/201_JonesReactiveAccountLimits.ts";
 import JonesMigration0202 from "./Migrations/202_JonesSidebarProfiles.ts";
 import JonesMigration0205 from "./Migrations/205_JonesRemoteDelegationKeyIndexes.ts";
 import JonesMigration0206 from "./Migrations/206_JonesDispatcherRecoveries.ts";
+import JonesMigration0207 from "./Migrations/207_JonesDispatcherRuns.ts";
 import JonesMigration0212 from "./Migrations/212_JonesClaudeBillingReadings.ts";
 
 export const jonesMigrationEntries = [
@@ -241,6 +242,7 @@ export const jonesMigrationEntries = [
   [202, "SidebarProfiles", JonesMigration0202],
   [205, "RemoteDelegationKeyIndexes", JonesMigration0205],
   [206, "DispatcherRecoveries", JonesMigration0206],
+  [207, "DispatcherRuns", JonesMigration0207],
   [212, "ClaudeBillingReadings", JonesMigration0212],
 ] as const;
 

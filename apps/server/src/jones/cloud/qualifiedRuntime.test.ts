@@ -163,6 +163,39 @@ it("reuses the verified handle behind a visible selection after its first fsync 
   });
 });
 
+it("stages the same handle again after a full disk cut its receipt off", async () => {
+  await fixture(async (base, _payload, artifact) => {
+    const stagedHandle = NodeCrypto.randomUUID();
+    const binding = await currentQualifiedRuntimeBinding(base, baseline, fixtureHost);
+    const stage = () =>
+      stageQualifiedRuntime({
+        artifact,
+        binding,
+        host: fixtureHost,
+        stagedHandle,
+        validate: async () => {},
+      });
+    const file = await NodeFSP.open(NodePath.join(base, "candidate", "t3"));
+    const handle: NodeFSP.FileHandle = Object.getPrototypeOf(file);
+    await file.close();
+    const { writeFile } = handle;
+    const full = vi.spyOn(handle, "writeFile").mockImplementation(async function (
+      this: NodeFSP.FileHandle,
+      data,
+    ) {
+      if (!String(data).includes(stagedHandle)) return writeFile.call(this, data);
+      await writeFile.call(this, String(data).slice(0, 200));
+      throw new Error("ENOSPC");
+    });
+    try {
+      await NodeAssert.rejects(stage(), /ENOSPC/);
+    } finally {
+      full.mockRestore();
+    }
+    assert.equal((await stage()).stagedHandle, stagedHandle);
+  });
+});
+
 it("stages a fixed source and payload without changing live state or active runtime", async () => {
   await fixture(async (base, _payload, artifact) => {
     const binding = await currentQualifiedRuntimeBinding(base, baseline, fixtureHost);
