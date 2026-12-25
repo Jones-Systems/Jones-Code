@@ -53,6 +53,63 @@ export const backoffDelayMillis = (failures: number, jitter: number): number =>
     Duration.toMillis(BACKOFF_BASE) * 2 ** (failures - 1) * jitter,
   );
 
+const MAX_LINKED_READ_PAGES = 100;
+const MAX_LINKED_READ_RECORDS = 5_000;
+
+/** Bound one sequential scan, including any speculative reads it uses. */
+export function limitLinkedReads<Input, Page, E, R>(
+  read: (input: Input) => Effect.Effect<Page, E, R>,
+  records: (page: Page) => number,
+) {
+  let pagesLeft = MAX_LINKED_READ_PAGES;
+  let recordsLeft = MAX_LINKED_READ_RECORDS;
+  return (input: Input): Effect.Effect<Page | undefined, E, R> =>
+    Effect.suspend(() => {
+      if (pagesLeft === 0 || recordsLeft <= 0) return Effect.undefined;
+      pagesLeft--;
+      return read(input).pipe(
+        Effect.map((page) => {
+          recordsLeft -= records(page);
+          return recordsLeft < 0 ? undefined : page;
+        }),
+      );
+    });
+}
+
+export const incompleteLinkedProjects =
+  "The linked project list could not be read completely. Choose a project by ID.";
+
+interface LinkedProjectPage<Project> {
+  readonly projects: ReadonlyArray<Project>;
+  readonly nextCursor: number | null;
+}
+
+/** A complete scan is required to prove that a project is missing or unique. */
+export const scanLinkedProjects = Effect.fn("LinkedProjects.scan")(function* <Project, Match, E, R>(
+  read: (cursor: number) => Effect.Effect<LinkedProjectPage<Project>, E, R>,
+  match: (project: Project) => Match | undefined,
+  firstMatch = false,
+): Effect.fn.Return<ReadonlyArray<Match> | undefined, E, R> {
+  const matches: Match[] = [];
+  const seen = new Set<number>();
+  const readPage = limitLinkedReads(read, (page) => page.projects.length);
+  let cursor: number | null = 0;
+  while (cursor !== null) {
+    if (seen.has(cursor)) return undefined;
+    seen.add(cursor);
+    const page: LinkedProjectPage<Project> | undefined = yield* readPage(cursor);
+    if (page === undefined) return undefined;
+    for (const project of page.projects) {
+      const found = match(project);
+      if (found === undefined) continue;
+      matches.push(found);
+      if (firstMatch) return matches;
+    }
+    cursor = page.nextCursor;
+  }
+  return matches;
+});
+
 /**
  * Canonical JSON: object keys sorted by UTF-16 code unit and undefined members
  * dropped. Persisted request fingerprints and digests depend on these exact bytes.

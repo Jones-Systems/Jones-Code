@@ -15,6 +15,7 @@ import {
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpThreadReadInput,
 } from "@t3tools/contracts/orchestratorMcp";
 import { type ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -63,6 +64,7 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
+import { incompleteLinkedProjects, limitLinkedReads, scanLinkedProjects } from "./shared.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 /** One forwarded call per round: a longer wait would be split into a second, short one. */
 const FOLLOW_WAIT_MS = PeerForwarding.FORWARDED_WAIT_CHUNK_MS;
@@ -106,6 +108,7 @@ export const make = Effect.gen(function* () {
   const followRetrySchedule = yield* FollowRetrySchedule;
   // Owed Stops to one environment back off together, across tasks and re-activations.
   const stopContact = yield* makeStopContactGate;
+  const stopAttempts = new Map<NodeId, number>();
   const monitor = yield* PeerMonitor.make;
   const durableFollowUps = yield* DurableFollowUp.make;
   const lifecycle = yield* RemoteLifecycle.make(
@@ -156,25 +159,22 @@ export const make = Effect.gen(function* () {
         message: "Pass target.projectId: this thread's project has no repository to match there.",
       });
     }
-    const matches: Array<{ readonly id: ProjectId; readonly title: string }> = [];
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
-        yield* forwarding.call(
+    const matches = yield* scanLinkedProjects(
+      (cursor) =>
+        forwarding.call(
           scope,
           ProjectToolkit.tools.t3_project_list,
           environmentId,
-          {
-            cursor,
-            limit: 100,
-          },
+          { cursor, limit: 100 },
           { expectedGeneration },
-        );
-      matches.push(
-        ...listed.projects.filter((project) => project.repositoryIdentity?.canonicalKey === key),
-      );
-      cursor = listed.nextCursor;
-    }
+        ),
+      (project) => (project.repositoryIdentity?.canonicalKey === key ? project : undefined),
+    );
+    if (matches === undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: incompleteLinkedProjects,
+      });
     if (matches.length === 1) return matches[0]!.id;
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
@@ -707,6 +707,26 @@ export const make = Effect.gen(function* () {
     return "confirmed" as const;
   });
 
+  const readTaskResult = (scope: ThreadScope, environmentId: EnvironmentId, generation: string) => {
+    const read = limitLinkedReads(
+      (input: Omit<OrchestratorMcpThreadReadInput, "environmentId">) =>
+        forwarding.readThread(scope, environmentId, input, generation),
+      (page) => page.items.length + page.recentRuns.length,
+    );
+    return (input: Omit<OrchestratorMcpThreadReadInput, "environmentId">) =>
+      read(input).pipe(
+        Effect.filterOrFail(
+          (page) => page !== undefined,
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                "The linked task result exceeded the read limit. Read the linked thread for its result.",
+            }),
+        ),
+      );
+  };
+
   const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
@@ -716,7 +736,7 @@ export const make = Effect.gen(function* () {
     expectedGeneration: string,
   ) {
     return yield* FinalText.lastReply(
-      (input) => forwarding.readThread(scope, remote.environmentId, input, expectedGeneration),
+      readTaskResult(scope, remote.environmentId, expectedGeneration),
       remote.threadId,
       runId,
       failed,
@@ -743,9 +763,10 @@ export const make = Effect.gen(function* () {
         listed: false,
         executedModel: undefined,
       };
+      const read = readTaskResult(scope, remote.environmentId, expectedGeneration);
       const text = yield* FinalText.lastReply(
         (input) =>
-          forwarding.readThread(scope, remote.environmentId, input, expectedGeneration).pipe(
+          read(input).pipe(
             Effect.tap((read) =>
               Effect.sync(() => {
                 if (acceptedSend !== undefined || observed.listed) return;
@@ -882,7 +903,10 @@ export const make = Effect.gen(function* () {
       subagentIds: [taskId],
     });
     const task = records.subagents.find((candidate) => candidate.id === taskId);
-    if (task?.remoteChild === undefined) return true;
+    if (task?.remoteChild === undefined) {
+      stopAttempts.delete(taskId);
+      return true;
+    }
     const remote = task.remoteChild;
     const scope = followScope(
       { threadId: parentThreadId, providerInstanceId: records.thread.providerInstanceId },
@@ -901,6 +925,12 @@ export const make = Effect.gen(function* () {
           remote.environmentId,
           stopThere(scope, taskId, remote),
           (outcome) => outcome === "confirmed",
+          () => {
+            const generation = remote.stopCount ?? 0;
+            if (stopAttempts.get(taskId) === generation) return false;
+            stopAttempts.set(taskId, generation);
+            return true;
+          },
         );
         if (stopped === "parked") return true;
         yield* complete(
@@ -911,8 +941,9 @@ export const make = Effect.gen(function* () {
           "stopped",
           remote.stopCount,
         );
-        return yield* settled(parentThreadId, taskId);
+        if (!(yield* settled(parentThreadId, taskId))) return false;
       }
+      stopAttempts.delete(taskId);
       return true;
     }
     if (remote.runId === undefined) return true;
