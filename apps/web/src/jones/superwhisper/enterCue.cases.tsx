@@ -1,13 +1,11 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- the server connection and the recorder are outside this window */
-import type * as Context from "effect/Context";
+/* oxlint-disable t3code/no-untranslated-copy -- test-only popover text */
+// Runs inside questionNavigation.browser.test.tsx, which mocks the connection for these cases.
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/components/ChatView";
-import "~/index.css";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { TurnItemId, NodeId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
-import { threadWithHistory, type FakeDriver, type FakeThread } from "../../../test/fakeEnvironment";
+import { threadWithHistory, type FakeThread } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
 import { makeQuestion, threadWithQuestions } from "../questionAnswer/questionAppFixtures";
 import {
@@ -25,26 +23,6 @@ import {
   settle,
   type Detect,
 } from "./enterAppFixtures";
-
-vi.mock(
-  "../../../../../packages/client-runtime/src/connection/driver.ts",
-  async (importOriginal) => {
-    const [actual, { fakeDriver }, Layer] = await Promise.all([
-      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
-      import("../../../test/fakeEnvironment"),
-      import("effect/Layer"),
-    ]);
-    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
-  },
-);
-vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-// fakeEnvironment leaves shell.pendingRuntimeRequest null, so the dock would drop the answers.
-vi.mock(import("~/jones/attentionNotifications/AttentionNotificationCoordinator"), () => ({
-  AttentionNotificationCoordinator: () => <></>,
-}));
 
 const unknownCue = () => page.getByText("Couldn't check for a Superwhisper recording");
 const cardToggle = () =>

@@ -284,8 +284,7 @@
         "apps/web/src/jones/superwhisper/draftRetention.test.ts",
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx",
-        "apps/web/src/jones/superwhisper/EnterAttach.browser.test.tsx",
-        "apps/web/src/jones/superwhisper/EnterCue.browser.test.tsx",
+        "apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx",
         "apps/desktop/src/jones/superwhisper/recordingTimeline.test.ts",
         "packages/contracts/src/jones/superwhisper.test.ts"
       ],

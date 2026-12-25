@@ -304,8 +304,8 @@ dictation and controls reached with the keyboard keep Enter throughout.
 
 Picking an answer with the mouse leaves focus on the card, so the next Enter
 records instead of answering again. The keyboard still moves from option to option.
-The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/EnterAttach.browser.test.tsx)
-and [when it cannot](../../apps/web/src/jones/superwhisper/EnterCue.browser.test.tsx).
+The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
+and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 
 #### Answer questions with one recording
 
