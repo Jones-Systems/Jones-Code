@@ -97,3 +97,23 @@ Local branch cloud/harden-20261225-jace-jones-code-clients-ci-changed-paths, fro
 - The scanner missed vi.importActual<...>("..."): proved (it names both files once it accepts a type argument; its new assertion fails with the old pattern).
 - Left: apps/server/src/jones/upstreamPointers.test.ts also scans all of apps/desktop/src. A desktop-only PR does not run it. A row would start the server suites for every desktop change, so it is not added.
 - Open PRs #2074 and #1993 list linux-changes.cjs on GitHub (#1993 also selection.node-test.cjs). Their copies are byte-identical to older versions of main (46d6079097, f2bc57231b): stacked PRs with a base branch behind main, no change of their own. The files are free.
+
+# Fifth assignment: sweep of packages/contracts/src/jones. DONE, no proved finding, nothing changed
+Read on main 37517e1898. By reading only: no test was run and no patch was tried, because no candidate reached a state shown to occur.
+
+## Read in full
+All 119 source files in packages/contracts/src/jones and fleetUpdates (list compared by script with `ls`: a/readlist.txt). Left out: test files, fixtures, fixtureModules.d.ts. Also compared: every file that existed on 19 Nov against that version, and every newer file with later commits against its own first version.
+Writers were read only where a limit, value list or flag looked reachable, not for every field.
+
+## Not proved, low: a machine name over 64 characters would block an install plan
+- packages/contracts/src/jones/installPlan.ts: device `label` has at most 64 characters. apps/web/src/jones/installStatus/entrypoints.ts `selectionFor` sends `device.label` uncut. Names set in settings are capped at 64, the server's own machine name (apps/server/src/environment/ServerEnvironmentLabel.ts) is not.
+- Effect if it happens: the start or edit request is refused. Workaround: name the environment in settings.
+- No machine with such a name was seen. Not reproduced. Possible fix: cut the label to 64 in `selectionFor`. Not tried.
+
+## Looked at and dropped
+- Closed lists and required fields against older peers: every new field in an existing struct since 19 Nov is optional or has a default. New inbox kind `start_failure` goes only to clients that list it. Dispatcher `run_failed` came 35 minutes after the feature itself (6 Dec), later states use open strings. Question target of Superwhisper is behind `questionTargets`. Work queue results decode a later version as unavailable.
+- `WorkstreamsPersonalError` (`authority_required`, `operation_pending`) and `ThreadChecklistErrorCode` (two codes) grew: an older client gets a generic failure in place of the exact message. Only the error text; cannot be repaired in released clients.
+- Limits, writer cuts or checks first: worktreePublish, organizationMetadata, linkedThreads, update progress and receipts, threadWait, threadResultDependency, threadReferenceExcerpt, destructiveGuardHold, remoteTaskObservation, remoteAdmission(+Review), threadTimelineMetadata, repoFreshness times and counts, slotPool generation and request key.
+- linkedThreads handoff.ts 132/150: local thread title uncut against 512. No such title shown to occur.
+- jonesOperations receipt reason max 1024: all launcher reasons are short codes today.
+- Capability flags: settlementRestore, settlementOrigins, threadContentEvidence, queuedSteerBatch v2 and scheduledTaskGateScripts have server code or routes behind them. Presence only, behaviour not run.

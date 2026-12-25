@@ -125,7 +125,10 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   - RT-5 `6264ae08ea` a failed read no longer ends the feed (3 / 18, then 21). The saved proposal (swallow the error) was
     unsafe: an old list looked current.
   - Two new visible sentences show in English until `i18n:generate` runs; six open pull requests change the catalogs.
-- Last sweep running: A reads the unread contract files, B `InstallStatusPanel.tsx` 1300-2895 and `scripts/jones/pr-visuals`.
+- Last sweep, A, finished: all 119 source files of `packages/contracts/src/jones` read in full, no proved fault. One low
+  lead, not proved: a machine name over 64 characters would make an install plan refuse (`installPlan.ts` label limit,
+  `apps/web/src/jones/installStatus/entrypoints.ts` `selectionFor` sends it uncut).
+- Last sweep, B, running: `InstallStatusPanel.tsx` 1300-2895 and `scripts/jones/pr-visuals`.
 - MOB-3 decided by the lead: STANDS, low. An ordinary request leaves the list "Other dispatcher requests and drafts" once
   the Dispatcher accepted it, so the list was never the way back to a working Dispatcher; an accepted answer stays there
   for good and cannot be dismissed. One-line fix in `MobileOrchestratorScreen.tsx:232`, saved as
