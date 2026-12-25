@@ -79,7 +79,11 @@ import { dismissAnswerNotice, type AnswerNotice, type AnswerRecord } from "./ans
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import type { DispatcherNoticeDismissal } from "./dispatcherNoticePresentation";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
-import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
+import {
+  MobileOrchestratorScreen,
+  orchestratorDraftSummaryAtom,
+  summarizeOrchestratorDrafts,
+} from "./MobileOrchestratorScreen";
 import { OrchestratorMainsSheet } from "./OrchestratorMainsSheet";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
@@ -169,6 +173,11 @@ const mocks = vi.hoisted(() => ({
   swipeEnd: undefined as SwipeEnd | undefined,
   dismissModal: undefined as (() => void) | undefined,
   copyText: vi.fn<typeof import("../../lib/copyTextWithHaptic").tryCopyTextWithHaptic>(),
+  composerDraftsAtom: undefined as Atom.Writable<Record<string, ComposerDraft>> | undefined,
+  keyboardFrameHeight: null as number | null,
+  keyboardFrameListeners: new Set<() => void>(),
+  screenRenders: 0,
+  footerRenders: 0,
 }));
 const screenState = createContext({
   keyboardShowing: false,
@@ -384,7 +393,17 @@ vi.mock("react-native-gesture-handler", () => ({
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Host,
-  useKeyboardState: () => (useContext(screenState).keyboardShowing ? 320 : 0),
+  useKeyboardState: () => {
+    const fallback = useContext(screenState).keyboardShowing ? 320 : 0;
+    const frameHeight = useSyncExternalStore(
+      (listener) => {
+        mocks.keyboardFrameListeners.add(listener);
+        return () => void mocks.keyboardFrameListeners.delete(listener);
+      },
+      () => mocks.keyboardFrameHeight,
+    );
+    return frameHeight ?? fallback;
+  },
   useReanimatedKeyboardAnimation: () => ({
     height: { value: useContext(screenState).keyboardTranslation },
   }),
@@ -602,7 +621,10 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
 }));
 vi.mock("../../features/layout/workspace/WorkspaceTabsContext", () => ({
   // Native retained tabs intentionally report their own pinned tab as the selected tab.
-  useWorkspaceTabs: () => ({ state: { selectedTab: "orchestrator" }, bottomClearance: 110 }),
+  useWorkspaceTabs: () => {
+    mocks.footerRenders += 1;
+    return { state: { selectedTab: "orchestrator" }, bottomClearance: 110 };
+  },
 }));
 vi.mock("../../features/voice-input/ComposerDictationControl", () => ({
   ComposerDictationError: () => null,
@@ -731,6 +753,10 @@ function threadDetail() {
 
 const testRegistry = AtomRegistry.make();
 
+function syncDraftsAtom() {
+  if (mocks.composerDraftsAtom) testRegistry.set(mocks.composerDraftsAtom, { ...drafts });
+}
+
 function readPreferences(recoveries = mocks.recoveries): Preferences {
   return {
     manualThreadOverride: mocks.manualOverride,
@@ -756,6 +782,7 @@ vi.mock("../../state/atom-registry", () => ({
             connectionState: mocks.connected ? "connected" : "disconnected",
           },
         ];
+      if (atom === mocks.composerDraftsAtom) return drafts;
       return atom === structuredSubmissionsAtom ? testRegistry.get(atom) : thread;
     },
     set: <A,>(atom: Atom.Writable<A>, value: A) => testRegistry.set(atom, value),
@@ -864,46 +891,55 @@ vi.mock("../../state/threads", () => ({
       : { ...threadDetail(), data: Option.none(), status: "empty" },
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (fn: unknown) => fn }));
-vi.mock("../../state/use-composer-drafts", () => ({
-  assignOrchestratorDraft: mocks.assignDraft,
-  flushComposerDrafts: async () => {},
-  composerDraftsAtom: () => drafts,
-  composerDraftsLoadedAtom: () => true,
-  getComposerDraftSnapshot: readDraft,
-  dismissOrchestratorFailure: (key: string, messageId: MessageId, clearContent = false) => {
-    const draft = drafts[key];
-    if (draft?.orchestratorFailure?.messageId !== messageId) return;
-    drafts[key] = clearContent ? emptyDraft : { ...draft, orchestratorFailure: undefined };
-    for (const listener of draftListeners) listener();
-  },
-  restoreComposerDraftSnapshotState: (
-    current: Record<string, ComposerDraft>,
-    key: string,
-    draft: ComposerDraft,
-  ) => ({ ...current, [key]: draft }),
-  updateComposerDrafts: (
-    update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
-  ) => {
-    drafts = update(drafts);
-    for (const listener of draftListeners) listener();
-  },
-  clearComposerDraft: (key: string) => {
-    delete drafts[key];
-    for (const listener of draftListeners) listener();
-  },
-  setComposerDraftText: (key: string, value: string) => {
-    drafts[key] = { ...readDraft(key), text: value };
-    for (const listener of draftListeners) listener();
-  },
-  useComposerDraft: (key: string | null) =>
-    useSyncExternalStore(subscribeDrafts, () => readDraft(key)),
-  useComposerDraftResetGeneration: () => () => 0,
-  useComposerDraftSelection: () => undefined,
-  useComposerDraftSettings: () => mocks.modelSettings,
-  updateComposerDraftSettings: (_key: string, settings: typeof mocks.modelSettings) => {
-    mocks.modelSettings = settings;
-  },
-}));
+vi.mock("../../state/use-composer-drafts", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({});
+  mocks.composerDraftsAtom = composerDraftsAtom;
+  return {
+    assignOrchestratorDraft: mocks.assignDraft,
+    flushComposerDrafts: async () => {},
+    composerDraftsAtom,
+    composerDraftsLoadedAtom: () => true,
+    getComposerDraftSnapshot: readDraft,
+    dismissOrchestratorFailure: (key: string, messageId: MessageId, clearContent = false) => {
+      const draft = drafts[key];
+      if (draft?.orchestratorFailure?.messageId !== messageId) return;
+      drafts[key] = clearContent ? emptyDraft : { ...draft, orchestratorFailure: undefined };
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    restoreComposerDraftSnapshotState: (
+      current: Record<string, ComposerDraft>,
+      key: string,
+      draft: ComposerDraft,
+    ) => ({ ...current, [key]: draft }),
+    updateComposerDrafts: (
+      update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
+    ) => {
+      drafts = update(drafts);
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    clearComposerDraft: (key: string) => {
+      delete drafts[key];
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    setComposerDraftText: (key: string, value: string) => {
+      drafts[key] = { ...readDraft(key), text: value };
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    useComposerDraft: (key: string | null) =>
+      useSyncExternalStore(subscribeDrafts, () => readDraft(key)),
+    useComposerDraftResetGeneration: () => () => 0,
+    useComposerDraftSelection: () => undefined,
+    useComposerDraftSettings: () => mocks.modelSettings,
+    updateComposerDraftSettings: (_key: string, settings: typeof mocks.modelSettings) => {
+      mocks.modelSettings = settings;
+    },
+  };
+});
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
   useRemoteEnvironmentRuntime: () => ({
@@ -1053,24 +1089,27 @@ vi.mock("./draftSubmission", () => ({
 vi.mock("./pastedImages", () => ({ attachOrchestratorPastedImages: vi.fn() }));
 vi.mock("./useOrchestratorQueues", () => ({
   orchestratorViewAtom: {},
-  useOrchestratorQueues: () => ({
-    threads: [thread, manualThread],
-    hideThread: mocks.hideThread,
-    queues: {
-      done: { visible: mocks.completedThread ? [mocks.completedThread] : [], hidden: [] },
-      input: {
-        visible: mocks.pendingInput
-          ? [
-              presentThreadShell(
-                mocks.pendingInput.environmentId,
-                makeRawThreadShell({ id: mocks.pendingInput.threadId }),
-              ),
-            ]
-          : [],
-        hidden: [],
+  useOrchestratorQueues: () => {
+    mocks.screenRenders += 1;
+    return {
+      threads: [thread, manualThread],
+      hideThread: mocks.hideThread,
+      queues: {
+        done: { visible: mocks.completedThread ? [mocks.completedThread] : [], hidden: [] },
+        input: {
+          visible: mocks.pendingInput
+            ? [
+                presentThreadShell(
+                  mocks.pendingInput.environmentId,
+                  makeRawThreadShell({ id: mocks.pendingInput.threadId }),
+                ),
+              ]
+            : [],
+          hidden: [],
+        },
       },
-    },
-  }),
+    };
+  },
 }));
 
 beforeEach(() => {
@@ -1152,7 +1191,11 @@ beforeEach(() => {
   mocks.drag = undefined;
   mocks.swipeEnd = undefined;
   mocks.dismissModal = undefined;
+  mocks.keyboardFrameHeight = null;
+  mocks.screenRenders = 0;
+  mocks.footerRenders = 0;
   for (const key of Object.keys(drafts)) delete drafts[key];
+  syncDraftsAtom();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -1161,6 +1204,7 @@ function mountScreen() {
   document.body.append(container);
   const root = createRoot(container);
   const render = (active = true, state?: NavigationState) => {
+    syncDraftsAtom();
     const top = state?.routes[state.index];
     root.render(
       <RegistryContext value={testRegistry}>
@@ -4188,4 +4232,117 @@ describe("Dispatcher failure and selection", () => {
       expect(input.modelSelection).toEqual(hostChoosesModel ? undefined : thread.modelSelection);
     },
   );
+
+  it("keeps orchestratorDraftSummaryAtom stable on ordinary keystrokes and updates on structural draft transitions", () => {
+    const otherKey = orchestratorDraftKey(routedTarget);
+    const replyBinding = {
+      ...target,
+      requestId: "ans-1",
+      originTitle: "Dispatcher",
+      excerpt: "Build passed",
+    };
+    const replyKey = answerReplyDraftKey(replyBinding);
+
+    const initial = summarizeOrchestratorDrafts({});
+    expect(
+      summarizeOrchestratorDrafts({ [draftKey]: { text: "   ", attachments: [] } }, initial),
+    ).toBe(initial);
+
+    // Empty -> non-empty emits a new summary; ordinary keystrokes keep exact reference.
+    const typedOne = summarizeOrchestratorDrafts(
+      { [draftKey]: { text: "H", attachments: [] } },
+      initial,
+    );
+    expect(typedOne).not.toBe(initial);
+    expect(typedOne.nonEmptyDraftKeys).toEqual([draftKey]);
+    const typedMore = summarizeOrchestratorDrafts(
+      { [draftKey]: { text: "Hello world", attachments: [] } },
+      typedOne,
+    );
+    expect(typedMore).toBe(typedOne);
+
+    // Attachment, orchestratorSubmission, and orchestratorAnswerReply transitions update immediately.
+    const withAttachment = summarizeOrchestratorDrafts(
+      {
+        [draftKey]: { text: "Hello world", attachments: [] },
+        [otherKey]: { text: "", attachments: [image] },
+      },
+      typedMore,
+    );
+    expect(withAttachment).not.toBe(typedMore);
+    expect(withAttachment.nonEmptyDraftKeys).toEqual([draftKey, otherKey]);
+
+    const withSubmission = summarizeOrchestratorDrafts(
+      {
+        [draftKey]: { text: "Hello world", attachments: [] },
+        [otherKey]: {
+          text: "",
+          attachments: [],
+          orchestratorSubmission: { messageId: MessageId.make("sub-1"), text: "Hello" },
+        },
+      },
+      withAttachment,
+    );
+    expect(withSubmission).toBe(withAttachment);
+
+    const clearedOther = summarizeOrchestratorDrafts(
+      { [draftKey]: { text: "Hello world", attachments: [] } },
+      withSubmission,
+    );
+    expect(clearedOther).not.toBe(withSubmission);
+    expect(clearedOther.nonEmptyDraftKeys).toEqual([draftKey]);
+
+    const withReply = summarizeOrchestratorDrafts(
+      {
+        [draftKey]: { text: "Hello world", attachments: [] },
+        [replyKey]: {
+          text: "",
+          attachments: [],
+          orchestratorAnswerReply: { binding: replyBinding, selected: true },
+        },
+      },
+      clearedOther,
+    );
+    expect(withReply).not.toBe(clearedOther);
+    expect(withReply.replyDraftKey).toBe(replyKey);
+    expect(withReply.answerReplyBindings.get(replyKey)).toEqual(replyBinding);
+
+    // Verify the live derived atom notifies zero times across ordinary keystrokes.
+    const notifications = vi.fn();
+    const stop = testRegistry.subscribe(orchestratorDraftSummaryAtom, notifications);
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "A", attachments: [] },
+    });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    const summaryBefore = testRegistry.get(orchestratorDraftSummaryAtom);
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "AB", attachments: [] },
+    });
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "ABC", attachments: [] },
+    });
+    expect(testRegistry.get(orchestratorDraftSummaryAtom)).toBe(summaryBefore);
+    expect(notifications).toHaveBeenCalledTimes(1);
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "", attachments: [] },
+    });
+    expect(notifications).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it("isolates keyboard animation frame updates to the tab footer without re-rendering MobileOrchestratorScreen", () => {
+    using _screen = mountScreen();
+    const screenBefore = mocks.screenRenders;
+    const footerBefore = mocks.footerRenders;
+
+    for (const height of [80, 160, 240, 320, 0]) {
+      act(() => {
+        mocks.keyboardFrameHeight = height;
+        for (const listener of mocks.keyboardFrameListeners) listener();
+      });
+    }
+
+    expect(mocks.footerRenders).toBeGreaterThanOrEqual(footerBefore + 5);
+    expect(mocks.screenRenders).toBe(screenBefore);
+  });
 });

@@ -1,13 +1,15 @@
 import {
   getPersonalWorkstreamRoutedUnseenArrivals,
   groupPersonalThreads,
+  openPersonalWorkstreams,
   personalThreadKey,
   type PersonalRoutedArrivalRef,
   type PersonalThreadRef,
   type PersonalResult,
+  type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useMessages } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { personalMobileStorage } from "./personalStorage";
 import { useEnvironments } from "../../state/environments";
@@ -17,6 +19,110 @@ import { usePersonalMobileBinding } from "./usePersonalMobileBinding";
 import { personalWorkstreamFailureText } from "./personalPresentation";
 
 const COLLAPSE = "jones.workstreams.personal.collapsed.v1";
+const EMPTY_SECONDARY_LABELS: ReadonlyMap<string, readonly string[]> = new Map();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+interface WorkstreamBindingSnapshot {
+  readonly openWorkstreamIds: readonly string[];
+  readonly workstreams: PersonalWorkstreamsState["workstreams"];
+  readonly assignmentsByThreadKey: PersonalWorkstreamsState["assignmentsByThreadKey"];
+  readonly routedUnseenByThreadKey: PersonalWorkstreamsState["routedUnseenByThreadKey"];
+  readonly alwaysShowThreadKeys: PersonalWorkstreamsState["alwaysShowThreadKeys"];
+}
+
+function sameWorkstreamBindings(
+  left: WorkstreamBindingSnapshot,
+  right: WorkstreamBindingSnapshot,
+): boolean {
+  if (left.openWorkstreamIds.length !== right.openWorkstreamIds.length) return false;
+  for (let index = 0; index < left.openWorkstreamIds.length; index += 1) {
+    if (left.openWorkstreamIds[index] !== right.openWorkstreamIds[index]) return false;
+  }
+  if (left.workstreams !== right.workstreams) {
+    if (left.workstreams.length !== right.workstreams.length) return false;
+    for (let index = 0; index < left.workstreams.length; index += 1) {
+      const a = left.workstreams[index]!;
+      const b = right.workstreams[index]!;
+      if (a !== b && (a.id !== b.id || a.name !== b.name || a.color !== b.color)) {
+        return false;
+      }
+    }
+  }
+  if (left.assignmentsByThreadKey !== right.assignmentsByThreadKey) {
+    if (left.assignmentsByThreadKey.size !== right.assignmentsByThreadKey.size) return false;
+    for (const [key, rightAssignment] of right.assignmentsByThreadKey) {
+      const leftAssignment = left.assignmentsByThreadKey.get(key);
+      if (
+        leftAssignment === undefined ||
+        (leftAssignment !== rightAssignment &&
+          (leftAssignment.threadId !== rightAssignment.threadId ||
+            leftAssignment.workstreamId !== rightAssignment.workstreamId ||
+            leftAssignment.revision !== rightAssignment.revision ||
+            leftAssignment.updatedAt !== rightAssignment.updatedAt))
+      ) {
+        return false;
+      }
+    }
+  }
+  if (left.routedUnseenByThreadKey !== right.routedUnseenByThreadKey) {
+    const leftSize = left.routedUnseenByThreadKey?.size ?? 0;
+    const rightSize = right.routedUnseenByThreadKey?.size ?? 0;
+    if (leftSize !== rightSize) return false;
+    if (rightSize > 0 && right.routedUnseenByThreadKey) {
+      for (const [key, rightArrival] of right.routedUnseenByThreadKey) {
+        const leftArrival = left.routedUnseenByThreadKey?.get(key);
+        if (
+          leftArrival === undefined ||
+          (leftArrival !== rightArrival &&
+            (leftArrival.threadId !== rightArrival.threadId ||
+              leftArrival.workstreamId !== rightArrival.workstreamId ||
+              leftArrival.revision !== rightArrival.revision ||
+              leftArrival.routedAt !== rightArrival.routedAt))
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  if (left.alwaysShowThreadKeys !== right.alwaysShowThreadKeys) {
+    const leftSize = left.alwaysShowThreadKeys?.size ?? 0;
+    const rightSize = right.alwaysShowThreadKeys?.size ?? 0;
+    if (leftSize !== rightSize) return false;
+    if (rightSize > 0 && right.alwaysShowThreadKeys) {
+      for (const key of right.alwaysShowThreadKeys) {
+        if (!left.alwaysShowThreadKeys?.has(key)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+const bindingRevisionByState = new WeakMap<PersonalWorkstreamsState, number>();
+let lastBindingSnapshot: WorkstreamBindingSnapshot | null = null;
+let lastBindingRevision = 0;
+
+/**
+ * Monotonic structural revision for LegendList's extraData. Avoids per-render JSON.stringify
+ * of all assignments while invalidating on every workstream group/name/color, assignment,
+ * routed-unseen, or always-show change.
+ */
+export function workstreamBindingRevision(state: PersonalWorkstreamsState): number {
+  const cached = bindingRevisionByState.get(state);
+  if (cached !== undefined) return cached;
+  const snapshot: WorkstreamBindingSnapshot = {
+    openWorkstreamIds: openPersonalWorkstreams(state).map(({ id }) => id),
+    workstreams: state.workstreams,
+    assignmentsByThreadKey: state.assignmentsByThreadKey,
+    routedUnseenByThreadKey: state.routedUnseenByThreadKey,
+    alwaysShowThreadKeys: state.alwaysShowThreadKeys,
+  };
+  if (lastBindingSnapshot === null || !sameWorkstreamBindings(lastBindingSnapshot, snapshot)) {
+    lastBindingRevision += 1;
+    lastBindingSnapshot = snapshot;
+  }
+  bindingRevisionByState.set(state, lastBindingRevision);
+  return lastBindingRevision;
+}
 export function useMobileWorkstreams(
   threads: readonly PersonalThreadRef[],
   onOpenThread?: (thread: PersonalThreadRef) => void,
@@ -58,30 +164,74 @@ export function useMobileWorkstreams(
     }, 6000);
     return () => clearTimeout(timer);
   }, [notice]);
-  const grouped = groupPersonalThreads(state, threads);
-  const groups = grouped.groups.map(({ workstream, threads: members }) => ({
-    key: workstream.id,
-    name: workstream.name,
-    color: workstream.color ?? "#0284C7",
-    ...(workstream.color ? { borderColor: workstream.color } : {}),
-    threadKeys: new Set(members.map(personalThreadKey)),
-  }));
-  const confirmedUnassignedKeys = new Set(
-    threads
-      .filter((thread) =>
-        state.environments.some(
-          (entry) =>
-            entry.environmentId === thread.environmentId &&
-            entry.confirmed &&
-            entry.status !== "update_required",
-        ),
-      )
-      .map(personalThreadKey),
+  const stateDerived = useMemo(() => {
+    const enabled = state.environments.some((entry) => entry.status !== "update_required");
+    const confirmedEnvironmentIds = new Set(
+      state.environments
+        .filter((entry) => entry.confirmed && entry.status !== "update_required")
+        .map((entry) => entry.environmentId),
+    );
+    const routedUnseenByThreadKey = state.routedUnseenByThreadKey;
+    const routedUnseenThreadKeys =
+      routedUnseenByThreadKey && routedUnseenByThreadKey.size > 0
+        ? new Set(routedUnseenByThreadKey.keys())
+        : EMPTY_STRING_SET;
+    const alwaysShowThreadKeys =
+      state.alwaysShowThreadKeys && state.alwaysShowThreadKeys.size > 0
+        ? new Set(state.alwaysShowThreadKeys)
+        : EMPTY_STRING_SET;
+    const workstreamColors = new Map(state.workstreams.map(({ id, color }) => [id, color]));
+    const getRoutedRowProps = (thread: PersonalThreadRef) => {
+      const arrival = routedUnseenByThreadKey?.get(personalThreadKey(thread));
+      return {
+        routedUnseen: arrival !== undefined,
+        routedAccentColor: arrival ? (workstreamColors.get(arrival.workstreamId) ?? null) : null,
+      };
+    };
+    return {
+      enabled,
+      confirmedEnvironmentIds,
+      routedUnseenThreadKeys,
+      alwaysShowThreadKeys,
+      getRoutedRowProps,
+      bindingRevision: workstreamBindingRevision(state),
+    };
+  }, [state]);
+
+  const threadDerived = useMemo(() => {
+    const grouped = groupPersonalThreads(state, threads);
+    const groups = grouped.groups.map(({ workstream, threads: members }) => ({
+      key: workstream.id,
+      name: workstream.name,
+      color: workstream.color ?? "#0284C7",
+      ...(workstream.color ? { borderColor: workstream.color } : {}),
+      threadKeys: new Set(members.map(personalThreadKey)),
+    }));
+    const confirmedUnassignedKeys =
+      stateDerived.confirmedEnvironmentIds.size === 0
+        ? EMPTY_STRING_SET
+        : new Set(
+            threads
+              .filter((thread) => stateDerived.confirmedEnvironmentIds.has(thread.environmentId))
+              .map(personalThreadKey),
+          );
+    return { groups, confirmedUnassignedKeys };
+  }, [state, stateDerived.confirmedEnvironmentIds, threads]);
+
+  const projection = useMemo(
+    () => ({
+      enabled: stateDerived.enabled,
+      groups: threadDerived.groups,
+      collapsedKeys,
+      confirmedUnassignedKeys: threadDerived.confirmedUnassignedKeys,
+      routedUnseenThreadKeys: stateDerived.routedUnseenThreadKeys,
+      alwaysShowThreadKeys: stateDerived.alwaysShowThreadKeys,
+      getRoutedRowProps: stateDerived.getRoutedRowProps,
+      secondaryLabelsByKey: EMPTY_SECONDARY_LABELS,
+      bindingRevision: stateDerived.bindingRevision,
+    }),
+    [stateDerived, threadDerived, collapsedKeys],
   );
-  const routedUnseenByThreadKey = state.routedUnseenByThreadKey;
-  const routedUnseenThreadKeys = new Set(routedUnseenByThreadKey?.keys());
-  const alwaysShowThreadKeys = new Set(state.alwaysShowThreadKeys);
-  const workstreamColors = new Map(state.workstreams.map(({ id, color }) => [id, color]));
   const acknowledgeRouted = (arrivals: readonly PersonalRoutedArrivalRef[]) =>
     binding?.controller.acknowledgeRouted(arrivals) ?? Promise.resolve({ accepted: false });
   async function perform<A>(action: () => Promise<PersonalResult<A>>) {
@@ -99,27 +249,7 @@ export function useMobileWorkstreams(
     return result.ok;
   }
   return {
-    enabled: state.environments.some((entry) => entry.status !== "update_required"),
-    groups,
-    collapsedKeys,
-    confirmedUnassignedKeys,
-    routedUnseenThreadKeys,
-    alwaysShowThreadKeys,
-    getRoutedRowProps: (thread: PersonalThreadRef) => {
-      const arrival = routedUnseenByThreadKey?.get(personalThreadKey(thread));
-      return {
-        routedUnseen: arrival !== undefined,
-        routedAccentColor: arrival ? (workstreamColors.get(arrival.workstreamId) ?? null) : null,
-      };
-    },
-    secondaryLabelsByKey: new Map<string, readonly string[]>(),
-    bindingRevision: JSON.stringify([
-      [...state.assignmentsByThreadKey],
-      grouped.groups.map(({ workstream }) => workstream.id),
-      [...(routedUnseenByThreadKey ?? [])],
-      [...alwaysShowThreadKeys],
-      [...workstreamColors],
-    ]),
+    ...projection,
     toggleGroup: (key: string) =>
       setCollapsed((previous) => {
         const next = new Set(previous);

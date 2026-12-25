@@ -540,13 +540,16 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const boundDispatcherThreadKeys = useBoundDispatcherThreadKeys(props.environments);
-  const listThreads =
-    props.searchQuery.trim().length > 0 || boundDispatcherThreadKeys.size === 0
-      ? props.threads
-      : props.threads.filter(
-          (thread) =>
-            !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
-        );
+  const listThreads = useMemo(
+    () =>
+      hasSearchQuery || boundDispatcherThreadKeys.size === 0
+        ? props.threads
+        : props.threads.filter(
+            (thread) =>
+              !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+          ),
+    [hasSearchQuery, boundDispatcherThreadKeys, props.threads],
+  );
   const {
     layout: threadListLayout,
     items: nativeThreadListItems,
@@ -581,17 +584,32 @@ export function HomeScreen(props: HomeScreenProps) {
     toggledGroupKeys,
     workstreamsEnabled: workstreams.enabled,
   });
-  const threadListItems = projectMobileWorkstreamList(nativeThreadListItems, {
-    enabled: workstreams.enabled,
-    groups: workstreams.groups,
-    collapsedKeys: workstreams.collapsedKeys,
-    secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
-    confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
-    routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
-    alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
-    selectedThreadKey: selectedThreadKey,
-    searching: props.searchQuery.trim().length > 0,
-  });
+  const threadListItems = useMemo(
+    () =>
+      projectMobileWorkstreamList(nativeThreadListItems, {
+        enabled: workstreams.enabled,
+        groups: workstreams.groups,
+        collapsedKeys: workstreams.collapsedKeys,
+        secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
+        confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
+        routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+        alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
+        selectedThreadKey: selectedThreadKey,
+        searching: hasSearchQuery,
+      }),
+    [
+      nativeThreadListItems,
+      workstreams.enabled,
+      workstreams.groups,
+      workstreams.collapsedKeys,
+      workstreams.secondaryLabelsByKey,
+      workstreams.confirmedUnassignedKeys,
+      workstreams.routedUnseenThreadKeys,
+      workstreams.alwaysShowThreadKeys,
+      selectedThreadKey,
+      hasSearchQuery,
+    ],
+  );
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread, onNewThreadInProject } = props;

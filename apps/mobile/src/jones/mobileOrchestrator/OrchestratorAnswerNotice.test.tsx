@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   loadHistory: vi.fn(),
   hasMoreHistory: false,
   storageFails: false,
+  threadSubscriptions: [] as Array<{ environmentId: string; threadId: string }>,
 }));
 
 function Host({ children }: { children?: ReactNode }) {
@@ -285,12 +286,18 @@ vi.mock("../../state/threads", async () => {
   return {
     environmentThreadDetails: { stateAtom: vi.fn() },
     threadEnvironment: { prepareTurn: load, dispatchPreparedTurn: load, loadEarlierHistory: load },
-    useEnvironmentThread: () => ({
-      data: Option.some(projection),
-      status: "live",
-      error: Option.none(),
-      history: { hasMoreHistory: mocks.hasMoreHistory, historyCursor: "older", loading: false },
-    }),
+    useEnvironmentThread: (environmentId: string | null, threadId: string | null) => {
+      if (environmentId !== null && threadId !== null) {
+        mocks.threadSubscriptions.push({ environmentId, threadId });
+      }
+      const matches = threadId === projection.thread.id;
+      return {
+        data: matches ? Option.some(projection) : Option.none(),
+        status: matches ? "live" : "empty",
+        error: Option.none(),
+        history: { hasMoreHistory: mocks.hasMoreHistory, historyCursor: "older", loading: false },
+      };
+    },
   };
 });
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
@@ -1000,7 +1007,10 @@ describe("Orchestrator answer and dispatcher status", () => {
         ),
       );
     };
-    const open = async (records: readonly DispatcherRecovery[], view = outOfView) => {
+    const open = async (
+      records: readonly DispatcherRecovery[],
+      view: typeof projection = outOfView,
+    ) => {
       await remount();
       const payload = JSON.stringify({ mobileDispatcherRecoveries: records });
       mocks.persisted = { payload, updatedAt: 1 };
@@ -1011,6 +1021,7 @@ describe("Orchestrator answer and dispatcher status", () => {
       mocks.loadHistory.mockReset().mockReturnValue({ _tag: "loaded" });
       mocks.hasMoreHistory = true;
       mocks.storageFails = false;
+      mocks.threadSubscriptions = [];
     });
 
     it("loads no history for finished requests out of view", async () => {
@@ -1063,5 +1074,88 @@ describe("Orchestrator answer and dispatcher status", () => {
       await show(outOfView);
       expect(container.textContent).toContain("Could not save dispatcher recovery.");
     });
+
+    it("does not open live subscriptions for retired-scope finished records until receipts are shown", async () => {
+      const retiredDay1 = ThreadId.make("retired-dispatcher-day-1");
+      const retiredDay2 = ThreadId.make("retired-dispatcher-day-2");
+      const retiredRecords: readonly DispatcherRecovery[] = [retiredDay1, retiredDay2].map(
+        (threadId, index) => ({
+          ...finished,
+          threadId,
+          messageId: MessageId.make(`retired-msg-${index}`),
+          routingRequestId: `retired-req-${index}`,
+          runId: RunId.make(`retired-run-${index}`),
+          destinations: [destination],
+        }),
+      );
+      await open(retiredRecords);
+      expect(mocks.threadSubscriptions).not.toContainEqual(
+        expect.objectContaining({ threadId: retiredDay1 }),
+      );
+      expect(mocks.threadSubscriptions).not.toContainEqual(
+        expect.objectContaining({ threadId: retiredDay2 }),
+      );
+      expect(mocks.threadSubscriptions.every((sub) => sub.threadId === dispatcher.threadId)).toBe(
+        true,
+      );
+      expect(mocks.loadHistory).not.toHaveBeenCalled();
+
+      await click("Routing receipts");
+      expect(container.textContent?.match(/Routing receipt/g)).toHaveLength(2);
+      await click("Hide receipts");
+      expect(container.textContent).toBe("Routing receipts");
+    });
+
+    it.each([
+      ["failure", { failure: { message: "Provider stopped" } }],
+      ["attention", { attention: "held" as const }],
+      [
+        "retry",
+        {
+          retry: {
+            environmentId: dispatcher.environmentId,
+            threadId: ThreadId.make("retired-dispatcher"),
+            messageId: MessageId.make("retired-retry"),
+            routingRequestId: "retired-request",
+          },
+        },
+      ],
+      ["missing runId", { runId: undefined, terminalStatus: undefined }],
+    ])("never suppresses a retired-scope record with %s", async (_label, overrides) => {
+      const retiredThreadId = ThreadId.make("retired-dispatcher");
+      await open([
+        {
+          ...finished,
+          threadId: retiredThreadId,
+          messageId: MessageId.make("retired-msg"),
+          routingRequestId: "retired-request",
+          ...overrides,
+        },
+      ]);
+      expect(mocks.threadSubscriptions).toContainEqual({
+        environmentId: dispatcher.environmentId,
+        threadId: retiredThreadId,
+      });
+    });
+
+    it.each([
+      [{ deliveryDisposition: "destination_unreachable" }, "Start on vps instead"],
+      [{ code: "remote_admission_pending" }, "holding this request for review"],
+    ])(
+      "keeps an in-window finished record idle until a later run refuses %j",
+      async (refusal, offered) => {
+        await open([finished], completed);
+        // Only DispatcherFailureRecovery itself subscribes to the active receipt thread;
+        // the confirmed completed in-window record mounts no DispatcherFailureCard.
+        expect(mocks.threadSubscriptions).toEqual([dispatcher]);
+        expect(container.textContent).toBe("");
+
+        const output = { structuredContent: refusal, isError: true };
+        const turnItems = [{ ...routedItem, runId: later.id, output: output as never }];
+        await show({ ...completed, runs: [...completed.runs, later], turnItems });
+        expect(container.textContent).toContain("Dispatcher routing blocked");
+        expect(container.textContent).toContain(offered);
+      },
+    );
   });
 });
