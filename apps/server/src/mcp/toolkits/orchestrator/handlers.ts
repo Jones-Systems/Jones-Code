@@ -212,6 +212,7 @@ export const handlers = {
         freshSession,
         bindToCurrentThread,
         sendMode,
+        gateScript,
       }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
@@ -227,6 +228,7 @@ export const handlers = {
             freshSession,
             bindToCurrentThread,
             sendMode,
+            gateScript,
           });
         }),
     ),

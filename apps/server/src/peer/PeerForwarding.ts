@@ -22,6 +22,8 @@ import {
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
+import * as OwnerSelectedSettle from "../jones/settlementOrigins/ownerSelectedSettle.ts";
+import { changesGateScript, requireLinkedGateScripts } from "../jones/scheduledTasks/gateScript.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -294,17 +296,21 @@ const make = Effect.gen(function* () {
         options?.handoffFingerprintInput,
         tool.name === INSTALL_STATUS_TOOL ? false : options?.recordLinkMetadata,
       );
+    const peerCapabilities = forward<OrchestratorMcpCapabilitiesResult>(
+      scope,
+      "orchestrator_capabilities",
+      OrchestratorMcpCapabilitiesInput,
+      OrchestratorMcpCapabilitiesResult,
+      environmentId,
+      {},
+      true,
+    );
+    const requireGateScripts = changesGateScript(tool.name, params)
+      ? Effect.flatMap(peerCapabilities, requireLinkedGateScripts)
+      : Effect.void;
     const requireDispatcher =
       tool.name === "t3_dispatcher_get" || tool.name === "t3_dispatcher_rotate"
-        ? forward<OrchestratorMcpCapabilitiesResult>(
-            scope,
-            "orchestrator_capabilities",
-            OrchestratorMcpCapabilitiesInput,
-            OrchestratorMcpCapabilitiesResult,
-            environmentId,
-            {},
-            true,
-          ).pipe(
+        ? peerCapabilities.pipe(
             Effect.flatMap(({ features }) =>
               features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
                 ? Effect.void
@@ -331,9 +337,12 @@ const make = Effect.gen(function* () {
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : newest === undefined
-        ? forwardTool(params)
+        ? OwnerSelectedSettle.forwardOwnerSelected(tool.name, params, forwardTool)
         : readNewestOrRetry(forwardTool, newest, params);
-    const checked = Effect.andThen(requireDispatcher, forwarded);
+    const checked = requireDispatcher.pipe(
+      Effect.andThen(requireGateScripts),
+      Effect.andThen(forwarded),
+    );
     return options?.existingTask === true ? checked : Effect.andThen(requireEnabled, checked);
   });
 

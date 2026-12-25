@@ -378,6 +378,22 @@ const readers: ReadonlyArray<Reader> = [
       "dispatcher/DispatcherSlotService.test.ts (live run, model and rotation updates); catch-up pruning is reasoned from the subscription code",
   },
   {
+    file: "attentionInbox/AttentionInboxService.ts",
+    classification: "tolerate",
+    after:
+      "The subscription starts at the latest sequence and uses events only to choose which threads to read again from projections. A pruned catch-up event can delay a change until the full read, which runs every minute.",
+    proof:
+      "attentionInbox/AttentionInboxService.test.ts and attentionInbox/ws.test.ts (live updates); catch-up pruning is reasoned from the periodic full read",
+  },
+  {
+    file: "ws/resumeReplay.ts",
+    classification: "tolerate",
+    after:
+      "The count only chooses between a replay and a snapshot. The subscription rejects a cursor below the pruned boundary before counting and again after reading the replay, so an undercount still ends in a snapshot.",
+    proof:
+      "ws/privateReplay.test.ts (merged and unmerged gaps); the prune race is covered for the same subscription in ws.test.ts",
+  },
+  {
     file: "performance/v2Workload.ts",
     classification: "unaffected",
     after: "Benchmark harness that reads events it wrote seconds earlier; not a production reader.",

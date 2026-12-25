@@ -806,6 +806,17 @@ it.effect("runs any tool that takes a linked environment there", () =>
       });
       expect(archived.isError).toBe(false);
       expect((yield* Ref.get(seen)).stops).toEqual([`thread.archive ${boxThread}`]);
+      // The peer's own refusal shows that ownerSelected reached it.
+      const misused = yield* a.call("thread:laptop-full", "t3_thread_organize", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        action: "archive",
+        ownerSelected: true,
+      });
+      expect(failureOf(misused)).toMatchObject({
+        code: "invalid_request",
+        message: "ownerSelected applies only to action settle.",
+      });
       // A cursorless read from here gets the newest page there, as it does locally.
       const read = yield* a.call("thread:laptop-full", "t3_thread_read", {
         environmentId: box.environmentId,
@@ -1029,6 +1040,99 @@ it.effect(
     );
   },
 );
+
+it.effect("sends a scheduled task's gate only to a linked environment that accepts one", () => {
+  let supportsGates = false;
+  const calls: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: laptop.environmentId,
+    requestNamespace: "source-session",
+    issuedAt: 1,
+    capabilities: new Set(["orchestration"]),
+    client: undefined,
+    thread: {
+      threadId: ThreadId.make("thread:source"),
+      providerSessionId: "source-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  return Effect.gen(function* () {
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    const schedule = (gateScript?: string | null) =>
+      forwarding.call(scope, OrchestratorToolkit.tools.schedule_task, box.environmentId, {
+        prompt: "Fix what the check found.",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        enabled: true,
+        ...(gateScript === undefined ? {} : { gateScript }),
+      });
+    const saves = () => calls.filter((call) => call.tool === "schedule_task");
+    for (const gateScript of ["./check.sh", null]) {
+      const refused = yield* schedule(gateScript).pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        code: "capability_denied",
+        message: expect.stringContaining("gateScript"),
+      });
+    }
+    expect(saves()).toEqual([]);
+    // A call without a gate still reaches an older environment.
+    yield* schedule();
+    expect(saves()).toHaveLength(1);
+
+    supportsGates = true;
+    yield* schedule("./check.sh");
+    yield* schedule(null);
+    expect(saves().map((call) => call.arguments.gateScript)).toEqual([
+      undefined,
+      "./check.sh",
+      null,
+    ]);
+    expect(saves().at(-1)?.arguments).toMatchObject({ enabled: true });
+  }).pipe(
+    Effect.provide(
+      PeerForwarding.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(Sqlite.layerMemory),
+        Layer.provide(
+          Layer.mock(PeerLinks.PeerLinks)({
+            disabled: undefined,
+            enabled: Effect.succeed(true),
+            currentGeneration: () => Effect.succeedSome("original-link"),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) => Effect.succeedSome({ id, title: "Source project" } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+            getThreadRecords: (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id))),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                calls.push(input);
+                return (
+                  input.tool === "orchestrator_capabilities"
+                    ? {
+                        ...legacyCapabilities,
+                        features: {
+                          ...legacyCapabilities.features,
+                          ...(supportsGates ? { scheduledTaskGateScripts: true } : {}),
+                        },
+                      }
+                    : {}
+                ) as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("keeps an older peer's linked task wait independent of unrelated work", () => {
   const version = "t3.remote-task-named-settlement/v1";

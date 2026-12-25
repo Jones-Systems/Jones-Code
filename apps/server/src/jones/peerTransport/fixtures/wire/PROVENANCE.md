@@ -54,6 +54,12 @@ the transport began sending upstream's `t3-link-label` header on tool calls. Eac
 tool request gained only that header; the caller is named `Caller`. Every
 response and outcome is unchanged.
 
+`provider-usage-limits-unreported` was added on 2026-12-24, on top of
+`bbba9b5bb0`. It pins that the receiver sends `null` for an optional field its
+handler held as `undefined`, and that the caller reads it as missing. An
+`outcome` is encoded in the same form, so it shows `null` too. The capture
+rewrote every other fixture with the same bytes.
+
 ## Sanitization
 
 Every identifier, message and digest is synthetic. The link token is

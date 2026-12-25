@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "resume-after-merging",
+  "jonesOwnedPaths": ["apps/server/src/jones/ws/resumeReplay.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/ws/resumeReplay.ts"
+    }
+  ]
+}

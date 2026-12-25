@@ -23,7 +23,10 @@ import * as Option from "effect/Option";
 import * as IdAllocator from "./IdAllocator.ts";
 import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
-import { providerRuntimeBindingFailureCodeFromCause } from "./jones/ProviderRuntimeBindingDiagnostics.ts";
+import {
+  nativeStartFailureMessage,
+  providerRuntimeBindingFailureCodeFromCause,
+} from "./jones/ProviderRuntimeBindingDiagnostics.ts";
 import {
   classifyStartRefusal,
   claudeAutoAllowanceMessage,
@@ -164,6 +167,11 @@ function curatedCauseMessages(cause: unknown): {
               : "The verified Codex subscription has reached its usage limit.",
             category: categoryMessage(),
           };
+        case "ProviderRuntimeBindingError": {
+          const known = nativeStartFailureMessage(cause);
+          if (known !== undefined) return { known, category: categoryMessage() };
+          break;
+        }
         case "CodexPreDispatchError":
           return { known: codexRefusalMessage(cause), category: categoryMessage() };
         case "CodexAccountVerificationError": {
@@ -395,7 +403,7 @@ function replaceUnsafeControlCharacters(value: string): string {
   return sanitized.join("");
 }
 
-function redactProviderFailureText(value: string): string {
+export function redactProviderFailureText(value: string): string {
   return replaceUnsafeControlCharacters(value)
     .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
     .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")

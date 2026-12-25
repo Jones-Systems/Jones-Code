@@ -65,6 +65,16 @@ itself, or **Skip** to leave them for a setup script. It resolves in the same or
 workspace default: a `"worktreeSubmodules"` value in the `t3.json` of the branch being checked out
 applies when the project and environment are both on **Inherit**.
 
+## Dispatcher model
+
+A new Dispatcher normally copies the model of the one before it. To start every new Dispatcher on
+the same account, model, effort and speed, set **Settings → Workflows → Default Dispatcher model**
+for each environment. It applies when you start a Dispatcher and when T3 Code replaces a long or old
+one by itself. The current Dispatcher keeps its model.
+
+A model named for one new Dispatcher, for example by an agent, still wins. If the chosen provider is
+turned off, signed out or missing, the new Dispatcher uses the previous model or another ready one.
+
 ## Worktree location
 
 Your project folder is the persistent checkout Jones Code uses to create new
@@ -223,6 +233,7 @@ Create and manage scheduled tasks in **Settings → Scheduled tasks** (web, desk
 - **Destination**: Choose **New thread each run**, **One thread (continue conversation)**, or **One thread (fresh session each run)**. Deleting a target thread deletes tasks bound to it; archiving a target thread causes runs to fail (settle it instead).
 - **Delivery** applies when runs continue a conversation in one thread. **Queue** waits for the current turn to finish. This is the default. Choose **Steer or start** to reach an agent that stays in one long turn. It sends the prompt to the active turn if the agent can accept it without interrupting work. It queues the prompt during approvals, questions, compaction, or a queue pause. Both modes start a turn if the thread is idle. Web and desktop show **Queued** while the prompt waits.
 - **Quiet runs**: A successful run with no reply (for example, a check that found nothing) moves its thread to Settled without a completion alert, even if the thread was active. The thread stays if, for example, it is pinned, snoozed, has auto-settle turned off for that thread, watches a pull request, or waits on you or on work. If that changes later, the earlier check does not settle it. A reply, a failure, or a question works as usual.
+- **Gate script**: An optional shell command the environment runs before each timed run. The agent starts only if the command exits 0, so a check that finds nothing uses no model. **Run now** skips it, and webhook tasks don't use one. Set it here, or ask an agent with full access to set it.
 - **Controls**: Edit, pause, resume, run now (except webhook tasks), or delete from the list.
 
 ### Webhook automations

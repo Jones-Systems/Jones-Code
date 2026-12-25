@@ -50,6 +50,7 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
+  "preview.setPrivateSignIn": AuthPreviewOperateScope,
   "sidebarProfiles.subscribe": AuthOrchestrationReadScope,
   "sidebarProfiles.put": AuthOrchestrationOperateScope,
   "workstreamsPersonal.subscribe": AuthOrchestrationReadScope,

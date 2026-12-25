@@ -11,11 +11,15 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { expect, it, onTestFinished } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { resolveBackgroundThreadRequest } from "../../components/backgroundThreadAnnouncement";
 import { createRunningThreadKeepAliveAtom } from "../../state/threads";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
+import {
+  browserPageSaveConnection,
+  isMeteredBrowserConnection,
+} from "../idlePageSaves/meteredConnection";
 
 const local = EnvironmentId.make("local");
 const wsl = EnvironmentId.make("wsl");
@@ -168,4 +172,30 @@ it("allows a shell approval to mount its own detail independently of running thr
   expect(h.open()).toEqual(["local:a", "local:b", "local:c", `local:${waiting.id}`]);
   close();
   expect(h.open()).toEqual(["local:a", "local:b", "local:c"]);
+});
+
+it.each([
+  [{ saveData: true, type: "wifi" }, true],
+  [{ saveData: false, type: "cellular" }, true],
+  [{ saveData: false, type: "wifi" }, false],
+  [{}, false],
+])("%o is metered: %s", (connection, expected) => {
+  expect(isMeteredBrowserConnection(connection)).toBe(expected);
+});
+
+it("reports a browser connection that becomes metered", async () => {
+  const connection = Object.assign(new EventTarget(), { type: "wifi" });
+  vi.stubGlobal("navigator", { connection });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const seen: boolean[] = [];
+  const stop = browserPageSaveConnection.onChange((allowed) => seen.push(allowed));
+  expect(await browserPageSaveConnection.allowsBackgroundSaves()).toBe(true);
+  connection.type = "cellular";
+  connection.dispatchEvent(new Event("change"));
+  expect(await browserPageSaveConnection.allowsBackgroundSaves()).toBe(false);
+  stop();
+  connection.dispatchEvent(new Event("change"));
+  expect(seen).toEqual([false]);
 });

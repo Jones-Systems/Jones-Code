@@ -31,6 +31,7 @@ import { cn } from "~/lib/utils";
 import { useQuietThreadProjection } from "~/state/entities";
 import { filesystemEnvironment, useFilesystemReadAccess } from "~/state/filesystem";
 import { useEnvironmentQuery, useEnvironmentSubscription } from "~/state/query";
+import { usePausedWhileHeld } from "~/state/threadUpdateHold";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { vcsEnvironment } from "~/state/vcs";
 import { useThreadRepositoryPins, useThreadRepositoryPinsStore } from "~/threadRepositoryPinsStore";
@@ -83,10 +84,13 @@ const RepositorySection = memo(function RepositorySection(props: {
   // Local status only: a remote read for every listed repository would fetch on a timer. The
   // expanded section's actions hold the full subscription, and its remote updates land here too.
   const status = useEnvironmentSubscription(
-    vcsEnvironment.status({
-      environmentId: props.threadRef.environmentId,
-      input: { cwd: props.cwd, includeRemote: false },
-    }),
+    usePausedWhileHeld(
+      vcsEnvironment.status({
+        environmentId: props.threadRef.environmentId,
+        input: { cwd: props.cwd, includeRemote: false },
+      }),
+      props.threadRef,
+    ),
   );
   const summary = repositorySectionSummary(status.data);
   const expandable = props.showActions || props.removable;

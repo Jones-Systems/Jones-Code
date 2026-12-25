@@ -787,12 +787,13 @@ it.effect(
   },
 );
 
+const searchedProjects: Array<string | undefined> = [];
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const search = (invocation: McpInvocationContext.McpInvocationScope) =>
+    const search = (invocation: McpInvocationContext.McpInvocationScope, extra = {}) =>
       server
-        .callTool({ name: "t3_thread_search", arguments: { query: "release notes" } })
+        .callTool({ name: "t3_thread_search", arguments: { query: "release notes", ...extra } })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
@@ -807,6 +808,11 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     const fromClient = yield* search(clientScope("auto"));
     expect(fromClient.structuredContent).toMatchObject({ currentThreadId: null });
 
+    // Jones: a thread searches its own project unless it asks for all of them.
+    yield* search(scope, { allProjects: true });
+    yield* search(scope, { allProjects: true, projectId: "named-project" });
+    expect(searchedProjects).toEqual(["project:mcp-test", undefined, undefined, "named-project"]);
+
     // A linked environment on an older version answers without the field.
     const fromOlderPeer = yield* decodeThreadSearchResult({ matches: [] });
     expect(fromOlderPeer).toEqual({ matches: [] });
@@ -815,16 +821,19 @@ it.effect("search names the calling thread, so an agent can tell its own match a
       layerThreadServer({
         seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
         wrapThreadSearch: () => ({
-          searchThreads: () =>
-            Effect.succeed({
-              matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
-                threadId: id,
-                projectId: ProjectId.make("project:mcp-test"),
-                title: "Release notes",
-                source: "title" as const,
-                snippet: "",
-                messageCreatedAt: null,
-              })),
+          searchThreads: ({ projectId }) =>
+            Effect.sync(() => {
+              searchedProjects.push(projectId);
+              return {
+                matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
+                  threadId: id,
+                  projectId: ProjectId.make("project:mcp-test"),
+                  title: "Release notes",
+                  source: "title" as const,
+                  snippet: "",
+                  messageCreatedAt: null,
+                })),
+              };
             }),
         }),
       }),
@@ -1006,11 +1015,15 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
   const upserts: Array<unknown> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const call = (name: string, args: Record<string, unknown>) =>
+    const call = (
+      name: string,
+      args: Record<string, unknown>,
+      access: "auto" | "full-access" = "auto",
+    ) =>
       server
         .callTool({ name, arguments: args })
         .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(access)),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
     const update = yield* call("schedule_task", {
@@ -1037,6 +1050,20 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     // Stored for when the task binds a thread; a new thread per run has no turn to steer.
     expect(upserts.at(-1)).toMatchObject({ sendMode: "auto" });
     expect(steering.structuredContent).toMatchObject({ sendMode: "queue" });
+    const saved = upserts.length;
+    for (const gateScript of ["./check.sh", null]) {
+      const gated = yield* call("schedule_task", { scheduledTaskId: "task-auto", gateScript });
+      expect(declaredFailure(gated)).toMatchObject({ code: "capability_denied" });
+    }
+    expect(upserts).toHaveLength(saved);
+    for (const gateScript of ["./check.sh", null]) {
+      yield* call(
+        "schedule_task",
+        { scheduledTaskId: "task-auto", gateScript, enabled: true },
+        "full-access",
+      );
+      expect(upserts.at(-1)).toMatchObject({ gateScript, enabled: true });
+    }
     const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
   }).pipe(
