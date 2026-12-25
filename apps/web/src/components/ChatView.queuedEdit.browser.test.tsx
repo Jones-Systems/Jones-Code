@@ -27,6 +27,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
+  answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
   refreshFakeServerConfig,
@@ -100,7 +101,7 @@ it("Enter in a queued-message edit saves /usage-limits as its text", async () =>
   );
 });
 
-it("/usage-limits asks the computer that holds an unconfirmed reset", async () => {
+it("/usage-limits asks only the computer that holds an unconfirmed reset, even if it appears late", async () => {
   await using _viewport = await desktopViewport();
   const email = "one@example.com";
   const codex = (resetCredits: ServerProviderResetCredits) => ({
@@ -116,9 +117,15 @@ it("/usage-limits asks the computer that holds an unconfirmed reset", async () =
   const environmentId = EnvironmentId.make("environment-second");
   const label = "Mini";
   const used: unknown[] = [];
+  const answer = (computer: string) => (input: unknown) =>
+    Effect.sync(() => {
+      used.push([computer, input]);
+      return { outcome: "reset" };
+    });
+  using _reset = answerRpc(WS_METHODS.providerConsumeResetCredit, answer("this one"));
   const thread = threadWithHistory("limits-reset", 1);
   using _environment = installFakeEnvironment([thread], {
-    providers: [codex({ availableCount: 2 })],
+    providers: [codex({ availableCount: 2, binding: "seen-here" })],
     secondary: {
       environmentId,
       label,
@@ -128,6 +135,7 @@ it("/usage-limits asks the computer that holds an unconfirmed reset", async () =
           availableCount: 1,
           nextCreditId: "credit-1",
           unconfirmed: { email },
+          binding: "seen-on-mini",
           options: [
             {
               creditId: "credit-1",
@@ -139,11 +147,7 @@ it("/usage-limits asks the computer that holds an unconfirmed reset", async () =
         }),
       ],
       client: {
-        [WS_METHODS.providerConsumeResetCredit]: (input: unknown) =>
-          Effect.sync(() => {
-            used.push(input);
-            return { outcome: "reset" };
-          }),
+        [WS_METHODS.providerConsumeResetCredit]: answer(label),
       },
     },
   });
@@ -159,6 +163,19 @@ it("/usage-limits asks the computer that holds an unconfirmed reset", async () =
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
   // The app keeps its connection from the test before this one.
   await refreshFakeServerConfig();
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("/usage-limits");
+  const suggestion = page.getByRole("option", { name: /^\/usage-limits/ });
+  await expect.element(suggestion).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(suggestion).not.toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
+  await page.getByRole("button", { name: "Use reset", exact: true }).click();
+  const confirm = page.getByRole("button", { name: "Use credit" });
+  await expect.element(confirm).toBeVisible();
+
+  // The other computer turns up while the person is still asked.
   const connection = { environmentId, connectionId: "fixture-second", label };
   // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- The browser fixture uses the mounted app's Atom registry.
   await Effect.runPromise(
@@ -175,16 +192,16 @@ it("/usage-limits asks the computer that holds an unconfirmed reset", async () =
       }),
     ),
   );
+  await expect.element(page.getByText(/Full reset \(not confirmed\)/)).toBeInTheDocument();
+  await confirm.click();
+  await expect.element(page.getByText(/^This changed since you were asked/)).toBeVisible();
+  expect(used).toEqual([]);
 
-  await userEvent.click(page.getByTestId("composer-editor"));
-  await userEvent.keyboard("/usage-limits");
-  const suggestion = page.getByRole("option", { name: /^\/usage-limits/ });
-  await expect.element(suggestion).toBeVisible();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(suggestion).not.toBeInTheDocument();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByText(/Full reset \(not confirmed\)/)).toBeVisible();
   await page.getByRole("button", { name: "Use", exact: true }).click();
-  await page.getByRole("button", { name: "Use credit" }).click();
-  await vi.waitFor(() => expect(used).toEqual([{ instanceId: "codex", creditId: "credit-1" }]));
+  await confirm.click();
+  await vi.waitFor(() =>
+    expect(used).toEqual([
+      [label, { instanceId: "codex", creditId: "credit-1", binding: "seen-on-mini" }],
+    ]),
+  );
 });

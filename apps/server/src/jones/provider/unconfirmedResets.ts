@@ -1,7 +1,8 @@
 /**
- * Marks a reset that nobody knows the result of on every status a server publishes. The mark comes
- * from the saved record, so a limits read that fails, or a request that is still on its way, can't
- * hide it from another computer, which would then use a second one.
+ * Puts what the saved record says about an account's resets on every status a server publishes: the
+ * one that nobody knows the result of, and the `binding` that a request has to send back. It comes
+ * from the record, so a limits read that fails, or a request that is still on its way, can't hide an
+ * unconfirmed reset from another computer, which would then use a second one.
  */
 import type {
   ServerProviderResetCredits,
@@ -16,37 +17,41 @@ import type * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import {
+  canBeSameAccount,
+  isUnconfirmed,
+  type KnownAccount,
   type ResetClaims,
   type ResetRecords,
   type SavedReset,
+  type SavedResets,
   START_NEW_LABEL,
   startNewId,
 } from "./resetClaims.ts";
 
-type Holder = Pick<ResetRecords, "provider"> & { readonly holder: string };
-
-interface ShownAccount {
-  readonly email?: string | undefined;
-  readonly workspaceId?: string | undefined;
+interface Holder extends ResetRecords {
+  readonly holder: string;
 }
 
 /** A status that names no account comes from a failed check, so it is about the last one there. */
 const findUnconfirmed = (
   holder: string,
-  shown: ShownAccount,
-  resets: ReadonlyArray<SavedReset>,
+  shown: KnownAccount,
+  resets: SavedResets,
 ): SavedReset | undefined => {
-  const email = shown.email?.toLowerCase();
   const isShown = (reset: SavedReset) =>
-    email || shown.workspaceId
-      ? (!email || !reset.email || reset.email.toLowerCase() === email) &&
-        (!shown.workspaceId || reset.workspaceId === shown.workspaceId)
-      : reset.holder === holder;
-  return resets.filter(isShown).toSorted((a, b) => b.startedAt - a.startedAt)[0];
+    shown.email || shown.workspaceId ? canBeSameAccount(reset, shown) : reset.holder === holder;
+  return resets
+    .filter((reset) => isUnconfirmed(reset) && isShown(reset))
+    .toSorted((a, b) => b.startedAt - a.startedAt)[0];
 };
 
+const accountOf = ({ email, workspaceId }: KnownAccount) => ({
+  ...(email ? { email } : {}),
+  ...(workspaceId ? { workspaceId } : {}),
+});
+
 /** The person can ask about it again, or give up on it and use any reset they have left. */
-const markResetCredits = (
+const markUnconfirmed = (
   provider: ResetRecords["provider"],
   credits: ServerProviderResetCredits | undefined,
   reset: SavedReset,
@@ -65,10 +70,7 @@ const markResetCredits = (
     availableCount: Math.max(1, availableCount),
     ...(nextExpiresAt ? { nextExpiresAt } : {}),
     nextCreditId: reset.grantId,
-    unconfirmed: {
-      ...(reset.email ? { email: reset.email } : {}),
-      ...(reset.workspaceId ? { workspaceId: reset.workspaceId } : {}),
-    },
+    unconfirmed: accountOf(reset),
     options: [
       {
         creditId: reset.grantId,
@@ -87,41 +89,69 @@ const markResetCredits = (
   };
 };
 
-/** Returns the same limits when no reset of this account is unconfirmed. */
+/** Any reset can be in a record that can't be read, so all are held back, here and elsewhere. */
+const holdAll = (shown: KnownAccount): ServerProviderResetCredits => {
+  const creditId = "check-record";
+  return {
+    availableCount: 1,
+    nextCreditId: creditId,
+    unconfirmed: accountOf(shown),
+    options: [
+      {
+        creditId,
+        label: "Resets are on hold",
+        description:
+          "This computer can't read which resets were used, so one can still be on its way. This checks again and uses none.",
+        availableCount: 1,
+      },
+    ],
+  };
+};
+
+/** `resets` is undefined while the record can't be read. */
 export const markUsageLimits = (
+  claims: Pick<ResetClaims, "bindingOf">,
   { provider, holder }: Holder,
-  shown: ShownAccount,
+  shown: KnownAccount,
   limits: ServerProviderUsageLimits,
-  resets: ReadonlyArray<SavedReset>,
+  resets: SavedResets | undefined,
 ): ServerProviderUsageLimits => {
-  const reset = findUnconfirmed(holder, shown, resets);
-  if (!reset) return limits;
-  return { ...limits, resetCredits: markResetCredits(provider, limits.resetCredits, reset) };
+  const reset = resets && findUnconfirmed(holder, shown, resets);
+  const resetCredits = !resets
+    ? holdAll(shown)
+    : reset
+      ? markUnconfirmed(provider, limits.resetCredits, reset)
+      : limits.resetCredits;
+  if (!resetCredits) return limits;
+  // After a failed check, only the reset itself still names its account.
+  const binding = claims.bindingOf(provider, { ...reset, ...accountOf(shown) }, resets);
+  return { ...limits, resetCredits: { ...resetCredits, ...(binding ? { binding } : {}) } };
 };
 
 const markSnapshot = (
+  claims: Pick<ResetClaims, "bindingOf">,
   where: Holder,
   snapshot: ServerProvider,
-  resets: ReadonlyArray<SavedReset>,
+  resets: SavedResets | undefined,
 ): ServerProvider => {
   // Clients leave out a disabled agent, so its mark couldn't send anyone back here.
   if (!snapshot.enabled) return snapshot;
   const { auth, checkedAt } = snapshot;
   const limits =
     snapshot.usageLimits ?? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
-  const marked = markUsageLimits(where, auth, limits, resets);
+  const marked = markUsageLimits(claims, where, auth, limits, resets);
   return marked === limits ? snapshot : { ...snapshot, usageLimits: marked };
 };
 
 export const showUnconfirmedResets = Effect.fnUntraced(function* (
   managed: ManagedServerProvider,
-  claims: Pick<ResetClaims, "unconfirmed" | "changes">,
-  where: ResetRecords & Holder,
+  claims: Pick<ResetClaims, "saved" | "bindingOf" | "changes">,
+  where: Holder,
 ) {
   const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const mark = (snapshot: ServerProvider) =>
-    claims.unconfirmed(where).pipe(
-      Effect.map((resets) => markSnapshot(where, snapshot, resets)),
+    claims.saved(where).pipe(
+      Effect.map((resets) => markSnapshot(claims, where, snapshot, resets)),
       Effect.provide(services),
     );
   const getSnapshot = Effect.flatMap(managed.getSnapshot, mark);

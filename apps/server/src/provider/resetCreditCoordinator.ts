@@ -72,7 +72,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const resets = yield* makeResetClaims(random.uuidV4());
+  const resets = yield* makeResetClaims(random.uuidV4(), yield* random.uuidV4());
   return { redeem, resets } satisfies ResetCreditCoordinator["Service"];
 });
 

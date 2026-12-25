@@ -22,7 +22,7 @@ import { creditRedeemRequestId } from "../../../usage/cliproxyApi.ts";
 import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import { refuse, type ResetAccount } from "../resetClaims.ts";
 import { markUsageLimits } from "../unconfirmedResets.ts";
-import { CODEX_RESET, codexOutcome, codexRecordKey } from "./codexResetAccount.ts";
+import { CODEX_RESET, codexOutcome } from "./codexResetAccount.ts";
 
 const CODEX = ProviderDriverKind.make("codex");
 
@@ -38,8 +38,8 @@ const make = Effect.gen(function* () {
   });
 
   const mark = (sources: ReadonlyArray<UsageLimitSourceSnapshot>) =>
-    resets.unconfirmed({ provider: "Codex", stateDir }).pipe(
-      Effect.map((unconfirmed) =>
+    resets.saved({ provider: "Codex", stateDir }).pipe(
+      Effect.map((saved) =>
         sources.map((source) => ({
           ...source,
           accounts: source.accounts.map((account) =>
@@ -47,10 +47,11 @@ const make = Effect.gen(function* () {
               ? {
                   ...account,
                   usageLimits: markUsageLimits(
+                    resets,
                     recordsOf(source.id, account.id),
                     account,
                     account.usageLimits,
-                    unconfirmed,
+                    saved,
                   ),
                 }
               : account,
@@ -73,20 +74,25 @@ const make = Effect.gen(function* () {
           "This account is not in the hub's latest limits, so nothing was used now. Refresh them and try again.",
         );
       }
-      const { email, workspaceId = account.id, usageLimits } = account;
+      const { email, workspaceId, usageLimits } = account;
+      if (!email || !workspaceId) {
+        return yield* refuse(
+          "The hub doesn't say which account this is, so nothing was used now. Sign in to it again on the hub, or use the reset in Codex.",
+        );
+      }
       const next = usageLimits.resetCredits?.nextCreditId;
       return {
-        key: codexRecordKey(workspaceId, email),
-        email,
-        workspaceId: account.workspaceId,
-        resets: Effect.succeed({
-          onlyKind: CODEX_RESET.kind,
-          next,
-          list: Effect.succeed(next ? [{ id: next, ...CODEX_RESET }] : []),
-          requestIdFor: (id) =>
-            creditRedeemRequestId(workspaceId, id).pipe(Effect.provide(services)),
-          use: ({ id, isRetry }) =>
-            hubs.consumeResetCredit({ ...input, creditId: id }).pipe(
+        identity: { workspaceId, email },
+        // The hub's login is compared in `use`, in the same list that the request is sent with.
+        isStillSignedIn: Effect.succeed(true),
+        onlyKind: CODEX_RESET.kind,
+        next,
+        list: Effect.succeed(next ? [{ id: next, ...CODEX_RESET }] : []),
+        requestIdFor: (id) => creditRedeemRequestId(workspaceId, id).pipe(Effect.provide(services)),
+        use: ({ id, requestId, isRetry }) =>
+          hubs
+            .consumeResetCredit({ ...input, creditId: id }, { requestId, email, workspaceId })
+            .pipe(
               Effect.tap((result) =>
                 Effect.sync(() => {
                   last = result;
@@ -95,7 +101,6 @@ const make = Effect.gen(function* () {
               Effect.map(({ outcome }) => codexOutcome(outcome, isRetry)),
               Effect.mapError((error) => (error.unconfirmed ? error : refuse(error.detail, error))),
             ),
-        }),
       } satisfies ResetAccount;
     });
     const outcome = yield* resets
@@ -104,6 +109,7 @@ const make = Effect.gen(function* () {
         account: readAccount,
         usageAccess: Effect.succeed(true),
         requested: input.creditId,
+        binding: input.binding,
         // The hub's accounts are read again after every answer, but not after a failure.
         refresh: () => Effect.as(last ? Effect.void : hubs.refresh, true),
       })

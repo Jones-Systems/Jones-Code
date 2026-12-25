@@ -485,19 +485,22 @@ export const CodexDriver: ProviderDriver<
             ),
           );
 
-    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (creditId) =>
+    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (
+      creditId,
+      binding,
+    ) =>
       resetCreditCoordinator.resets
         .use({
           ...resetRecords,
           usageAccess: Effect.succeed(true),
           account: codexResetAccount({
-            shown: managed.getSnapshot,
             binaryPath: effectiveConfig.binaryPath,
             homePath: effectiveConfig.homePath,
             launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
             environment: processEnv,
           }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
           requested: creditId,
+          binding,
           refresh: (outcome) =>
             ResetCreditCoordinator.refreshAfterRedemption({
               outcome,

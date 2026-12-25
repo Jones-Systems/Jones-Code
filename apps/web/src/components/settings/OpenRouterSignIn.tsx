@@ -1,11 +1,11 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   finishOpenRouterSignIn,
-  getOpenRouterSignInStatus,
+  awaitOpenRouterSignIn,
   startOpenRouterSignIn,
 } from "@t3tools/client-runtime/voice-input";
 import { useGT } from "gt-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useEffectEvent, useId, useState } from "react";
 import { ensureLocalApi } from "../../localApi";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { OpenRouterIcon } from "../Icons";
@@ -52,41 +52,52 @@ export function OpenRouterSignIn({
   };
 
   const waitingFor = phase.kind === "waiting" ? phase.state : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenRouter finishes in another tab or the system browser; coming back is when the sign-in may have finished.
+  const onEnded = useEffectEvent((status: "signed-in" | "rejected" | "unavailable" | "expired") => {
+    if (status === "signed-in") return onSignedIn();
+    setError(
+      status === "rejected"
+        ? gt`OpenRouter didn’t accept this sign-in. Sign in again.`
+        : status === "unavailable"
+          ? gt`Couldn’t reach OpenRouter. Try again.`
+          : gt`This OpenRouter sign-in expired. Sign in again.`,
+    );
+    setPhase({ kind: "idle" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenRouter finishes in another tab or the system browser, so the environment is asked while this window shows.
   useEffect(() => {
     if (waitingFor === null) return;
-    let checking = false;
+    let checking: AbortController | null = null;
+    const stop = () => {
+      checking?.abort();
+      checking = null;
+    };
     // Asks about this sign-in, not whether a key exists, so replacing a saved key works too.
     const check = () => {
-      if (checking || document.visibilityState !== "visible") return;
-      checking = true;
-      void runEnvironmentSpeech(getOpenRouterSignInStatus(prepared, waitingFor)).then(
-        ({ status }) => {
-          checking = false;
-          if (status === "signed-in") return onSignedIn();
-          if (status === "pending") return;
-          setError(
-            status === "rejected"
-              ? gt`OpenRouter didn’t accept this sign-in. Sign in again.`
-              : status === "unavailable"
-                ? gt`Couldn’t reach OpenRouter. Try again.`
-                : gt`This OpenRouter sign-in expired. Sign in again.`,
-          );
-          setPhase({ kind: "idle" });
+      if (document.visibilityState !== "visible") return stop();
+      if (checking) return;
+      const current = new AbortController();
+      checking = current;
+      void runEnvironmentSpeech(awaitOpenRouterSignIn(prepared, waitingFor), {
+        signal: current.signal,
+      }).then(
+        (status) => {
+          if (checking === current) onEnded(status);
         },
         () => {
           // Checked again the next time this window comes back.
-          checking = false;
+          if (checking === current) checking = null;
         },
       );
     };
+    check();
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
     return () => {
+      stop();
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [waitingFor, prepared, onSignedIn, gt]);
+  }, [waitingFor, prepared]);
 
   const finish = async (state: string) => {
     setError("");

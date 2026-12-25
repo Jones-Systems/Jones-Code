@@ -6,12 +6,10 @@
  * can only be used once.
  */
 import type { ProviderConsumeResetCreditOutcome } from "@t3tools/contracts/providerUsageLimits";
-import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import type { CodexAppServerError } from "effect-codex-app-server/errors";
 
 import { withCodexAppServerClient } from "../../../provider/CodexProvider.ts";
-import { accountIdentityDigest } from "../../accountRouting/accountBinding.ts";
 import { refuse, type ResetAccount } from "../resetClaims.ts";
 
 const TIMEOUT = "20 seconds";
@@ -27,25 +25,13 @@ const wasNeverAsked = (error: CodexAppServerError | { readonly _tag: "TimeoutErr
   error.operation === "receive-response" &&
   error.code === -32600;
 
-// One workspace can hold several people, each with their own resets.
-export const codexRecordKey = (workspaceId: string, email: string | undefined) =>
-  accountIdentityDigest(
-    "codex-reset",
-    [workspaceId, email?.toLowerCase() ?? ""].map(encodeURIComponent).join("_"),
-  );
-
 /** A retry that was "already redeemed" means that the first request used the reset it asked for. */
 export const codexOutcome = (outcome: ProviderConsumeResetCreditOutcome, isRetry: boolean) =>
   isRetry && outcome === "alreadyRedeemed" ? "reset" : outcome;
 
-/** One Codex process reads the account and uses its reset: a running Codex never changes account. */
-export const codexResetAccount = Effect.fn("codexResetAccount")(function* ({
-  shown,
-  ...launch
-}: Omit<Parameters<typeof withCodexAppServerClient>[0], "cwd"> & {
-  /** The limits the person sees, which can be of someone who has signed out since. */
-  readonly shown: Effect.Effect<ServerProvider>;
-}) {
+export const codexResetAccount = Effect.fn("codexResetAccount")(function* (
+  launch: Omit<Parameters<typeof withCodexAppServerClient>[0], "cwd">,
+) {
   const { client, account, limits } = yield* Effect.gen(function* () {
     const { client } = yield* withCodexAppServerClient({ ...launch, cwd: process.cwd() });
     const { account } = yield* client.request("account/read", {});
@@ -57,12 +43,13 @@ export const codexResetAccount = Effect.fn("codexResetAccount")(function* ({
     ),
   );
   const workspaceId = limits.accountId?.trim();
-  if (!workspaceId) {
+  // One workspace can hold several people, each with their own resets.
+  const email = account?.type === "chatgpt" ? account.email?.trim() : undefined;
+  if (!workspaceId || !email) {
     return yield* refuse(
       "Codex did not say which account is signed in, so nothing was used now. Update Codex and try again.",
     );
   }
-  const email = (account?.type === "chatgpt" && account.email) || undefined;
   const { availableCount, credits } = limits.rateLimitResetCredits ?? {};
   const offered = (credits ?? (availableCount === 0 ? [] : undefined))
     ?.filter(({ status }) => status === "available")
@@ -74,36 +61,30 @@ export const codexResetAccount = Effect.fn("codexResetAccount")(function* ({
       label: title?.trim() || CODEX_RESET.label,
     }));
   return {
-    key: codexRecordKey(workspaceId, email),
-    email,
-    workspaceId,
-    resets: Effect.map(shown, ({ auth }) =>
-      auth.workspaceId === workspaceId && auth.email === email
-        ? {
-            onlyKind: CODEX_RESET.kind,
-            next: offered?.[0]?.id,
-            list: offered
-              ? Effect.succeed(offered)
-              : refuse(
-                  "Codex did not say which resets you have left, so nothing was used now. Try again soon.",
-                ),
-            use: ({ id, requestId, isRetry }) =>
-              client
-                .request("account/rateLimitResetCredit/consume", {
-                  idempotencyKey: requestId,
-                  creditId: id,
-                })
-                .pipe(
-                  Effect.timeout(TIMEOUT),
-                  Effect.map(({ outcome }) => codexOutcome(outcome, isRetry)),
-                  Effect.mapError((error) =>
-                    wasNeverAsked(error)
-                      ? refuse("Codex refused the reset, so nothing was used now.", error)
-                      : error,
-                  ),
-                ),
-          }
-        : undefined,
-    ),
+    identity: { workspaceId, email },
+    // The process that read the account also uses its reset, and a running Codex never changes account.
+    isStillSignedIn: Effect.succeed(true),
+    onlyKind: CODEX_RESET.kind,
+    next: offered?.[0]?.id,
+    list: offered
+      ? Effect.succeed(offered)
+      : refuse(
+          "Codex did not say which resets you have left, so nothing was used now. Try again soon.",
+        ),
+    use: ({ id, requestId, isRetry }) =>
+      client
+        .request("account/rateLimitResetCredit/consume", {
+          idempotencyKey: requestId,
+          creditId: id,
+        })
+        .pipe(
+          Effect.timeout(TIMEOUT),
+          Effect.map(({ outcome }) => codexOutcome(outcome, isRetry)),
+          Effect.mapError((error) =>
+            wasNeverAsked(error)
+              ? refuse("Codex refused the reset, so nothing was used now.", error)
+              : error,
+          ),
+        ),
   } satisfies ResetAccount;
 });

@@ -21,6 +21,7 @@
     "apps/web/src/components/usage/UsageLimitsPooled.tsx",
     "apps/mobile/src/features/threads/ComposerUsageLimits.tsx",
     "apps/mobile/src/features/usage/UsageLimitsPooled.tsx",
+    "apps/mobile/src/features/usage/UsageLimitsSection.tsx",
     "apps/mobile-nitro/src/features/thread/ComposerUsageLimits.tsx",
     "apps/mobile-nitro/src/features/usage/UsageAccountScreen.tsx",
     "apps/mobile-nitro/src/features/usage/UsageLimits.tsx",
@@ -61,10 +62,6 @@
     {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/provider/codex/hubResets.ts"
-    },
-    {
-      "from": "apps/server/src/usage/UsageLimitSources.test.ts",
-      "to": "apps/server/src/jones/provider/codex/codexResetAccount.ts"
     },
     {
       "from": "apps/server/src/usage/UsageLimitSources.test.ts",

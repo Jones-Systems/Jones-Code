@@ -1370,9 +1370,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
           Effect.map(({ usageLimits }) => usageLimits?.resetCredits?.unconfirmed !== undefined),
         );
         return {
-          use: instance.consumeResetCredit!(undefined).pipe(
+          use: instance.snapshot.getSnapshot.pipe(
+            Effect.flatMap(({ usageLimits }) =>
+              instance.consumeResetCredit!(undefined, usageLimits?.resetCredits?.binding),
+            ),
             Effect.match({ onSuccess: String, onFailure: (error) => error.detail }),
           ),
+          useUnseen: Effect.flip(instance.consumeResetCredit!(undefined)),
           unconfirmed,
           unconfirmedAfterLimitsCheck: Effect.andThen(
             instance.snapshot.refreshUsage!(),
@@ -1392,6 +1396,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
       state.codex = "loses the answer";
       const first = yield* startServer;
       expect(yield* first.unconfirmed).toBe(false);
+      expect((yield* first.useUnseen).detail).toContain("so nothing was used now");
       // No later reading of the limits works, so only the saved record knows about the reset.
       state.onConsume = () => {
         state.readFails = true;

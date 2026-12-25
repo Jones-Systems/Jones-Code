@@ -36,6 +36,13 @@ export interface CliproxyHub {
   readonly managementKey: string;
 }
 
+/** Jones: a reset as it was saved. It is sent with the same ID each time, and to no other login. */
+export interface SavedHubReset {
+  readonly requestId: string;
+  readonly email: string;
+  readonly workspaceId: string;
+}
+
 const AuthFile = Schema.Struct({
   id: Schema.String,
   auth_index: Schema.String,
@@ -605,12 +612,20 @@ export const makeCliproxyApi = Effect.gen(function* () {
     hub: CliproxyHub,
     accountId: string,
     creditId: string,
+    saved?: SavedHubReset,
   ): Effect.fn.Return<ProviderConsumeResetCreditResult, UsageLimitSourceError> {
     const operation = Effect.gen(function* () {
       const account = (yield* authFiles(hub)).find((account) => account.id === accountId);
       if (!account || account.disabled || account.provider !== "codex") {
         return yield* new UsageLimitSourceError({
           detail: "The Codex hub account is missing or disabled.",
+        });
+      }
+      const { email, workspaceId } = listedIdentity(account);
+      if (saved && (email !== saved.email || workspaceId !== saved.workspaceId)) {
+        return yield* new UsageLimitSourceError({
+          detail:
+            "The hub is signed in to another account now, so nothing was used now. Look at your limits again before you use a reset.",
         });
       }
       const body = yield* apiCall(
@@ -620,10 +635,12 @@ export const makeCliproxyApi = Effect.gen(function* () {
         `${CREDIT_URL}/consume`,
         "The provider is rate-limiting reset-credit redemptions for this account. Try again later.",
         {
-          redeem_request_id: yield* creditRedeemRequestId(
-            account.id_token?.chatgpt_account_id ?? account.id,
-            creditId,
-          ).pipe(Effect.provideService(Digest.Digest, digest)),
+          redeem_request_id:
+            saved?.requestId ??
+            (yield* creditRedeemRequestId(
+              account.id_token?.chatgpt_account_id ?? account.id,
+              creditId,
+            ).pipe(Effect.provideService(Digest.Digest, digest))),
           credit_id: creditId,
         },
       ).pipe(Effect.mapError(asUnconfirmed));

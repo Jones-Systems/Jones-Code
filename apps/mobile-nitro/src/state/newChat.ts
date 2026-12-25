@@ -43,7 +43,7 @@ import { readNewChatSeed } from "./newThreadProject.ts";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
-import { takeReviewComments, waitForReviewCommentsLoaded } from "./reviewComments.ts";
+import { prepareReviewComments, waitForReviewCommentsLoaded } from "./reviewComments.ts";
 import {
   enqueueNewChat,
   pendingTasksAtom as queuedTasksAtom,
@@ -169,12 +169,12 @@ export type PendingTask = Atom.Type<ReturnType<typeof pendingTasksAtom>>[number]
 
 /** Gives each unsent new chat back the model, permissions and files it was saved with. */
 export async function restoreUnsentNewChats(): Promise<void> {
-  const [outboxReady] = await Promise.all([
+  const [outboxReady, draftsRead] = await Promise.all([
     startThreadOutbox(),
     waitForComposerDraftsLoaded(),
     waitForReviewCommentsLoaded(),
   ]);
-  if (!outboxReady || appAtomRegistry.get(unsentNewChatsReadyAtom)) return;
+  if (!outboxReady || !draftsRead || appAtomRegistry.get(unsentNewChatsReadyAtom)) return;
   const drafts = appAtomRegistry.get(composerDraftsAtom);
   for (const [key, { newChat, newChatPicks, newChatFromCache }] of Object.entries(drafts)) {
     if (!newChatFromCache || !newChat) continue;
@@ -376,7 +376,7 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
-  const chips = takeReviewComments(
+  const chips = prepareReviewComments(
     { environmentId, threadId: draft.threadId },
     text,
     undefined,
@@ -409,12 +409,12 @@ export async function startNewChat(input: {
       ? { repositories: draft.repositories }
       : {}),
     createdAt: new Date().toISOString(),
-  }).catch((error: unknown) => {
-    chips.restore();
-    throw error;
   });
-  if (outcome === null) chips.restore();
-  else chips.commit();
+  // The saved chat carries them from here; until then they stay in their own file.
+  if (outcome !== null) {
+    chips.take();
+    chips.commit();
+  }
   if (outcome === null || outcome === "removed") {
     return {
       failure: mNow(msg("The task could not be saved to the outbox.")),

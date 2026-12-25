@@ -307,6 +307,55 @@ export const preserveCases: Record<string, () => Promise<void>> = {
           }
         });
     },
+  "a remote with its own push addresses is checked where the push arrives, not where it is read":
+    async () => {
+      for (const route of ["fork", "both", "one refuses"] as const)
+        await fixture(async ({ base, repo, worktree, input }) => {
+          const f = await fixtureSql(NodePath.join(base, "push-address.sqlite3"));
+          try {
+            const remote = await bareRemote(base, repo);
+            const fork = NodePath.join(base, "fork.git");
+            await command(base, ["clone", "-q", "--bare", remote, fork]);
+            const main = await command(repo, ["rev-parse", "main"]);
+            await command(fork, ["update-ref", `refs/heads/${BRANCH}`, main]);
+            await command(repo, ["remote", "set-url", "--push", "origin", fork]);
+            if (route !== "fork")
+              await command(repo, ["remote", "set-url", "--push", "--add", "origin", remote]);
+            if (route === "one refuses") {
+              const hook = NodePath.join(remote, "hooks/pre-receive");
+              await NodeFSP.writeFile(hook, "#!/bin/sh\nexit 1\n");
+              await NodeFSP.chmod(hook, 0o755);
+            }
+            await dirty(worktree);
+            const git = fixtureGit(base);
+            const result = executed(
+              await runRetire(f, {
+                projectRoot: repo,
+                worktree,
+                observe: Effect.succeed(input),
+                preserve: { git: git.driver, host: HOST, at: AT },
+              }),
+            );
+            NodeAssert.equal(result.state, "retired");
+            const kept = result.preserve!;
+            // The name taken in the fork is left alone, and the saved work is found there.
+            NodeAssert.equal(kept.branch, `${BRANCH}-2`);
+            NodeAssert.equal(await command(fork, ["rev-parse", `refs/heads/${BRANCH}`]), main);
+            NodeAssert.equal(
+              await command(fork, ["rev-parse", `refs/heads/${kept.branch}`]),
+              kept.sha,
+            );
+            const everywhere = route !== "one refuses";
+            NodeAssert.equal(kept.verification, everywhere ? "remote_verified" : "local_only");
+            NodeAssert.deepEqual(kept.readback, {
+              local: "verified",
+              remote: everywhere ? "verified" : "not_applicable",
+            });
+          } finally {
+            f.close();
+          }
+        });
+    },
   "with no remote, or a remote that refuses the push, the branch stays local and the anchored store keeps it":
     async () => {
       for (const route of ["no_remote", "refused"] as const)

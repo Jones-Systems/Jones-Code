@@ -51,6 +51,11 @@ export const ServerProviderResetCredits = Schema.Struct({
       workspaceId: Schema.optional(TrimmedNonEmptyString),
     }),
   ),
+  /**
+   * Names the computer, the account and the resets used so far that these credits are for. A request
+   * sends it back, and the server uses nothing once any of them has changed.
+   */
+  binding: Schema.optional(TrimmedNonEmptyString),
 });
 export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 
@@ -141,6 +146,8 @@ export const UsageLimitSourceConsumeResetCreditInput = Schema.Struct({
   sourceId: UsageLimitSourceId,
   accountId: TrimmedNonEmptyString,
   creditId: TrimmedNonEmptyString,
+  /** The `binding` of the credits that the person saw. */
+  binding: Schema.optional(TrimmedNonEmptyString),
 });
 export type UsageLimitSourceConsumeResetCreditInput =
   typeof UsageLimitSourceConsumeResetCreditInput.Type;
@@ -149,6 +156,8 @@ export const ProviderConsumeResetCreditInput = Schema.Union([
   Schema.Struct({
     instanceId: ProviderInstanceId,
     creditId: Schema.optional(TrimmedNonEmptyString),
+    /** The `binding` of the credits that the person saw. */
+    binding: Schema.optional(TrimmedNonEmptyString),
   }),
   UsageLimitSourceConsumeResetCreditInput,
 ]);
