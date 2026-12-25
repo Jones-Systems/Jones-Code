@@ -1423,6 +1423,51 @@ const make = Effect.gen(function* () {
           : (requirement.current?.owner ?? null),
     };
   });
+  // Before this service can issue permits, retire receipts from the previous
+  // runtime that never reached the durable send boundary.
+  yield* store
+    .transaction(
+      Effect.gen(function* () {
+        for (const candidate of yield* store.undispatchedDeliveries) {
+          const found = yield* delivery(candidate, candidate.id);
+          if (
+            found === null ||
+            (found.receipt.phase !== "pending" && found.receipt.phase !== "prepared")
+          )
+            continue;
+          if (found.receipt.events.some((event) => event.permit !== null))
+            return yield* fail("corrupt_snapshot");
+          const owner = found.receipt.identity.originalOwner;
+          const deliveryRevision = yield* counter(found.receipt.deliveryRevision);
+          const fenceRevision = yield* advanceFence(owner);
+          const eventId = NodeCrypto.randomUUID();
+          yield* appendPhase(
+            found,
+            found.receipt,
+            {
+              eventId,
+              deliveryRevision,
+              fenceRevision,
+              phase: "not_sent",
+              transition: null,
+              permit: null,
+              evidence: {
+                outcome: "not_sent",
+                proof: { type: "dispatch_precluded", revocationRef: eventId },
+              },
+            },
+            false,
+          );
+        }
+      }),
+    )
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not clear unfinished goal recovery deliveries", {
+          reason: error.reason,
+        }),
+      ),
+    );
   return GoalContinuity.of({
     authorize,
     execute,

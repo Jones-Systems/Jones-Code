@@ -5040,6 +5040,7 @@
   "6b8d559d76312da4": [["count", "plural", { "one": [["count"], " reset credit banked"], "other": [["count"], " reset credits banked"] }]],
   "c654435483563cc5": "Use reset",
   "6db8626a6ba79629": "This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.",
+  "f6813b944ba5adc8": "This changed since you were asked, so nothing was used. Look at your limits again before you use a reset.",
   "83f1507db48c66df": "resets now",
   "39adbae8d6cc5a6e": ["in ", ["duration"]],
   "ef8e07afd76da1f0": ["↻ ", ["duration"]],

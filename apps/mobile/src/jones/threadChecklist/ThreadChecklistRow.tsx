@@ -131,7 +131,8 @@ function ThreadChecklistSheet(props: {
     }).then((result) => {
       setSubmitting(false);
       if (result._tag === "Success") {
-        setDraftText("");
+        // Keep what was typed for the next item while this one was being added.
+        setDraftText((current) => (current === draftText ? "" : current));
       } else {
         setErrorMessage(gt`Could not add checklist item.`);
       }
@@ -339,10 +340,16 @@ export function ThreadChecklistRow(props: {
         })
       : INACTIVE_ATOM,
   );
-  const checklists =
-    state === null
-      ? NO_CHECKLISTS
-      : Option.getOrElse(latestLiveSubscriptionValue(state), () => NO_CHECKLISTS);
+  const loaded = state === null ? Option.none() : latestLiveSubscriptionValue(state);
+  const checklists = Option.getOrElse(loaded, () => NO_CHECKLISTS);
+  // Deleted elsewhere: an item added in its sheet would go to another checklist.
+  if (
+    openChecklistId &&
+    Option.isSome(loaded) &&
+    !checklists.some((entry) => entry.checklistId === openChecklistId)
+  ) {
+    setOpenChecklistId(null);
+  }
 
   if (!subscribed) return null;
 

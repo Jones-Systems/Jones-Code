@@ -29,6 +29,13 @@ import {
   mergeAntigravityLimitSamples,
   type AntigravityLimitSample,
 } from "./jones/antigravityLimitSamples.ts";
+import {
+  bindReset,
+  collectHeldResets,
+  isStillOffered,
+  type ResetTarget,
+  withHeldReset,
+} from "./jones/heldResets.ts";
 
 const MINUTE = 60_000;
 
@@ -317,12 +324,16 @@ interface AccountReport {
   readonly usageLimits?: ServerProviderUsageLimits | undefined;
 }
 
-const nativeReport = (provider: ServerProvider): AccountReport => ({
-  driver: provider.driver,
-  email: provider.auth.email,
-  workspaceId: provider.auth.workspaceId,
-  usageLimits: provider.usageLimits,
-});
+const nativeReport = (provider: ServerProvider): AccountReport => {
+  // Jones: after a failed check, only an unconfirmed reset still names the account.
+  const held = provider.usageLimits?.resetCredits?.unconfirmed;
+  return {
+    driver: provider.driver,
+    email: provider.auth.email ?? held?.email,
+    workspaceId: provider.auth.workspaceId ?? held?.workspaceId,
+    usageLimits: provider.usageLimits,
+  };
+};
 
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
@@ -370,6 +381,17 @@ const hubRowKey = (
 ) =>
   resolveKey(account) ??
   `${hubIdentity(environmentId, source)}:${account.id}${account.workspaceId ? `:${account.workspaceId}` : ""}`;
+
+const accountKeys = (
+  resolveKey: ReturnType<typeof accountKeyResolver>,
+): Parameters<typeof collectHeldResets>[1] => ({
+  native: (environmentId, provider) => nativeRowKey(resolveKey, environmentId, provider),
+  hub: (environmentId, source, account) => hubRowKey(resolveKey, environmentId, source, account),
+});
+
+/** Jones: false once the reset that a person confirms isn't the one they were asked about. */
+export const isResetStillOffered = (everywhere: LimitPresentations, target: ResetTarget) =>
+  isStillOffered(everywhere, accountKeys(limitAccountKeyResolver(everywhere)), target);
 
 // Source ids are environment-local, so only a remote endpoint names the same hub across environments.
 function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnapshot): string {
@@ -438,7 +460,11 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
   }));
 }
 
-export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
+/** `everywhere` also has the computers that the screen leaves out of `presentations`. */
+export function collectLimitAccounts(
+  presentations: LimitPresentations,
+  everywhere: LimitPresentations = presentations,
+): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
@@ -532,7 +558,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       },
     });
   };
-  const resolveKey = limitAccountKeyResolver(presentations);
+  const resolveKey = limitAccountKeyResolver(everywhere);
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
@@ -547,7 +573,10 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         accentColor: provider.accentColor,
         environments: [{ environmentId, label }],
         sourceLabel: null,
-        redeem: { environmentId, input: { instanceId: provider.instanceId } },
+        redeem: {
+          environmentId,
+          input: bindReset({ instanceId: provider.instanceId }, provider.usageLimits.resetCredits),
+        },
         limits: provider.usageLimits,
       });
     }
@@ -576,11 +605,14 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           redeem: account.usageLimits.resetCredits?.nextCreditId
             ? {
                 environmentId,
-                input: {
-                  sourceId: source.id,
-                  accountId: account.id,
-                  creditId: account.usageLimits.resetCredits.nextCreditId,
-                },
+                input: bindReset(
+                  {
+                    sourceId: source.id,
+                    accountId: account.id,
+                    creditId: account.usageLimits.resetCredits.nextCreditId,
+                  },
+                  account.usageLimits.resetCredits,
+                ),
               }
             : null,
           limits: account.usageLimits,
@@ -588,7 +620,9 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       }
     }
   }
-  return [...accounts.values()];
+  // Jones: a computer that alone may be asked for a reset comes before the freshest one.
+  const held = collectHeldResets(everywhere, accountKeys(resolveKey));
+  return [...accounts].map(([key, account]) => withHeldReset(account, held(key, account.driver)));
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */
@@ -1229,6 +1263,7 @@ export function collectProviderUsageLimits(
   sources: UsageLimitSourceSnapshots,
   now: number,
   model: string | null = null,
+  everywhere: LimitPresentations = new Map(),
 ): UsageLimitsReport | null {
   const selected = providers.find((provider) => provider.instanceId === instanceId);
   if (!selected) return null;
@@ -1293,6 +1328,11 @@ export function collectProviderUsageLimits(
       return key && limits.windows.length && !limits.unavailable ? [key] : [];
     }),
   );
+  // Jones: another computer can hold a reset of an account that this one shows.
+  const resolveKeyEverywhere = limitAccountKeyResolver(everywhere);
+  const held = collectHeldResets(everywhere, accountKeys(resolveKeyEverywhere));
+  const heldFor = (report: AccountReport) =>
+    held(resolveKeyEverywhere(report) ?? "", report.driver);
   const accounts: Array<UsageLimitsReport["accounts"][number]> = [];
   const notices: string[] = [];
   for (const {
@@ -1320,9 +1360,10 @@ export function collectProviderUsageLimits(
       (!credits ||
         Date.parse(hubCredits.account.usageLimits.checkedAt) >
           Date.parse(credits.limits.checkedAt));
-    const shownCredits = showHubCredits
-      ? hubCredits.account.usageLimits.resetCredits
-      : credits?.limits.resetCredits;
+    const heldReset = heldFor(nativeReport(provider));
+    const shownCredits =
+      heldReset?.resetCredits ??
+      (showHubCredits ? hubCredits.account.usageLimits.resetCredits : credits?.limits.resetCredits);
     const orderedLimits = withOrderedWindows(provider.driver, limits);
     accounts.push({
       id: provider.instanceId,
@@ -1331,13 +1372,21 @@ export function collectProviderUsageLimits(
       ...(provider.auth.label ? { plan: provider.auth.label } : {}),
       instanceId: provider.instanceId,
       resetCreditInput:
-        hubCreditId && hubCredits
-          ? {
-              sourceId: hubCredits.source.id,
-              accountId: hubCredits.account.id,
-              creditId: hubCreditId,
-            }
-          : { instanceId: credits?.provider.instanceId ?? provider.instanceId },
+        heldReset?.input ??
+        (hubCreditId && hubCredits
+          ? bindReset(
+              {
+                sourceId: hubCredits.source.id,
+                accountId: hubCredits.account.id,
+                creditId: hubCreditId,
+              },
+              hubCredits.account.usageLimits.resetCredits,
+            )
+          : bindReset(
+              { instanceId: credits?.provider.instanceId ?? provider.instanceId },
+              credits?.limits.resetCredits,
+            )),
+      ...(heldReset ? { resetCreditEnvironmentId: heldReset.environmentId } : {}),
       ...(provider.displayName ? { displayName: provider.displayName } : {}),
       ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
@@ -1349,23 +1398,35 @@ export function collectProviderUsageLimits(
     for (const account of matching) {
       const key = resolveKey(account);
       if (key && nativeAccountKeys.has(key)) continue;
+      const heldReset = heldFor(account);
       accounts.push({
         id: `${source.id}:${account.id}`,
         driver: account.driver,
         label: `${source.label} · ${hubAccountName(account)}`,
         sourceLabel: "CLI Proxy",
-        ...(account.usageLimits.resetCredits?.nextCreditId
+        ...(heldReset
           ? {
-              resetCreditInput: {
-                sourceId: source.id,
-                accountId: account.id,
-                creditId: account.usageLimits.resetCredits.nextCreditId,
-              },
+              resetCreditInput: heldReset.input,
+              resetCreditEnvironmentId: heldReset.environmentId,
             }
-          : {}),
+          : account.usageLimits.resetCredits?.nextCreditId
+            ? {
+                resetCreditInput: bindReset(
+                  {
+                    sourceId: source.id,
+                    accountId: account.id,
+                    creditId: account.usageLimits.resetCredits.nextCreditId,
+                  },
+                  account.usageLimits.resetCredits,
+                ),
+              }
+            : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(account.email ? { email: account.email } : {}),
-        limits: withOrderedWindows(account.driver, account.usageLimits),
+        limits: {
+          ...withOrderedWindows(account.driver, account.usageLimits),
+          ...(heldReset ? { resetCredits: heldReset.resetCredits } : {}),
+        },
       });
     }
     if (source.error && (matching.length > 0 || source.accounts.length === 0)) {
