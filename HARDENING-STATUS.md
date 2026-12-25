@@ -3,6 +3,16 @@
 Working notes for the overseer. This branch never gets a pull request. Newest section first.
 The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; IDs such as A-G1 come from there.
 
+## 2026-12-25, finished: all four pull requests merged
+
+- #2117, #2120, #2121 and #2125 are merged. No finished work is left without a pull request.
+- **Still open, re-run on `main` at `e370425056`** with the first group's saved tests. All three still fail, and no open pull request changes the files marked free:
+  - A-I1 (medium-high): a screened request whose caller disconnects stays "dispatching". `RemoteAdmissionIntake.ts:519-631`, free.
+  - A-F1 (medium): a follow-up that the other computer refused stays pending and blocks later ones. `FollowUp.ts:243` and `:598-700`, free.
+  - A-C2 (medium): a linked launch that was refused stays unconfirmed and is asked about without end. `OriginStore.ts:21-26` free, `Forwarding.ts:762` held by #2072.
+- **Still open, by reading or earlier proof:** one refused row stops the later rows (`ObservationHooks.ts:408`, free now that #1988 is closed); C-F3 (`launcherPointer.ts:417-419`, needs a real Mac); `materializeHelper` (`jonesNativeStartup.ts:52-59`, held by #1993 and #2074); C-F5, C-F6 and SW-1 (low).
+- `main` now has a rescue tool for a laptop update cut off during its install (`scripts/jones/updates/rescue-laptop-update.py`). It does not release a cut download or copy, so that owner decision is still open.
+
 ## 2026-12-25, three merged, #2125 updated
 
 - #2117, #2120 and #2121 are merged.
@@ -21,7 +31,7 @@ The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; 
 | #2117        | `mac-server-slots`     | C-F1                                        | merged     |
 | #2120        | `startup-notice`       | A-G1                                        | merged     |
 | #2121        | `laptop-updates`       | D-P2, D-P4, D-P3 (small part), switch, D-P1 | merged     |
-| #2125        | `launcher-slow-starts` | L-1, B-B1, B-B2, C-F2, C-F4, PF-1           | CI running |
+| #2125        | `launcher-slow-starts` | L-1, B-B1, B-B2, C-F2, C-F4, PF-1           | merged     |
 
 ## 2026-12-25, launcher fixes ready, last sweep done
 
