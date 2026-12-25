@@ -4,6 +4,7 @@
 import type { VisualScene } from "../kit/sdk";
 import { chatThreadLinks } from "./chatThreadLinks";
 import { commandPalette } from "./commandPalette";
+import { dispatcherMains } from "./dispatcherMains";
 import { linkedRequests } from "./linkedRequests";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
@@ -22,6 +23,7 @@ export const SCENE_IDS = [
   "settingsStorage",
   "workstreamCreate",
   "linkedRequests",
+  "dispatcherMains",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -36,6 +38,7 @@ export const SCENES = {
   settingsStorage,
   workstreamCreate,
   linkedRequests,
+  dispatcherMains,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {

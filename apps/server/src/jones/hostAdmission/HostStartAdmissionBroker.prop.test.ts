@@ -3,11 +3,13 @@ import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_ADMISSION_MAX_BATCH_CAP,
   HOST_ADMISSION_MAX_COOLDOWN_MS,
+  HOST_ADMISSION_MAX_LOAD_PERCENT,
   HOST_ADMISSION_MAX_SWAP_RECHECK_MS,
   HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MAX_SWAP_WINDOW_MS,
   HOST_ADMISSION_MIN_BATCH_CAP,
   HOST_ADMISSION_MIN_COOLDOWN_MS,
+  HOST_ADMISSION_MIN_LOAD_PERCENT,
   HOST_ADMISSION_MIN_SWAP_RECHECK_MS,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_SWAP_WINDOW_MS,
@@ -65,6 +67,9 @@ const assertPolicyInBounds = (policy: HostStartAdmissionPolicy) => {
   assert.isAtMost(policy.swapThresholdMiBPerSec, HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC);
   assert.isAtLeast(policy.swapRecheckMs, HOST_ADMISSION_MIN_SWAP_RECHECK_MS);
   assert.isAtMost(policy.swapRecheckMs, HOST_ADMISSION_MAX_SWAP_RECHECK_MS);
+  assert.isAtLeast(policy.loadSlowPercent, HOST_ADMISSION_MIN_LOAD_PERCENT);
+  assert.isAtMost(policy.loadHoldPercent, HOST_ADMISSION_MAX_LOAD_PERCENT);
+  assert.isAtMost(policy.loadSlowPercent, policy.loadHoldPercent);
 };
 
 const assertSnapshotInBounds = (snapshot: HostStartAdmissionSnapshot) => {
@@ -225,6 +230,7 @@ describe("HostStartAdmissionBroker pure helpers (properties)", () => {
         );
       }
       assert.strictEqual(policy.swapHoldEnabled, policy.profile !== "linux");
+      assert.strictEqual(policy.loadHoldMode, "enforce");
     },
     check(400),
   );

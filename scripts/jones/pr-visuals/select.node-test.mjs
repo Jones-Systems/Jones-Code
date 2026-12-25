@@ -25,6 +25,7 @@ NodeTest.test("the committed registry declares nine scenes", () => {
       "settingsStorage",
       "workstreamCreate",
       "linkedRequests",
+      "dispatcherMains",
     ],
   );
   NodeAssert.deepEqual(
@@ -39,6 +40,7 @@ NodeTest.test("the committed registry declares nine scenes", () => {
       "Old database copies in Maintenance settings",
       "New Workstream form",
       "Requests from linked computers",
+      "Watched mains in the Dispatcher card",
     ],
   );
   for (const scenario of registry.scenarios) {

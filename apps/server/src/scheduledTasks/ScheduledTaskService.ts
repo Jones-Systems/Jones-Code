@@ -1,4 +1,5 @@
 import { compareAndSetModelSelection } from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
+import { makeScheduledTaskMainStatus } from "../jones/scheduledTasks/mainStatus.ts";
 import { makePendingWebhookRuns } from "../jones/scheduledTasks/webhookRunRecovery.ts";
 import {
   awaitingWakeSkipReason,
@@ -729,6 +730,7 @@ export const layer = Layer.effect(
     const activeRuns = yield* Ref.make<ReadonlySet<ScheduledTaskId>>(new Set());
     // Notifications re-emit the full list; slow subscribers need only the newest dirty signal.
     const changesPubSub = yield* PubSub.sliding<void>(1);
+    const mainStatus = makeScheduledTaskMainStatus(sql);
     const dueTasks = DueHint.make();
     const pendingWebhooks = DueHint.make();
     // Every scheduled_tasks write that can change next_run_at, enabled or run state notifies.
@@ -777,11 +779,12 @@ export const layer = Layer.effect(
     const listRows = Effect.fn("ScheduledTaskService.listRows")(function* () {
       const rows = yield* selectAllRows();
       const origin = yield* readWebhookOrigin;
-      return yield* Effect.forEach(
+      const tasks = yield* Effect.forEach(
         rows,
         (row) => decodeRow(row, origin).pipe(Effect.map(withPolicy)),
         { concurrency: 1 },
       );
+      return yield* mainStatus.attach(tasks);
     });
 
     const getRows = (id: ScheduledTaskId) =>
@@ -1669,6 +1672,7 @@ export const layer = Layer.effect(
       );
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
+      yield* mainStatus.record(task, result.success.stdout);
       return result.success.code === 0 ? "passed" : "skipped";
     });
 
@@ -1814,6 +1818,7 @@ export const layer = Layer.effect(
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
           if (gate !== "passed") {
+            if (gate !== "skipped") yield* mainStatus.record(active, null);
             yield* rescheduleMissedRun(
               active,
               // A clock step back during the gate must not offer the skipped slot again.
