@@ -10,6 +10,7 @@ import {
   JonesNativeStartupRefusal,
   type JonesNativeWriterAdmission,
 } from "@t3tools/shared/jones/nativeWriterFence";
+import { dropScratchName } from "@t3tools/shared/jones/privateJournal";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
 
@@ -46,6 +47,12 @@ function materializeHelper(home: string): string {
     throw new Error("Native updater directory ownership is unknown.");
   const hash = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
   const helper = NodePath.join(root, "activate-v1-" + hash + ".py");
+  dropScratchName(helper);
+  const found = NodeFS.lstatSync(helper, { throwIfNoEntry: false });
+  // Only an interrupted write of this exact source can have left just its beginning.
+  if (found?.isFile() && found.size < Buffer.byteLength(jonesNativeHelperSource))
+    if (jonesNativeHelperSource.startsWith(NodeFS.readFileSync(helper, "utf8")))
+      NodeFS.unlinkSync(helper);
   try {
     const fd = NodeFS.openSync(helper, "wx", 0o700);
     try {

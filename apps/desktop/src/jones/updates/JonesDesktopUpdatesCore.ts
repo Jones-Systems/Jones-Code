@@ -18,6 +18,7 @@ import {
   type RecoveryReview,
 } from "./recoveryPreflight.ts";
 import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
+import { dropScratchName } from "@t3tools/shared/jones/privateJournal";
 import type {
   LaptopInstallBinding,
   LaptopNativeOutcome,
@@ -1524,6 +1525,7 @@ export class JonesDesktopUpdateController {
 
   async #hydrateStage() {
     const selectionFile = await this.#selectionFile();
+    dropScratchName(selectionFile);
     let raw: string;
     try {
       const info = await NodeFSP.lstat(selectionFile);
@@ -1921,6 +1923,7 @@ export class JonesDesktopUpdateController {
     let boundManifest = false;
     let helper: string | undefined;
     try {
+      dropScratchName(this.manifestPath);
       let active: ActiveInstall;
       try {
         active = decodeActiveInstall(JSON.parse(await NodeFSP.readFile(this.manifestPath, "utf8")));

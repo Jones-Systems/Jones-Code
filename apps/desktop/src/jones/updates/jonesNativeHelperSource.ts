@@ -43,13 +43,34 @@ def durable_scratch(path):
     stem, _, suffix = path.name.rpartition('.')
     return stem.endswith('.json') and len(suffix) == 32 and all(c in '0123456789abcdef' for c in suffix)
 
+def selection_name(name):
+    return len(name) == 110 and name[40] == '-' and name.endswith('.json') and all(c in '0123456789abcdef' for c in name[:40] + name[41:105])
+
+def drop_scratch_name(path, info):
+    # A write that stopped just after it named the finished file leaves the name it was written under.
+    # Any other second name stays, and the file stays refused.
+    if info.st_nlink == 2:
+        for scratch in list(path.parent.iterdir()):
+            if durable_scratch(scratch) and scratch.name.rpartition('.')[0] == path.name and os.path.samestat(scratch.lstat(), info):
+                scratch.unlink()
+                sync_parent(path)
+    return path.lstat().st_nlink == 1
+
 def clear_interrupted_writes():
     # Most writers hold the activation lock, so under that lock they are gone. The app and its server
     # write some records without it, and write one again when it is cleared away unfinished.
     # Whatever is not exactly such a leftover stays, and every reader still refuses it.
+    staging = manifest_path.parent / 'jones-updates' / 'staging'
+    published = [path for folder in (manifest_path.parent, staging) if folder.is_dir() and not folder.is_symlink() for path in folder.iterdir()]
+    for path in published:
+        if durable_scratch(path) and stat.S_ISREG(path.lstat().st_mode):
+            record = path.with_name(path.name.rpartition('.')[0])
+            if record == manifest_path or (path.parent == staging and selection_name(record.name)): path.unlink()
     root = manifest_path.parent / 'jones-updates' / 'transactions'
     if root.is_symlink() or not root.is_dir(): return
     transactions = [path for path in root.iterdir() if database_hex(path.name)]
+    retired = root.with_name('retired-preparations')
+    if retired.is_dir() and not retired.is_symlink(): transactions += [path for path in retired.iterdir() if database_hex(path.name)]
     for folder in [root] + transactions + [path / name for path in transactions for name in ('previous-pair', 'advanced-state')]:
         if folder.is_symlink() or not folder.is_dir(): continue
         for path in list(folder.iterdir()):
@@ -1078,10 +1099,10 @@ def inspect_laptop_startup(handle, selection_path, selection_sha256, manifest_sh
             retention_identity(directory)
         active, manifest_raw, manifest_info = bounded_native_json(manifest_path)
         database_binding(active)
-        if manifest_info.st_nlink != 1 or hashlib.sha256(manifest_raw).hexdigest() != manifest_sha256:
+        if hashlib.sha256(manifest_raw).hexdigest() != manifest_sha256 or not drop_scratch_name(manifest_path, manifest_info):
             raise SelectionRefused('active-changed')
         path, _, raw, info = selection_binding(active, handle, selection_path, selection_sha256)
-        if info.st_nlink != 1: raise SelectionRefused('selection-mismatch')
+        if not drop_scratch_name(path, info): raise SelectionRefused('selection-mismatch')
         maintenance = runtime / 'jones-maintenance'
         if os.path.lexists(maintenance): raise SelectionRefused('maintenance-pending')
         inspect_selection_transactions(active, staged_handle=handle, startup=True)
@@ -1349,8 +1370,8 @@ PREPARATION_RECORDS = ('prepare-intent.json', 'prepare-request.json', 'prepare-r
 DISPATCHED_RECORDS = ('prepare-dispatched.json', 'continuation.json', 'activation-request.json', 'intent.json', 'journal.json')
 WITHDRAWAL_RECORDS = ('prepare-dispatched.json', 'continuation.json', 'activation-request.json', 'preparation-withdrawal.json')
 # Every record that is written beside its place first. nativeWriterFence.ts and rescue-laptop-update.py list the same ones.
-UPDATE_RECORDS = PREPARATION_RECORDS + DISPATCHED_RECORDS + ('preparation-withdrawal.json', 'trial-descriptor.json', 'commit-grant.json',
-                  'advanced-state-authority-guard.json', 'retirement-intent.json', 'retirement-receipt.json', 'pair.json', 'retained.json')
+UPDATE_RECORDS = PREPARATION_RECORDS + DISPATCHED_RECORDS + ('preparation-withdrawal.json', 'preparation-retirement-receipt.json',
+                  'trial-descriptor.json', 'commit-grant.json', 'advanced-state-authority-guard.json', 'retirement-intent.json', 'retirement-receipt.json', 'pair.json', 'retained.json')
 
 def reject_withdrawn_preparation(transaction_id):
     updates = manifest_path.parent / 'jones-updates'

@@ -593,6 +593,7 @@ const updateRecords = new Set([
   "prepare-refused.json",
   "prepare-failure.json",
   "preparation-retirement.json",
+  "preparation-retirement-receipt.json",
   "attempt-selection.json",
   "prepare-dispatched.json",
   "continuation.json",

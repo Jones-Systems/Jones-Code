@@ -643,9 +643,22 @@ ones. A file with any other name, or a probe folder that holds anything but its 
 files, stays, and is refused as before. The rescue tool clears the same leftovers itself,
 because the helper that is installed on the Mac may be older.
 
+A stop just after the link leaves a finished file with two names. The install record, a
+finished download and the helper are read where a file with two names is refused, so their
+readers first drop the second one. They drop only `<file>.<32 hex>` in the same folder, and
+only if it is the same file. Any other second name stays, and the file is refused.
+
 Earlier versions wrote six records of a preparation straight into place, so a full disk
-or a power cut could leave one empty. The rescue tool clears such a record away, but only
-while the update has neither an intent nor a journal. The app keeps refusing it.
+or a power cut could leave one empty. The rescue tool moves such a record aside, puts the
+preparation away through the helper and only then deletes it. If the helper refuses, the
+record goes back. It does this only while the update has neither an intent nor a journal.
+An older version's claim (`preparationClaimProtocol` 2) cannot be withdrawn, so there the
+helper's quiescent inspection has to prove that nothing runs any more. If such a claim
+was handed over (`prepare-dispatched`, `continuation` or `activation-request`, finished
+or not), it stays and the rescue tool stops. The app keeps refusing such a record.
+
+A stop between putting a preparation away and writing its receipt leaves it in
+`retired-preparations` without one. The rescue tool finishes the receipt.
 
 If the fence still refuses, startup reports **Jones Code could not start safely**
 with the code, optional transaction ID and the

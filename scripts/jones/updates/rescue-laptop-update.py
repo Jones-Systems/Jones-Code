@@ -27,12 +27,12 @@ NEEDED = ('acquire_writer_exclusion', 'app_digest', 'bounded_native_json', 'dura
           'restore_pair', 'rollback_wrapper_identity', 'same_binding', 'settle_interrupted_activation', 'sync_parent', 'sync_tree',
           'verify_rollback_signature', 'warm_intent_shape', 'withdrawal_command')
 # Earlier versions wrote these straight into place, so a cut could leave one empty or half written.
-WRITTEN_IN_PLACE = ('prepare-request.json', 'prepare-dispatched.json', 'continuation.json', 'prepare-refused.json', 'prepare-failure.json',
-                    'activation-request.json')
+HANDED_OVER = ('prepare-dispatched.json', 'continuation.json', 'activation-request.json')
+WRITTEN_IN_PLACE = ('prepare-request.json', 'prepare-refused.json', 'prepare-failure.json') + HANDED_OVER
 # Every record that is written beside its place first, as the update helper lists them.
 RECORDS = WRITTEN_IN_PLACE + ('prepare-intent.json', 'preparation-retirement.json', 'attempt-selection.json', 'intent.json', 'journal.json',
-                              'preparation-withdrawal.json', 'trial-descriptor.json', 'commit-grant.json', 'advanced-state-authority-guard.json',
-                              'retirement-intent.json', 'retirement-receipt.json', 'pair.json', 'retained.json')
+                              'preparation-withdrawal.json', 'preparation-retirement-receipt.json', 'trial-descriptor.json', 'commit-grant.json',
+                              'advanced-state-authority-guard.json', 'retirement-intent.json', 'retirement-receipt.json', 'pair.json', 'retained.json')
 
 
 class Stop(Exception):
@@ -73,11 +73,26 @@ def cut_short(path):
     return path.name.startswith('.jones-recovery-probe-') or (record in RECORDS and re.fullmatch('[0-9a-f]{32}', rest))
 
 
+# The other files the app writes that way: the install record, a finished download and the update helper.
+PUBLISHED = (('.', r'jones-active-install\.json'), ('jones-updates/staging', r'[0-9a-f]{40}-[0-9a-f]{64}\.json'), ('jones-updates', r'activate-v1-[0-9a-f]{64}\.py'))
+
+
+def put_aside(root):
+    """The preparations that were put aside. The helper writes a receipt in each one last."""
+    folder = root.with_name('retired-preparations')
+    found = sorted(folder.iterdir()) if folder.is_dir() and not folder.is_symlink() else []
+    return [path for path in found if re.fullmatch('[0-9a-f]{64}', path.name) and path.is_dir() and not path.is_symlink()]
+
+
 def leftovers(root):
-    """What a write that was cut short leaves: a record beside its place, or a folder for trying out a file copy."""
+    """What a write that was cut short leaves: a file beside its place, or a folder for trying out a file copy."""
     found = []
+    for name, wanted in PUBLISHED:
+        folder = root.parent.parent / name
+        for path in sorted(folder.iterdir()) if folder.is_dir() and not folder.is_symlink() else []:
+            if re.fullmatch(wanted + r'\.[0-9a-f]{32}', path.name) and path.is_file() and not path.is_symlink(): found.append(path)
     updates = [folder for folder in sorted(root.iterdir()) if not cut_short(folder)] if root.is_dir() else []
-    for folder in [root] + updates + [update / name for update in updates for name in ('previous-pair', 'advanced-state')]:
+    for folder in [root] + updates + put_aside(root) + [update / name for update in updates for name in ('previous-pair', 'advanced-state')]:
         for path in filter(cut_short, sorted(folder.iterdir()) if folder.is_dir() and not folder.is_symlink() else []):
             trial = path.name.startswith('.jones-recovery-probe-')
             inside = sorted(path.iterdir()) if trial and path.is_dir() and not path.is_symlink() else []
@@ -109,8 +124,8 @@ class Rescue:
         if not present(folder / 'intent.json'):
             if present(folder / 'journal.json') or not present(folder / 'prepare-intent.json'): raise Stop('This update has no record of what it was installing.')
             self.outcome = 'The update had only been prepared. Nothing was changed.'
-            if self.half_written(): self.steps.append(('clear away the records it had not finished writing', lambda: [path.unlink() for path in self.half_written()]))
-            self.steps.append(('put the unused preparation aside', self.retire_preparation))
+            cut = 'clear away the records it had not finished writing, and ' if self.half_written() else ''
+            self.steps.append((cut + 'put the unused preparation aside', self.retire_preparation))
             return
         self.intent = helper.bounded_native_json(folder / 'intent.json')[0]
         self.journal = helper.bounded_native_json(folder / 'journal.json')[0] if present(folder / 'journal.json') else {'intent': self.intent, 'phase': 'intent'}
@@ -162,20 +177,42 @@ class Rescue:
     def half_written(self):
         """Only an update that has replaced nothing yet can spare a record. The helper judges any other fault."""
         found = []
-        for path in (self.folder / name for name in WRITTEN_IN_PLACE):
+        # Without a withdrawal nothing stops an update that was handed over, so the helper has to see those records.
+        for path in (self.folder / name for name in WRITTEN_IN_PLACE if self.can_withdraw() or name not in HANDED_OVER):
             try: self.helper.bounded_native_json(path)
             except ValueError: found.append(path)
             except (OSError, self.helper.SelectionRefused): continue
         return found
 
     def retire_preparation(self):
+        """The unfinished records step aside, and come back if the helper refuses. A cut leaves them where the next run clears them."""
+        aside = [(path, self.folder.with_name(path.name + '.' + os.urandom(16).hex())) for path in self.half_written()]
+        for path, spare in aside: os.rename(path, spare)
+        try: self.retire_claim()
+        except BaseException:
+            for path, spare in aside:
+                if self.folder.is_dir(): os.rename(spare, path)
+            raise
+        for _, spare in aside: spare.unlink()
+
+    def can_withdraw(self):
+        return self.helper.bounded_native_json(self.folder / 'prepare-intent.json')[0].get('preparationClaimProtocol') == 3
+
+    def retire_claim(self):
         claim, raw, _ = self.helper.bounded_native_json(self.folder / 'prepare-intent.json')
-        name = self.folder.name
-        if claim.get('preparationClaimProtocol') == 3:
+        name, proof = self.folder.name, ()
+        if self.can_withdraw():
             answer = self.helper.withdrawal_command(self.active, name, claim['stagedHandle'], claim['selectionPath'], claim['selectionSha256'], hashlib.sha256(raw).hexdigest())
             if answer['status'] != 'withdrawn': raise Stop('The preparation could not be withdrawn: ' + str(answer.get('reason')))
-        answer = self.helper.preparation_command('inspect-preparation', self.active, name)
-        if answer['status'] == 'ready': answer = self.helper.preparation_command('retire-preparation', self.active, name, answer['planSha256'])
+        else:
+            # An older claim cannot be withdrawn. The helper then proves for itself that nothing runs any more.
+            self.helper.release_writer_exclusion(self.writers)
+            proof = (True,)
+        self.put_aside(name, *proof)
+
+    def put_aside(self, name, *proof):
+        answer = self.helper.preparation_command('inspect-preparation', self.active, name, None, *proof)
+        if answer['status'] == 'ready': answer = self.helper.preparation_command('retire-preparation', self.active, name, answer['planSha256'], *proof)
         if answer['status'] != 'retired': raise Stop('The preparation could not be put aside: ' + str(answer.get('reason')))
 
     def return_app(self):
@@ -253,21 +290,23 @@ def main():
     helper = Helper(manifest)
     root = manifest.parent / 'jones-updates' / 'transactions'
     folders, scraps = unfinished(helper, root), leftovers(root)
-    if not folders and not scraps:
+    unnoted = [path.name for path in put_aside(root) if not present(path / 'preparation-retirement-receipt.json')]
+    if not folders and not scraps and not unnoted:
         print('No unfinished update was found. Open Jones Code as usual.')
         return 0
     if len(folders) > 1: raise Stop('More than one unfinished update was found.')
     rescue = Rescue(helper, manifest, folders[0] if folders else None)
     if scraps: rescue.steps.insert(0, ('clear away what a write that was cut short left behind', lambda: [path.rmdir() if path.is_dir() else path.unlink() for path in scraps]))
+    if unnoted: rescue.steps.append(('finish the receipt of a preparation that was put aside', lambda: [rescue.put_aside(name) for name in unnoted]))
     print(rescue.outcome)
     for text, _ in rescue.steps: print('  - ' + text)
     if not choice.apply:
         print('Nothing was changed. Quit Jones Code, then run this again with --apply.')
         return 0
-    writers = rescue.quiet()
+    rescue.writers = rescue.quiet()
     try:
         for _, act in rescue.steps: act()
-    finally: helper.release_writer_exclusion(writers)
+    finally: helper.release_writer_exclusion(rescue.writers)
     print('Done. Open Jones Code.')
     return 0
 

@@ -110,11 +110,34 @@ with tempfile.TemporaryDirectory(prefix='jones-laptop-startup-') as scratch:
     assert inspect(manifest_digest='d' * 64)['status'] == 'refused'
     assert inspect(selection_digest='d' * 64)['status'] == 'refused'
 
+    def second_names():
+        # A write that was stopped just after it named the finished file leaves the name it was written under.
+        for path, reason in ((manifest_path, 'active-changed'), (selection, 'selection-mismatch')):
+            own = path.with_name(path.name + '.' + 'e' * 32)
+            os.link(path, own)
+            assert inspect() == proof, path.name
+            assert not own.exists() and path.stat().st_nlink == 1
+            for other in (path.name + '.' + 'e' * 31, path.name + '.' + 'E' * 32, 'other.json.' + 'e' * 32):
+                other = path.with_name(other)
+                os.link(path, other)
+                assert inspect()['reason'] == reason, other.name
+                assert other.exists()
+                other.unlink()
+            # The same name on another file proves nothing about the second name.
+            foreign = path.with_name('foreign')
+            os.link(path, foreign)
+            own.write_text('unfinished')
+            assert inspect()['reason'] == reason
+            assert foreign.exists() and own.read_text() == 'unfinished'
+            foreign.unlink()
+            own.unlink()
+    second_names()
     lock_path.write_text('jones-activation-lock-v1\n')
     with open(lock_path, 'r+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert inspect()['reason'] == 'busy'
     assert inspect() == proof
+    second_names()
 
     for name in ('prepare-intent.json', 'prepare-request.json', 'continuation.json', 'intent.json'):
         record = transaction / name

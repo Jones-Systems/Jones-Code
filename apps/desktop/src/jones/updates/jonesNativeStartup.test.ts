@@ -696,11 +696,26 @@ it("clears writes that were cut short, but not while only looking and nothing el
     await leaveScraps(directory);
     const notes = "my-notes.json." + "a".repeat(32);
     await NodeFSP.writeFile(NodePath.join(directory, notes), "mine");
+    const staging = NodePath.join(home, "runtime", "jones-updates", "staging");
+    const download = `${"a".repeat(40)}-${"b".repeat(64)}.json.${"c".repeat(32)}`;
+    await NodeFSP.mkdir(staging, { mode: 0o700 });
+    for (const name of [download, notes])
+      await NodeFSP.writeFile(NodePath.join(staging, name), '{"schema":');
+    await NodeFSP.link(manifest, `${manifest}.${"c".repeat(32)}`);
+    const updates = NodePath.join(home, "runtime", "jones-updates");
+    const aside = NodePath.join(updates, "retired-preparations", "d".repeat(64));
+    await NodeFSP.mkdir(aside, { recursive: true, mode: 0o700 });
+    for (const name of ["preparation-retirement-receipt.json." + "c".repeat(32), notes])
+      await NodeFSP.writeFile(NodePath.join(aside, name), '{"protocol":');
     const left = await scraps(directory);
     doctor();
     expect(await scraps(directory)).toEqual(left);
+    expect((await NodeFSP.lstat(manifest)).nlink).toBe(2);
     doctor("--fix");
     expect(await scraps(directory)).toEqual([NodePath.join(NodePath.basename(directory), notes)]);
+    expect(await NodeFSP.readdir(staging)).toEqual([notes]);
+    expect(await NodeFSP.readdir(aside)).toEqual([notes]);
+    expect((await NodeFSP.lstat(manifest)).nlink).toBe(1);
     const unknown = NodePath.join(directory, ".jones-recovery-probe-x1y2z3");
     await NodeFSP.mkdir(unknown);
     await NodeFSP.writeFile(NodePath.join(unknown, "source"), "");
@@ -919,6 +934,14 @@ it("materializes the current embedded helper exclusively and bounds its exact in
     settleInterruptedJonesActivation({ home, transactionId, env }, run);
     expect((await NodeFSP.lstat(helper)).ino).toBe(inode);
     expect(attempts).toBe(2);
+    // The app was stopped just after it finished this file, or an older one while it wrote it.
+    await NodeFSP.link(helper, `${helper}.${"a".repeat(32)}`);
+    settleInterruptedJonesActivation({ home, transactionId, env }, run);
+    expect(await NodeFSP.readdir(NodePath.dirname(helper))).toEqual([NodePath.basename(helper)]);
+    await NodeFSP.writeFile(helper, jonesNativeHelperSource.slice(0, 4096));
+    settleInterruptedJonesActivation({ home, transactionId, env }, run);
+    expect(await NodeFSP.readFile(helper, "utf8")).toBe(jonesNativeHelperSource);
+    attempts = 2;
     await NodeFSP.writeFile(helper, "foreign helper");
     expect(() => settleInterruptedJonesActivation({ home, transactionId, env }, run)).toThrow(
       "differs",

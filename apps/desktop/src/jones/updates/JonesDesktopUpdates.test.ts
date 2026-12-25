@@ -2754,6 +2754,20 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
     };
     const ready = { owner, backendPid: 4242, run: {} };
     const readiness = vi.fn(async () => ready);
+    // The app was stopped just after it had finished each of these, before it dropped the name
+    // that it wrote them under.
+    const updates = NodePath.join(f.home, "runtime", "jones-updates");
+    const staging = NodePath.join(updates, "staging");
+    const [staged] = await NodeFSP.readdir(staging);
+    const [helper] = (await NodeFSP.readdir(updates)).filter((name) =>
+      name.startsWith("activate-v1-"),
+    );
+    const published = [
+      f.controller.manifestPath,
+      NodePath.join(staging, staged!),
+      NodePath.join(updates, helper!),
+    ];
+    for (const file of published) await NodeFSP.link(file, `${file}.${"a".repeat(32)}`);
     const controller = new JonesDesktopUpdateController({
       ...f.options,
       ordinaryRecoveryReadiness: readiness,
@@ -2827,6 +2841,7 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
       activeSource: f.active.sourceSha,
       activeTree: f.active.sourceTree,
     });
+    for (const file of published) expect((await NodeFSP.lstat(file)).nlink).toBe(1);
     status = "refused";
     expect((await inspect()).startupInspectionComplete).toBeUndefined();
     status = "settled";

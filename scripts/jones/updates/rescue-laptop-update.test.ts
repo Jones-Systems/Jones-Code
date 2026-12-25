@@ -252,6 +252,139 @@ it.each(
   expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
 });
 
+/** Turns the prepared update into one that an older version claimed, and that has only `records`. */
+async function olderClaim(home: string, records: Readonly<Record<string, string>>) {
+  const folder = NodePath.join(home, "runtime/jones-updates/transactions", "e".repeat(64));
+  const claim = JSON.parse(
+    await NodeFSP.readFile(NodePath.join(folder, "prepare-intent.json"), "utf8"),
+  );
+  const older = JSON.stringify({ ...claim, preparationClaimProtocol: 2 });
+  await NodeFSP.rm(folder, { recursive: true });
+  await NodeFSP.mkdir(folder, { mode: 0o700 });
+  for (const [name, content] of Object.entries({ "prepare-intent.json": older, ...records }))
+    await NodeFSP.writeFile(NodePath.join(folder, name), content === "claim" ? older : content, {
+      mode: 0o600,
+    });
+  return folder;
+}
+
+// Such a claim cannot be withdrawn, so only the proof that nothing runs any more can retire it.
+it.each([
+  { how: "missing", records: {} },
+  { how: "empty", records: { "prepare-request.json": "" } },
+  { how: "half written", records: { "prepare-request.json": '{"protocol":1,"transac' } },
+])("puts an older version's claim aside when its request was left $how", async ({ records }) => {
+  const home = await cutOff("preparation", false);
+  await olderClaim(home, records);
+  expect(await openApp(home)).toBe("refuses");
+  const untouched = await files(home);
+  expect(rescue(home).status).toBe(0);
+  expect(await files(home)).toEqual(untouched);
+  // While something still has the database open, nothing is proved and nothing changes.
+  await NodeFSP.writeFile(NodePath.join(home, "open"), "");
+  const open = await files(home);
+  const refused = rescue(home, "--apply");
+  expect(refused.stderr).toContain("Nothing was changed.");
+  expect(await files(home)).toEqual(open);
+  await NodeFSP.rm(NodePath.join(home, "open"));
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await state(home)).toEqual(before);
+  expect(await scraps(home)).toEqual([]);
+  expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+it.each([
+  { records: { "prepare-dispatched.json": "claim", "prepare-failure.json": "" } },
+  { records: { "prepare-dispatched.json": "", "prepare-request.json": "" } },
+  { records: { "activation-request.json": '{"proto' } },
+])(
+  "keeps every record of an older version's claim that was handed over",
+  async ({ records: left }) => {
+    const home = await cutOff("preparation", false);
+    const folder = await olderClaim(home, left);
+    const records = await files(folder);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const refused = rescue(home, "--apply");
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain(
+        "The preparation could not be put aside: preparation-dispatched",
+      );
+      expect(await files(folder)).toEqual(records);
+      expect(await scraps(home)).toEqual([]);
+    }
+  },
+);
+
+it("can be cut off at any move of an older version's claim and run again", async () => {
+  const cutRescue = `
+import os, runpy, sys
+left = int(sys.argv[1])
+def cut(name):
+    real = getattr(os, name)
+    def run(*args, **options):
+        global left
+        left -= 1
+        if left == 0: os._exit(9)
+        return real(*args, **options)
+    setattr(os, name, run)
+for name in ('rename', 'link', 'unlink'): cut(name)
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+`;
+  let cuts = 0;
+  for (let move = 1; ; move++) {
+    const home = await cutOff("preparation", false);
+    const aside = NodePath.join(home, "runtime/jones-updates/retired-preparations", "e".repeat(64));
+    await olderClaim(home, { "prepare-request.json": '{"protocol":1,"transac' });
+    const first = python(cutRescue, String(move), rescueTool, "--home", home, "--apply");
+    if (first.status === 0) break;
+    expect(first.status, first.stderr).toBe(9);
+    cuts += 1;
+    const second = rescue(home, "--apply");
+    expect(second.status, second.stderr).toBe(0);
+    expect(await state(home)).toEqual(before);
+    expect(await scraps(home)).toEqual([]);
+    // The app takes a preparation for settled only with this receipt.
+    expect(await NodeFSP.readdir(aside)).toContain("preparation-retirement-receipt.json");
+    expect(rescue(home).stdout).toContain("No unfinished update was found.");
+  }
+  expect(cuts).toBeGreaterThan(4);
+});
+
+// Publishing gives a finished file its name and then drops the one it was written under.
+it("drops the second name of a file that was cut off just after it was finished", async () => {
+  const home = await cutOff("half upgraded", false);
+  expect(rescue(home, "--apply").status).toBe(0);
+  const runtime = NodePath.join(home, "runtime");
+  const staging = NodePath.join(runtime, "jones-updates/staging");
+  const [selection] = await NodeFSP.readdir(staging);
+  const [helper] = (await NodeFSP.readdir(NodePath.join(runtime, "jones-updates"))).filter((name) =>
+    name.startsWith("activate-v1-"),
+  );
+  const published = [
+    NodePath.join(runtime, "jones-active-install.json"),
+    NodePath.join(staging, selection!),
+    NodePath.join(runtime, "jones-updates", helper!),
+  ];
+  for (const file of published) await NodeFSP.link(file, `${file}.${"a".repeat(32)}`);
+  // One that was cut off earlier has only the name it was written under.
+  await NodeFSP.writeFile(`${published[1]}.${"b".repeat(32)}`, '{"schema":1,"sour');
+  await NodeFSP.writeFile(NodePath.join(staging, "notes.json." + "a".repeat(32)), "mine");
+  const untouched = await files(home);
+  expect(rescue(home).stdout).toContain("clear away");
+  expect(await files(home)).toEqual(untouched);
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  for (const file of published) expect((await NodeFSP.lstat(file)).nlink).toBe(1);
+  expect((await NodeFSP.readdir(staging)).sort()).toEqual([
+    selection,
+    "notes.json." + "a".repeat(32),
+  ]);
+  expect(await state(home)).toEqual(before);
+  expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
 it.each(["quiescent", "half upgraded"])(
   "clears no unreadable record once the update had begun: %s",
   async (stop) => {

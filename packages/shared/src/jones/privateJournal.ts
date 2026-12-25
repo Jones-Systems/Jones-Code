@@ -89,6 +89,24 @@ export async function replacePrivateJson(
 }
 
 /**
+ * A stop just after `publishPrivateFile` named a finished file leaves it the name it was written
+ * under as well, and readers refuse a file with two names. This drops that name, and only that: a
+ * file with any other second name keeps it and stays refused.
+ */
+export function dropScratchName(file: string): void {
+  const info = NodeFS.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isFile() || info.nlink !== 2n) return;
+  const directory = NodePath.dirname(file);
+  const start = `${NodePath.basename(file)}.`;
+  for (const name of NodeFS.readdirSync(directory)) {
+    if (!name.startsWith(start) || !/^[0-9a-f]{32}$/.test(name.slice(start.length))) continue;
+    const scratch = NodePath.join(directory, name);
+    const other = NodeFS.lstatSync(scratch, { bigint: true, throwIfNoEntry: false });
+    if (other?.ino === info.ino && other.dev === info.dev) NodeFS.rmSync(scratch, { force: true });
+  }
+}
+
+/**
  * Gives a new file its name only once it is complete, so a full disk or a power cut never leaves a
  * part of it there. Fails with EEXIST when the name is taken.
  *
@@ -101,9 +119,13 @@ export async function publishPrivateFile(
   mode = 0o600,
   attempts = 3,
 ): Promise<void> {
+  dropScratchName(file);
+  // Said before anything is written, so a full disk does not hide it.
+  if (NodeFS.lstatSync(file, { throwIfNoEntry: false }))
+    throw Object.assign(new Error(`EEXIST: ${file} is there already`), { code: "EEXIST" });
   const scratch = `${file}.${NodeCrypto.randomBytes(16).toString("hex")}`;
+  const output = await NodeFSP.open(scratch, "wx", mode);
   try {
-    const output = await NodeFSP.open(scratch, "wx", mode);
     try {
       await output.writeFile(content);
       await output.sync();
