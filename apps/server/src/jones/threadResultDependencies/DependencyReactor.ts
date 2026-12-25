@@ -5,6 +5,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -17,6 +18,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { forkParked, ServerActivation } from "../../serverActivation.ts";
 import type * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -35,6 +37,8 @@ import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 // can loop when a failure carries no delay of its own.
 const retryDelayMs = (attempt: number) => Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6));
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
+// The other computer refuses an expired link by its own clock, which may run ahead of this one.
+const LINK_EXPIRY_CLOCK_SKEW = Duration.minutes(5);
 
 export class DependencyReactor extends Context.Service<
   DependencyReactor,
@@ -55,6 +59,7 @@ const make = Effect.gen(function* () {
   const watcher = yield* RequestWatch.RequestWatch;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const forwarding = yield* Forwarding.PeerForwarding;
+  const links = yield* PeerLinks.PeerLinks;
   const peerMonitor = yield* PeerMonitor.make;
   const running = new Map<string, { generation: number; fiber?: Fiber.Fiber<void> }>();
   const mutate = makeCommit(sql, store, changes);
@@ -102,6 +107,15 @@ const make = Effect.gen(function* () {
       createdBy: "agent",
       creationSource: "server",
     });
+  });
+  // An expired link and a revoked one refuse a call with the same code. Linking again renews the
+  // first and leaves the request findable there, so only a refusal of a live link is final.
+  const linkExpired = Effect.fn("DependencyReactor.linkExpired")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const link = yield* links.get(environmentId);
+    const cutoff = DateTime.addDuration(yield* DateTime.now, LINK_EXPIRY_CLOCK_SKEW);
+    return Option.isSome(link) && DateTime.isLessThanOrEqualTo(link.value.expiresAt, cutoff);
   });
   const follow = Effect.fn("DependencyReactor.follow")(function* (initial: Dependency) {
     let token: string | undefined;
@@ -160,7 +174,8 @@ const make = Effect.gen(function* () {
         ).pipe(Effect.result);
         if (observed._tag === "Failure") {
           if (
-            observed.failure.code === "capability_denied" ||
+            (observed.failure.code === "capability_denied" &&
+              !(yield* linkExpired(EnvironmentId.make(current.targetEnvironmentId)))) ||
             observed.failure.code === "thread_not_found" ||
             observed.failure.code === "invalid_request"
           ) {

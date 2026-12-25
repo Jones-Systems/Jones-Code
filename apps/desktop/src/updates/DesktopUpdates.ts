@@ -488,7 +488,6 @@ export const make = Effect.gen(function* () {
             !before.ready ||
             Option.isNone(before.activePid) ||
             Option.isNone(config) ||
-            config.value.jonesColdBackendPermit !== undefined ||
             config.value.bootstrapDelivery !== "fd3"
           )
             return undefined;

@@ -45,7 +45,7 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<void, PreviewError>;
     /** Records that a server tab runs headless. It stays headless until it closes. */
     readonly markHeadless: (
-      input: PreviewCloseInput & { readonly tabId: string },
+      input: PreviewCloseInput & { readonly tabId: string; readonly engineLabel?: string },
     ) => Effect.Effect<void, PreviewError>;
     /** Publishes the tab's unchanged snapshot again, for clients that dropped the tab. */
     readonly announce: (
@@ -279,10 +279,14 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.threadId,
       input.tabId,
       Effect.fn("PreviewManager.markSessionHeadless")(function* (session) {
-        if (session.headless) return { next: session, emit: null, result: undefined };
+        const engineLabel = input.engineLabel ?? session.engineLabel;
+        if (session.headless && engineLabel === session.engineLabel) {
+          return { next: session, emit: null, result: undefined };
+        }
         const snapshot: PreviewSessionSnapshot = {
           ...session,
           headless: true,
+          ...(engineLabel === undefined ? {} : { engineLabel }),
           updatedAt: yield* currentIsoTimestamp,
         };
         return {

@@ -112,7 +112,11 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("No client callback expected"),
 });
 
-const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadback = true) => {
+const fixture = (
+  outcome: ProviderConsumeResetCreditOutcome = "reset",
+  hubReadback = true,
+  providers?: ReadonlyArray<ServerProvider>,
+) => {
   let localLimits = before;
   let hubSources: ReadonlyArray<UsageLimitSourceSnapshot> = [source];
   const providerRefreshes: Array<ProviderInstanceId | undefined> = [];
@@ -158,11 +162,14 @@ const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadba
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProviderRegistry)({
-          getProviders: Effect.sync(() => [
-            { ...provider, usageLimits: localLimits },
-            disabledProvider,
-            unsupportedProvider,
-          ]),
+          getProviders: Effect.sync(
+            () =>
+              providers ?? [
+                { ...provider, usageLimits: localLimits },
+                disabledProvider,
+                unsupportedProvider,
+              ],
+          ),
           refreshUsageLimits: (id) =>
             Effect.sync(() => {
               providerRefreshes.push(id);
@@ -244,6 +251,17 @@ it.effect("reads cached local and hub limits with a read-only caller", () => {
     });
     expect(test.providerRefreshes).toEqual([]);
     expect(test.sourceRefreshes).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+// Linked environments read this answer, so the reader has to accept null for both fields.
+it.effect("sends null for a provider without a name or usage limits", () => {
+  const { displayName: _name, usageLimits: _limits, ...bare } = provider;
+  const test = fixture("reset", true, [{ ...bare, enabled: false, status: "disabled" }]);
+  return Effect.gen(function* () {
+    expect((yield* call(read, {}, readOnly)).structuredContent).toMatchObject({
+      providers: [{ instanceId: codex, displayName: null, usageLimits: null }],
+    });
   }).pipe(Effect.provide(test.layer));
 });
 

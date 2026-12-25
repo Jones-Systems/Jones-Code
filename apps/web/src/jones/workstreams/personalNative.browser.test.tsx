@@ -141,7 +141,21 @@ const unassigned = {
 };
 
 async function composerDragFixture(readOnly = false) {
-  await page.viewport(1000, 800);
+  const hasComposerViewport = () => window.innerWidth === 1000 && window.innerHeight === 800;
+  if (!hasComposerViewport()) {
+    // The pointer sensor cancels on resize, so deliver the iframe's event before starting a drag.
+    let resized = false;
+    const onResize = () => {
+      resized = hasComposerViewport();
+    };
+    window.addEventListener("resize", onResize);
+    try {
+      await page.viewport(1000, 800);
+      await vi.waitFor(() => expect(resized).toBe(true));
+    } finally {
+      window.removeEventListener("resize", onResize);
+    }
+  }
   const setup = fixture();
   setup.registry.set(setup.state, {
     ...setup.initial,

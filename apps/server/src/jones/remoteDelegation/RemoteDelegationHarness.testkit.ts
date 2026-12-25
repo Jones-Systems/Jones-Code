@@ -167,6 +167,8 @@ export interface BoxThread {
   readonly queuedReply: Ref.Ref<string | null>;
   /** A run there restarted, which its continuation finished with this reply. */
   readonly restart: Ref.Ref<{ readonly of: RunId; readonly reply: string } | null>;
+  /** A send there restarts the thread's run instead of starting another. */
+  readonly sendRestarts: Ref.Ref<boolean>;
   /** The model the provider there reported running the task's run. */
   readonly executedModel: Ref.Ref<string | null>;
   /** The run each wait asked for, in order. */
@@ -239,6 +241,7 @@ export const makeBoxThread = Effect.gen(function* () {
     waitStarted: yield* Deferred.make<void>(),
     queuedReply: yield* Ref.make<string | null>(null),
     restart: yield* Ref.make<{ readonly of: RunId; readonly reply: string } | null>(null),
+    sendRestarts: yield* Ref.make(false),
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
     nested: yield* Ref.make(false),
@@ -852,7 +855,13 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
           const accepted =
             input.mode === "queue"
               ? { runId: boxQueuedRunId, status: "queued" as const, delivery: "queued" as const }
-              : { runId: boxLaterRunId, status: "running" as const, delivery: "started" as const };
+              : {
+                  runId: boxLaterRunId,
+                  status: "running" as const,
+                  delivery: (yield* Ref.get(thread.sendRestarts))
+                    ? ("restarted" as const)
+                    : ("started" as const),
+                };
           const result = yield* receipts.accept(
             shell.createdAt,
             accepted,

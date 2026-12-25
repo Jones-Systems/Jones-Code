@@ -40,6 +40,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import { pageSaveConnection } from "../jones/idlePageSaves/pageSaveConnection.ts";
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
@@ -491,11 +492,12 @@ export function warmThread(input: {
   return appAtomRegistry.mount(threadStateAtom(input.environmentId, input.threadId));
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
+/** Saves a listed thread's latest page as it stops working, if likely opened and off cellular. */
 export const installIdleThreadPages = () =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+    connection: pageSaveConnection,
     save: ({ environmentId, threadId }) =>
       void runAtomCommand(
         appAtomRegistry,
