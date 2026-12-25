@@ -698,7 +698,8 @@ it uses the newest marker attempt on which `Test Server 1` through `Test Server 
 `Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
 incomplete extra or duplicate server shard disqualifies that attempt. A successful
 workflow needs only the marker and skips job lookups. An ancestor wins a tie,
-and descendants may be at most 20 commits ahead. It makes one `/fetch`, requires the bytes to hash
+and descendants may be at most 20 commits ahead. It makes one `/fetch`,
+repeated once after a 5xx reply, requires the bytes to hash
 to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,
