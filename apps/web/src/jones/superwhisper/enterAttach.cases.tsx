@@ -3,13 +3,17 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { usePendingUserInputAnswers } from "~/questionAttachments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
 import { act } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
+import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
 import * as enter from "./enterAppFixtures";
+import { finishQuestionFill } from "./finishQuestionFill";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { armFixture, deliveryFixture } from "./superwhisperTestFixtures";
 
@@ -279,5 +283,37 @@ it.each([
       await expect.element(text(where)).not.toBeInTheDocument();
     }
     expect(enter.sent()).toEqual([]);
+  },
+);
+
+it.each([
+  ["archived", "pending", "Couldn't send your answers. They're still filled in."],
+  ["archived", "cancelled", "Superwhisper recording kept in draft"],
+  ["deleted", "pending", "Couldn't send Superwhisper recording"],
+] as const)(
+  "answers whose thread is %s before they are sent stay there, with the question %s",
+  async (removal, status, title) => {
+    const thread = newThread(single(1));
+    const [request] = thread.runtimeRequests!;
+    const runtimeRequests = [{ ...request!, status }];
+    await using _run = await startApp([
+      newThread(),
+      { ...thread, runtimeRequests, [removal]: true },
+    ]);
+    const ids = { environmentId: ENVIRONMENT_ID, threadId: thread.id, requestId: request!.id };
+    const key = userInputDraftKey(ENVIRONMENT_ID, thread.id, request!.id);
+    usePendingUserInputAnswers.setState({ [key]: { "q-1": { customAnswer: "Blue." } } });
+    const respondToUserInput = vi.fn<RespondToUserInput>();
+    const fill = { ...ids, answers: { "q-1": "Blue." }, shared: false, label: thread.title };
+    await act(() => finishQuestionFill(fill, { respondToUserInput }));
+    await visible(text(title));
+    await visible(text(thread.title));
+    await visible(text(removal === "archived" ? /Unarchive it/ : /^This thread was deleted\./));
+    expect(respondToUserInput).not.toHaveBeenCalled();
+    const draft = useComposerDraftStore
+      .getState()
+      .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id));
+    expect(draft?.prompt).toBe(status === "cancelled" ? "Blue." : undefined);
+    await dismiss();
   },
 );

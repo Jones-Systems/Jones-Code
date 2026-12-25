@@ -320,9 +320,10 @@ If Enter cannot attach a running recording, it does nothing else and one
 [notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
 an approval is pending, the thread already has a recording, focus is on a button
 that no key moved it to, a menu or dialog is open, the question is minimized, or
-the message box is not empty. Once the desktop reports that the recording has
-stopped, a clicked button no longer refuses Enter: it attaches the recording, or
-presses the button if another capture has it. If the check fails or takes over a second, the
+the message box is not empty. In a mode with AI formatting, the desktop reports that
+the recording has stopped once its raw words are there. For the few seconds until the
+formatted text, Enter on a clicked button attaches the recording, or presses the button
+if another capture has it. If the check fails or takes over a second, the
 notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
 including **Resume thread**, and shows nothing. Typed text, dictation and controls
 that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts

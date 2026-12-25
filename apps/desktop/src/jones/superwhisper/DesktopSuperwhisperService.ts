@@ -189,7 +189,7 @@ const FAILED_RESTART_MS = 30_000;
 const RECORDING_FAILED =
   "The last recording failed, but this thread is still waiting. Start another within 30 seconds.";
 const BELONGS_ELSEWHERE =
-  "The last recording belongs to another thread, so this one waits for the next. To move it here, attach it there, cancel it there and here, then attach it here again.";
+  "If you only paused the last recording, it belongs to another thread, and this one waits for the next. To move it here, attach it there, cancel it there and here, then attach it here again.";
 const NO_FULL_TRANSCRIPT =
   "Only the first transcript was used: the full one from Jarvis never arrived.";
 const UNCLEAR_FULL_TRANSCRIPT =
@@ -1032,9 +1032,11 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         }
         const { binding } = arm;
         const emptySinceMs = Date.parse(nowWallIso()) - EMPTY_IMPORT_MS;
-        // Superwhisper records one at a time, so after a new folder only an older transcript changes.
-        const isSuperseded = ({ id, stats }: RecordingFolder) =>
-          arm.passed.has(id) && newestEmptyMs > Math.max(stats.birthtimeMs, freshSinceMs);
+        // After a new folder an older transcript can still change. If its audio did too, it was the
+        // recording that ran when this was armed.
+        const isSuperseded = ({ id, stats, files }: RecordingFolder) =>
+          arm.passed.get(id)?.startsWith(wavFingerprint(files.wavStats)) === true &&
+          newestEmptyMs > Math.max(stats.birthtimeMs, freshSinceMs);
         const folder =
           started.filter((candidate) => !isSuperseded(candidate)).sort(oldestFirst)[0] ??
           empty

@@ -167,8 +167,9 @@ export const SuperwhisperRecordingCheckSchema = Schema.Struct({
    */
   available: Schema.Boolean,
   /**
-   * It has stopped, and only its transcript is unfinished. Superwhisper shows that 2 to 5 s after
-   * the stop, so false can also mean that it is not known yet. Absent on older desktops.
+   * It has stopped, and only its formatted text is missing. Superwhisper shows that 2 to 5 s after
+   * the stop, so false can also mean that it is not known yet. Without AI formatting it is never
+   * true: the recording is then finished. Absent on older desktops.
    */
   stopped: Schema.optional(Schema.Boolean),
   /** An earlier capture has it or gets it first. Absent on older desktops. */

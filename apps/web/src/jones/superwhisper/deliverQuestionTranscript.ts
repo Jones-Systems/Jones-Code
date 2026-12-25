@@ -156,6 +156,7 @@ export async function deliverQuestionTranscript(
             requestId: target.requestId,
             answers,
             shared: mode === "shared",
+            label: target.label,
           };
     },
   );

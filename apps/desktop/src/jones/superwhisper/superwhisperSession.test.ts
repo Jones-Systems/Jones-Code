@@ -130,7 +130,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
               else if (event.type === "arm-ended" && event.arm.state !== "delivered") {
                 (event.arm.deliveryId === null ? failed : warned).push(to);
               } else if (event.type === "arm-updated" && event.arm.reason !== null) {
-                told.push([to, /failed|belongs to another/.exec(event.arm.reason)![0]]);
+                told.push([to, /failed|only paused the last/.exec(event.arm.reason)![0]]);
               }
             }),
         }),
@@ -403,7 +403,7 @@ const play = (
     assert.deepEqual(session.told, [...told]);
   }).pipe(simulated);
 
-const elsewhere = [["b", "belongs to another"]] as const;
+const elsewhere = [["b", "only paused the last"]] as const;
 
 describe("a simulated Superwhisper session", () => {
   it.effect.each(Array.from({ length: 25 }, (_, seed) => seed))(
@@ -562,6 +562,13 @@ describe("a simulated Superwhisper session", () => {
     const one = { id: "one", startMs: 0, seconds: 40, transcribeMs: 150_000 };
     const two = { id: "two", startMs: 180_000, seconds: 20 };
     return play([one, two], [[165_000, "a"]], { sent: [["a", "two"]] });
+  });
+
+  it.effect("keeps the recording it was armed in when the next one starts at once", () => {
+    const one = { id: "one", startMs: 0, seconds: 40 };
+    const empty = { id: "empty", startMs: 30_000, seconds: 1, cancelled: "left" } as const;
+    const next = { id: "next", startMs: 43_000, seconds: 40 };
+    return play([one, empty, next], [[32_000, "a"]], { sent: [["a", "one"]] });
   });
 
   it.effect.each([

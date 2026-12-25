@@ -31,6 +31,7 @@ import {
   submitUserInputResponse,
   type RespondToUserInput,
 } from "../questionAnswer/submitUserInputResponse";
+import { archivedThreadText, deletedThreadText } from "./superwhisperPresentation";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 const THREAD_LOAD_TIMEOUT_MS = 8_000;
@@ -48,6 +49,8 @@ export interface QuestionFill extends QuestionRequestRef {
   readonly answers: Readonly<Record<string, string>>;
   /** The recording could not be split, so each question has all of it. */
   readonly shared: boolean;
+  /** Names the thread in a notice once its own title is gone. */
+  readonly label: string | undefined;
 }
 
 export interface FinishQuestionFillOptions {
@@ -190,12 +193,39 @@ function filledToastTitle(request: PendingUserInput, fill: QuestionFill, left: n
   );
 }
 
+/** The thread was removed once its question had the words, so nothing may be sent to it. */
+function removedAfterFillText(
+  removed: RemovedThread,
+  ref: ScopedThreadRef,
+  { answers }: QuestionFill,
+  isOpen: boolean,
+): readonly [title: string, description: string] | null {
+  if (removed === "deleted") return deletedThreadText();
+  if (isOpen) {
+    return [m(msg("Couldn't send your answers. They're still filled in.")), archivedThreadText()];
+  }
+  // Archiving closes the question, and its unsent answers then move to the thread's draft.
+  const draft = useComposerDraftStore.getState().getComposerDraft(ref)?.prompt ?? "";
+  return Object.values(answers).some((answer) => draft.includes(answer.trim()))
+    ? [m(msg("Superwhisper recording kept in draft")), archivedThreadText()]
+    : null;
+}
+
 /** Sends the request if the recording completed it. Otherwise shows what is left to answer. */
 export async function finishQuestionFill(
   fill: QuestionFill,
   { router, respondToUserInput, maySend = true }: FinishQuestionFillOptions,
 ): Promise<void> {
-  await withPendingQuestionRequest(fill, async ({ ref, request, modelSelection, live }) => {
+  await withPendingQuestionRequest(fill, async (state) => {
+    const { ref, request, modelSelection, live, removed } = state;
+    if (removed) {
+      const text = removedAfterFillText(removed, ref, fill, request !== null);
+      if (!text) return;
+      const [title, description] = text;
+      const shown = { title, description, router, target: null, fallbackLabel: fill.label };
+      toastManager.add(superwhisperTargetToast({ type: "warning", ...shown }));
+      return;
+    }
     if (request === null) return;
     const { environmentId, threadId } = ref;
     const { requestId } = request;
