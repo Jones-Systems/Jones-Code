@@ -396,8 +396,11 @@ describe("JonesBackgroundPreparation", () => {
       () => active,
     );
     h.reclaim.result = { status: "referenced" };
+    await h.background.start();
+    await h.background.idle();
     await h.publishSettled(build(1));
     await h.publishSettled(build(2));
+    expect(h.controller.supersedes.map(({ next }) => next)).toEqual([build(2).version]);
     h.controller.supersedes.length = 0;
     h.reclaims.length = 0;
     // A newer settled build and due cleanups are all waiting when the Laptop work starts.
