@@ -136,7 +136,9 @@ frees nothing.
 loads the rows before recovery or any start runs. A new server process cannot
 observe the old runtime, so a restored hold clears only on a recorded Stop of
 that runtime. Startup recovery closes leftover provider turns itself, so their
-status counts only on the first load, before recovery has run.
+status counts only on the first load, before recovery has run. A restart that
+only the server's own shutdown cut short did not fail. Its old turn ends like any
+other running turn, so its hold lasts until this process exits and is not saved.
 
 A closed session is proof only when its adapter sets `closeProvesNativeExit`,
 which promises that a turn still running makes the close fail. Only Cursor sets

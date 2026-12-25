@@ -70,6 +70,8 @@ const isRestartPreparationError = Schema.is(RestartPreparationError);
 const isRestartThreadHeld = Schema.is(RestartThreadHeld);
 const sameBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 const sameNativeRef = Schema.toEquivalence(OrchestrationV2ProviderRef);
+/** The signals on which `runMain` shuts the server down. */
+const STOP_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 export function findRestartPreparationFailure(
   value: unknown,
@@ -332,6 +334,20 @@ const make = Effect.gen(function* () {
       });
     }
   }).pipe(Effect.orDie);
+  // Prepended, so it is set before the shutdown interrupts any restart.
+  let stopping = false;
+  const onStop = () => {
+    stopping = true;
+  };
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      for (const signal of STOP_SIGNALS) process.prependListener(signal, onStop);
+    }),
+    () =>
+      Effect.sync(() => {
+        for (const signal of STOP_SIGNALS) process.off(signal, onStop);
+      }),
+  );
   // Proof that a runtime ended lives in this process only, so read it before the rows outlive it.
   yield* Effect.addFinalizer(() =>
     Effect.forEach(
@@ -694,15 +710,22 @@ const make = Effect.gen(function* () {
             const replaced = holds.get(effect.id);
             if (replaced !== undefined) yield* release(effect.id, replaced);
             holds.set(effect.id, hold);
+            // Nothing failed when only a shutdown cut the restart short. The old turn then ends like
+            // every other turn this server was running, and none of those holds its thread.
+            const onlyShutDown =
+              stopping && replaced === undefined && Cause.hasInterruptsOnly(result.cause);
             // Saved before the failure is published, so no restart can fall between the two.
-            yield* store.save({ effectId: effect.id, target: hold.target, binding, stage }).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logError("Could not save a restart hold; a server restart will forget it", {
-                  threadId,
-                  cause,
-                }),
-              ),
-            );
+            if (!onlyShutDown)
+              yield* store
+                .save({ effectId: effect.id, target: hold.target, binding, stage })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError(
+                      "Could not save a restart hold; a server restart will forget it",
+                      { threadId, cause },
+                    ),
+                  ),
+                );
             // Keep the original observer after detach returns; missing manager state is never retirement proof.
             if (stage === "detach" && retirement !== null)
               yield* observeRetirement(effect.id, hold, retirement);

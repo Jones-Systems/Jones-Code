@@ -2187,6 +2187,45 @@ it.live.each([
     ),
 );
 
+it.live.each([
+  { stopped: "by its stop signal", signalled: true, saved: 0 },
+  { stopped: "without one", signalled: false, saved: 1 },
+])("a server stopped $stopped in the middle of a restart saves $saved holds", (server) =>
+  Effect.suspend(() => {
+    const before = new Set(process.listeners("SIGTERM"));
+    return scenario(`restart-cut-short-${server.saved}`, true, ({ threadId, state, sql }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        // This outlives the server's worker and sessions, but not its database.
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function* () {
+            const holds = yield* sql`SELECT * FROM jones_restart_holds`;
+            const failed = yield* sql`SELECT * FROM orchestration_v2_projection_runs
+                WHERE thread_id = ${threadId} AND status = 'failed'`;
+            assert.lengthOf(failed, 1);
+            assert.lengthOf(holds, server.saved);
+          }).pipe(Effect.orDie),
+        );
+        const interruptHangs = yield* Deferred.make<void>();
+        yield* Ref.update(state, (current) => ({ ...current, interruptHangs }));
+        yield* orchestrator
+          .dispatch({
+            ...messageCommand(threadId, "owner:switch-then-shutdown"),
+            modelSelection: replacement,
+            modelSelectionExplicit: true,
+            deliveryIntent: "auto" as const,
+          })
+          .pipe(withOwnerSelectionIngress);
+        yield* Deferred.await(interruptHangs);
+        // Only this server hears it. A real signal would also reach the test runner.
+        if (server.signalled)
+          for (const listener of process.listeners("SIGTERM"))
+            if (!before.has(listener)) listener("SIGTERM");
+      }),
+    );
+  }),
+);
+
 it.live("a failed owner interrupt still prevents a second execution after a server restart", () =>
   scenario(
     "owner-interrupt-failure-server-restart",
