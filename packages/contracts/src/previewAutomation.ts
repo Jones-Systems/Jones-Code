@@ -836,11 +836,11 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
 ) {
   override get message(): string {
     if (this.reason === "agentMismatch")
-      return "This browser tab belongs to another agent session or a human. Open your own tab.";
+      return "Another agent session that is still running in this thread owns this browser tab. It frees up when that session ends. Until then you can read it with preview_snapshot, or open your own tab.";
     if (this.reason === "unclaimedTab")
       return "This tab has no agent owner. Ask the user to close it in the browser panel.";
     if (this.reason === "humanControl")
-      return "A human controls this browser tab. Wait until they release control.";
+      return "A person has control of this browser tab in the Browser panel. It frees up when they press Release control, or close or leave the tab. Then take a fresh preview_snapshot before acting.";
     if (this.reason === "tabRequired")
       return "Multiple browser tabs belong to this session. Pass a tabId from preview_open or from the tabs listed by preview_status.";
     if (this.reason === "dialogPending")
@@ -849,7 +849,7 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
       return "Too many server browser tabs are open. Close one with t3_preview_close, or reuse a tabId from preview_status tabs.";
     if (this.reason === "closed") return "This browser tab is closed. Call preview_open.";
     if (this.reason === "interrupted")
-      return "Browser control changed. Take a fresh snapshot before trying again.";
+      return "This browser tab changed hands since your last look, and nothing was done. Take a fresh preview_snapshot before trying again.";
     return `Preview automation ${this.operation} was interrupted on client ${this.clientId}.`;
   }
 }
