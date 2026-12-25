@@ -125,10 +125,12 @@ background work that close was holding. The next run waits for that
 closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 
-A failed restart holds its thread. When no retirement was captured at that
-moment, each later start looks again: a recorded Stop of that exact runtime,
-proof that its generation closed, or a receipt captured since. Elapsed time or
-proof for another runtime keeps the hold.
+A failed restart holds its thread. Only proof about that exact runtime frees it:
+a recorded Stop, a retirement receipt, or its adapter's proof that the generation
+closed. If the interrupt is what failed, the old turn's own recorded end also
+frees it. Each later start looks for all of these again, whatever the hold
+captured. Elapsed time, a closed session alone or proof for another runtime
+frees nothing.
 
 A closed session is proof only when its adapter sets `closeProvesNativeExit`,
 which promises that a turn still running makes the close fail. Only Cursor sets
