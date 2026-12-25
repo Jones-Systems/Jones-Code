@@ -26,6 +26,7 @@
     "apps/mobile-nitro/src/features/usage/UsageAccountScreen.tsx",
     "apps/mobile-nitro/src/features/usage/UsageLimits.tsx",
     "apps/server/src/usage/cliproxyApi.ts",
+    "apps/server/src/usage/UsageLimitSources.ts",
     "apps/server/src/usage/UsageLimitSources.test.ts",
     "packages/shared/src/usageLimitsCopy.ts"
   ],
