@@ -15,6 +15,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { bootThroughBuildQueue } from "../jones/device/simulatorBootQueue.ts";
 import { listUnlistedSimulators } from "../jones/device/unlistedSimulators.ts";
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
@@ -116,6 +117,8 @@ export const makeDeviceHubOperations = (options: {
   readonly token?: string | undefined;
   readonly http: HttpClient.HttpClient;
   readonly run: DeviceHostReady["run"];
+  /** Jones: Node on the device host, which starts simulators through its build queue. */
+  readonly nodePath?: string;
   readonly platformAvailable: (platform: DevicePlatform) => Effect.Effect<boolean>;
   /** Gates listing AVDs, which the hub does not report until they boot. Phones need only adb. */
   readonly avdsAvailable?: Effect.Effect<boolean>;
@@ -511,6 +514,10 @@ export const makeDeviceHubOperations = (options: {
   });
 
   const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
+    // Jones: a Mac with a build queue starts the simulator there, or says it has no room.
+    const attach = attachIosStream(device.id, "boot");
+    const { nodePath } = options;
+    if (yield* bootThroughBuildQueue({ hostId, device, run, nodePath, attach })) return device.id;
     const isIos = device.platform === "ios";
     const result = yield* postJson(
       "/api/devices/boot",

@@ -239,13 +239,21 @@ appear in a persistent notification. New settlement notifications exclude subage
 including tasks delegated from linked machines. Some older saved child notices
 may still appear.
 Threads you settle yourself through the app's buttons, menus, shortcuts or bulk
-actions stay quiet. This distinction requires an updated server; older servers
-continue notifying for all settlements. Expand a notification with multiple
+actions stay quiet. So do threads you pick and ask an agent to settle; the agent lists
+what they leave unfinished in its reply instead. A thread that settles itself, or that an
+agent settles on its own judgement, still notifies you. This distinction requires an updated
+server; older servers continue notifying for all settlements. Expand a notification with multiple
 threads to see their titles; on web and desktop, click outside it to minimize it again. Select a title to open its conversation; the notification stays
 until you dismiss it with **X**, including after a refresh or app restart. Each
 browser or mobile app keeps its own notifications. The first time you use this
 feature, existing settled threads are left in the settled shelf without notifying
 you about all of them.
+
+On web and desktop, you can also drag a title out of the notification. Drop it on the
+composer, a chat or a question's answer box to reference the thread, which stays settled. Drop it
+on a Workstream to move the thread there and un-settle it; it takes its usual place
+in the group instead of the exact spot you dropped it. Dropping it back on the
+notification does nothing, and the notification stays until you dismiss it.
 
 On web and desktop, a settled thread's menu has **Undo settle**, which still works
 after the notification is gone, the page reloads or the server restarts. An agent can

@@ -274,6 +274,8 @@ click **Consume Superwhisper recording** with setup pending. Expect a red
 Click again during either state, recording or post-processing. Cancellation
 should restore the waveform without sending, even after a delayed setup reply.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
+A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
+transcribe it again; the second transcript is sent, or the first if none comes.
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
@@ -549,6 +551,10 @@ Workstream appears on the right. Selecting the Workstream focuses it in the
 sidebar. Notes start expanded and wrap across lines using the chat Markdown
 renderer. Try bold text, inline code, a thread link and a file chip. Opening a
 file in the panel also opens the settled thread when it is off-screen.
+
+Drag a title out of the notice. Dropping it on the composer adds a mention and leaves
+the thread settled; dropping it on a Workstream moves and un-settles it. A release
+back on the notice does nothing, and neither drop opens the thread.
 
 Click the card background or non-interactive note text to toggle a row, or
 use the chevron from the keyboard. Selecting text and using links or buttons
