@@ -701,14 +701,16 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       const svc = yield* WorktreePublish.WorktreePublish;
       const { fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
       runGit(fx.worktreeDir, ["branch", "other"]);
-      // Git runs this command to serve the fetch, so the owner's action lands in the middle of it.
-      const serve = NodePath.join(fx.tmpDir, "serve-fetch.sh");
+      // Git connects through this command, so the owner's action lands in the middle of the fetch.
+      const connect = NodePath.join(fx.tmpDir, "connect.sh");
       NodeFS.writeFileSync(
-        serve,
-        `#!/bin/sh\n(unset $(git rev-parse --local-env-vars) && cd '${fx.worktreeDir}' && ${command}) >&2\nexec git-upload-pack "$@"\n`,
+        connect,
+        `#!/bin/sh\n(unset $(git rev-parse --local-env-vars) && cd '${fx.worktreeDir}' && ${command}) >&2\neval "exec $2"\n`,
         { mode: 0o755 },
       );
-      runGit(fx.repoDir, ["config", "remote.jones-publish-destination.uploadpack", serve]);
+      runGit(fx.repoDir, ["config", "core.sshCommand", connect]);
+      runGit(fx.repoDir, ["config", "ssh.variant", "simple"]);
+      runGit(fx.repoDir, ["remote", "set-url", "origin", `ssh://git.invalid${fx.remoteDir}`]);
 
       const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
         expectedGeneration: generation,
