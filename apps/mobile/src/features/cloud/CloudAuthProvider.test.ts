@@ -427,16 +427,26 @@ describe("leaving an account", () => {
     expect(phone.pushesOn).toBe(false);
   });
 
-  it("registers the same account again although its old record could not be cleared", async () => {
-    using clerk = attach();
-    clerk.emit("ada");
-    await listedBy("ada");
-    phone.recordClearsThatFail = 1;
-    clerk.emit(null);
-    await listedBy();
+  it.each(["the same run", "a restart"])(
+    "registers the same account again in %s although its old record cannot be cleared",
+    async (when) => {
+      const before = attach();
+      before.emit("ada");
+      await listedBy("ada");
+      phone.recordClearsThatFail = Infinity;
+      before.emit(null);
+      await listedBy();
+      if (when === "a restart") {
+        before[Symbol.dispose]();
+        __resetAgentAwarenessRemoteRegistrationForTest();
+      }
 
-    clerk.emit("ada");
+      using clerk = when === "a restart" ? attach() : before;
+      clerk.emit("ada");
 
-    await listedBy("ada");
-  });
+      await listedBy("ada");
+      expect(agentAwarenessNotificationsReady()).toBe(true);
+      phone.recordClearsThatFail = 0;
+    },
+  );
 });

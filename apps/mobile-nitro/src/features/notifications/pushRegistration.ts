@@ -121,12 +121,21 @@ function setState(next: PushRegistrationState): void {
 function readPushToken(): Promise<string | null> {
   const expected = generation;
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(lastPushToken), PUSH_TOKEN_WAIT_MS);
+    let waiting = true;
+    const timer = setTimeout(() => {
+      waiting = false;
+      resolve(lastPushToken);
+    }, PUSH_TOKEN_WAIT_MS);
     t3Platform()
       .registerForPushNotifications()
       .then(
         (token) => {
-          if (expected === generation) lastPushToken = token;
+          if (expected === generation) {
+            // Apple answers only online, so this can come after the phone registered without it.
+            const missed = !waiting && token !== lastPushToken;
+            lastPushToken = token;
+            if (missed) void refreshPushRegistration();
+          }
           resolve(token);
         },
         // A failed lookup must not drop a token the relay already holds.

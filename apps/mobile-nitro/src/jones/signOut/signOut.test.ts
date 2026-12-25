@@ -19,9 +19,13 @@ const phone = vi.hoisted(() => ({
   /** Clerk's answers for a relay token, by account; one that is missing answers at once. */
   tokenAnswers: new Map<string, Promise<void>>(),
   tokenAsks: 0,
+  /** Apple's answer for a push token, which comes only online. */
+  pushToken: Promise.resolve("push-token"),
 }));
 const relay = vi.hoisted(() => ({
   devices: new Set<string>(),
+  /** The push token of the last registration, which alerts need. */
+  pushToken: undefined as string | undefined,
   servers: new Set<string>(),
   storageFails: false,
   registering: false,
@@ -31,11 +35,13 @@ const relay = vi.hoisted(() => ({
 
 /** The relay as the account's row for this device sees it. */
 const relayClient = {
-  registerDevice: ({ clerkToken }: { clerkToken: string }) =>
-    Effect.promise(() => {
+  registerDevice: (input: { clerkToken: string; payload: { pushToken?: string } }) =>
+    Effect.promise(async () => {
       relay.registering = true;
-      return relay.beforeRegister;
-    }).pipe(Effect.tap(() => Effect.sync(() => relay.devices.add(clerkToken)))),
+      await relay.beforeRegister;
+      relay.devices.add(input.clerkToken);
+      relay.pushToken = input.payload.pushToken;
+    }),
   unregisterDevice: ({ clerkToken }: { clerkToken: string }) =>
     Effect.promise(() => relay.beforeUnregister).pipe(
       Effect.tap(() => Effect.sync(() => relay.devices.delete(clerkToken))),
@@ -103,7 +109,7 @@ vi.mock("../../platform/native.ts", () => ({
     },
     registerForPushNotifications: async () => {
       phone.pushesOn = true;
-      return "push-token";
+      return phone.pushToken;
     },
     unregisterForPushNotifications: () => {
       phone.pushesOn = false;
@@ -162,6 +168,7 @@ beforeEach(async () => {
   phone.tokenAnswers.clear();
   phone.permission = Promise.resolve();
   phone.nativeSignOut = Promise.resolve();
+  phone.pushToken = Promise.resolve("push-token");
   await presentCloudAccount({} as never);
   signIn("ada");
   await refreshPushRegistration();
@@ -316,4 +323,33 @@ it("does not sign the next account out when the phone gets to an old sign-out la
   await refreshPushRegistration();
 
   expect(phone.user).toEqual({ id: "bob" });
+});
+
+it("sends the relay a push token that Apple answers late, but not after a sign-out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    phone.signOutFromSheet();
+    await vi.waitFor(() => expect([...relay.devices]).toEqual([]));
+    const answers = [Promise.withResolvers<string>(), Promise.withResolvers<string>()] as const;
+    phone.pushToken = answers[0].promise;
+    signIn("bob");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect([...relay.devices]).toEqual(["token-of-bob"]);
+    expect(relay.pushToken).toBeUndefined();
+
+    answers[0].resolve("late-token");
+    await vi.waitFor(() => expect(relay.pushToken).toBe("late-token"));
+    expect(appAtomRegistry.get(pushRegistrationAtom).withPushToken).toBe(true);
+
+    phone.pushToken = answers[1].promise;
+    void refreshPushRegistration();
+    await vi.advanceTimersByTimeAsync(20_000);
+    phone.signOutFromSheet();
+    await vi.waitFor(() => expect([...relay.devices]).toEqual([]));
+    answers[1].resolve("later-token");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect([...relay.devices]).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
