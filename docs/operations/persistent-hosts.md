@@ -660,9 +660,15 @@ progress holds both of its builds.
 Install publishes the selected private payload into the shared version cache
 after the launcher durably accepts the exact handle and stops the old server.
 An older launcher uses the shared cache and limits new staging allocations
-until it can account for earlier ones. Shared versions remain available to
-other installers, launchers, and rollback. The staging cleanup only removes
-private update allocations.
+until it can account for earlier ones. Cleanup frees such a slot once its
+download has ended, no install is pending, no current selection or replacement
+names its version, and its version is not the rollback target; unreadable
+evidence keeps it. Shared versions remain available to other installers,
+launchers, and rollback. The staging cleanup only removes private update
+allocations.
+
+When both slots are taken, the refused download names each build and what
+holds it. It suggests installing only when a ready build exists.
 
 Publication waits up to 5 seconds for another updater's runtime lock. If it
 still cannot publish, the launcher records the cause and exits. The service
