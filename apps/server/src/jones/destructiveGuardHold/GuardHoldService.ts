@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -75,8 +76,8 @@ export class GuardHoldService extends Context.Service<
     ) => Effect.Effect<DestructiveGuardHold, DestructiveGuardHoldError>;
     /** Ends pending holds past their time and retries unsent results. Returns the holds it ended. */
     readonly sweep: Effect.Effect<ReadonlyArray<string>, DestructiveGuardHoldError>;
-    /** Fires after any change to a hold. */
-    readonly changes: Stream.Stream<void>;
+    /** Fires after any change to a hold from the moment this returns, so a later read misses none. */
+    readonly subscribeChanges: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
   }
 >()("t3/jones/destructiveGuardHold/GuardHoldService") {}
 
@@ -351,7 +352,7 @@ const make = Effect.fn("GuardHoldService.make")(function* (
     list,
     resolve,
     sweep,
-    changes: Stream.fromPubSub(changes),
+    subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
   return { service, sweepInterval: options.sweepInterval ?? SWEEP_INTERVAL };
 });

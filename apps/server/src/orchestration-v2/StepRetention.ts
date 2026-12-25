@@ -82,11 +82,13 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
     )
   )`;
 
-  // Deleting a thread frees the recording that a preview_recording_stop result names.
+  // Deleting a thread frees the recording that a preview_recording_stop result names, and the
+  // browser download a preview_save_download result names.
   const unread = sql`status IN ('completed', 'interrupted', 'cancelled')
     AND inline_work_output = 0
     AND NOT (type = 'dynamic_tool'
-      AND COALESCE(json_extract(payload_json, '$.toolName'), '') LIKE '%preview_recording_stop')`;
+      AND (COALESCE(json_extract(payload_json, '$.toolName'), '') LIKE '%preview_recording_stop'
+        OR COALESCE(json_extract(payload_json, '$.toolName'), '') LIKE '%preview_save_download'))`;
 
   const deleteIdleSteps = Effect.fnUntraced(function* (
     now: DateTime.Utc,

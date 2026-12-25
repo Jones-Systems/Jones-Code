@@ -43,7 +43,6 @@ import {
 } from "./secretScan.ts";
 
 const MAX_UNPUSHED_COMMITS = 256;
-const MAX_SUBJECTS = 20;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const TOO_LARGE = { reason: "size_limit", detail: "Exceeds 10 MiB limit" } as const;
 const MAX_MANIFEST_ENTRIES = 500;
@@ -755,7 +754,9 @@ async function inspectSnapshotContent(git: Git, ctx: PreflightContext, headSha: 
     secretWarnings,
     omittedFiles,
     stagedFiles: stagedFiles.slice(0, MAX_MANIFEST_ENTRIES),
+    stagedCount: staged.length,
     unstagedFiles: unstagedFiles.slice(0, MAX_MANIFEST_ENTRIES),
+    unstagedCount: working.length,
     untrackedCandidates,
     hasDirtyTracked: status.staged.length > 0 || status.unstaged.length > 0,
     ignoredCount: status.ignoredCount,
@@ -775,15 +776,17 @@ async function scanUnpushedCommits(
   readonly secretWarnings: WorktreePublishSecretWarning[];
   readonly blockers: string[];
 }> {
-  const commitLines = (
-    await git.text(root, ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, "--stdin"], {
-      input: `${[headSha, ...confirmed.map((sha) => `^${sha}`)].join("\n")}\n`,
-      limit: 256 * 1024,
-    })
-  )
-    .trim()
-    .split("\n")
-    .filter((line) => oid.test(line));
+  // Two lines for each commit: `commit <id>`, then its short ID and title.
+  const listed = (
+    await git.text(
+      root,
+      ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, "--format=%h %s", "--stdin"],
+      { input: `${[headSha, ...confirmed.map((sha) => `^${sha}`)].join("\n")}\n` },
+    )
+  ).split("\n");
+  const commitLines = listed.flatMap((line, index) =>
+    index % 2 === 0 && line !== "" ? [line.slice("commit ".length)] : [],
+  );
 
   const blockers: string[] = [];
   if (commitLines.length > MAX_UNPUSHED_COMMITS) {
@@ -798,23 +801,7 @@ async function scanUnpushedCommits(
     };
   }
 
-  const subjects: string[] = [];
-  if (commitLines.length > 0) {
-    const logOut = await git.text(
-      root,
-      [
-        "log",
-        `--max-count=${Math.min(commitLines.length, MAX_SUBJECTS)}`,
-        "--format=%h %s",
-        ...commitLines.slice(0, MAX_SUBJECTS),
-        "--no-walk=unsorted",
-      ],
-      { allowMissing: true, limit: 64 * 1024 },
-    );
-    for (const line of logOut.trim().split("\n").filter(Boolean)) {
-      subjects.push(line.slice(0, 200));
-    }
-  }
+  const subjects = commitLines.map((_, index) => listed[2 * index + 1]!.slice(0, 200));
 
   const secretWarnings: WorktreePublishSecretWarning[] = [];
   const seenWarning = new Set<string>();
@@ -1031,6 +1018,7 @@ export async function inspectCheckoutForPublish(
     pushUrlFingerprint: destination?.fingerprint ?? null,
     defaultBranch,
     remoteTipSha,
+    unpushedSubjects,
     intent: ctx.intent,
     policyRevision: ctx.policyRevision,
     content: inspected.content,
@@ -1061,7 +1049,9 @@ export async function inspectCheckoutForPublish(
     isDefaultBranch,
     hasDirtyTracked: inspected.hasDirtyTracked,
     stagedFiles: inspected.stagedFiles,
+    stagedCount: inspected.stagedCount,
     unstagedFiles: inspected.unstagedFiles,
+    unstagedCount: inspected.unstagedCount,
     untrackedCandidates: inspected.untrackedCandidates,
     omittedFiles: inspected.omittedFiles.slice(0, MAX_MANIFEST_ENTRIES),
     ignoredCount: inspected.ignoredCount,
@@ -1112,7 +1102,7 @@ async function sendCommit(input: {
   if ((before.heads.get(name) ?? null) !== expectedTip) {
     throw new WorktreePublishGitError(
       "remote_tip_changed",
-      `Remote branch '${name}' changed since preflight. Refresh and review again.`,
+      `Remote branch '${name}' changed since preflight. Nothing was sent.`,
     );
   }
   if (sha === expectedTip) return { failure: null, observed: sha };

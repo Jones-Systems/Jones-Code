@@ -284,6 +284,11 @@ export const layer = Layer.effect(McpSessionRegistry, make);
 export const touchActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
   activeMcpSessionRegistry ? activeMcpSessionRegistry.touch(threadId) : Effect.void;
 
+/** Jones: whether a provider session can still call tools, for code outside the registry's layers. */
+export const lookupActiveMcpCredential: McpSessionRegistryShape["lookupByCredentialId"] = (
+  credentialId,
+) => activeMcpSessionRegistry?.lookupByCredentialId(credentialId) ?? Effect.undefined;
+
 export const __testing = {
   make: makeWithOptions,
 };

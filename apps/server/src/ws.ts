@@ -8,6 +8,7 @@ import {
   makeV2MessageIngressPreparer,
   messageOriginsRpcHandlers,
 } from "./jones/ingressProvenance/ws.ts";
+import { bootWaitingForClient } from "./jones/device/simulatorBootQueue.ts";
 import { sidebarProfilesRpcHandlers } from "./jones/sidebarProfiles/ws.ts";
 import { threadChecklistRpcHandlers } from "./jones/threadChecklists/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
@@ -5464,6 +5465,7 @@ export const layerWsRpc = (
           [WS_METHODS.previewList]: (input) => previewManager.list(input),
           [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
           [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
+          "preview.setPrivateSignIn": (input) => serverBrowser.setPrivateSignIn(input),
           [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
           [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
           [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
@@ -5491,6 +5493,7 @@ export const layerWsRpc = (
               ),
               Effect.provideService(ProjectService.ProjectService, projectService),
               Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
+              bootWaitingForClient(input),
             ),
           [WS_METHODS.deviceClose]: (input) => deviceService.close(input),
           [WS_METHODS.deviceShutdown]: (input) => deviceService.shutdown(input),

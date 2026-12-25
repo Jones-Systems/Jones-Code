@@ -378,6 +378,14 @@ const readers: ReadonlyArray<Reader> = [
       "dispatcher/DispatcherSlotService.test.ts (live run, model and rotation updates); catch-up pruning is reasoned from the subscription code",
   },
   {
+    file: "attentionInbox/AttentionInboxService.ts",
+    classification: "tolerate",
+    after:
+      "The subscription starts at the latest sequence and uses events only to choose which threads to read again from projections. A pruned catch-up event can delay a change until the full read, which runs every minute.",
+    proof:
+      "attentionInbox/AttentionInboxService.test.ts and attentionInbox/ws.test.ts (live updates); catch-up pruning is reasoned from the periodic full read",
+  },
+  {
     file: "ws/resumeReplay.ts",
     classification: "tolerate",
     after:

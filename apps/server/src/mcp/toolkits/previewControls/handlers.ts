@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Preview from "../../../preview/Manager.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { redactPrivateTabs } from "../../../jones/previewPrivacy/redactPrivateTabs.ts";
 import { unavailable } from "../../threadAccess.ts";
 import { PreviewControlsToolkit } from "./tools.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -19,7 +20,7 @@ export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
       const end = start + (input.limit ?? 20);
       return {
         ...result,
-        sessions: result.sessions.slice(start, end),
+        sessions: redactPrivateTabs(result.sessions.slice(start, end)),
         nextCursor: end < result.sessions.length ? end : null,
       };
     }),

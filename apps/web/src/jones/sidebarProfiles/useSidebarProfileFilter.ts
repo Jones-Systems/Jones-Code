@@ -5,6 +5,7 @@ import type {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { countCurrentThreads } from "../threadStatusFilter/model";
 import { useThreadStatusSelection } from "../threadStatusFilter/useThreadStatusFilter";
 import {
   draftIdsInProfile,
@@ -19,6 +20,8 @@ import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
 export function useSidebarProfileFilter(input: {
   /** Threads the other sidebar filters allow, before any status filter. */
   readonly roster: readonly EnvironmentThreadShell[];
+  /** The roster plus threads a snoozed Workstream hides, for the total count. */
+  readonly currentRoster: readonly EnvironmentThreadShell[];
   readonly heldThreads: readonly EnvironmentThreadShell[];
   readonly excludedEnvironmentIds: ReadonlySet<string>;
   readonly workstreams: PersonalWorkstreamsState;
@@ -46,6 +49,7 @@ export function useSidebarProfileFilter(input: {
       profileId,
       marksKey,
       threads: roster,
+      currentThreadCount: countCurrentThreads(input.currentRoster),
       visibleWorkstreams,
       snoozedWorkstreams: input.snoozedWorkstreams,
       hiddenWorkstreamIds: NO_IDS,
@@ -57,6 +61,9 @@ export function useSidebarProfileFilter(input: {
     profileId,
     marksKey,
     threads: roster.filter((thread) => profileOf(thread) === profileId),
+    currentThreadCount: countCurrentThreads(
+      input.currentRoster.filter((thread) => profileOf(thread) === profileId),
+    ),
     visibleWorkstreams: {
       ...visibleWorkstreams,
       workstreams: visibleWorkstreams.workstreams.filter(inProfile),

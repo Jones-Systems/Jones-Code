@@ -202,7 +202,10 @@ export const WorktreePublishPreflight = Schema.Struct({
   isDefaultBranch: Schema.Boolean,
   hasDirtyTracked: Schema.Boolean,
   stagedFiles: Schema.Array(WorktreePublishFileEntry),
+  /** Every staged change a snapshot holds. A shorter list was cut. Older servers do not say. */
+  stagedCount: Schema.optionalKey(count),
   unstagedFiles: Schema.Array(WorktreePublishFileEntry),
+  unstagedCount: Schema.optionalKey(count),
   untrackedCandidates: Schema.Array(WorktreePublishFileEntry),
   omittedFiles: Schema.Array(WorktreePublishOmittedEntry),
   ignoredCount: count,

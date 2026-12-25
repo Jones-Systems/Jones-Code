@@ -87,6 +87,13 @@ it.effect("list and close require the preview capability before closing a tab", 
       sessions: [tab],
       nextCursor: null,
     });
+    // Jones: an agent learns that a tab is private, and nothing about its page.
+    yield* manager.markPrivate({ threadId, tabId: tab.tabId, privateSignIn: true });
+    const hidden = yield* call("t3_preview_list", {}, ["preview"]);
+    expect(hidden).toMatchObject({
+      sessions: [{ tabId: tab.tabId, privateSignIn: true, navStatus: { _tag: "Idle" } }],
+    });
+    expect(JSON.stringify(hidden)).not.toContain("localhost:3000");
     expect(yield* call("t3_preview_close", { tabId: tab.tabId }, ["preview"])).toEqual({});
     expect((yield* manager.list({ threadId })).sessions).toEqual([]);
   }),
