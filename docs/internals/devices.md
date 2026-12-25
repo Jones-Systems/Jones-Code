@@ -82,6 +82,22 @@ A hub that is already running keeps its old folder until it is replaced for anot
 foldable iPhone, hubs no longer share the saved hinge pose, so a second server's panel can show a
 missing or outdated pose name or orientation.
 
+## Simulators start in the Mac's build queue
+
+Starting a simulator launches hundreds of processes, so on a Mac with
+[`build-gate`](https://github.com/Jones-Systems/host-tooling/blob/main/docs/build-gate.md) a start
+waits in the same line as compiles. The
+[script that does this](../../apps/server/src/jones/device/simulatorBootQueue.raw.cjs) runs on the
+machine that owns the simulator. The gate alone decides when there is room; without it, or with it
+off, the hub boots as usual.
+
+- serve-sim's stream start boots a simulator that is off, outside the queue. The server attaches
+  only once the simulator reports Booted.
+- The wait is short because MCP clients give up after 3 minutes. Without room, `device_open` answers
+  `DeviceBootWaitingError`, which says that nothing was started.
+- Nobody signals the script when an SSH client disconnects or the server dies. It writes a line each
+  second and leaves the queue when that fails.
+
 ## The hub is never exposed
 
 serve-sim has a shell-exec route whose token is readable from its own
