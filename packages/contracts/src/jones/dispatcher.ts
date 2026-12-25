@@ -102,6 +102,45 @@ export const DispatcherRecoveredRequest = Schema.Struct({
 });
 export type DispatcherRecoveredRequest = typeof DispatcherRecoveredRequest.Type;
 
+/** What one run read and routed. A null is unknown, never zero. */
+export const DispatcherRunUsage = Schema.Struct({
+  startingContextTokens: Schema.NullOr(Schema.Number),
+  endingContextTokens: Schema.NullOr(Schema.Number),
+  discoveryCalls: Schema.Number,
+  discoveryResultBytes: Schema.NullOr(Schema.Number),
+  discoveryByTool: Schema.Record(
+    Schema.String,
+    Schema.Struct({ calls: Schema.Number, resultBytes: Schema.NullOr(Schema.Number) }),
+  ),
+  sendCalls: Schema.Number,
+  launchCalls: Schema.Number,
+  timeToFirstSendMs: Schema.NullOr(Schema.Number),
+  timeToFirstLaunchMs: Schema.NullOr(Schema.Number),
+});
+export type DispatcherRunUsage = typeof DispatcherRunUsage.Type;
+
+/** The saved record of one finished Dispatcher run. It never holds message text. */
+export const DispatcherRunRecord = Schema.Struct({
+  runId: RunId,
+  threadId: ThreadId,
+  completedAt: IsoDateTime,
+  runClass: Schema.String,
+  outcome: Schema.String,
+  /** How the request arrived, or null when that was not recorded. */
+  ingressChannel: Schema.NullOr(Schema.String),
+  providerInstanceId: ProviderInstanceId,
+  requestedModel: Schema.String,
+  /** The model the provider reported, or null when it reported none. */
+  observedModel: Schema.NullOr(Schema.String),
+  /** The thread had already been replaced when this run was requested. */
+  onRetiredThread: Schema.Boolean,
+  /** False when the server did not watch the whole run, so its counts may be too low. */
+  completeObservation: Schema.Boolean,
+  usage: Schema.NullOr(DispatcherRunUsage),
+  durationMs: Schema.NullOr(Schema.Number),
+});
+export type DispatcherRunRecord = typeof DispatcherRunRecord.Type;
+
 export const DispatcherSlotState = Schema.Struct({
   slot: DispatcherSlotId,
   revision: NonNegativeInt,

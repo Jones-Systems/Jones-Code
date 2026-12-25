@@ -94,6 +94,10 @@ to send it again.
 A replaced Dispatcher stops taking messages from other threads. You can still write to it, and it
 still receives results it asked for.
 
+Jones Code saves one record of each finished Dispatcher run for up to 90 days: how the request
+arrived, the account and model, the outcome, and how much it looked up and sent. Records never
+contain message text. Ask an agent for a Dispatcher's recent runs to see them.
+
 ## Worktree location
 
 Your project folder is the persistent checkout Jones Code uses to create new
