@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "vite-plus/test";
 import desktopPackage from "../../../package.json" with { type: "json" };
 import {
+  currentJonesDesktopOwner,
   holdJonesDesktopNativeWriterFence,
   readDesktopPackageMetadata,
   recoverJonesNativeStartup,
@@ -18,11 +19,10 @@ import {
 } from "./jonesNativeStartup.ts";
 import { JonesNativeStartupRefusal } from "@t3tools/shared/jones/nativeWriterFence";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
-import { resolveJonesColdBackendPermit } from "./jonesColdBackendCustody.ts";
 
 const nativePlatform = HostProcess.Platform.defaultValue();
 
-it("keeps warm startup unchanged and refuses cold startup before profile access", () => {
+it("starts without touching the profile on platforms without a native writer fence", () => {
   const input = {
     platform: "linux",
     env: {},
@@ -32,15 +32,7 @@ it("keeps warm startup unchanged and refuses cold startup before profile access"
     metadata: { name: "t3code" },
   };
   holdJonesDesktopNativeWriterFence(input);
-  expect(resolveJonesColdBackendPermit()).toBeUndefined();
-  expect(() =>
-    holdJonesDesktopNativeWriterFence({
-      ...input,
-      env: { T3CODE_JONES_COLD_CHANNEL_FD: "8" },
-    }),
-  ).toThrow("Cold custody binding or lifetime requires reconciliation.");
-  expect(resolveJonesColdBackendPermit).toThrow();
-  expect(() => holdJonesDesktopNativeWriterFence(input)).toThrow();
+  expect(currentJonesDesktopOwner()).toBeUndefined();
 });
 
 it("the pinned Electron runtime supports the same SQLite reader/exclusive locking protocol as Python", async () => {
@@ -730,19 +722,15 @@ it("refuses busy, uncertain, malformed and unsuccessful helper evidence without 
       expect(admissions).toBe(1);
       expect(attempts).toBe(1);
     }
-    for (const env of [
-      { T3CODE_JONES_TRIAL_DESCRIPTOR: "trial" },
-      { T3CODE_JONES_COLD_CHANNEL_FD: "8" },
-    ]) {
-      let attempts = 0;
-      expect(() =>
-        settleInterruptedJonesActivation({ home, transactionId, env }, () => {
-          attempts++;
-          return results[0]!;
-        }),
-      ).toThrow("ownership");
-      expect(attempts).toBe(0);
-    }
+    const env = { T3CODE_JONES_TRIAL_DESCRIPTOR: "trial" };
+    let attempts = 0;
+    expect(() =>
+      settleInterruptedJonesActivation({ home, transactionId, env }, () => {
+        attempts++;
+        return results[0]!;
+      }),
+    ).toThrow("ownership");
+    expect(attempts).toBe(0);
   }));
 
 it("allows unbundled absolute boot.cjs launches without an app-root package", () => {

@@ -3,7 +3,6 @@
   "feature": "browser-engine",
   "jonesOwnedPaths": [
     "apps/server/src/jones/browserEngine/BrowserEngine.ts",
-    "apps/server/src/jones/browserEngine/EngineContexts.test.ts",
     "apps/server/src/jones/browserEngine/EngineContexts.ts",
     "apps/server/src/jones/browserEngine/firstPaint.ts",
     "apps/server/src/jones/browserEngine/installedChrome.ts",
@@ -14,6 +13,14 @@
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/preview/ServerBrowserContexts.test.ts",
+      "to": "apps/server/src/jones/browserEngine/EngineContexts.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowserContexts.test.ts",
+      "to": "apps/server/src/jones/browserEngine/installedChrome.ts"
+    },
     {
       "from": "packages/contracts/src/settings.ts",
       "to": "packages/contracts/src/jones/browserEngine.ts"

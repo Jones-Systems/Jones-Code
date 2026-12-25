@@ -681,6 +681,10 @@ it.live.each([
             state === "busy" ? "running background work" : "could not confirm",
           );
           assert.include(refused.message, "same clientRequestId");
+          assert.include(
+            refused.message,
+            `Blocked by session ${running.providerThreads[0]!.providerSessionId!} (claudeAgent)`,
+          );
           assert.equal(record.phase, "checkout_created");
           assert.isTrue(Option.isNone(yield* threads.getCommandReceipt(command)));
           assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "running");

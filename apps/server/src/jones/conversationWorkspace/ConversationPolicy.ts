@@ -205,13 +205,14 @@ export class HandoffBlocked extends Schema.TaggedError<
 >()("HandoffBlocked", {
   threadId: Schema.String,
   reason: Schema.Literals(["busy", "unavailable"]),
+  blocker: Schema.String,
 }) {
   override get message(): string {
     const reason =
       this.reason === "busy"
         ? "The provider reports running background work."
         : "The provider could not confirm whether background work has finished.";
-    return `Checkout preserved. Cannot attach thread ${this.threadId}. ${reason} Retry t3_worktree_handoff with the same clientRequestId and inputs once the session is idle.`;
+    return `Checkout preserved. Cannot attach thread ${this.threadId}. ${reason} ${this.blocker} Retry t3_worktree_handoff with the same clientRequestId and inputs once the session is idle.`;
   }
 }
 
