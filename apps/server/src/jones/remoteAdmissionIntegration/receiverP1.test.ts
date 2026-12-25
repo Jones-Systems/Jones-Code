@@ -244,6 +244,41 @@ it.effect(
     }).pipe(Effect.provide(receiverP1Layer)),
 );
 
+it.effect("approving a request whose target changed closes it and tells both sides why", () =>
+  Effect.gen(function* () {
+    const { sql, intake, protocol, review } = yield* p1Services;
+    let model = "first";
+    intake.register(
+      "t3_thread_launch",
+      () => Effect.die("an outdated launch must never dispatch"),
+      () => Effect.succeed({ model }),
+    );
+    yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.asVoid, Effect.flip);
+    const { id, bindingDigest } = (yield* intake.snapshot()).pending[0]!;
+    const before = (yield* protocol.status(p1Scope, {})).after;
+    model = "second";
+    expect(
+      yield* review
+        .decide(
+          { id, bindingDigest, decision: "approve", grant: { durationSeconds: 3600 } },
+          p1Owner,
+        )
+        .pipe(Effect.flip),
+    ).toMatchObject({
+      code: "conflict",
+      reason: "state_changed",
+      message: "The receiving target configuration changed. Submit a new request.",
+      current: { admission: { id, status: "denied" }, grant: null },
+    });
+    expect((yield* protocol.status(p1Scope, {})).after).not.toBe(before);
+    expect(
+      (yield* protocol.observe(p1Scope, { clientRequestId: scratch.clientRequestId })).result
+        ?.outcome,
+    ).toBe("refused");
+    expect(yield* sql`SELECT * FROM jones_remote_admission_grants`).toEqual([]);
+  }).pipe(Effect.provide(receiverP1Layer)),
+);
+
 it.effect.each(["deny", "withdraw"] as const)(
   "a held launch's %s projects a definite pre-dispatch refusal to both readers without inventing a receipt",
   (action) =>
