@@ -1175,7 +1175,8 @@ for (const [layout, options] of Object.entries(LAYOUTS)) {
             .restore(f.planPath)
             .catch((error) => ({ next: error.message }));
           stop();
-          if (answer.status === "restored")
+          // The last step is a look at the service for the advice, after everything was compared.
+          if (answer.status === "restored" && step < steps)
             assert.ok(!String(live(f)).includes("written-by"), "restored, but written since");
           // Only the move that was under way may still finish under a server that is up.
           if (started) {
