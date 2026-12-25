@@ -59,6 +59,7 @@ import {
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { waitAlertTime } from "../jones/orchestration/WaitAlertTime.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -359,6 +360,8 @@ interface WaitingChild {
 
 interface SubagentWait extends SubagentRequestAwareness {
   readonly child: WaitingChild;
+  /** Jones: when a request the child waits on was made. */
+  readonly requestedAt: string | null;
 }
 
 const waitingUser = (thread: AgentAwarenessThread | null) =>
@@ -415,11 +418,20 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
   const ownRequest = input.thread.value.pendingRuntimeRequest;
   const subagentWait = childDrivesWait ? input.pendingSubagentRequest : null;
+  // Jones: the wait's own time, which a restart leaves alone.
+  const alertTime =
+    state === null || !isWaitingPhase(state.phase)
+      ? null
+      : subagentWait === null
+        ? waitAlertTime(input.thread.value)
+        : subagentWait.requestedAt;
   return {
     projectId: input.thread.value.projectId,
     state: snoozedCompletion(input.thread.value, state)
       ? null
-      : sanitizeRelayAgentActivityState(state),
+      : sanitizeRelayAgentActivityState(
+          state === null || alertTime === null ? state : { ...state, updatedAt: alertTime },
+        ),
     subagentWait,
     waitRequestId:
       subagentWait?.requestId ??
@@ -1020,6 +1032,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           requestId: wait.id,
           updatedAt: child.updatedAt,
           waitsForInput: wait.waitsForInput,
+          requestedAt: wait.id === child.pendingRuntimeRequest?.id ? waitAlertTime(child) : null,
         };
       }
     }

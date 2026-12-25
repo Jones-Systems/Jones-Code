@@ -808,6 +808,59 @@ describe("AgentAwarenessRelay", () => {
       }),
   );
 
+  it.effect.each([
+    [
+      "its own card",
+      {
+        status: "completed",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("link-card"),
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe(NOW),
+          userOnly: true,
+        },
+      },
+      null,
+    ],
+    [
+      "a sign-in it left running",
+      {
+        status: "completed",
+        pendingBackgroundTasks: [
+          {
+            taskId: "login",
+            kind: "command",
+            awaited: true,
+            needsUserAction: true,
+            needsUserActionAt: NOW,
+          },
+        ],
+      },
+      null,
+    ],
+    ["its subagent's approval", { status: "completed" }, waitingChild()],
+  ] as const)("a restart does not alert again for %s", ([, parent, child]) =>
+    Effect.gen(function* () {
+      const alertTime = Effect.fnUntraced(function* (updatedAt: string) {
+        const at = { updatedAt: DateTime.makeUnsafe(updatedAt) };
+        const threads = [shell({ ...parent, ...at }), ...(child ? [{ ...child, ...at }] : [])];
+        const { relay, publications } = yield* makeTestRelay({
+          catchUpThreads: threads,
+          readShell: (threadId) =>
+            Effect.succeed(threads.find((thread) => thread.id === threadId) ?? null),
+        });
+        yield* relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        assert.match(publications.at(-1)?.state?.phase ?? "", /^waiting_for_/);
+        return publications.at(-1)?.state?.updatedAt;
+      }, Effect.scoped);
+      // The run ends after the card is posted, which moves the thread's time but not the wait's.
+      const before = yield* alertTime("2026-09-04T12:00:01.000Z");
+      assert.equal(yield* alertTime("2026-09-04T12:05:00.000Z"), before);
+    }),
+  );
+
   it.effect("publishes a tombstone when a completed thread is settled through a domain event", () =>
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();

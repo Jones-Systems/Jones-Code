@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "wait-alert-once",
+  "jonesOwnedPaths": [
+    "infra/relay/src/agentActivity/waitAlertJob.ts",
+    "infra/relay/stories/jones/WaitingAlerts.story.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/relay/AgentAwarenessRelay.ts",
+      "to": "apps/server/src/jones/orchestration/WaitAlertTime.ts"
+    }
+  ]
+}
