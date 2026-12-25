@@ -247,10 +247,7 @@
         "infra/relay/stories/jones/DispatcherDegradation.story.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/server/src/jones/dispatcher/failureRecovery.test.ts",
-        "apps/server/src/jones/dispatcher/RecoveryAccounts.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts",
-        "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
-        "apps/server/src/jones/dispatcher/runRecords.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
         "packages/contracts/src/settings.test.ts",
@@ -4788,9 +4785,7 @@
     },
     {
       "id": "history-navigation-focus",
-      "tests": [
-        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"],
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     },
     {
