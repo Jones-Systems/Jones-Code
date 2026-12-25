@@ -322,7 +322,6 @@ import {
   type ThreadTitleCommitContext,
 } from "../jones/threadTitle/commitContext.ts";
 import * as CodexFailover from "../jones/codexFailover/CodexFailover.ts";
-import { isOutdatedQueuedEdit } from "../jones/codexFailover/MessageAccountChoice.ts";
 import * as ChildResultHolds from "../jones/orchestration/childResultHolds.ts";
 import * as AbandonedDelegatedChild from "../jones/orchestration/AbandonedDelegatedChild.ts";
 import * as RemoteObservationHooks from "../jones/remoteDelegation/ObservationHooks.ts";
@@ -18018,11 +18017,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    if (isOutdatedQueuedEdit(command, queuedMessage)) {
+    if (
+      yield* codexFailover.isOutdatedEdit(command, queuedMessage).pipe(mapDispatchError(command))
+    ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "This message changed while you were editing it. Review it and save again.",
+        cause:
+          command.basedOnUpdatedAt === undefined
+            ? "This message was changed before, and this app version cannot tell whether you saw that. Update the app, or cancel the message and send it again."
+            : "This message changed while you were editing it. Review it and save again.",
       });
     }
     const modelSelection = yield* codexFailover

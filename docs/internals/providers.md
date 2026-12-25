@@ -76,10 +76,13 @@ clients show the account it will use and an edit that never saw the move is refu
 `jones_message_account_choices` records whether a message's account was picked or inherited when
 it was sent or edited, keyed by message, because a steered or returned message has no queued run.
 Each run of a returned batch takes the choice of its own message. Cleanup after 30 days skips
-messages that still wait.
+messages that still wait. Migration 208 fills it from the inherited markers earlier builds kept for
+queued runs.
 `queued-run.edit` carries that fact as `modelSelectionExplicit` and its base version as
 `basedOnUpdatedAt`. Never derive the choice by comparing selections. Clients that omit both keep
-the older rule: another account pins the message and the same account changes nothing.
+the older rule: another account pins the message, and the same account keeps the stored target with
+the options they sent. The table also records that an edit changed a message's text or files, and a
+save without a base version is refused from then on.
 A refused continuation leaves the saved target visible and applies the existing failure hold.
 
 Account runtimes keep separate provider-thread records while sharing the native conversation,

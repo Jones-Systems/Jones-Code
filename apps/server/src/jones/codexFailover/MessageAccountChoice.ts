@@ -1,7 +1,8 @@
 /**
  * Whether a person picked the account of a waiting message, or the message only inherited its
  * thread's. Stored by message, so it survives edits, promotion to a steer and return to the queue.
- * No row means unknown (an older client or server); such a message keeps the account it shows.
+ * No choice means unknown (an older client or server); such a message keeps the account it shows.
+ * The same row remembers that an edit changed the message, for clients that cannot say what they saw.
  */
 import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -37,13 +38,18 @@ export const leavesMessageWaiting = (events: ReadonlyArray<RecordedLifecycleEven
         event.payload.status === "pending"),
   );
 
-/** An edit based on an older version of its message could undo an account move it never saw. */
-export const isOutdatedQueuedEdit = (
-  edit: Pick<Command<"queued-run.edit">, "basedOnUpdatedAt">,
-  message: Pick<OrchestrationV2ConversationMessage, "updatedAt">,
+type Edit = Command<"queued-run.edit">;
+type Message = OrchestrationV2ConversationMessage;
+
+/** Whether this edit replaces the message's words or files, not only its model or options. */
+export const changesContent = (
+  edit: Pick<Edit, "text" | "attachments">,
+  message: Pick<Message, "text" | "attachments">,
 ) =>
-  edit.basedOnUpdatedAt !== undefined &&
-  DateTime.isGreaterThan(message.updatedAt, edit.basedOnUpdatedAt);
+  edit.text !== message.text ||
+  (edit.attachments !== undefined &&
+    (edit.attachments.length !== message.attachments.length ||
+      edit.attachments.some((file, index) => file.id !== message.attachments[index]!.id)));
 
 export const make = (sql: SqlClient.SqlClient) => {
   const present = makeJonesTablePresence(sql)("jones_message_account_choices");
@@ -61,10 +67,35 @@ export const make = (sql: SqlClient.SqlClient) => {
   });
   const get = Effect.fnUntraced(function* (threadId: ThreadId, messageId: MessageId) {
     if (!(yield* present)) return undefined;
-    const [row] = yield* sql<{ readonly choice: AccountChoice }>`
+    const [row] = yield* sql<{ readonly choice: AccountChoice | null }>`
       SELECT choice FROM jones_message_account_choices
       WHERE message_id = ${messageId} AND thread_id = ${threadId}`;
-    return row?.choice;
+    return row?.choice ?? undefined;
+  });
+  const recordContentEdit = Effect.fnUntraced(function* (threadId: ThreadId, messageId: MessageId) {
+    if (!(yield* present)) return;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`INSERT INTO jones_message_account_choices
+        (message_id, thread_id, text_edited_at, updated_at)
+      VALUES (${messageId}, ${threadId}, ${now}, ${now})
+      ON CONFLICT(message_id) DO UPDATE SET text_edited_at = excluded.text_edited_at,
+        updated_at = excluded.updated_at WHERE thread_id = excluded.thread_id`;
+  });
+  /**
+   * An edit based on an older version could undo a change or an account move it never saw. Without
+   * a version, the client cannot show that it saw an earlier edit, so that edit is kept.
+   */
+  const isOutdated = Effect.fnUntraced(function* (
+    edit: Pick<Edit, "basedOnUpdatedAt" | "threadId">,
+    message: Pick<Message, "id" | "updatedAt">,
+  ) {
+    if (edit.basedOnUpdatedAt !== undefined)
+      return DateTime.isGreaterThan(message.updatedAt, edit.basedOnUpdatedAt);
+    if (!(yield* present)) return false;
+    const rows = yield* sql`SELECT 1 FROM jones_message_account_choices
+      WHERE message_id = ${message.id} AND thread_id = ${edit.threadId}
+        AND text_edited_at IS NOT NULL`;
+    return rows.length > 0;
   });
   /** Forgets old choices, except of messages that still wait in the queue or as an unread steer. */
   const prune = Effect.gen(function* () {
@@ -79,5 +110,5 @@ export const make = (sql: SqlClient.SqlClient) => {
           AND item.status = 'pending'
           AND json_extract(item.payload_json, '$.messageId') = choice.message_id)`;
   });
-  return { set, get, prune };
+  return { set, get, recordContentEdit, isOutdated, prune };
 };

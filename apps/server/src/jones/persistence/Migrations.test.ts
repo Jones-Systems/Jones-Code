@@ -589,6 +589,16 @@ it.effect("a database that already ran 205 starts and adds each later migration 
     // Whatever their numbers, these two were not there when 205 was released.
     const released = jonesMigrationEntries.filter(([id, name]) => id <= 205 && !added.has(name));
     yield* runJonesMigrations(released);
+    // That release already knew which queued messages had inherited their account.
+    yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider,
+        status, requested_at, payload_json)
+      VALUES ('run-inherited', 'thread', 1, 'codex', 'queued', '2026-12-01T00:00:00.000Z',
+        '{"userMessageId":"message-inherited"}'),
+        ('run-picked', 'thread', 2, 'codex', 'queued', '2026-12-01T00:00:00.000Z',
+        '{"userMessageId":"message-picked"}')`;
+    yield* sql`INSERT INTO jones_codex_failover_queued_runs
+      (run_id, thread_id, inherited_at, updated_at) VALUES ('run-inherited', 'thread',
+        '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`;
     const later = jonesMigrationEntries.filter((entry) => !released.includes(entry));
     assert.isNotEmpty(later);
     for (const [id, name] of later) {
@@ -598,6 +608,17 @@ it.effect("a database that already ran 205 starts and adds each later migration 
       if (table !== undefined)
         assert.lengthOf(yield* sql`SELECT name FROM sqlite_master WHERE name = ${table}`, 1);
     }
+    assert.deepStrictEqual(
+      yield* sql`SELECT message_id, thread_id, choice, updated_at FROM jones_message_account_choices`,
+      [
+        {
+          message_id: "message-inherited",
+          thread_id: "thread",
+          choice: "inherited",
+          updated_at: "2026-12-02T00:00:00.000Z",
+        },
+      ],
+    );
     assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(memory)),
 );

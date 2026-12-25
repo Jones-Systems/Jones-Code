@@ -98,6 +98,9 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       const now = DateTime.makeUnsafe("2026-10-04T00:00:00Z");
       return {
         ...projection,
+        runs: [
+          { id: RunId.make("run:queued"), status: "queued", userMessageId: queuedMessageId },
+        ] as unknown as typeof projection.runs,
         runtimeRequests: [
           {
             id: requestId,
@@ -134,6 +137,8 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         ],
       };
     };
+    const queuedMessageId = MessageId.make("message:queued");
+    const queuedAt = DateTime.makeUnsafe("2026-10-04T00:00:05Z");
     const commands: OrchestrationV2ServerCommand[] = [];
     const dependencies = Layer.mergeAll(
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
@@ -144,6 +149,10 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(shells.get(callerId)!),
         getProjectThreadRecords: ({ threadId }) => Effect.succeed(records(threadId)),
+        getMessagesById: () =>
+          Effect.succeed(
+            new Map([[queuedMessageId, { id: queuedMessageId, updatedAt: queuedAt }]]) as never,
+          ),
         dispatch: (command) =>
           Effect.sync(() => {
             commands.push(command);
@@ -215,6 +224,7 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         senderThreadId: callerId,
         threadId,
         text: "Allowed edit",
+        basedOnUpdatedAt: queuedAt,
       });
       expect(edit.encodedResult).toEqual(edit.result);
       const answer = yield* invoke("t3_pending_request", {

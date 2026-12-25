@@ -4305,7 +4305,10 @@ export const OrchestrationV2Command = Schema.Union([
      * and applies only the model and options. Absent preserves older clients' behavior.
      */
     modelSelectionExplicit: Schema.optional(Schema.Boolean),
-    /** The message's `updatedAt` the edit is based on. A newer message refuses the save. */
+    /**
+     * The message's `updatedAt` the edit is based on. A newer message refuses the save. Without it,
+     * the save is refused once an earlier edit changed the message's text or files.
+     */
     basedOnUpdatedAt: Schema.optional(Schema.DateTimeUtc),
     context: Schema.optional(OrchestrationMessageContext),
     commandId: CommandId,

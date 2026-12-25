@@ -11,6 +11,7 @@ import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -300,7 +301,20 @@ vi.mock("./threads.ts", () => ({
   },
   environmentThreadDetails: {
     statusAtom: () => Atom.make("live"),
-    quietThreadAtom: () => Atom.make({ projection: { runs: [{ id: runId, status: "queued" }] } }),
+    quietThreadAtom: () =>
+      Atom.make({
+        projection: {
+          runs: [{ id: runId, status: "queued" }],
+          messages: [
+            {
+              id: "message",
+              text: "Changed on another device",
+              attachments: [],
+              updatedAt: DateTime.makeUnsafe(2),
+            },
+          ],
+        },
+      }),
   },
 }));
 
@@ -340,6 +354,7 @@ it("saves without the queued file after deleting its last inline chip", async ()
     context: { version: 1, records: [record] },
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     followsThreadSelection: true,
+    base: { text: originalText, attachments: [file], updatedAt: DateTime.makeUnsafe(1) },
   });
   const key = composerDraftKey(ref);
   expect(readComposerDraft(key).text).toBe(originalText);
@@ -349,4 +364,6 @@ it("saves without the queued file after deleting its last inline chip", async ()
   expect(await saveQueuedRunEdit(ref, text, [], composerDraftContext(key, text))).toBeNull();
   expect(saved?.edit?.attachments).toEqual([]);
   expect(saved?.edit?.context?.records).toEqual([]);
+  // The message changed since, so the server must hear which version this edit saw.
+  expect(saved?.basedOnUpdatedAt).toEqual(DateTime.makeUnsafe(1));
 });

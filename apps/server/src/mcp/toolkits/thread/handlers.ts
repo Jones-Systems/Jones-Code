@@ -535,13 +535,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             const text = yield* required(input.text, "text");
             const { threads, projection, caller } = yield* readMessageWritableThread(
               input.threadId,
+              ["runs"],
             );
+            // A tool call replaces the text outright, whoever changed it last.
+            const messageId = projection.runs.find((run) => run.id === runId)?.userMessageId;
+            const current =
+              messageId === undefined
+                ? undefined
+                : (yield* threads
+                    .getMessagesById(projection.thread.id, [messageId])
+                    .pipe(Effect.mapError(unavailable))).get(messageId);
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
               commandId: yield* newCommandId(),
               threadId: projection.thread.id,
               runId,
               text,
+              ...(current === undefined ? {} : { basedOnUpdatedAt: current.updatedAt }),
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
             }).pipe(
               Effect.mapError((error) =>

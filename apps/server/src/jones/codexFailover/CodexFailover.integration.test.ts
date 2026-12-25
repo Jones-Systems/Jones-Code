@@ -1702,9 +1702,9 @@ describe("messages waiting when Codex moves to another account", () => {
     ],
     ["changing only the text keeps the new account", {}, selectionOn("C")],
     [
-      "an older client's save keeps the new account it shows",
+      "an older client's save keeps the new account it shows, and its changed options",
       { modelSelection: fewerOptions("C") },
-      selectionOn("C"),
+      fewerOptions("C"),
     ],
     [
       "an older client naming another account is honoured",
@@ -1721,6 +1721,9 @@ describe("messages waiting when Codex moves to another account", () => {
           const { projection } = yield* moveToC(server, queueOne);
           assert.deepEqual(runOf(projection, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("C"));
           yield* edit(projection, "owner-edit", changes);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const shown = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(runOf(shown, "SYNTHETIC_QUEUED")?.modelSelection, expected);
         }),
       );
       const done = yield* server.run(resumed);
@@ -1753,6 +1756,32 @@ describe("messages waiting when Codex moves to another account", () => {
       const done = yield* server.run(resumed);
       assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, fewerOptions("C"));
       assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("a save that cannot name the text it is based on never replaces an edited one", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-versionless", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          // The move changed the message too, but not its text, so an older client may save.
+          yield* edit(projection, "older-client", { modelSelection: fewerOptions("C") });
+          const refused = yield* Effect.exit(
+            edit(projection, "older-client-again", {}, "SYNTHETIC_QUEUED", "SYNTHETIC_OVERWRITE"),
+          );
+          assert.isTrue(Exit.isFailure(refused));
+          // A client that names the version it saw goes on editing.
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          const keep = { modelSelectionExplicit: false } as const;
+          yield* edit(current, "newer-client", keep, "SYNTHETIC_QUEUED", "SYNTHETIC_FINAL");
+        }),
+      );
+      yield* server.run(resumed);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_FINAL"), ["C"]);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_OVERWRITE"), []);
     }).pipe(provideFailoverTest),
   );
 

@@ -269,6 +269,7 @@ it("keeps a queued message's existing mention when the run starts during the edi
     context: { version: 1, records: [record] },
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     followsThreadSelection: true,
+    base: undefined,
   });
   const revised = `${text} and summarize`;
   setComposerDraftText(composerDraftKey(target), revised);

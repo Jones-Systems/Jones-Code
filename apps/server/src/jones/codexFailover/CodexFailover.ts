@@ -7,7 +7,10 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -46,6 +49,7 @@ import {
 import * as Store from "./CodexFailoverStore.ts";
 import * as Lineage from "./CodexFailoverLineage.ts";
 import {
+  changesContent,
   leavesMessageWaiting,
   make as makeAccountChoices,
   sentAccountChoice,
@@ -104,6 +108,11 @@ export interface CodexFailoverHooks {
     projection: Pick<Projection, "thread" | "runs">,
     requested: ModelSelection,
   ) => Effect.Effect<ModelSelection, CodexFailoverError>;
+  /** Whether this edit could replace a version of its message that its client never saw. */
+  readonly isOutdatedEdit: (
+    edit: QueuedEdit,
+    message: OrchestrationV2ConversationMessage,
+  ) => Effect.Effect<boolean, CodexFailoverError>;
   /** The selection an edit saves. Without a pick, the message keeps the account it has now. */
   readonly editedSelection: (
     edit: QueuedEdit,
@@ -501,7 +510,13 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
   ) {
     const { modelSelection } = edit;
     if (modelSelection === undefined) return current;
-    if (edit.modelSelectionExplicit !== false) return modelSelection;
+    if (edit.modelSelectionExplicit === true) return modelSelection;
+    // An older client does not say, so naming another account than the message shows is a pick.
+    if (
+      edit.modelSelectionExplicit === undefined &&
+      modelSelection.instanceId !== current.instanceId
+    )
+      return modelSelection;
     // Runs moved by an older server still show the previous account.
     const moved = yield* queuedSelection(run.threadId, run);
     if (moved !== null) return { ...modelSelection, instanceId: moved.instanceId };
@@ -597,43 +612,39 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
   /**
    * Saves what an edit says about the account. A pick takes the message off failover for good. Any
    * other edit keeps the account, so the stored target takes the edited model and options. An older
-   * client does not say, so naming another account than the message shows is a pick, and naming the
-   * same one leaves both as they are.
+   * client does not say, so naming another account than the message shows is a pick.
    */
   const editContext = (edit: QueuedEdit): CodexFailoverCommitContext | undefined => {
     const named = edit.modelSelection;
     let picked = edit.modelSelectionExplicit === true;
-    if (edit.modelSelectionExplicit === undefined && named === undefined) return undefined;
+    let contentChanged = false;
     return {
-      ...(edit.modelSelectionExplicit !== undefined || named === undefined
-        ? {}
-        : {
-            revalidate: Effect.fn("CodexFailover.compareOlderEdit")(function* (envelope: Envelope) {
-              const before = yield* projections.getThreadRecords(edit.threadId, [
-                "runs",
-                "messages",
-              ]);
-              const run = before.runs.find((row) => row.id === edit.runId);
-              const message = before.messages.find((row) => row.id === run?.userMessageId);
-              const shown =
-                message?.followsThreadSelection === true
-                  ? before.thread.modelSelection
-                  : run?.modelSelection;
-              picked = shown !== undefined && shown.instanceId !== named.instanceId;
-              return envelope.events;
-            }, Effect.mapError(unavailable)),
-          }),
+      revalidate: Effect.fn("CodexFailover.compareEdit")(function* (envelope: Envelope) {
+        const before = yield* projections.getThreadRecords(edit.threadId, ["runs", "messages"]);
+        const run = before.runs.find((row) => row.id === edit.runId);
+        const message = before.messages.find((row) => row.id === run?.userMessageId);
+        contentChanged = message !== undefined && changesContent(edit, message);
+        if (edit.modelSelectionExplicit === undefined && named !== undefined) {
+          const shown =
+            message?.followsThreadSelection === true
+              ? before.thread.modelSelection
+              : run?.modelSelection;
+          picked = shown !== undefined && shown.instanceId !== named.instanceId;
+        }
+        return envelope.events;
+      }, Effect.mapError(unavailable)),
       accept: Effect.fn("CodexFailover.acceptQueuedEdit")(function* (envelope: Envelope) {
         const { runs } = yield* projections.getThreadRecords(edit.threadId, ["runs"], {
           runIds: [edit.runId],
         });
         const run = runs[0];
         if (run === undefined) return;
+        if (contentChanged) yield* choices.recordContentEdit(edit.threadId, run.userMessageId);
         if (picked) {
           yield* store.deleteQueuedRuns([edit.runId]);
           return yield* choices.set(edit.threadId, run.userMessageId, "picked");
         }
-        if (edit.modelSelectionExplicit === undefined) return;
+        if (named === undefined) return;
         const marker = (yield* store.listInheritedQueuedRuns(edit.threadId)).find(
           (row) => row.runId === edit.runId,
         );
@@ -882,6 +893,8 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       queuedSelection(threadId, run).pipe(Effect.mapError(unavailable)),
     followUpSelection: (message, projection, requested) =>
       followUpSelection(message, projection, requested).pipe(Effect.mapError(unavailable)),
+    isOutdatedEdit: (edit, message) =>
+      choices.isOutdated(edit, message).pipe(Effect.mapError(unavailable)),
     editedSelection: (edit, run, current) =>
       editedSelection(edit, run, current).pipe(Effect.mapError(unavailable)),
     continuationSourceRunId: (command) =>

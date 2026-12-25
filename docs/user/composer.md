@@ -251,7 +251,8 @@ When Codex automatically continues a thread on another account, waiting messages
 show the new account. A message you sent to an account you picked stays on that account. To choose
 the account of a waiting message, edit it and pick a model under that account, even one that is
 already selected. Changing only the text or an option leaves the choice as it was. If the message
-changed elsewhere while you were editing, saving asks you to review it first.
+changed elsewhere while you were editing, saving asks you to review it first. An older app that
+cannot make this check may not save over an earlier edit.
 
 If you stop the agent or the server restarts, queued messages keep their order and are held.
 Press **Resume** in an empty composer on web and desktop, or **Resume queue** on mobile, to
