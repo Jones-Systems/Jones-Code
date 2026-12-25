@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
@@ -16,6 +17,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { ServerSettings as ServerSettingsSchema } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
@@ -29,12 +31,14 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import { EventSinkStreamError, EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { LiveStreamBufferError } from "../../orchestration-v2/LiveStreamBudget.ts";
@@ -46,6 +50,7 @@ import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Dispatcher from "./DispatcherSlotService.ts";
@@ -1115,3 +1120,50 @@ it.effect("observes runs again after its event feed inherits an interrupt, until
     assert.strictEqual(yield* Ref.get(injected.threadFeeds), 2);
   }).pipe(Effect.provide(layer)),
 );
+
+describe("Dispatcher default model setting", () => {
+  const instanceId = ProviderInstanceId.make("codex_work");
+  const selection: ModelSelection = {
+    instanceId,
+    model: "gpt-test",
+    options: [
+      { id: "reasoningEffort", value: "high" },
+      { id: "serviceTier", value: "priority" },
+    ],
+  };
+  const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettingsSchema));
+
+  const layer = ServerSettings.layer.pipe(
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provideMerge(Layer.fresh(Sqlite.layerMemory)),
+    Layer.provideMerge(
+      Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "jones-dispatcher-settings-" })),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+  it.effect("saves the Dispatcher default whole and clears it with its provider account", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettings.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const saved = (yield* FileSystem.FileSystem)
+        .readFileString(settingsPath)
+        .pipe(Effect.flatMap(decodeFile));
+      assert.isNull((yield* service.getSettings).dispatcherDefaultModelSelection);
+      yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId,
+        instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+      });
+      yield* service.updateSettings({ dispatcherDefaultModelSelection: selection });
+      assert.deepEqual((yield* service.getSettings).dispatcherDefaultModelSelection, selection);
+      assert.deepEqual((yield* saved).dispatcherDefaultModelSelection, selection);
+
+      // A later account given the same ID must not become the Dispatcher's.
+      yield* service.updateProviderInstance({ operation: "remove", instanceId });
+      assert.isNull((yield* service.getSettings).dispatcherDefaultModelSelection);
+      assert.isNull((yield* saved).dispatcherDefaultModelSelection);
+    }).pipe(Effect.provide(layer)),
+  );
+});
