@@ -14893,22 +14893,28 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               // A steer Codex did not take is not waiting to be read; the caller handles the
                               // failure. One the orchestrator requeues is reported unread instead.
                               Effect.onError((cause) =>
-                                turnInput.onRefused !== undefined &&
-                                Option.exists(Cause.findErrorOption(cause), isNonApplyingRejection)
-                                  ? // Still registered, so a later record of it wins over the refusal.
-                                    turnInput.onRefused(clientUserMessageId)
-                                  : pendingSteers.delete(clientUserMessageId)
-                                    ? emitProviderEvent(
-                                        {
-                                          ...pendingSteer,
-                                          status:
-                                            turnInput.requeuedIfUnread === true
-                                              ? "cancelled"
-                                              : "completed",
-                                        },
-                                        capturedTurn,
-                                      )
-                                    : Effect.void,
+                                Effect.gen(function* () {
+                                  // Both stay registered, so a later record of the steer still wins.
+                                  if (
+                                    turnInput.onRefused !== undefined &&
+                                    Option.exists(
+                                      Cause.findErrorOption(cause),
+                                      isNonApplyingRejection,
+                                    )
+                                  )
+                                    return yield* turnInput.onRefused(clientUserMessageId);
+                                  const unconfirmed = turnInput.onUnconfirmed;
+                                  if (!pendingSteers.has(clientUserMessageId)) return;
+                                  if (unconfirmed !== undefined && (yield* unconfirmed)) return;
+                                  if (!pendingSteers.delete(clientUserMessageId)) return;
+                                  const unread =
+                                    turnInput.requeuedIfUnread === true ||
+                                    unconfirmed !== undefined;
+                                  yield* emitProviderEvent(
+                                    { ...pendingSteer, status: unread ? "cancelled" : "completed" },
+                                    capturedTurn,
+                                  );
+                                }),
                               ),
                             ),
                         ),

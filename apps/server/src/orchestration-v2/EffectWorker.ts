@@ -95,7 +95,9 @@ import {
   steerFollowUpReceiptId,
   findPromotedSteerRun,
   makeDiscardedSteerBatchStore,
+  unconfirmedSteer,
   unofferedSteer,
+  unreportedSteer,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
@@ -857,9 +859,25 @@ export const layerExecutor: Layer.Layer<
               );
               if (refusedOffer !== undefined) {
                 yield* saveRefusal(refusedOffer);
+                // The end of the run reports an unclear offer; sending it again could repeat it.
+                if (refusedOffer === unconfirmedSteer) return yield* refusalSaved;
                 return yield* settleRefusal;
               }
               let refused = false;
+              let unconfirmed = false;
+              const saveUnconfirmed = (offer = unconfirmedSteer) =>
+                discardedSteerBatches === undefined
+                  ? Effect.succeed(false)
+                  : discardedSteerBatches.record(effect, offer).pipe(
+                      Effect.retry({ times: 2 }),
+                      Effect.as(true),
+                      Effect.catch((cause) =>
+                        Effect.logWarning("Could not record an unconfirmed steer", {
+                          effectId: effect.id,
+                          cause,
+                        }).pipe(Effect.as(false)),
+                      ),
+                    );
               const sent = yield* providerTurnControl
                 .steer({
                   threadId: effect.threadId,
@@ -873,6 +891,10 @@ export const layerExecutor: Layer.Layer<
                       refused = true;
                       return saveRefusal(nativeOfferId);
                     }),
+                  onUnconfirmed: Effect.suspend(() => {
+                    unconfirmed = true;
+                    return saveUnconfirmed();
+                  }),
                   ...(delegatedWake
                     ? {
                         onNativeSteerOutcome: (
@@ -916,6 +938,8 @@ export const layerExecutor: Layer.Layer<
                   Effect.catch((error) =>
                     Effect.gen(function* () {
                       if (refused) return yield* settleRefusal;
+                      if (unconfirmed)
+                        return yield* new SteerDeliveryReceiptError({ cause: error });
                       const steerDeclined =
                         "steerDeclined" in error && error.steerDeclined === true;
                       if (steerDeclined && request.type === "provider-turn.steer" && !delegatedWake)
@@ -956,7 +980,20 @@ export const layerExecutor: Layer.Layer<
                         }
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
-                      if (steerFailure !== undefined) return yield* error;
+                      const unreported =
+                        "steerUnreported" in error && error.steerUnreported === true;
+                      const ownSteer = steerMessage?.notification === undefined;
+                      if (steerFailure?._tag === "SteerOutcomeUnknown" && ownSteer)
+                        yield* saveUnconfirmed();
+                      // Nothing was sent, and nothing else puts a batch back.
+                      if (
+                        steerFailure !== undefined &&
+                        (steerFailure._tag === "SteerOutcomeUnknown" ||
+                          request.type === "provider-turn.steer")
+                      )
+                        return yield* error;
+                      if (unreported && ownSteer && !turnCompleted && !steerDeclined && !willRetry)
+                        yield* saveUnconfirmed(unreportedSteer);
                       if (isGoalNotificationDeliveryUnknown(error)) {
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
@@ -969,7 +1006,14 @@ export const layerExecutor: Layer.Layer<
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
                       if (request.type === "provider-turn.steer-batch") {
-                        if (!turnCompleted && !steerDeclined) return yield* error;
+                        // A last attempt that failed before the offer has nobody left to deliver it.
+                        if (
+                          !turnCompleted &&
+                          !steerDeclined &&
+                          steerFailure === undefined &&
+                          (willRetry || unreported)
+                        )
+                          return yield* error;
                         return yield* restoreBatch;
                       }
                       const projection = yield* threads.getThreadRecords(

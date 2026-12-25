@@ -775,6 +775,11 @@ const handle = ({ id, method, params = {} }) => {
       record();
       return refuse();
     }
+    // An error that does not say whether Codex took the message.
+    if (options["--steer"] === "error" || options["--steer"] === "error-then-read") {
+      write({ id, error: { code: -32000, message: "Synthetic server error" } });
+      return options["--steer"] === "error" ? undefined : read();
+    }
     if (options["--steer"] === "read-then-refuse") {
       read();
       return refuse();

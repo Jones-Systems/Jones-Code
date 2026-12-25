@@ -276,6 +276,7 @@ import {
   recordedSteerSource,
   provesRecoverableSteer,
   leavesReadUnknown,
+  offerUnread,
   findPromotedSteerRun,
   makeDiscardedSteerBatchStore,
   recordedSteerBatchFollowUps,
@@ -5512,6 +5513,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const steersByMessage = indexSteerEffects(
       yield* effectOutbox.listSteersByMessageIds(threadId, messageIds),
     );
+    const pendingIds = new Set(
+      unread.flatMap((item) => (item.status === "pending" ? [itemMessageId(item)] : [])),
+    );
     const candidates = unread.filter(
       (item) =>
         item.status === "pending" ||
@@ -5522,7 +5526,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (effect) =>
                 unclaimedRetiredSteer(effect) ||
                 hasSteerBatchRestoration(effect) ||
-                discarded.has(effect.id),
+                discarded.has(effect.id) ||
+                pendingIds.has(effect.request.messageId),
             ) === true),
     );
     if (candidates.length === 0) return;
@@ -5553,6 +5558,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return recorded;
     });
     const placed: SteerRecoveryCandidate[] = [];
+    // Written together: a batch is known to be unread only while its first message is pending.
+    const unconfirmed: Array<Parameters<typeof writeSystemEvents>[0][number]> = [];
     for (const item of candidates) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
       const messageId = itemMessageId(item);
@@ -5581,11 +5588,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       // A completed offer was read, whatever the provider answered.
       const offerPending =
-        latest !== undefined &&
-        unread.some(
-          (offered) =>
-            offered.status === "pending" && itemMessageId(offered) === latest.request.messageId,
-        );
+        latest !== undefined && offerUnread(latest, discarded.get(latest.id), pendingIds);
       const refusedUnread = offerPending && discarded.has(latest.id);
       const readUnknown =
         offerPending &&
@@ -5657,9 +5660,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
       const provedUnsent = proof !== undefined;
-      if (item.status !== "pending" && !provedUnsent && !readUnknown) continue;
-      const stopped = yield* hasRunStop(threadId, run.id);
       const uncertainBatch = latest?.request.type === "provider-turn.steer-batch";
+      const unreadMember = offerPending && uncertainBatch;
+      if (item.status !== "pending" && !provedUnsent && !readUnknown && !unreadMember) continue;
+      const stopped = yield* hasRunStop(threadId, run.id);
       // Stop drops user steers. An unread launch result joins the held queue instead.
       if (
         (stopped && item.type === "user_message") ||
@@ -5668,7 +5672,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (orderedOnly) continue;
         const before = stopped ? "Stop" : lostProcess ? "the server stopped" : "the turn ended";
         const now = yield* DateTime.now;
-        yield* writeSystemEvents([
+        unconfirmed.push(
           {
             type: "turn-item.updated",
             threadId,
@@ -5707,7 +5711,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               updatedAt: now,
             },
           },
-        ]);
+        );
         continue;
       }
       // Keep live single promotions in the same ordering as proved batch restores.
@@ -5761,6 +5765,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuePosition: steerFollowUpPosition(projection, placement),
       });
     }
+    if (unconfirmed.length > 0) yield* writeSystemEvents(unconfirmed);
     const ordinary = placed.filter(
       (delivery) =>
         delivery.livePromotion === undefined &&
