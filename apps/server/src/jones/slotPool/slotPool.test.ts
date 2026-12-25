@@ -415,9 +415,21 @@ const recoverLeaf = (input: {
   readonly taskStatus: OrchestrationV2Subagent["status"] | "never launched";
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status">>;
   readonly poolState?: "active" | "draining";
+  /** False when the server stopped after it started the leaf and before it told the slot. */
+  readonly recorded?: boolean;
 }) => {
   const poolId = "recovering" as SlotPoolId;
-  const taskId = NodeId.make("task-leaf");
+  const recorded = input.recorded ?? input.taskStatus !== "never launched";
+  const taskId = recorded
+    ? NodeId.make("task-leaf")
+    : IdAllocator.derive.delegatedTaskNode({
+        commandId: slotPoolLaunchCommandId({
+          parentThreadId: PARENT_THREAD_ID,
+          poolId,
+          slotIndex: 0,
+          generation: 1,
+        }),
+      });
   const childThreadId = ThreadId.make("child-leaf");
   const neverLaunched = input.taskStatus === "never launched";
   const at = DateTime.makeUnsafe(FIXED_EPOCH_MS);
@@ -509,7 +521,7 @@ const recoverLeaf = (input: {
       now: FIXED_ISO,
     });
     const claimed = yield* store.claimEmptySlot({ poolId, slotIndex: 0, now: FIXED_ISO });
-    if (!neverLaunched) {
+    if (recorded) {
       yield* store.applySlotTransition({
         poolId,
         slotIndex: 0,
@@ -1294,6 +1306,23 @@ describe("Server-Side Slot Pool", () => {
     }),
   );
 
+  it.effect("finds a leaf again that was started just before the server stopped", () =>
+    Effect.gen(function* () {
+      const status = yield* recoverLeaf({
+        taskStatus: "running",
+        runs: [{ status: "running" }],
+        recorded: false,
+      });
+      expect(status.slots[0]).toMatchObject({
+        state: "LIVE",
+        generation: 1,
+        taskId: expect.any(String),
+        childThreadId: "child-leaf",
+      });
+      expect(status.counts).toMatchObject({ failed: 0, vacant: 0 });
+    }),
+  );
+
   it.effect("empties the slot of a leaf whose task ended while the server was down", () =>
     Effect.gen(function* () {
       const status = yield* recoverLeaf({
@@ -1548,6 +1577,70 @@ describe("Server-Side Slot Pool", () => {
       }).pipe(Effect.provide(serviceLayer));
     });
 
+    it.effect("isn't freed by a repeated release for an earlier leaf", () => {
+      const { launches, serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "release-twice" as SlotPoolId;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 1,
+          ceilingC: 1,
+          maxUnknown: 2,
+          template: { task: "Work" },
+        });
+        const lose = (generation: number) =>
+          pools
+            .onSlotUnknown({ poolId, slotIndex: 0, generation, error: "Lost." })
+            .pipe(Effect.andThen(TestClock.adjust("1 hour")));
+        const release = (clientRequestId: string) =>
+          pools.setTarget(makeCallerScope(), { poolId, releaseQuarantined: true, clientRequestId });
+        yield* lose(1);
+        expect((yield* release("first")).slots[0]).toMatchObject({ state: "LIVE", generation: 2 });
+        yield* lose(2);
+        // The first answer never arrived, so the parent sends the same request again.
+        expect((yield* release("first")).slots[0]).toMatchObject({
+          state: "QUARANTINED",
+          generation: 2,
+        });
+        expect(launches).toHaveLength(2);
+        expect((yield* release("second")).slots[0]).toMatchObject({ state: "LIVE", generation: 3 });
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect.each(["UNKNOWN", "QUARANTINED"] as const)(
+      "counts toward a lowered ceiling while it is %s",
+      (state) => {
+        const { launches, serviceLayer } = makeTestHarness();
+        return Effect.gen(function* () {
+          const pools = yield* SlotPoolService.SlotPoolService;
+          const poolId = "lowered" as SlotPoolId;
+          yield* pools.createPool(makeCallerScope(), {
+            poolId,
+            targetN: 2,
+            ceilingC: 3,
+            maxUnknown: 3,
+            template: { task: "Work" },
+          });
+          yield* pools.onSlotUnknown({ poolId, slotIndex: 0, generation: 1, error: "Lost." });
+          if (state === "QUARANTINED") yield* TestClock.adjust("1 hour");
+          yield* pools.setTarget(makeCallerScope(), { poolId, targetN: 1, ceilingC: 1 });
+          for (const slotIndex of [1, 2]) {
+            yield* pools.onSlotTaskTerminal({
+              poolId,
+              slotIndex,
+              generation: 1,
+              status: "completed",
+            });
+          }
+          yield* TestClock.adjust("10 seconds");
+          const status = yield* pools.getPoolStatus(makeCallerScope(), { poolId });
+          expect(status.slots.map((slot) => slot.state)).toEqual([state, "EMPTY", "EMPTY"]);
+          expect(launches).toHaveLength(3);
+        }).pipe(Effect.provide(serviceLayer));
+      },
+    );
+
     it.effect("lets a draining pool finish only once every slot is released", () => {
       const { serviceLayer } = makeTestHarness();
       return Effect.gen(function* () {
@@ -1798,6 +1891,155 @@ describe("Server-Side Slot Pool", () => {
     });
   });
 
+  describe("when the store fails for a moment", () => {
+    const run = (statement: string) =>
+      SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql`${sql.literal(statement)}`));
+    // One failure stops every call. The other lets the pool be read, but not its slots be saved.
+    const failures = {
+      "reads fail": {
+        start: run("ALTER TABLE jones_slot_pools RENAME TO away"),
+        end: run("ALTER TABLE away RENAME TO jones_slot_pools"),
+      },
+      "saves fail": {
+        start: run(`CREATE TRIGGER fail_saves BEFORE UPDATE ON jones_slot_pool_slots
+          BEGIN SELECT RAISE(ABORT, 'disk full'); END`),
+        end: run("DROP TRIGGER fail_saves"),
+      },
+    } as const;
+    const open = Effect.fnUntraced(function* (poolId: SlotPoolId) {
+      const pools = yield* SlotPoolService.SlotPoolService;
+      yield* pools.createPool(makeCallerScope(), {
+        poolId,
+        targetN: 1,
+        ceilingC: 1,
+        maxUnknown: 2,
+        template: { task: "Work" },
+      });
+      return { pools, status: pools.getPoolStatus(makeCallerScope(), { poolId }) };
+    });
+    const during = <R>(failure: keyof typeof failures, work: Effect.Effect<void, never, R>) =>
+      failures[failure].start.pipe(Effect.andThen(work), Effect.andThen(failures[failure].end));
+
+    it.effect.each(["reads fail", "saves fail"] as const)(
+      "still frees the slot of a leaf that ended while the server was down (%s)",
+      (failure) => {
+        const { launches, serviceLayer } = makeTestHarness({
+          onInspect: (_pool, slot) =>
+            slot.generation === 1
+              ? {
+                  kind: "terminal",
+                  taskId: slot.taskId,
+                  childThreadId: slot.childThreadId,
+                  childRunId: slot.childRunId,
+                  status: "completed",
+                  error: null,
+                  lastEvidenceAt: FIXED_ISO,
+                }
+              : confirmedLive(slot),
+        });
+        return Effect.gen(function* () {
+          const { pools, status } = yield* open("late-recovery" as SlotPoolId);
+          yield* during(failure, pools.recoverPools());
+          expect((yield* status).counts).toMatchObject({ completed: 0, live: 1 });
+          yield* TestClock.adjust("5 seconds");
+          expect((yield* status).counts).toMatchObject({ completed: 1, live: 1 });
+          expect(launches).toHaveLength(2);
+        }).pipe(Effect.provide(serviceLayer));
+      },
+    );
+
+    it.effect("still hears that a leaf ended", () => {
+      const { launches, serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const { pools, status } = yield* open("late-ending" as SlotPoolId);
+        const completed = taskUpdated({
+          id: "task-late-ending-s0-g1",
+          origin: "app_owned",
+          status: "completed",
+          result: "Done.",
+        } as never);
+        yield* during("reads fail", pools.handleDomainEvent(completed));
+        expect((yield* status).counts).toMatchObject({ completed: 0, live: 1 });
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* status).counts).toMatchObject({ completed: 1, live: 1 });
+        expect(launches).toHaveLength(2);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect("still stops the pools of a parent that was archived", () => {
+      const { serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const { pools, status } = yield* open("late-stop" as SlotPoolId);
+        yield* during("reads fail", pools.onParentThreadStopped(PARENT_THREAD_ID));
+        expect((yield* status).state).toBe("active");
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* status).state).toBe("draining");
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect.each(["reads fail", "saves fail"] as const)(
+      "still refills an empty slot (%s)",
+      (failure) => {
+        let refusals = 1;
+        const { launches, serviceLayer } = makeTestHarness({
+          onLaunch: ({ generation }) =>
+            refusals-- > 0
+              ? { kind: "failed", error: "Busy." }
+              : {
+                  kind: "accepted",
+                  taskId: NodeId.make(`task-late-refill-g${generation}`),
+                  childThreadId: null,
+                  childRunId: null,
+                  liveness: "active",
+                  lastEvidenceAt: FIXED_ISO,
+                },
+        });
+        return Effect.gen(function* () {
+          const { status } = yield* open("late-refill" as SlotPoolId);
+          yield* during(failure, TestClock.adjust("5 seconds"));
+          expect((yield* status).counts).toMatchObject({ failed: 1, vacant: 1 });
+          yield* TestClock.adjust("5 seconds");
+          expect((yield* status).counts).toMatchObject({ live: 1, vacant: 0 });
+          expect(launches).toHaveLength(2);
+        }).pipe(Effect.provide(serviceLayer));
+      },
+    );
+
+    it.effect("looks for a leaf that was started but couldn't be saved in its slot", () => {
+      const { launches, serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) => ({
+          ...confirmedLive(slot),
+          taskId: NodeId.make("task-found"),
+        }),
+      });
+      return Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TRIGGER fail_live BEFORE UPDATE ON jones_slot_pool_slots
+          WHEN NEW.state = 'LIVE' BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "unsaved-launch" as SlotPoolId;
+        const created = yield* pools
+          .createPool(makeCallerScope(), {
+            poolId,
+            targetN: 1,
+            ceilingC: 1,
+            template: { task: "Work" },
+          })
+          .pipe(Effect.result);
+        expect(created._tag).toBe("Failure");
+        yield* sql`DROP TRIGGER fail_live`;
+        yield* TestClock.adjust("30 seconds");
+        const status = yield* pools.getPoolStatus(makeCallerScope(), { poolId });
+        expect(status.slots[0]).toMatchObject({
+          state: "LIVE",
+          generation: 1,
+          taskId: "task-found",
+        });
+        expect(launches).toHaveLength(1);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+  });
+
   it.effect("pauses, and says why, when every launch is refused", () => {
     const { launches, wakes, serviceLayer } = makeTestHarness({
       onLaunch: () => ({ kind: "failed", error: "No agent is available." }),
@@ -2006,6 +2248,54 @@ describe("Server-Side Slot Pool", () => {
           .pipe(Effect.as("running" as const), Effect.provideContext(services));
         yield* TestClock.adjust("30 seconds");
         expect(yield* pool.status).toMatchObject({ counts: { completed: 1, vacant: 1 } });
+      }).pipe(Effect.provide(pool.layer));
+    });
+
+    it.effect.each([
+      { endedHow: "were cancelled here", leaf: { status: "cancelled", result: "Cancelled." } },
+      {
+        endedHow: "could no longer be followed",
+        leaf: { status: "failed", result: "It may still run there." },
+      },
+    ] as const)("keep their slot fenced when they $endedHow during a look", ({ leaf }) => {
+      const pool = makeRemotePool();
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        yield* pool.open;
+        yield* pools.onSlotUnknown({
+          poolId: REMOTE_POOL_ID,
+          slotIndex: 0,
+          generation: 1,
+          error: "Lost.",
+        });
+        const services = yield* Effect.context<SlotPoolService.SlotPoolService>();
+        // That computer still answers "running", because nobody has confirmed a stop there.
+        pool.state.runStatus = pool
+          .leafChanges({ ...pool.running, ...leaf })
+          .pipe(Effect.as("running" as const), Effect.provideContext(services));
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* pool.slot).state).toBe("UNKNOWN");
+        yield* TestClock.adjust("1 hour");
+        expect(yield* pool.slot).toMatchObject({ state: "QUARANTINED", generation: 1 });
+        expect(pool.wakes.map(({ kind }) => kind)).toEqual(["slot_unknown", "slot_quarantined"]);
+        expect(pool.requests).toHaveLength(1);
+      }).pipe(Effect.provide(pool.layer));
+    });
+
+    it.effect("are fenced when their saved task can't be read after the launch", () => {
+      const pool = makeRemotePool();
+      return Effect.gen(function* () {
+        pool.state.parentReadable = false;
+        yield* pool.open;
+        expect(yield* pool.slot).toMatchObject({
+          state: "UNKNOWN",
+          taskId: pool.taskId,
+          lastError: "The delegated leaf's saved task can't be read.",
+        });
+        pool.state.parentReadable = true;
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* pool.slot).state).toBe("LIVE");
+        expect(pool.requests).toHaveLength(1);
       }).pipe(Effect.provide(pool.layer));
     });
 

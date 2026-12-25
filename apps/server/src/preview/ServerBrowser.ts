@@ -22,6 +22,7 @@ import {
   PREVIEW_TITLE_MAX_LENGTH,
   truncatePreviewTitle,
   type PreviewReportProfilesInput,
+  PreviewSessionLookupError,
   type PreviewReportStatusInput,
   type PreviewEvent,
   type PreviewNavStatus,
@@ -29,6 +30,8 @@ import {
   type PreviewViewportSetting,
   type PreviewAppearancePreference,
 } from "@t3tools/contracts/preview";
+import type { PrivateSignInInput } from "@t3tools/contracts/jones/privateSignIn";
+import type { PreviewSaveDownloadInput } from "@t3tools/contracts/jones/previewDownloads";
 import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
@@ -107,6 +110,12 @@ import {
   ServerBrowserContexts,
 } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
+import { makePrivateSignIn, privateTabStatus } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import {
+  saveDownloadToThread,
+  UnfinishedDownloads,
+} from "../jones/previewDownloads/saveDownload.ts";
+import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { rawAsset } from "../rawAsset.ts";
 
@@ -363,6 +372,11 @@ export class ServerBrowser extends Context.Service<
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
+
+    /** Jones: a person starts or ends private sign-in. No agent tool may call this. */
+    readonly setPrivateSignIn: (
+      input: PrivateSignInInput,
+    ) => Effect.Effect<void, PreviewSessionLookupError>;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -382,6 +396,8 @@ interface ViewerState {
   readonly push: (output: ServerBrowserViewerOutput) => void;
   readonly pause: () => Promise<void>;
   readonly resume: () => Promise<void>;
+  /** Gives up control once the viewer's own input is done. */
+  readonly release: () => Promise<void>;
   paused: boolean;
   scrolledAt: number;
 
@@ -444,6 +460,8 @@ interface ServerTab {
   copyKeyedUntil: number;
   readonly createdAt: number;
   usedAt: number;
+  /** Jones: like `usedAt`, but asking for status is no use, so it cannot change the default tab. */
+  actedAt: number;
   readonly viewers: Set<ViewerState>;
   onViewerActive: (() => void) | null;
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
@@ -463,6 +481,8 @@ interface ServerTab {
   readonly openerTabId: string | undefined;
 
   readonly downloads: Array<ServerDownload>;
+  /** Jones: downloads still running or failed, which have no file to open or save. */
+  readonly unfinishedDownloads: UnfinishedDownloads;
   fileChooser: {
     readonly id: string;
     readonly chooser: FileChooser;
@@ -535,6 +555,8 @@ interface ServerDownload {
   readonly sizeBytes: number;
   readonly url: string;
   readonly completedAt: string;
+  /** Jones: private sign-in overlapped it, so only people get to know about it. */
+  readonly private: boolean;
 }
 
 /** Read-only operations remain available during human control; evaluate requires control because scripts can mutate the page. */
@@ -644,6 +666,48 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const handoff = makeTabHandoff();
+  /** Where a tab is, when its status still names a page or file that it was only heading for. */
+  const unfinishedNavStatus = (tab: ServerTab | undefined): PreviewNavStatus | undefined => {
+    if (!tab || tab.crash) return undefined;
+    const url = tab.page.url();
+    if (url === "about:blank") return { _tag: "Idle" };
+    if (!tab.loading || url.startsWith("chrome-error://")) return undefined;
+    return {
+      _tag: "Success",
+      url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
+      title: "",
+    };
+  };
+  const privacy = makePrivateSignIn<ServerTab>({
+    tabs,
+    publish: (key, privateSignIn) => {
+      const [threadId, tabId] = key.split("\u0000") as [string, string];
+      return runPromise(
+        manager
+          .markPrivate({
+            threadId: ThreadId.make(threadId),
+            tabId,
+            privateSignIn,
+            navStatus: privateSignIn ? undefined : unfinishedNavStatus(tabs.get(key)),
+          })
+          .pipe(Effect.ignore),
+      );
+    },
+    discardRecording: async (tab) => {
+      // One that is still starting has no recording to retire yet, so it goes once it does.
+      void tab.recordingStart?.then(
+        (recording) => retireRecording(tab, recording),
+        Function.constVoid,
+      );
+      if (tab.recording) await retireRecording(tab, tab.recording);
+    },
+    releaseViewer: async (tab) => {
+      const viewer = [...tab.viewers].find((entry) => entry.id === tab.control.controller);
+      await viewer?.release().catch(Function.constVoid);
+    },
+    changed: (tab) => broadcastControl(tab),
+  });
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
@@ -776,7 +840,7 @@ const make = Effect.gen(function* () {
             ? "you"
             : tab.control.controller !== null
               ? "another-viewer"
-              : tab.control.agentId !== null
+              : tab.control.agentId !== null && !privacy.isPrivate(tabKey(tab.threadId, tab.tabId))
                 ? "agent"
                 : "unclaimed",
         generation: tab.control.generation,
@@ -862,7 +926,12 @@ const make = Effect.gen(function* () {
     history.currentIndex > 0 &&
     !(history.currentIndex === 1 && history.entries[0]?.url === "about:blank");
 
-  const report = (tab: ServerTab, navStatus: PreviewNavStatus) => {
+  /** Jones: agents can list this once the tab is no longer private, so `isPrivate` news is dropped then. */
+  const report = (
+    tab: ServerTab,
+    navStatus: PreviewNavStatus,
+    isPrivate = privacy.isPrivate(tabKey(tab.threadId, tab.tabId)),
+  ) => {
     const generation = tab.navigationGeneration;
     const loadError = tab.loadError;
     void tab.cdp
@@ -871,6 +940,12 @@ const make = Effect.gen(function* () {
       .then((history) => {
         // A status the dead page still had in flight must not replace the crash.
         if (tab.crash) return;
+        if (
+          isPrivate &&
+          navStatus._tag !== "Success" &&
+          !privacy.isPrivate(tabKey(tab.threadId, tab.tabId))
+        )
+          return;
         if (
           navStatus._tag === "Success" &&
           (tab.navigationGeneration !== generation || tab.loadError !== loadError)
@@ -1268,8 +1343,11 @@ const make = Effect.gen(function* () {
     opened: Array<() => Promise<void>>,
     crashedUrl: string | undefined,
   ): Promise<ServerTab> => {
-    const adopted = adoptedPages.get(tabKey(snapshot.threadId, snapshot.tabId));
-    adoptedPages.delete(tabKey(snapshot.threadId, snapshot.tabId));
+    const key = tabKey(snapshot.threadId, snapshot.tabId);
+    if (snapshot.openerTabId !== undefined)
+      privacy.openedFrom(key, tabKey(snapshot.threadId, snapshot.openerTabId), snapshot);
+    const adopted = adoptedPages.get(key);
+    adoptedPages.delete(key);
     const desktop =
       adopted === undefined && (await desktopRenders(snapshot))
         ? await connectDesktop(snapshot)
@@ -1322,7 +1400,10 @@ const make = Effect.gen(function* () {
     const control = new SessionControl(
       snapshot.automationOwner ?? null,
       () => ServerBrowserPage.invalidateRefs(page),
-      (run, agent) => whilePainting(tab, run, agent),
+      (run, agent) =>
+        agent
+          ? privacy.guard(key, () => whilePainting(tab, run, true))
+          : whilePainting(tab, run, false),
     );
     let pendingFileChooserOffer = Promise.resolve();
     const tab: ServerTab = {
@@ -1335,6 +1416,7 @@ const make = Effect.gen(function* () {
       copyKeyedUntil: 0,
       createdAt: Date.now(),
       usedAt: Date.now(),
+      actedAt: Date.now(),
       viewers: new Set(),
       onViewerActive: null,
       consoleEntries: [],
@@ -1354,6 +1436,7 @@ const make = Effect.gen(function* () {
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
       downloads: [],
+      unfinishedDownloads: new UnfinishedDownloads(),
       fileChooser: null,
       dialog: null,
       authWaiters: new Set(),
@@ -1469,11 +1552,19 @@ const make = Effect.gen(function* () {
     }) => appLinkUrl(request.url()) === null && isMainFrameNavigation(request);
     const navigationGenerations = new WeakMap<object, number>();
     page.on("request", (request) => {
+      privacy.started(key, request);
       if (appLinkUrl(request.url()) !== null && isMainFrameNavigation(request)) {
         // A redirect into an app link ends the navigation that led there.
         const redirectedFrom = request.redirectedFrom();
         const generation = redirectedFrom && navigationGenerations.get(redirectedFrom);
-        if (generation) settleAbortedNavigation(tab, generation, request.url(), undefined);
+        if (generation)
+          settleAbortedNavigation(
+            tab,
+            generation,
+            request.url(),
+            undefined,
+            privacy.hides(key, request),
+          );
         return;
       }
       if (!isMainNavigation(request)) return;
@@ -1529,14 +1620,15 @@ const make = Effect.gen(function* () {
     if (adopted) for (const frame of page.frames()) void recordFrameCopies(tab, frame);
     page.on("requestfailed", (request) => {
       const errorText = request.failure()?.errorText ?? "";
-      pushBounded(tab.networkEntries, {
-        url: ServerBrowserPage.withoutDataPayload(request.url()),
-        method: request.method(),
-        status: null,
-        failed: true,
-        errorText,
-        timestamp: new Date().toISOString(),
-      });
+      if (!privacy.hides(key, request))
+        pushBounded(tab.networkEntries, {
+          url: ServerBrowserPage.withoutDataPayload(request.url()),
+          method: request.method(),
+          status: null,
+          failed: true,
+          errorText,
+          timestamp: new Date().toISOString(),
+        });
       if (!isMainNavigation(request)) return;
       // Newer navigations own status; untracked initial popup requests yield to any tracked navigation.
       const generation = navigationGenerations.get(request) ?? 0;
@@ -1556,7 +1648,14 @@ const make = Effect.gen(function* () {
           timer: setTimeout(() => {
             if (tab.abortedNavigation?.generation !== navigationGeneration) return;
             tab.abortedNavigation = null;
-            if (!tab.closing) settleAbortedNavigation(tab, navigationGeneration, url, undefined);
+            if (!tab.closing)
+              settleAbortedNavigation(
+                tab,
+                navigationGeneration,
+                url,
+                undefined,
+                privacy.hides(key, request),
+              );
           }, ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS),
         };
         return;
@@ -1568,6 +1667,7 @@ const make = Effect.gen(function* () {
       report(tab, { _tag: "LoadFailed", url, title: "", code, description });
     });
     page.on("response", (response) => {
+      if (privacy.hides(key, response.request())) return;
       pushBounded(tab.networkEntries, {
         url: ServerBrowserPage.withoutDataPayload(response.url()),
         method: response.request().method(),
@@ -1577,6 +1677,7 @@ const make = Effect.gen(function* () {
       });
     });
     page.on("console", (message) => {
+      if (privacy.isPrivate(key)) return;
       pushBounded(tab.consoleEntries, {
         level: message.type(),
         text: ServerBrowserPage.consoleText(message).slice(0, 2_000),
@@ -1585,6 +1686,7 @@ const make = Effect.gen(function* () {
     });
     // Playwright reports what a page throws and never catches here, not as a console message.
     page.on("pageerror", (error) => {
+      if (privacy.isPrivate(key)) return;
       pushBounded(tab.consoleEntries, {
         level: "error",
         text: `Uncaught ${String(error)}`.slice(0, 2_000),
@@ -1613,7 +1715,6 @@ const make = Effect.gen(function* () {
     updateFileChooserInterception(tab);
     // Popups become tabs and keep `window.opener`, so sign-in popups can report back.
     page.on("popup", (popup) => void adoptPopup(tab, popup));
-    const key = tabKey(tab.threadId, tab.tabId);
     if (closedPendingTabs.delete(key)) {
       if (desktop) {
         tab.closing = true;
@@ -1690,6 +1791,7 @@ const make = Effect.gen(function* () {
     generation: number,
     url: string,
     offered: { readonly id: string; readonly fileName: string } | undefined,
+    isPrivate: boolean,
   ) => {
     if (tab.navigationGeneration !== generation) return;
     tab.loading = false;
@@ -1697,18 +1799,20 @@ const make = Effect.gen(function* () {
       void reportLoaded(tab);
       return;
     }
-    report(tab, {
+    const failed = {
       _tag: "LoadFailed",
       url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
       title: "",
       code: -3,
       description: "ERR_ABORTED",
       ...(offered === undefined ? {} : { download: offered }),
-    });
+    } as const;
+    report(tab, failed, isPrivate);
   };
 
   const saveDownload = async (tab: ServerTab, download: Download) => {
     const id = NodeCrypto.randomUUID();
+    const wasPrivate = privacy.watch(tabKey(tab.threadId, tab.tabId));
     // Clients and asset previews pick a viewer from the path's extension.
     const extension = NodePath.extname(download.suggestedFilename()).toLowerCase();
     const path = NodePath.join(
@@ -1719,8 +1823,18 @@ const make = Effect.gen(function* () {
       download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
     if (navigation !== null) clearAbortedNavigation(tab);
     let offered: { readonly id: string; readonly fileName: string } | undefined;
+    const described = {
+      id,
+      fileName: download.suggestedFilename().slice(0, 255) || "download",
+      url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
+    };
+    tab.unfinishedDownloads.start(described, wasPrivate);
     try {
-      if (await download.failure()) return;
+      const failure = await download.failure();
+      if (failure) {
+        tab.unfinishedDownloads.fail(id, failure);
+        return;
+      }
       await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
       // mkdir leaves the mode of a folder that already exists, such as one an older build made.
       await NodeFSP.chmod(downloadDir(tab), 0o700);
@@ -1730,17 +1844,18 @@ const make = Effect.gen(function* () {
       const { size } = await NodeFSP.stat(path);
       if (tab.closing || size > DOWNLOAD_MAX_BYTES) {
         await NodeFSP.rm(path, { force: true });
+        tab.unfinishedDownloads.fail(id, "larger than the 1 GiB limit");
         return;
       }
       const saved: ServerDownload = {
-        id,
-        fileName: download.suggestedFilename().slice(0, 255) || "download",
+        ...described,
         path,
         sizeBytes: size,
-        url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
         completedAt: new Date().toISOString(),
+        private: wasPrivate(),
       };
       tab.downloads.push(saved);
+      tab.unfinishedDownloads.complete(id);
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
         await NodeFSP.rm(evicted.path, { force: true }).catch(Function.constVoid);
       }
@@ -1757,10 +1872,11 @@ const make = Effect.gen(function* () {
       });
     } catch (cause) {
       await NodeFSP.rm(path, { force: true }).catch(Function.constVoid);
+      tab.unfinishedDownloads.fail(id, "the server could not store the file");
       runFork(Effect.logWarning("server preview download failed", { cause }));
     } finally {
       if (navigation !== null && !tab.closing) {
-        settleAbortedNavigation(tab, navigation, download.url(), offered);
+        settleAbortedNavigation(tab, navigation, download.url(), offered, wasPrivate());
       }
       // saveAs copies the artifact; cached profile contexts otherwise retain the original.
       await download.delete().catch(Function.constVoid);
@@ -1960,10 +2076,18 @@ const make = Effect.gen(function* () {
       return;
     }
     const url = popup.url();
+    const privateFamily = privacy.popupFrom(tabKey(opener.threadId, opener.tabId));
 
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
     );
+    // Jones: a popup shows wherever its opener does, so a person can finish a sign-in it opens.
+    const openerShown =
+      opener.control.agentId !== null &&
+      (isVisible(opener) ||
+        (await runPromise(manager.list({ threadId: opener.threadId }))).sessions.some(
+          (session) => session.tabId === opener.tabId && session.reveal === true,
+        ));
     await runPromise(
       openTab({
         threadId: opener.threadId,
@@ -1975,16 +2099,24 @@ const make = Effect.gen(function* () {
         ...(opener.control.agentId === null
           ? {}
           : { automationOwner: opener.control.agentId, reveal: false }),
-        beforePublish: (snapshot) =>
-          adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
+        beforePublish: (snapshot) => {
+          const key = tabKey(snapshot.threadId, snapshot.tabId);
+          if (opener.control.controller !== null) handoff.openedByPerson(key);
+          adoptedPages.set(key, {
             page: popup,
             openerTabId: opener.tabId,
             desktopMissed: opener.desktopMissed,
-          }),
+          });
+          privateFamily.join(key);
+        },
       }),
     ).then(
-      (tab) => {
+      async (tab) => {
         if (opener.control.agentId === null) controller?.push({ _tag: "popup", tabId: tab.tabId });
+        else if (openerShown)
+          await runPromise(
+            manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
+          ).catch(Function.constVoid);
       },
       async () => {
         await popup.close().catch(Function.constVoid);
@@ -2060,6 +2192,7 @@ const make = Effect.gen(function* () {
       (tab) =>
         tab.control.agentId !== null &&
         !reclaimingTabs.has(tab) &&
+        !privacy.isPrivate(tabKey(tab.threadId, tab.tabId)) &&
         // A paused viewer still holds the tab open.
         tab.viewers.size === 0 &&
         !isVisible(tab) &&
@@ -2177,7 +2310,7 @@ const make = Effect.gen(function* () {
     agent: boolean,
   ): Promise<A> => {
     tab.working += 1;
-    if (agent) tab.usedAt = Date.now();
+    if (agent) tab.usedAt = tab.actedAt = Date.now();
     syncPainting(tab);
     try {
       // `run` then checks that the request has time left and the tab still the same owner.
@@ -2197,15 +2330,15 @@ const make = Effect.gen(function* () {
         .sort((left, right) => right.createdAt - left.createdAt)[0] ??
       threadTabs.sort(
         (left, right) =>
-          Number(isVisible(right)) - Number(isVisible(left)) || right.usedAt - left.usedAt,
+          Number(isVisible(right)) - Number(isVisible(left)) || right.actedAt - left.actedAt,
       )[0]
     );
   };
 
   const tabOwner = (tab: ServerTab) =>
-    tab.control.controller !== null
+    tab.control.controller !== null || privacy.isPrivate(tabKey(tab.threadId, tab.tabId))
       ? ("human" as const)
-      : tab.control.agentId !== null
+      : tab.control.agentId !== null && !handoff.ownerEnded(tab.control)
         ? ("agent" as const)
         : ("unclaimed" as const);
 
@@ -2413,6 +2546,34 @@ const make = Effect.gen(function* () {
         ...profileStatus(),
       };
     }
+    const key = tabKey(tab.threadId, tab.tabId);
+    const wasPrivate = privacy.watch(key);
+    const threadTabs = (visible: boolean) =>
+      [...tabs.values()]
+        .filter((candidate) => candidate.threadId === tab.threadId && candidate.control.isOpen)
+        .map((candidate) => ({
+          tabId: candidate.tabId,
+          ...(privacy.isPrivate(tabKey(candidate.threadId, candidate.tabId))
+            ? { url: null, privateSignIn: true }
+            : { url: statusUrlOf(candidate) }),
+          ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
+          owner: tabOwner(candidate),
+          ownedByCaller: candidate.control.agentId === agentSessionId,
+          visible: candidate === tab ? visible : isVisible(candidate),
+          ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
+        }));
+    const privateStatus = () => {
+      const visible = isVisible(tab, explicitReveal);
+      return privateTabStatus({
+        tabId: tab.tabId,
+        visible,
+        ...(visible ? {} : { notVisibleReason: NOT_VISIBLE_REASON }),
+        ownedByCaller: tab.control.agentId === agentSessionId,
+        generation: tab.control.generation,
+        tabs: threadTabs(visible),
+      });
+    };
+    if (privacy.isPrivate(key)) return privateStatus();
     const loadError = loadErrorOf(tab);
     const statusUrl = statusUrlOf(tab, loadError);
     const [viewport, title] = await Promise.all([
@@ -2428,6 +2589,7 @@ const make = Effect.gen(function* () {
           ).then((title) => title || null),
     ]);
     tab.control.assertOpen();
+    if (wasPrivate()) return privateStatus();
     // Viewers and desktop reports can change during the title and viewport reads.
     const visible = isVisible(tab, explicitReveal);
     return {
@@ -2451,25 +2613,14 @@ const make = Effect.gen(function* () {
         : null,
       viewportSetting: tab.setting,
       ...(viewport ? { viewport } : {}),
-      tabs: [...tabs.values()]
-        .filter((candidate) => candidate.threadId === tab.threadId && candidate.control.isOpen)
-        .map((candidate) => ({
-          tabId: candidate.tabId,
-          url: statusUrlOf(candidate),
-          ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
-          owner: tabOwner(candidate),
-          ownedByCaller: candidate.control.agentId === agentSessionId,
-          visible: candidate === tab ? visible : isVisible(candidate),
-          ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
-        })),
+      tabs: threadTabs(visible),
       ...profileStatus(),
-      downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-        fileName,
-        path,
-        sizeBytes,
-        url,
-        completedAt,
-      })),
+      downloads: [
+        ...tab.downloads.flatMap(({ private: isPrivate, ...download }) =>
+          isPrivate ? [] : [{ ...download, state: "complete" as const }],
+        ),
+        ...tab.unfinishedDownloads.list(),
+      ],
     };
   };
 
@@ -2973,7 +3124,18 @@ const make = Effect.gen(function* () {
         message: "No server preview tab is open for this thread. Call preview_open first.",
       });
     }
-    if (!READ_OPERATIONS.has(request.operation) && !tab.control.agentMayAct(request.agentSessionId))
+    privacy.assertAgentMayUse(tabKey(tab.threadId, tab.tabId));
+    if (READ_OPERATIONS.has(request.operation)) return tab;
+    // Asking for private sign-in takes nothing from the person who already has the tab.
+    if (tab.control.controller !== null && request.operation !== "privateSignIn")
+      throw new BrowserControlInterrupted({
+        message: "A human controls this tab.",
+        reason: "humanControl",
+      });
+    // Closing loses the page, so an inherited tab closes only when the agent names it.
+    if (request.operation !== "close" || request.tabIdExplicit)
+      await runPromise(handoff.claim(tab.control, request.agentSessionId));
+    if (!tab.control.agentMayAct(request.agentSessionId))
       throw new BrowserControlInterrupted({
         message:
           "This tab belongs to another agent session. You can read it, but open your own tab to act.",
@@ -2988,9 +3150,16 @@ const make = Effect.gen(function* () {
       if (
         tab.threadId === request.threadId &&
         (tab.control.agentId === request.agentSessionId || tab.tabId === request.tabId)
-      )
+      ) {
         tab.usedAt = now;
+        if (request.operation !== "status") tab.actedAt = now;
+      }
     }
+  };
+
+  /** Jones: what a person just did in the page gets the same idle time as an agent's work. */
+  const markWatched = (tab: ServerTab) => {
+    tab.usedAt = Date.now();
   };
 
   const runOperation = async (
@@ -2998,6 +3167,24 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
   ): Promise<unknown> => {
     const input = request.input;
+    // Before anything looks a named tab up, which would open its page again if it had none.
+    if (
+      request.tabId !== undefined &&
+      request.operation !== "status" &&
+      !(
+        request.operation === "open" &&
+        (input as PreviewAutomationOpenInput).reuseExistingTab === false
+      )
+    )
+      privacy.assertAgentMayUse(tabKey(request.threadId, request.tabId));
+    await runPromise(
+      handoff.refresh(
+        [...tabs.values()]
+          .filter((tab) => tab.threadId === request.threadId)
+          .map((tab) => tab.control),
+        request.agentSessionId,
+      ),
+    );
     switch (request.operation) {
       case "status":
         return statusWithTitle(
@@ -3056,6 +3243,11 @@ const make = Effect.gen(function* () {
           found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
             ? found
             : undefined;
+        if (existing) {
+          await runPromise(handoff.claim(existing.control, request.agentSessionId));
+          if (url && existing.control.agentCanActNow(request.agentSessionId))
+            handoff.assertSeen(existing.control, request.agentSessionId);
+        }
         const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
@@ -3108,6 +3300,7 @@ const make = Effect.gen(function* () {
                   if (cause instanceof Error && cause.message.includes("Download is starting")) {
                     throw cause;
                   }
+                  if (privacy.isPrivate(tabKey(tab.threadId, tab.tabId))) throw cause;
                   await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
                   dropTab(tab, false);
                   throw cause;
@@ -3221,6 +3414,14 @@ const make = Effect.gen(function* () {
       return statusWithTitle(tab, request.agentSessionId);
     }
     const agentSessionId = request.agentSessionId!;
+    // Not queued: a page that waits for HTTP sign-in is one a person is needed for.
+    if (request.operation === "privateSignIn") {
+      await privacy.start(tabKey(tab.threadId, tab.tabId));
+      await runPromise(
+        manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
+      );
+      return statusWithTitle(tab, agentSessionId, true);
+    }
 
     if (READ_OPERATIONS.has(request.operation) && !tab.control.agentCanActNow(agentSessionId)) {
       return tab.control.observe(async () => {
@@ -3231,6 +3432,10 @@ const make = Effect.gen(function* () {
           });
         return executeTabOperation(tab, request, deadlineMs);
       });
+    }
+    if (!READ_OPERATIONS.has(request.operation)) {
+      handoff.assertSeen(tab.control, agentSessionId);
+      handoff.acted(tabKey(tab.threadId, tab.tabId));
     }
     return tab.control.agent(
       agentSessionId,
@@ -3354,6 +3559,20 @@ const make = Effect.gen(function* () {
           ...(measured && tab.desktopViewportChanges === changes ? { viewport: measured } : {}),
         };
       }
+      case "saveDownload": {
+        const { downloadId } = request.input as PreviewSaveDownloadInput;
+        const download = tab.downloads.find(
+          (candidate) => candidate.id === downloadId && !candidate.private,
+        );
+        if (download === undefined) throw tab.unfinishedDownloads.refusal(downloadId);
+        return saveDownloadToThread({
+          attachmentsDir: config.attachmentsDir,
+          downloadsRoot,
+          tabDir: downloadDir(tab),
+          threadId: tab.threadId,
+          download,
+        });
+      }
       case "setColorScheme": {
         const { colorScheme } = input as PreviewAutomationSetColorSchemeInput;
         const snapshot = await runPromise(
@@ -3369,11 +3588,13 @@ const make = Effect.gen(function* () {
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
         } as const;
+        const generation = tab.control.generation;
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
             : ServerBrowserPage.snapshot(rendering),
         );
+        handoff.saw(tab.control, request.agentSessionId, generation);
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
       }
@@ -3465,6 +3686,10 @@ const make = Effect.gen(function* () {
       }
       const key = tabKey(event.threadId, event.tabId);
       const tab = tabs.get(key);
+      if (event.type === "closed") {
+        handoff.forget(key);
+        privacy.forget(key);
+      }
       if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
       if (!tab) return;
       if (event.type === "closed") {
@@ -3987,6 +4212,16 @@ const make = Effect.gen(function* () {
         return screencastParams;
       },
       resume: () => startScreencast(screencastScale),
+      release: async () => {
+        const releasing = tab.control.release(viewer.id, async () => {
+          await releaseViewerInput(viewer, session);
+          viewer.requestedSize = null;
+          // The released viewer's size no longer applies to a hidden desktop tab.
+          if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
+        });
+        broadcastControl(tab);
+        await releasing;
+      },
       paused: streamPaused,
       scrolledAt: 0,
       requestedSize: null,
@@ -4001,6 +4236,7 @@ const make = Effect.gen(function* () {
       () =>
         Effect.promise(async () => {
           tab.viewers.delete(viewer);
+          markWatched(tab);
           await tab.control.disconnect(viewer.id, async () => {
             await releaseViewerInput(viewer, session);
             viewer.requestedSize = null;
@@ -4011,7 +4247,10 @@ const make = Effect.gen(function* () {
           reportLiveTabs();
         }),
     );
-    if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
+    if (
+      input.canOperate &&
+      handoff.takesControlOnAttach(tabKey(tab.threadId, tab.tabId), tab.control)
+    ) {
       yield* Effect.promise(() => tab.control.take(viewer.id));
     }
     broadcastControl(tab);
@@ -4160,14 +4399,10 @@ const make = Effect.gen(function* () {
               await taking;
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
-              const releasing = tab.control.release(viewer.id, async () => {
-                await releaseViewerInput(viewer, session);
-                viewer.requestedSize = null;
-                // The released viewer's size no longer applies to a hidden desktop tab.
-                if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
-              });
-              broadcastControl(tab);
-              await releasing;
+              const key = tabKey(tab.threadId, tab.tabId);
+              const wasPrivate = tab.control.controller === viewer.id && privacy.isPrivate(key);
+              // Clients that do not know private sign-in end it with their release button.
+              await (wasPrivate ? privacy.end(key) : viewer.release());
             } else if (
               message.type === "dialog" &&
               tab.control.controller === viewer.id &&
@@ -4320,8 +4555,19 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const setPrivateSignIn: ServerBrowser["Service"]["setPrivateSignIn"] = Effect.fn(
+    "ServerBrowser.setPrivateSignIn",
+  )(function* ({ threadId, tabId, private: isPrivate }) {
+    const { sessions } = yield* manager.list({ threadId });
+    if (!sessions.some((session) => session.tabId === tabId && session.runtime === "server"))
+      return yield* new PreviewSessionLookupError({ threadId, tabId });
+    const key = tabKey(threadId, tabId);
+    yield* Effect.promise(() => (isPrivate ? privacy.start(key) : privacy.end(key)));
+  });
+
   return ServerBrowser.of({
     attachViewer,
+    setPrivateSignIn,
     clearProfile,
     profileReporter,
     openDownload,

@@ -43,6 +43,11 @@ import {
   RENDERED_TOAST_LIMIT,
   useRenderedToastLimit,
 } from "~/jones/settlementNotifications/renderedToastLimit";
+import { useOutsidePressCollapse } from "~/jones/settlementNotifications/outsidePressCollapse";
+import {
+  passFileDragsThroughToasts,
+  toastFileDragPassThroughClassName,
+} from "~/jones/settlementNotifications/toastFileDragPassThrough";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "./tooltip";
 
 export type ThreadToastData = {
@@ -76,6 +81,11 @@ export type ThreadToastData = {
   expandableSize?: "large";
   expandableLabels?: { expand?: string; collapse?: string };
   expandableDescriptionTrigger?: boolean;
+  /**
+   * With `expandableDescriptionTrigger`: a press outside the toast closes the panel, and a click
+   * anywhere on the closed card opens it.
+   */
+  expandableCollapseOnOutsidePress?: boolean;
   actionLayout?: "inline" | "stacked-end";
   actionVariant?:
     | "default"
@@ -297,6 +307,8 @@ function ToastDescriptionAndExpandable({
     errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
   );
   const [open, setOpen] = useState(false);
+  const collapseOnOutsidePress = toastData?.expandableCollapseOnOutsidePress ?? false;
+  const panelProps = useOutsidePressCollapse(open && collapseOnOutsidePress, setOpen);
 
   if (!expandableContent) {
     if (!toastData?.fullDescription && isLongErrorToastDescription(toastType, toastDescription)) {
@@ -339,6 +351,9 @@ function ToastDescriptionAndExpandable({
                 "group flex min-w-0 w-full cursor-pointer select-none items-start gap-1.5 rounded-sm text-left outline-none ring-offset-background",
                 "transition-colors hover:bg-muted/40",
                 "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+                // Jones: the toast is the nearest positioned ancestor, so this covers the closed
+                // card, below its dismiss button.
+                collapseOnOutsidePress && !open && "before:absolute before:inset-0",
               )}
               onClick={toggle}
               onKeyDown={onKeyDown}
@@ -375,6 +390,7 @@ function ToastDescriptionAndExpandable({
       </Tooltip>
       {open ? (
         <div
+          {...panelProps}
           data-slot="toast-expandable-panel"
           className={cn(toastExpandablePanelClassName, maxHeightClassName)}
         >
@@ -720,7 +736,9 @@ function Toasts({ position, limit }: { position: ToastPosition; limit: number })
     <ToastWindowPortal data-slot="toast-portal" container={workingPopout?.popups}>
       <Toast.Viewport
         aria-label={gt({ context: "screen reader name of the toast area" })`Notifications`}
+        ref={passFileDragsThroughToasts}
         className={cn(
+          toastFileDragPassThroughClassName,
           // Jones: `--jones-main-*-inset` keep toasts over the main workspace, clear of pop-outs.
           "fixed z-100 mx-auto flex w-[calc(100%-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
           "data-[position*=top]:top-[calc(var(--toast-inset)+var(--toast-header-offset))]",

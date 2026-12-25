@@ -24,6 +24,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
@@ -213,6 +214,26 @@ const make = Effect.gen(function* () {
   const holdStatusByPool = new Map<SlotPoolId, HostStartAdmissionStatus>();
   const retryFiberByPool = new Map<SlotPoolId, Fiber.Fiber<void, never>>();
   const slotWatchers = yield* FiberMap.make<string>();
+  /** Requests with an ID that `pool_set_target` has carried out since this server started. */
+  const carriedOut: Array<OrchestratorMcpPoolSetTargetInput> = [];
+
+  /** For work that nothing else would come back to: if the store fails, this tries for a day. */
+  const untilStored = <E>(what: string, work: Effect.Effect<unknown, E>): Effect.Effect<void> => {
+    const attempt = work.pipe(
+      Effect.tapCause((cause) => Effect.logWarning(`Slot pool ${what} failed`, { cause })),
+    );
+    return attempt.pipe(
+      Effect.catchCause(() =>
+        Effect.sleep("5 seconds").pipe(
+          Effect.andThen(attempt),
+          Effect.retry({ schedule: Schedule.spaced("1 minute"), times: 1_440 }),
+          Effect.exit,
+          Effect.forkIn(serviceScope),
+        ),
+      ),
+      Effect.asVoid,
+    );
+  };
 
   /** The slot, while the given leaf still holds it. */
   const readSlot = Effect.fnUntraced(function* (ref: SlotRef) {
@@ -618,7 +639,11 @@ const make = Effect.gen(function* () {
         now,
       });
     }
-    if (slot.taskId !== found.slot.taskId) yield* settleIfEndedUnlocked(seen);
+    // The leaf may have ended, or been cancelled, during the look. An event that said so found the
+    // slot fenced, or not yet tied to its task, and was dropped.
+    if (inspected.kind === "live" || slot.taskId !== found.slot.taskId) {
+      yield* settleIfEndedUnlocked(seen);
+    }
     return (yield* readSlot(seen))?.slot.state !== "UNKNOWN";
   });
 
@@ -904,8 +929,9 @@ const make = Effect.gen(function* () {
     },
     (effect, poolId) =>
       effect.pipe(
-        // The caller hung up, and nothing else would come back for the slots that are still empty.
-        Effect.onInterrupt(() => scheduleRefill(poolId)),
+        // The caller hung up or the store failed, and nothing else would come back for the slots
+        // that are still empty.
+        Effect.onError(() => scheduleRefill(poolId)),
       ),
   );
 
@@ -1035,6 +1061,10 @@ const make = Effect.gen(function* () {
           const snapshot =
             (yield* store.getPool(input.poolId).pipe(Effect.mapError(mapStoreError))) ?? initial;
           const pool = snapshot.pool;
+          // Slots quarantined, and breakers tripped, since the first call are not its business.
+          if (carriedOut.some((request) => Equal.equals(request, input))) {
+            return buildPoolStatusResult(snapshot, holdStatusByPool.get(pool.poolId));
+          }
           const onlyReleases =
             input.releaseQuarantined === true &&
             input.targetN === undefined &&
@@ -1112,6 +1142,7 @@ const make = Effect.gen(function* () {
           if (updated === null) {
             return yield* failure("invalid_request", `Slot pool '${pool.poolId}' was not found.`);
           }
+          if (input.clientRequestId !== undefined) carriedOut.push(input);
 
           if (updated.pool.state === "active") {
             yield* reconcilePoolUnlocked(pool.poolId).pipe(Effect.mapError(mapStoreError));
@@ -1354,15 +1385,11 @@ const make = Effect.gen(function* () {
   const onParentThreadStopped: SlotPoolService["Service"]["onParentThreadStopped"] = Effect.fn(
     "SlotPoolService.onParentThreadStopped",
   )(function* (parentThreadId) {
-    const pools = yield* store
-      .listPoolsByParentThread(parentThreadId)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlotPoolSnapshot>));
-    for (const snapshot of pools) {
-      if (snapshot.pool.state === "drained") continue;
-      yield* poolLocks.withLock(
-        snapshot.pool.poolId,
+    const stop = ({ pool: { poolId } }: SlotPoolSnapshot) =>
+      poolLocks.withLock(
+        poolId,
         Effect.gen(function* () {
-          const fresh = yield* store.getPool(snapshot.pool.poolId);
+          const fresh = yield* store.getPool(poolId);
           if (fresh === null || fresh.pool.state === "drained") return;
           yield* cancelRetryTimer(fresh.pool.poolId);
           holdStatusByPool.delete(fresh.pool.poolId);
@@ -1373,19 +1400,21 @@ const make = Effect.gen(function* () {
             state: isPoolFullyDrained(counts) ? "drained" : "draining",
             now,
           });
-        }).pipe(Effect.ignore),
+        }),
       );
-    }
+    yield* untilStored(
+      "stop of a parent's pools",
+      store
+        .listPoolsByParentThread(parentThreadId)
+        .pipe(Effect.flatMap(Effect.forEach((pool) => untilStored("stop", stop(pool))))),
+    );
   });
 
   const recoverPools: SlotPoolService["Service"]["recoverPools"] = Effect.fn(
     "SlotPoolService.recoverPools",
   )(function* () {
-    const pools = yield* store
-      .listNonDrainedPools()
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlotPoolSnapshot>));
-    for (const initial of pools) {
-      yield* poolLocks.withLock(
+    const recover = (initial: SlotPoolSnapshot) =>
+      poolLocks.withLock(
         initial.pool.poolId,
         Effect.gen(function* () {
           const snapshot = yield* store.getPool(initial.pool.poolId);
@@ -1429,16 +1458,18 @@ const make = Effect.gen(function* () {
               });
             }
           }
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Slot pool startup recovery failed", {
-              poolId: initial.pool.poolId,
-              cause,
-            }),
+        }),
+      );
+    yield* untilStored(
+      "startup recovery",
+      store
+        .listNonDrainedPools()
+        .pipe(
+          Effect.flatMap(
+            Effect.forEach((pool) => untilStored("recovery of a pool", recover(pool))),
           ),
         ),
-      );
-    }
+    );
   });
 
   // Runs for every domain event; returns immediately on non-matching events via indexed lookup.
@@ -1447,18 +1478,23 @@ const make = Effect.gen(function* () {
       if (event.type === "subagent.updated") {
         const task = event.payload;
         if (task.origin !== "app_owned") return;
+        const ending = leafEnding(task);
+        if (ending.kind !== "open") {
+          yield* untilStored(
+            "search for the slot of a leaf that ended",
+            Effect.gen(function* () {
+              const slot = (yield* store.findSlotByTaskId(task.id))?.slot;
+              if (slot === undefined) return;
+              if (ending.kind === "ended")
+                yield* onSlotTaskTerminal({ ...ending, ...slotRef(slot) });
+              else yield* onSlotUnknown({ ...ending, ...slotRef(slot) });
+            }),
+          );
+          return;
+        }
         const found = yield* store.findSlotByTaskId(task.id).pipe(Effect.orElseSucceed(() => null));
         if (found === null) return;
         const { slot } = found;
-        const ending = leafEnding(task);
-        if (ending.kind === "ended") {
-          yield* onSlotTaskTerminal({ ...ending, ...slotRef(slot) });
-          return;
-        }
-        if (ending.kind === "unconfirmed") {
-          yield* onSlotUnknown({ ...ending, ...slotRef(slot) });
-          return;
-        }
         if (task.status === "running" && slot.state === "LAUNCHING") {
           yield* onSlotTaskLive({
             ...slotRef(slot),

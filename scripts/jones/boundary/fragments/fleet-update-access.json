@@ -47,6 +47,7 @@
     "apps/server/src/jones/updates/preparation/protocol.ts",
     "apps/server/src/jones/updates/preparation/protocol.test.ts",
     "apps/server/src/jones/updates/preparation/stageArtifact.ts",
+    "apps/server/src/jones/updates/preparation/stageSlots.ts",
     "apps/server/src/jones/updates/preparation/sweep.ts",
     "apps/server/src/jones/updates/preparation/sweep.test.ts",
     "apps/server/src/jones/updates/preparation/cancellationBudget.ts",

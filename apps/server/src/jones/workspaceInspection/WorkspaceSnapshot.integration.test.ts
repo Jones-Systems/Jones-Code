@@ -17,6 +17,7 @@ import {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -51,6 +52,7 @@ const targetId = EnvironmentId.make("synthetic-target");
 const origin = "https://fixture.invalid";
 const token = "synthetic-test-bearer";
 const date = "2026-01-01T00:00:00.000Z";
+const renewedLinkEnd = DateTime.makeUnsafe("2026-02-20T00:00:00.000Z");
 
 const git = (cwd: string, ...args: string[]) =>
   NodeChildProcess.execFileSync("git", ["-C", cwd, ...args], {
@@ -219,6 +221,7 @@ it.effect(
             label: "Fixture",
             access: "read-only",
             peerLink: bearer !== "Bearer ordinary",
+            linkExpiresAt: renewedLinkEnd,
           });
         },
       });
@@ -297,8 +300,11 @@ it.effect(
         (yield* request(token, { threadId, checkoutId, worktreePath: fixture.target })).status,
       ).toBe(422);
 
+      const linkEnds: Array<{ generation: string; expiresAt: DateTime.Utc }> = [];
       const link = Layer.mock(Links.PeerLinks)({
         enabled: Effect.succeed(true),
+        recordExpiry: (_environmentId, generation, expiresAt) =>
+          Effect.sync(() => void linkEnds.push({ generation, expiresAt })),
         currentGeneration: () => Effect.succeedSome("generation"),
         resolve: () =>
           Effect.succeed({
@@ -349,6 +355,10 @@ it.effect(
         return yield* fetch.fetch(scope, input, Effect.void);
       }).pipe(Effect.provide(local));
 
+      // Both downloads used the link, so both keep the end the source answered with.
+      expect(linkEnds).toEqual(
+        Array.from({ length: 2 }, () => ({ generation: "generation", expiresAt: renewedLinkEnd })),
+      );
       expect(result).toMatchObject({
         localCopy: true,
         baseCommit: fixture.base,

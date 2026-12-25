@@ -70,6 +70,7 @@ import { isManualPicker, RoutingThreadPicker, type RoutingPickerPage } from "./R
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
+import { OrchestratorKeyboardBackdrop } from "./OrchestratorKeyboardBackdrop";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
 import {
   OrchestratorTabSwipeExclusion,
@@ -637,6 +638,10 @@ export function MobileOrchestratorScreen() {
           onSelect={selectTab}
         />
       </View>
+      {/* An iPad keyboard can float or split, so its height does not mark a covered strip. */}
+      {composerVisible && Platform.OS === "ios" && !Platform.isPad ? (
+        <OrchestratorKeyboardBackdrop />
+      ) : null}
       {picker ? (
         <RoutingThreadPicker
           threads={threads.filter((thread) => permitted.has(thread.environmentId))}

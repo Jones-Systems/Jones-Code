@@ -1,12 +1,17 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
+import * as ServerConfig from "../../config.ts";
+import { publishServiceLauncher, serviceLauncherDir } from "../../serviceLauncher.ts";
 import { make } from "./UpdateAdmissionFence.ts";
-import { launcherHandoffAttempt } from "./launcherHandoff.ts";
+import { launcherHandoffAttempt, startLauncherHandoff } from "./launcherHandoff.ts";
 
 it.effect("defers busy work without sending IPC and reopens the same admission fence", () =>
   Effect.gen(function* () {
@@ -111,4 +116,38 @@ it.effect("does not request a handoff through an unattached or already occupied 
     expect(calls).toBe(0);
     yield* occupied.release;
   }).pipe(Effect.scoped),
+);
+
+// The 0.1.17 launcher copies `t3` without its app and keeps running after a fixed server starts.
+it.effect.each([
+  ["before the launcher publishes its copy", false],
+  ["after the launcher published its copy", true],
+] as const)("a started Mac server gives an older launcher's copy its app %s", ([, published]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-launcher-copy-" });
+    const version = "0.1.18-preview.20261226.100.1";
+    const runtime = path.join(baseDir, "runtime", "versions", version);
+    const app = path.join(runtime, "Jones Code.app");
+    yield* fs.makeDirectory(runtime, { recursive: true });
+    yield* fs.writeFileString(path.join(runtime, "t3"), "#!/bin/sh\n");
+    const copyFolder = serviceLauncherDir(baseDir);
+    const olderLauncherPublishes = Effect.promise(() =>
+      publishServiceLauncher(copyFolder, path.join(runtime, "t3"), version),
+    );
+    if (published) yield* olderLauncherPublishes;
+    yield* fs.makeDirectory(app);
+    const start = (managed: boolean) =>
+      startLauncherHandoff({ managed, currentVersion: version }).pipe(
+        Effect.provide(ServerConfig.layerTest(baseDir, baseDir)),
+      );
+
+    yield* start(false);
+    expect(yield* fs.exists(path.join(copyFolder, "Jones Code.app"))).toBe(false);
+    yield* start(true);
+    expect(yield* fs.realPath(path.join(copyFolder, "Jones Code.app"))).toBe(
+      yield* fs.realPath(app),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

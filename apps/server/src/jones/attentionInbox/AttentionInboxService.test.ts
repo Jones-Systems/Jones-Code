@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  AttentionInboxError,
   AttentionInboxEvent,
   type AttentionInboxItem,
 } from "@t3tools/contracts/jones/attentionInbox";
@@ -11,6 +12,7 @@ import {
 } from "@t3tools/contracts/jones/destructiveGuardHold";
 import { ReadPriority, type SqliteReadPriority } from "@t3tools/shared/jones/sqliteReadPriority";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -38,6 +40,7 @@ import {
   layer,
   partitionEncodableAttentionInboxItems,
 } from "./AttentionInboxService.ts";
+import { makeGuardedRead, refreshDelayMillis } from "./guardedRead.ts";
 
 const decodeDestructiveGuardHold = Schema.decodeSync(DestructiveGuardHold);
 
@@ -692,6 +695,250 @@ describe("AttentionInbox events", () => {
               const priority = yield* ReadPriority;
               yield* Ref.update(priorities, (all) => [...all, priority]);
             }),
+        },
+      );
+    }),
+  );
+});
+
+describe("guarded inbox read", () => {
+  const unavailable = new AttentionInboxError({ code: "storage_unavailable" });
+
+  it("pauses longer after each troubled read, up to 15 seconds", () => {
+    assert.deepStrictEqual(
+      [1, 2, 3, 4, 50].map(refreshDelayMillis),
+      [4_000, 8_000, 15_000, 15_000, 15_000],
+    );
+  });
+
+  it.effect("stops waiting for a slow read without starting a second one, and uses it late", () =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const release = yield* Deferred.make<string>();
+      const get = yield* makeGuardedRead({
+        name: "test",
+        minAgeMillis: 0,
+        // A started SQLite statement ignores interruption, so this one does too.
+        read: Effect.suspend(() => {
+          starts += 1;
+          if (starts === 1) return Effect.succeed("first");
+          return starts === 2
+            ? Effect.uninterruptible(Deferred.await(release))
+            : Effect.succeed("new");
+        }),
+      });
+      assert.strictEqual(yield* get("explicit"), "first");
+
+      const periodic = yield* Effect.forkChild(get("periodic"));
+      const explicit = yield* Effect.forkChild(Effect.flip(get("explicit")));
+      yield* TestClock.adjust("5 seconds");
+      assert.strictEqual(yield* Fiber.join(periodic), "first");
+      assert.strictEqual((yield* Fiber.join(explicit)).code, "storage_unavailable");
+
+      // Overdue: routine and change refreshes return at once, and an explicit read joins it.
+      assert.strictEqual(yield* get("periodic"), "first");
+      assert.strictEqual(yield* get("changed"), "first");
+      const joined = yield* Effect.forkChild(get("explicit"));
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(starts, 2);
+
+      yield* Deferred.succeed(release, "late");
+      assert.strictEqual(yield* Fiber.join(joined), "late");
+      assert.strictEqual(yield* get("periodic"), "late");
+      assert.strictEqual(starts, 2);
+      yield* TestClock.adjust("4 seconds");
+      assert.strictEqual(yield* get("periodic"), "new");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps its place when the caller leaves a read that cannot be stopped", () =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const release = yield* Deferred.make<void>();
+      const get = yield* makeGuardedRead({
+        name: "test",
+        minAgeMillis: 0,
+        read: Effect.suspend(() => {
+          starts += 1;
+          return starts === 1
+            ? Effect.uninterruptible(Deferred.await(release)).pipe(
+                Effect.andThen(Effect.yieldNow),
+                Effect.as("abandoned"),
+              )
+            : Effect.succeed("fresh");
+        }),
+      });
+      const leader = yield* Effect.forkChild(get("explicit"));
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(leader);
+      const next = yield* Effect.forkChild(get("explicit"));
+      yield* Effect.yieldNow;
+      assert.strictEqual(starts, 1);
+      yield* Deferred.succeed(release, undefined);
+      assert.strictEqual(yield* Fiber.join(next), "fresh");
+      assert.strictEqual(starts, 2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    { name: "pauses after a slow read is interrupted", seconds: 3, paused: true },
+    { name: "does not pause after a quick read is interrupted", seconds: 0, paused: false },
+  ])("$name", ({ seconds, paused }) =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const get = yield* makeGuardedRead({
+        name: "test",
+        minAgeMillis: 0,
+        read: Effect.suspend(() => {
+          starts += 1;
+          return starts === 2 ? Effect.never : Effect.succeed(`read ${starts}`);
+        }),
+      });
+      yield* get("explicit");
+      const leader = yield* Effect.forkChild(get("explicit"));
+      yield* TestClock.adjust(`${seconds} seconds`);
+      yield* Fiber.interrupt(leader);
+      yield* Effect.yieldNow;
+      assert.strictEqual(yield* get("periodic"), paused ? "read 1" : "read 3");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("spaces out refreshes while reads fail, lets a request through, and recovers", () =>
+    Effect.gen(function* () {
+      let failing = false;
+      const startedAt: Array<number> = [];
+      const get = yield* makeGuardedRead({
+        name: "test",
+        minAgeMillis: 0,
+        read: Effect.gen(function* () {
+          startedAt.push(yield* Clock.currentTimeMillis);
+          if (failing) return yield* unavailable;
+          return "value";
+        }),
+      });
+      const refreshFor = Effect.fnUntraced(function* (seconds: number) {
+        startedAt.length = 0;
+        const from = yield* Clock.currentTimeMillis;
+        for (let second = 0; second < seconds; second += 1) {
+          assert.strictEqual(yield* get("periodic"), "value");
+          yield* TestClock.adjust("1 second");
+        }
+        return startedAt.map((time) => (time - from) / 1_000);
+      });
+      yield* get("explicit");
+      failing = true;
+      assert.deepStrictEqual(yield* refreshFor(45), [0, 4, 12, 27, 42]);
+
+      // Fifteen seconds of pause are running, and a request or a known change still reads.
+      startedAt.length = 0;
+      yield* Effect.flip(get("explicit"));
+      assert.strictEqual(yield* get("changed"), "value");
+      assert.strictEqual(startedAt.length, 2);
+
+      failing = false;
+      yield* get("explicit");
+      assert.deepStrictEqual(yield* refreshFor(3), [0, 1, 2]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("AttentionInbox subscription in trouble", () => {
+  const seedQuestion = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* insertThread(sql, "t-question");
+    yield* insertRuntimeRequest(sql, {
+      id: "req-question",
+      threadId: "t-question",
+      kind: "user_input",
+      status: "pending",
+      createdAt: "2026-12-06T12:05:00.000Z",
+    });
+  });
+
+  it.effect("stays open while reads fail and shows a new approval after they recover", () =>
+    Effect.gen(function* () {
+      const holdsRef = yield* Ref.make<ReadonlyArray<GuardHold>>([]);
+      const changes = yield* PubSub.sliding<void>(1);
+      let failing = false;
+      let second = false;
+      yield* withInbox(
+        holdsRef,
+        changes,
+        (inbox) =>
+          Effect.gen(function* () {
+            const events: Array<AttentionInboxEvent> = [];
+            const subscription = yield* inbox.events.pipe(
+              Stream.runForEach((event) => Effect.sync(() => events.push(event))),
+              Effect.forkChild,
+            );
+            yield* TestClock.adjust("1 second");
+            assert.strictEqual(events.length, 1);
+            failing = true;
+            yield* TestClock.adjust("1 minute");
+            assert.strictEqual(events.length, 1);
+            assert.isUndefined(subscription.pollUnsafe());
+
+            // Requests cannot be read, and a guard hold still arrives at once.
+            yield* Ref.set(holdsRef, [hold("hold-1", "t-holder", "2026-12-06T12:09:00.000Z")]);
+            yield* PubSub.publish(changes, undefined);
+            yield* TestClock.adjust("1 second");
+            assert.strictEqual(events.length, 2);
+
+            failing = false;
+            contexts["req-question-2"] = contexts["req-question"];
+            second = true;
+            yield* TestClock.adjust("17 seconds");
+            const last = events.at(-1);
+            assert.strictEqual(last?.type === "upsert" ? last.item.itemId : "", "req-question-2");
+            yield* Fiber.interrupt(subscription);
+          }),
+        {
+          seed: seedQuestion,
+          projections: {
+            onGetThreadShell: (threadId) =>
+              failing && threadId === "t-question" ? Effect.die("database is busy") : Effect.void,
+            shellOverride: (threadId) =>
+              threadId === "t-question"
+                ? shell("t-question", second ? "req-question-2" : "req-question")
+                : threads.holder,
+          },
+        },
+      );
+    }),
+  );
+
+  it.effect("opens once reads recover instead of ending the subscription", () =>
+    Effect.gen(function* () {
+      const holdsRef = yield* Ref.make<ReadonlyArray<GuardHold>>([]);
+      const changes = yield* PubSub.sliding<void>(1);
+      let reads = 0;
+      yield* withInbox(
+        holdsRef,
+        changes,
+        (inbox) =>
+          Effect.gen(function* () {
+            const opening = yield* inbox.events.pipe(
+              Stream.take(1),
+              Stream.runCollect,
+              Effect.forkChild,
+            );
+            yield* TestClock.adjust("20 seconds");
+            const [event] = yield* Fiber.join(opening);
+            assert.deepStrictEqual(
+              event?.type === "snapshot" ? event.snapshot.items.map((item) => item.itemId) : [],
+              ["req-question"],
+            );
+            assert.strictEqual(reads, 3);
+          }),
+        {
+          seed: seedQuestion,
+          projections: {
+            onGetThreadShell: () =>
+              Effect.suspend(() => {
+                reads += 1;
+                return reads < 3 ? Effect.die("database is busy") : Effect.void;
+              }),
+          },
         },
       );
     }),
