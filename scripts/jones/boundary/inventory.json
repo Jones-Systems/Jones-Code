@@ -4279,6 +4279,7 @@
     "packages/client-runtime/src/state/resumeThread.ts": "accepted-shared",
     "packages/client-runtime/src/state/threadFamilies.ts": "accepted-shared",
     "patches/@cursor__sdk@1.5.5.patch": "accepted-shared",
+    "patches/expo-modules-jsi@58.0.23.patch": "accepted-shared",
     "patches/expo-network@58.0.5.patch": "accepted-shared",
     "patches/effect@4.2.0.patch": "accepted-shared",
     "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx": "jones-tests-in-upstream",

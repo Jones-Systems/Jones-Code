@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- the priority test compares with this process through node:os.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -107,6 +106,15 @@ it("build jobs default to a third of the CPUs and never exceed six", () => {
     assert.strictEqual(nativeBuildJobs(invalid, 12), 4);
 });
 
+it("xcodebuild tells the build nested in expo-modules-jsi to stay at two jobs", () => {
+  const { args } = nativeBuildInvocation("xcodebuild", ["build"], {
+    jobs: 6,
+    platform: "darwin",
+    gradlew: "gradlew",
+  });
+  assert.include(args, "JONES_NESTED_XCODE_JOBS=2");
+});
+
 it("gradle gets bounded workers and a low-priority daemon, without stacking nice", () => {
   const gradle = (platform: NodeJS.Platform) =>
     nativeBuildInvocation("gradle", ["app:assembleDebug"], {
@@ -156,7 +164,7 @@ it.layer(NodeServices.layer)("heavy build commands", (it) => {
       assert.strictEqual(yield* read("pod.args"), "install");
       assert.strictEqual(
         yield* read("xcrun.args"),
-        "xcodebuild -jobs 1 -scheme App build SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO",
+        "xcodebuild -jobs 1 -scheme App build SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO JONES_NESTED_XCODE_JOBS=1",
       );
     }),
   );

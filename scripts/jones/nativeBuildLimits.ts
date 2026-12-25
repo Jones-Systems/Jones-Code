@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- sizes the build with node:os.
 import * as NodeOS from "node:os";
 
 /** A native client build shares its machine: a third of the CPUs, and never more than this. */
@@ -33,6 +32,9 @@ export const nativeBuildInvocation = (
           // Xcode gives each whole-module Swift compile one thread per CPU, whatever -jobs says.
           // Off means one thread; the object files are the same.
           "SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO",
+          // expo-modules-jsi runs its own xcodebuild inside one of these jobs and drops the
+          // environment. Its patch reads this setting; two at most, as they add to this build's.
+          `JONES_NESTED_XCODE_JOBS=${Math.min(options.jobs, 2)}`,
         ],
         nice: posix,
       };
