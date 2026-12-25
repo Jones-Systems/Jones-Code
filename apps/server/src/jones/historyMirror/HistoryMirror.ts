@@ -46,7 +46,11 @@ import * as Config from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { backgroundRead } from "../serverParallelism/readClassification.ts";
-import { makeHistoryMirrorControl, type SubscriptionRow } from "./controlStore.ts";
+import {
+  makeHistoryMirrorControl,
+  type SubscriptionPatch,
+  type SubscriptionRow,
+} from "./controlStore.ts";
 import { postPeer, type PeerPostOutcome } from "./peerHttp.ts";
 import {
   failure,
@@ -72,7 +76,8 @@ const OFFLINE_BACKOFF_SECONDS = [15, 30, 60, 120, 240, 300] as const;
 const MAX_PAGES_PER_BURST = 20;
 /** Threads per targeted refetch; the sync request allows at most 50. */
 const TARGETED_BATCH = 50;
-const INVENTORY_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const INVENTORY_INTERVAL_MS = DAY_MS;
 const WAKE_DEBOUNCE = Duration.seconds(2);
 const MAX_IDLE = Duration.seconds(60);
 const TICKET_REFRESH_MS = 12 * 60 * 60 * 1000;
@@ -117,6 +122,9 @@ export class ReplicaFailure extends Data.TaggedError("HistoryMirrorReplicaFailur
   readonly corrupt: boolean;
   readonly cause: unknown;
 }> {}
+
+/** The copy was purged while its sync was under way, so the rest of that sync is dropped. */
+class CopyPurged extends Schema.TaggedError<CopyPurged>()("HistoryMirrorCopyPurged", {}) {}
 
 export type SyncOutcome =
   | "fresh"
@@ -207,10 +215,33 @@ export const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const replicas = new Map<string, Replica>();
   const wakeQueue = yield* Queue.sliding<EnvironmentId>(64);
+  /** Held across one sync write or one whole purge; taken before `lock`, never inside it. */
+  const writes = yield* Semaphore.make(1);
+  const purges = new Map<string, number>();
 
+  /**
+   * How a sync that starts now writes its copy. A purge answers at once instead of waiting for
+   * the source, so the writes left after it fail rather than put the copy back.
+   */
+  const copyWriter = (source: EnvironmentId) => {
+    const started = purges.get(source);
+    return <A, E>(write: Effect.Effect<A, E>): Effect.Effect<A, E | CopyPurged> =>
+      writes.withPermits(1)(
+        Effect.suspend((): Effect.Effect<A, E | CopyPurged> =>
+          purges.get(source) === started ? write : Effect.fail(new CopyPurged()),
+        ),
+      );
+  };
+
+  /** The replica is empty: the next sync copies everything, and until then there is no copy. */
   const resetCursor = (source: EnvironmentId) =>
     control
-      .patchSubscription(source, { cursorJson: null, sourceEpoch: null, syncState: "idle" })
+      .patchSubscription(source, {
+        cursorJson: null,
+        sourceEpoch: null,
+        lastSyncedAt: null,
+        syncState: "idle",
+      })
       .pipe(Effect.ignore);
 
   /** Whether the subscription is still on, read between pages so a disable stops a long round. */
@@ -219,6 +250,27 @@ export const make = Effect.gen(function* () {
       backgroundRead,
       Effect.map((current) => current !== null && current.enabled === 1),
       Effect.orElseSucceed(() => false),
+    );
+
+  /** Runs inside `lock`. */
+  const attempt = <A>(source: EnvironmentId, replica: Replica, run: () => A) =>
+    Effect.try({
+      try: run,
+      catch: (error) =>
+        new ReplicaFailure({ corrupt: error instanceof ReplicaCorruptError, cause: error }),
+    }).pipe(
+      Effect.catchIf(
+        (error) => error.corrupt,
+        (error) =>
+          Effect.gen(function* () {
+            yield* Effect.logWarning("History mirror replica was corrupt; rebuilding it.");
+            replica.destroy();
+            replicas.delete(source);
+            replicas.set(source, Replica.open(config.stateDir, source).replica);
+            yield* resetCursor(source);
+            return yield* error;
+          }),
+      ),
     );
 
   /** Runs `use` against the source's replica; a corrupt file is replaced and its cursor reset. */
@@ -233,36 +285,22 @@ export const make = Effect.gen(function* () {
         if (replica === undefined) {
           if (options?.create !== true && !Replica.exists(config.stateDir, source))
             return undefined;
-          const opened = Replica.open(config.stateDir, source);
-          replica = opened.replica;
+          replica = Replica.open(config.stateDir, source).replica;
           replicas.set(source, replica);
-          if (opened.rebuilt) yield* resetCursor(source);
+          // No page was ever applied to this file: it is new, or it replaced one that was lost,
+          // corrupt or written by a newer server. The saved cursor describes that other file.
+          const opened = replica;
+          if (yield* attempt(source, opened, () => opened.meta().syncedAt === null))
+            yield* resetCursor(source);
         }
         const current = replica;
-        return yield* Effect.try({
-          try: () => use(current),
-          catch: (error) =>
-            new ReplicaFailure({ corrupt: error instanceof ReplicaCorruptError, cause: error }),
-        }).pipe(
-          Effect.catchIf(
-            (error) => error.corrupt,
-            (error) =>
-              Effect.gen(function* () {
-                yield* Effect.logWarning("History mirror replica was corrupt; rebuilding it.");
-                current.destroy();
-                replicas.delete(source);
-                const opened = Replica.open(config.stateDir, source);
-                replicas.set(source, opened.replica);
-                yield* resetCursor(source);
-                return yield* error;
-              }),
-          ),
-        );
+        return yield* attempt(source, current, () => use(current));
       }),
     );
 
   const purge: HistoryMirror["Service"]["purge"] = Effect.fn("HistoryMirror.purge")(
     function* (source, reason) {
+      purges.set(source, (purges.get(source) ?? 0) + 1);
       const existed = yield* lock
         .withPermits(1)(
           Effect.sync(() => {
@@ -282,6 +320,7 @@ export const make = Effect.gen(function* () {
           sourceEpoch: null,
           leaseExpiresAt: null,
           lastSyncedAt: null,
+          evictedThreadCount: 0,
           lastError: reason,
           syncState:
             reason === "grant_disabled" || reason === "session_revoked" ? "revoked" : "idle",
@@ -290,6 +329,7 @@ export const make = Effect.gen(function* () {
       yield* Effect.logInfo("History mirror purged").pipe(Effect.annotateLogs({ source, reason }));
       return existed;
     },
+    (effect) => writes.withPermits(1)(effect),
   );
 
   const view = Effect.fn("HistoryMirror.view")(function* (row: SubscriptionRow) {
@@ -350,7 +390,16 @@ export const make = Effect.gen(function* () {
     message: string,
   ) {
     const now = yield* nowIso;
-    if (row.lease_expires_at !== null && row.lease_expires_at <= now) {
+    let expiresAt = row.lease_expires_at;
+    if (expiresAt === null) {
+      // The first round never finished, so no lease was written. Its last page counts instead.
+      const meta = yield* withReplica(source, (replica) => replica.meta()).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (meta !== undefined && meta.syncedAt !== null)
+        expiresAt = addMillis(meta.syncedAt, meta.offlineRetentionDays * DAY_MS);
+    }
+    if (expiresAt !== null && expiresAt <= now) {
       yield* purge(source, "lease_expired");
       return "purged" as const;
     }
@@ -379,13 +428,16 @@ export const make = Effect.gen(function* () {
 
   const syncOnce: HistoryMirror["Service"]["syncOnce"] = Effect.fn("HistoryMirror.syncOnce")(
     function* (source) {
+      const write = copyWriter(source);
+      const patch = (changes: SubscriptionPatch) =>
+        write(control.patchSubscription(source, changes));
       const initial = yield* control.getSubscription(source).pipe(backgroundRead);
       if (initial === null || initial.enabled !== 1) return "disabled" as const;
       // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
-      yield* withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore);
+      yield* write(withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore));
       const row = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? initial;
       const startedAt = yield* nowIso;
-      yield* control.patchSubscription(source, { lastAttemptAt: startedAt });
+      yield* patch({ lastAttemptAt: startedAt });
       if (links === undefined || http === undefined)
         return yield* offline(source, row, "This environment cannot reach linked environments.");
       const stored = yield* links.get(source).pipe(Effect.orElseSucceed(Option.none));
@@ -407,7 +459,7 @@ export const make = Effect.gen(function* () {
       }
       const link = resolved.success;
       if (link.capabilities.threadHistoryMirrorVersion !== THREAD_HISTORY_MIRROR_VERSION) {
-        yield* control.patchSubscription(source, {
+        yield* patch({
           syncState: "unsupported",
           lastError: "The source does not support thread-history mirroring.",
         });
@@ -417,7 +469,7 @@ export const make = Effect.gen(function* () {
         postPeer(http, links, link, route, body, schema, {
           maxBytes: HISTORY_MIRROR_LIMITS.syncResponseBytes,
           timeout: Duration.toMillis(PEER_TIMEOUT),
-        });
+        }).pipe(Effect.tap(() => write(Effect.void)));
 
       let state: CursorState =
         row.cursor_json === null
@@ -429,7 +481,9 @@ export const make = Effect.gen(function* () {
       let complete = false;
 
       const applySync = (page: HistoryMirrorSyncResponse) =>
-        withReplica(source, (replica) => replica.applyPage(page, startedAt), { create: true });
+        write(
+          withReplica(source, (replica) => replica.applyPage(page, startedAt), { create: true }),
+        );
 
       for (let pages = 0; pages < MAX_PAGES_PER_BURST; pages++) {
         const outcome = yield* post(
@@ -447,7 +501,7 @@ export const make = Effect.gen(function* () {
         if (outcome._tag === "refused") return yield* refused(source, outcome);
         const page = outcome.value;
         if (page.sourceEnvironmentId !== source) {
-          yield* control.patchSubscription(source, {
+          yield* patch({
             syncState: "error",
             lastError: "The linked peer answered as a different environment.",
           });
@@ -475,7 +529,7 @@ export const make = Effect.gen(function* () {
         grantRevision = page.grantRevision;
         retentionDays = page.offlineRetentionDays;
         yield* applySync(page);
-        yield* storeKey(source, page.mirrorKey);
+        yield* write(storeKey(source, page.mirrorKey));
         const roundStartedAt = state.roundStartedAt ?? page.generatedAt;
         if (page.hasMore) {
           state = { ...state, cursor: page.nextCursor, roundStartedAt };
@@ -488,7 +542,7 @@ export const make = Effect.gen(function* () {
             lastInventoryAt: state.lastInventoryAt,
           };
         }
-        yield* control.patchSubscription(source, {
+        yield* patch({
           cursorJson: encodeCursor(state),
           sourceEpoch: epoch,
           grantRevision,
@@ -503,39 +557,45 @@ export const make = Effect.gen(function* () {
         // The round has more pages. Reconciling or calling the replica fresh now would treat a
         // partial copy as whole (and an inventory would refetch the rest in one unbounded pass),
         // so the cursor is saved and the next burst carries on.
-        yield* control.patchSubscription(source, { lastError: null, syncState: "syncing" });
+        yield* patch({ lastError: null, syncState: "syncing" });
         return "syncing" as const;
       }
 
       const nowMs = yield* Clock.currentTimeMillis;
-      if (
+      const inventoryDue =
         state.lastInventoryAt === null ||
-        nowMs - Date.parse(state.lastInventoryAt) >= INVENTORY_INTERVAL_MS
-      ) {
-        const reconciled = yield* reconcile(source, post);
+        nowMs - Date.parse(state.lastInventoryAt) >= INVENTORY_INTERVAL_MS;
+      if (inventoryDue) {
+        const reconciled = yield* reconcile(source, post, write);
         if (reconciled !== "ok") return reconciled;
         state = { ...state, lastInventoryAt: yield* nowIso };
       }
 
       const subscription = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? row;
-      const eviction = yield* withReplica(source, (replica) =>
-        replica.evict(subscription.max_bytes),
+      const eviction = yield* write(
+        withReplica(source, (replica) => replica.evict(subscription.max_bytes, inventoryDue)),
       );
       const finishedAt = yield* nowIso;
-      yield* control.patchSubscription(source, {
+      yield* patch({
         cursorJson: encodeCursor(state),
         lastSyncedAt: finishedAt,
         lastError: null,
         syncState: eviction === undefined || eviction.withinBudget ? "fresh" : "error",
-        leaseExpiresAt: addMillis(finishedAt, retentionDays * 24 * 60 * 60 * 1000),
-        ...(eviction === undefined
+        leaseExpiresAt: addMillis(finishedAt, retentionDays * DAY_MS),
+        ...(eviction?.evictedThreadCount === undefined
           ? {}
-          : { evictedThreadCount: subscription.evicted_thread_count + eviction.threadsEvicted }),
+          : { evictedThreadCount: eviction.evictedThreadCount }),
       });
       return "fresh" as const;
     },
     (effect, source) =>
       effect.pipe(
+        Effect.catchTags({
+          HistoryMirrorCopyPurged: () =>
+            stillEnabled(source).pipe(
+              Effect.map((enabled) => (enabled ? ("purged" as const) : ("disabled" as const))),
+            ),
+        }),
         // Any cause, so a sync that inherits an interrupt from shared work backs off like any other.
         Effect.catchCause((cause) => {
           const error = Cause.squash(cause);
@@ -565,7 +625,8 @@ export const make = Effect.gen(function* () {
       route: string,
       body: unknown,
       schema: Schema.Decoder<A>,
-    ) => Effect.Effect<PeerPostOutcome<A>>,
+    ) => Effect.Effect<PeerPostOutcome<A>, CopyPurged>,
+    write: ReturnType<typeof copyWriter>,
   ) {
     const remote = new Map<string, string>();
     let after: string | null = null;
@@ -579,10 +640,12 @@ export const make = Effect.gen(function* () {
       if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
       if (outcome._tag === "refused") return yield* refused(source, outcome);
       if (inventoryDigest(outcome.value.entries) !== outcome.value.digest) {
-        yield* control.patchSubscription(source, {
-          syncState: "error",
-          lastError: "The source's inventory digest did not match.",
-        });
+        yield* write(
+          control.patchSubscription(source, {
+            syncState: "error",
+            lastError: "The source's inventory digest did not match.",
+          }),
+        );
         return "error" as const;
       }
       for (const entry of outcome.value.entries) remote.set(entry.threadId, entry.updatedAt);
@@ -595,7 +658,7 @@ export const make = Effect.gen(function* () {
     const differ = [...remote].flatMap(([threadId, updatedAt]) =>
       local.get(threadId) === updatedAt ? [] : [threadId],
     );
-    yield* withReplica(source, (replica) => replica.deleteThreads(gone));
+    yield* write(withReplica(source, (replica) => replica.deleteThreads(gone)));
     for (let index = 0; index < differ.length; index += TARGETED_BATCH) {
       if (index > 0 && !(yield* stillEnabled(source))) return "disabled" as const;
       let batch = differ.slice(index, index + TARGETED_BATCH);
@@ -617,7 +680,7 @@ export const make = Effect.gen(function* () {
         if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
         if (outcome._tag === "refused") return yield* refused(source, outcome);
         const startedAt = yield* nowIso;
-        yield* withReplica(source, (replica) => replica.applyPage(outcome.value, startedAt));
+        yield* write(withReplica(source, (replica) => replica.applyPage(outcome.value, startedAt)));
         const returned = new Set<string>(outcome.value.threads.map((thread) => thread.threadId));
         const missing = batch.filter((threadId) => !returned.has(threadId));
         if (missing.length === batch.length) break;
@@ -774,6 +837,8 @@ export const make = Effect.gen(function* () {
     operation: MirrorOperation,
     extraExclusions: ReadonlyArray<string>,
   ) {
+    // Opening first, as a sync does: a replaced file resets the row before it is read.
+    yield* withReplica(source, () => undefined).pipe(Effect.ignore);
     const row = yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null));
     if (row === null || row.enabled !== 1 || row.last_synced_at === null) return undefined;
     const now = yield* nowIso;
@@ -927,6 +992,13 @@ export const make = Effect.gen(function* () {
         backgroundRead,
         Effect.orElseSucceed(() => []),
       );
+      // Turned off but still on disk: the server stopped before the purge, or an older one let a
+      // sync write the copy back.
+      for (const row of rows) {
+        const source = row.source_environment_id as EnvironmentId;
+        if (row.enabled !== 1 && Replica.exists(config.stateDir, source))
+          yield* purge(source, "disabled");
+      }
       for (const row of rows) {
         const source = row.source_environment_id as EnvironmentId;
         if (row.enabled !== 1) continue;

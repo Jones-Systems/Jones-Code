@@ -26,6 +26,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Fixture from "../jones/threadResultDependencies/testkit.ts";
 import { DependencyCommit } from "../jones/threadResultDependencies/DependencyCommit.ts";
@@ -33,6 +34,7 @@ import * as Planned from "../jones/updates/PlannedUpdateContinuityService.ts";
 import * as RemoteReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Registry from "./ProviderAdapterRegistry.ts";
+import * as Startup from "../serverRuntimeStartup.ts";
 import * as Replay from "../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -47,11 +49,13 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Core recovery tests never execute a provider"),
 } as Adapter.ProviderAdapter["Service"];
-const runtime = Replay.layerWithRegistry(
-  { name: "core-command-recovery" },
-  Registry.layerFromAdapters([adapter]),
-  { databaseLayer: Sqlite.layerMemory, runEffectWorker: false, runContinuationWorker: false },
-).pipe(Layer.provideMerge(Fixture.layer));
+const runtimeWithAccounts = (accounts: ReadonlyArray<typeof adapter>) =>
+  Replay.layerWithRegistry(
+    { name: "core-command-recovery" },
+    Registry.layerFromAdapters(accounts),
+    { databaseLayer: Sqlite.layerMemory, runEffectWorker: false, runContinuationWorker: false },
+  ).pipe(Layer.provideMerge(Fixture.layer));
+const runtime = runtimeWithAccounts([adapter]);
 
 it.effect(
   "failover recovery retains unresolved evidence without a registered native provider and never creates a replacement run",
@@ -422,55 +426,134 @@ it.effect.each([false, true])(
   },
 );
 
+const linkedQuestion: RemoteTaskObservation = {
+  schemaVersion: "t3.remote-task-observation/v1",
+  environmentId: EnvironmentId.make("remote-core"),
+  threadId: ThreadId.make("remote-child"),
+  originalRunId: RunId.make("remote-original"),
+  blockingQuestions: {
+    resumeToken: "core-question",
+    requests: [
+      {
+        requestId: RuntimeRequestId.make("remote/question"),
+        runId: RunId.make("remote-original"),
+      },
+    ],
+  },
+};
+const linkedTask = (threadId: ThreadId, runId: RunId): OrchestrationV2Subagent => ({
+  id: NodeId.make("core-remote:task"),
+  threadId,
+  runId,
+  parentNodeId: NodeId.make("core-parent-node"),
+  origin: "app_owned",
+  createdBy: "agent",
+  driver: ProviderDriverKind.make("remote"),
+  providerInstanceId: instanceId,
+  providerThreadId: null,
+  childThreadId: null,
+  remoteChild: {
+    environmentId: linkedQuestion.environmentId,
+    threadId: linkedQuestion.threadId,
+    runId: linkedQuestion.originalRunId,
+    label: "Remote",
+  },
+  nativeTaskRef: null,
+  prompt: "Question fixture",
+  title: null,
+  model: null,
+  status: "running",
+  result: null,
+  startedAt: Fixture.time,
+  completedAt: null,
+  updatedAt: Fixture.time,
+});
+
+it.effect.each(["lost its provider account", "moved to another computer"] as const)(
+  "the server starts while a thread that %s refuses a linked task's question",
+  (state) => {
+    const accounts = [adapter];
+    return Effect.gen(function* () {
+      const f = yield* seedQueuedDispatchTarget;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = f.receiver.id;
+      const task = linkedTask(threadId, f.receiverRun.id);
+      const moved = state === "moved to another computer";
+      // A linked task holds its thread here until the turn that started it is rewound.
+      const status = moved ? "rolled_back" : "completed";
+      yield* f.sink.write({
+        events: [
+          f.event({ type: "subagent.updated", threadId, payload: task }),
+          f.event({
+            type: "run.updated",
+            threadId,
+            runId: f.receiverRun.id,
+            payload: { ...f.receiverRun, status, completedAt: Fixture.time },
+          }),
+        ],
+      });
+      if (moved) {
+        const move = {
+          handoffId: "move-1",
+          environmentId: EnvironmentId.make("other-computer"),
+          label: "Other computer",
+        };
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("move:departing"),
+          threadId,
+          expected: null,
+          handoff: { state: "departing", ...move },
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("move:departed"),
+          threadId,
+          expected: "departing",
+          handoff: { state: "departed", ...move, threadId: ThreadId.make("moved-thread") },
+        });
+      } else accounts.pop();
+      yield* orchestrator.observeRemoteTask({
+        parentThreadId: threadId,
+        taskId: task.id,
+        observation: linkedQuestion,
+      });
+      const workerStarts = yield* Ref.make(0);
+      const start = Startup.runOrderedV2StartupPhases({
+        importLegacyShells: Effect.void,
+        recover: Effect.void,
+        recoverCodexFailover: orchestrator.recoverCodexFailover,
+        recoverSelfSettlements: orchestrator.recoverSelfSettlements,
+        recoverDelegatedTasks: orchestrator.recoverDelegatedTasks,
+        recoverRemoteTaskQuestions: Startup.recoverTaskQuestions(
+          orchestrator.recoverRemoteTaskQuestions,
+        ),
+        recoverPlannedUpdateQueues: orchestrator.recoverPlannedUpdateQueues,
+        startEffectWorker: Ref.update(workerStarts, (starts) => starts + 1),
+        autoBootstrap: Effect.void,
+      });
+      yield* start;
+      // The refusal has a stored receipt, so adding the account back does not clear it.
+      if (!moved) accounts.push(adapter);
+      yield* start;
+      assert.equal(yield* Ref.get(workerStarts), 2);
+      const saved = yield* f.sql<{
+        notices_json: string;
+      }>`SELECT notices_json FROM jones_remote_task_observations WHERE task_id = ${task.id}`;
+      assert.include(saved[0]?.notices_json, "remote/question");
+    }).pipe(Effect.provide(runtimeWithAccounts(accounts)));
+  },
+);
+
 it.effect(
   "restores remote question observations through the actual under-parent-lock dispatch and replays once",
   () =>
     Effect.gen(function* () {
       const f = yield* seedQueuedDispatchTarget;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const taskId = NodeId.make("core-remote:task");
-      const observation: RemoteTaskObservation = {
-        schemaVersion: "t3.remote-task-observation/v1",
-        environmentId: EnvironmentId.make("remote-core"),
-        threadId: ThreadId.make("remote-child"),
-        originalRunId: RunId.make("remote-original"),
-        blockingQuestions: {
-          resumeToken: "core-question",
-          requests: [
-            {
-              requestId: RuntimeRequestId.make("remote/question"),
-              runId: RunId.make("remote-original"),
-            },
-          ],
-        },
-      };
-      const task: OrchestrationV2Subagent = {
-        id: taskId,
-        threadId: f.receiver.id,
-        runId: f.receiverRun.id,
-        parentNodeId: NodeId.make("core-parent-node"),
-        origin: "app_owned",
-        createdBy: "agent",
-        driver: ProviderDriverKind.make("remote"),
-        providerInstanceId: instanceId,
-        providerThreadId: null,
-        childThreadId: null,
-        remoteChild: {
-          environmentId: observation.environmentId,
-          threadId: observation.threadId,
-          runId: observation.originalRunId,
-          label: "Remote",
-        },
-        nativeTaskRef: null,
-        prompt: "Question fixture",
-        title: null,
-        model: null,
-        status: "running",
-        result: null,
-        startedAt: Fixture.time,
-        completedAt: null,
-        updatedAt: Fixture.time,
-      };
+      const observation = linkedQuestion;
+      const task = linkedTask(f.receiver.id, f.receiverRun.id);
+      const taskId = task.id;
       yield* f.sink.write({
         events: [f.event({ type: "subagent.updated", threadId: f.receiver.id, payload: task })],
       });

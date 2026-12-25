@@ -961,12 +961,12 @@ function ThreadDetailBody(
     return {
       key,
       icon: key === "user-action" ? "user.exclamation" : work.waiting ? "person.2" : "terminal",
-      label: work.title,
+      label: work.note ?? work.title,
       // The user's title already names its tasks.
       accessibilityLabel:
         key === "user-action"
           ? work.title
-          : `${work.title}: ${compactBackgroundWorkLabels(work.items, messages)
+          : `${work.note ?? work.title}: ${compactBackgroundWorkLabels(work.items, messages)
               .map((item) => item.label)
               .join(", ")}`,
       onOpen: () => {

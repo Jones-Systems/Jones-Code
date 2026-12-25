@@ -68,6 +68,7 @@ import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
 import { translatableDetail } from "@t3tools/client-runtime/errors";
+import { clearSavedAnswers } from "../jones/questionAnswer/savedAnswers";
 import { isSshHostSetupRequired } from "../jones/sshHostSetup/setupRequired";
 // Jones: slow-request warnings observe every environment RPC.
 import { layerSlowRpcRequestObserver } from "../jones/hostStatus/rpcRequestObserver";
@@ -920,6 +921,7 @@ const layerEnvironmentOwnedDataCleanup = Layer.succeed(
       return Effect.suspend(() => {
         const plansRetired = planCreation.clearEnvironment(environmentId);
         clearComposerDraftsEnvironment(environmentId);
+        clearSavedAnswers(environmentId);
         clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
         const retired = clearMonitorEnvironment(environmentId);
         return Effect.all(

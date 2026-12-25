@@ -2,6 +2,7 @@ import * as HistoryMirrorSignals from "../jones/historyMirror/signals.ts";
 import { peerEnvironmentLinksTable } from "../jones/peerPersistence/table.ts";
 import * as PeerStatus from "../jones/peerTransport/PeerStatus.ts";
 import * as InFlight from "../jones/peerTransport/InFlight.ts";
+import { linkEnd } from "../jones/peerTransport/linkRenewal.ts";
 import {
   AuthMcpClientAccess,
   AuthMcpRegistrationError,
@@ -376,7 +377,7 @@ const make = Effect.gen(function* () {
       linkedAt: DateTime.makeUnsafe(row.linked_at),
       // Its token predates link fencing, so the peer would not fence its work:
       // like an expired link, only a new pairing code brings it back.
-      expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
+      expiresAt: row.fenced === 1 ? linkEnd(row) : DateTime.makeUnsafe(row.linked_at),
       lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
       lastError: row.last_error,
     } satisfies PeerLink;

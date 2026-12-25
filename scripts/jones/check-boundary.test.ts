@@ -154,6 +154,24 @@ describe("Jones boundary", () => {
       ),
     ).toEqual([]);
   });
+  it.each([
+    ["nested", 'class A { run = () => [`${require("./a")}`, 1] }; type B = import("./b").B;'],
+    ["escaped", 'const a = \\u0072equire("./a"); const b = () => r\\u{65}quire("./b");'],
+  ])("finds %s references", (_, source) => {
+    expect(imports(hook, source).map((entry) => entry.specifier)).toEqual(["./a", "./b"]);
+  });
+  it("owns a directory entry's files but not its similarly named neighbours", () => {
+    const nested = "apps/web/src/jones/usage/deep/view.ts";
+    const neighbours = ["apps/web/src/jones/usage-old/view.ts", "apps/web/src/jones/usage.ts"];
+    const { violations } = checkBoundary(
+      inventory(),
+      [{ ...fragment(), allowedImports: [] }],
+      new Map([hook, nested, ...neighbours].map((name) => [name, ""])),
+      new Set([hook]),
+      [nested, ...neighbours],
+    );
+    expect(violations.map((entry) => entry.path)).toEqual(neighbours);
+  });
   it("resolves exact workspace package exports without installed package code", () => {
     const inv = inventory();
     inv.jonesOwnedPaths = ["packages/contracts/src/jones/usage/"];

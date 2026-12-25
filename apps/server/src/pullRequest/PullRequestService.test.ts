@@ -1849,6 +1849,60 @@ it.effect("close, reopen, and manual refresh invalidate the state returned to re
   }),
 );
 
+it.effect("a shown pull request learns within minutes that it was merged on the host", () =>
+  Effect.gen(function* () {
+    let state: "open" | "merged" = "open";
+    let failing = false;
+    let hostReads = 0;
+    const reference = {
+      projectId: "p1" as ProjectId,
+      host: "github.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestSummary: () =>
+            Effect.suspend(() => {
+              hostReads += 1;
+              return failing
+                ? Effect.fail(
+                    new PullRequestProviderError({
+                      provider: SourceControlProviderKind.make("github"),
+                      operation: "getChangeRequestSummary",
+                      reason: "failed",
+                      detail: "offline",
+                    }),
+                  )
+                : Effect.succeed({ ...changeRequest(1, "2026-07-02T00:00:00.000Z"), state });
+            }),
+        }),
+      ],
+    });
+    // A client asks again every minute while it shows the pull request.
+    const showFor = (minutes: number) =>
+      service.summary(reference).pipe(
+        Effect.tap(() => TestClock.adjust("1 minute")),
+        Effect.repeat({ times: minutes - 1 }),
+        Effect.andThen(service.summary(reference)),
+        Effect.map((summary) => summary.state),
+      );
+
+    assert.strictEqual(yield* showFor(30), "open");
+    // An unchanged pull request costs the host few reads, not one per question.
+    assert.isAtMost(hostReads, 7);
+
+    failing = true;
+    assert.strictEqual(yield* showFor(10), "open");
+
+    failing = false;
+    state = "merged";
+    assert.strictEqual(yield* showFor(10), "merged");
+  }),
+);
+
 it.effect("reads a host's repositories in one search, and files the rows back under each", () =>
   Effect.gen(function* () {
     const asked: Array<ReadonlyArray<string>> = [];

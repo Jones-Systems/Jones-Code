@@ -126,23 +126,25 @@ const evidenceLayer = Layer.effect(
     } satisfies ReceiverRecoveryEvidence["Service"];
   }),
 ).pipe(Layer.provideMerge(stores));
-export const receiverP1Layer = Intake.layer.pipe(
-  Layer.provideMerge(
-    Admission.layerWithEvaluator(() =>
-      Effect.succeed({
-        verdict: "hold",
-        category: "risky",
-        reason: "Synthetic owner review",
-      }),
+/** The receiver under test, screening each request with `evaluate`. */
+export const receiverP1LayerWith = (evaluate: Admission.RemoteAdmissionEvaluator<unknown>) =>
+  Intake.layer.pipe(
+    Layer.provideMerge(Admission.layerWithEvaluator(evaluate)),
+    Layer.provideMerge(evidenceLayer),
+    Layer.provideMerge(claimTrackingLayer),
+    Layer.provideMerge(Settings.ServerSettingsService.layerTest()),
+    Layer.provide(
+      Layer.mock(Providers.ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
     ),
-  ),
-  Layer.provideMerge(evidenceLayer),
-  Layer.provideMerge(claimTrackingLayer),
-  Layer.provideMerge(Settings.ServerSettingsService.layerTest()),
-  Layer.provide(
-    Layer.mock(Providers.ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
-  ),
-  Layer.provideMerge(database),
+    Layer.provideMerge(database),
+  );
+/** Holds every request with a verdict that a timed approval may still cover. */
+export const receiverP1Layer = receiverP1LayerWith(() =>
+  Effect.succeed({
+    verdict: "hold",
+    category: "out_of_scope",
+    reason: "Synthetic owner review",
+  }),
 );
 export const p1Services = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient,

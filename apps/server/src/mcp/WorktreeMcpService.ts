@@ -1,6 +1,7 @@
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import {
@@ -646,6 +647,7 @@ export const make = Effect.gen(function* () {
     input: WorktreeMcpHandoffInput,
     beforeWrite: Effect.Effect<void, WorktreeMcpFailure> = Effect.void,
     continuationAttachments: ReadonlyArray<ChatAttachment> = [],
+    callerRunId: RunId | null = null,
   ) {
     if (Option.isNone(conversationPolicy))
       return yield* failure("operation_failed", "Conversation handoff service unavailable.");
@@ -835,6 +837,10 @@ export const make = Effect.gen(function* () {
     if (worktreePath === null)
       return yield* failure("operation_failed", "Handoff journal has no checkout path.");
     const commandKey = `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(requestId)}`;
+    const bindCommandIds = (member: string) => {
+      const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+      return [original, CommandId.make(`${original}:resume`)] as const;
+    };
     const duty = yield* WorkspaceDuty.hooks;
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
@@ -856,7 +862,7 @@ export const make = Effect.gen(function* () {
                   "already_in_worktree",
                   "A shared thread binding changed during handoff.",
                 );
-              const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+              const [original, resumed] = bindCommandIds(member);
               let commandId = original;
               if (previous?.phase === "checkout_created" && binding !== null) {
                 // Only the old background-work refusal is recoverable. Leave
@@ -872,7 +878,7 @@ export const make = Effect.gen(function* () {
                   prior.value.status === "rejected" &&
                   prior.value.error === ConversationPolicy.backgroundWorkRefusal
                 )
-                  commandId = CommandId.make(`${original}:resume`);
+                  commandId = resumed;
               }
               yield* threadManagement
                 .dispatch({
@@ -965,13 +971,14 @@ export const make = Effect.gen(function* () {
               "handoff_unknown: setup was issued; retain its checkout and reconcile the original setup before continuing.",
             );
           if (record.phase === "setup_done") record = yield* step({ phase: "continuation_issued" });
+          const continueCommandId = CommandId.make(`${commandKey}:continue`);
           const continuation: WorktreeMcpContinuationStatus =
             input.continuationPrompt === undefined
               ? { status: "skipped" }
               : yield* threadManagement
                   .sendToThread({
                     projectId: project.id,
-                    commandId: CommandId.make(`${commandKey}:continue`),
+                    commandId: continueCommandId,
                     threadId,
                     messageId: MessageId.make(`${commandKey}:message`),
                     text: input.continuationPrompt,
@@ -985,6 +992,17 @@ export const make = Effect.gen(function* () {
                       status: "scheduled",
                       delivery: sent.delivery,
                     })),
+                    Effect.provideService(WorkspaceInterrupt.CurrentHandoffFollowUp, {
+                      commandId: continueCommandId,
+                      callerRunId,
+                      bindCommandIds: bindCommandIds(threadId),
+                    }),
+                    Effect.catchIf(
+                      (error) =>
+                        error._tag === "OrchestratorDispatchError" &&
+                        WorkspaceInterrupt.isHandoffFollowUpStopped(error.cause),
+                      () => Effect.succeed<WorktreeMcpContinuationStatus>({ status: "skipped" }),
+                    ),
                     asOperationFailed("Unable to queue handoff continuation"),
                   );
           const directory = yield* policy
@@ -1024,7 +1042,7 @@ export const make = Effect.gen(function* () {
           handoffThreadsInFlight.add(scope.thread.threadId);
           return restore(
             Option.isSome(conversationPolicy)
-              ? durableHandoff(scope.thread.threadId, input, beforeWrite)
+              ? durableHandoff(scope.thread.threadId, input, beforeWrite, [], activeRunId)
               : performHandoff(scope, input, beforeWrite, activeRunId),
           ).pipe(
             Effect.ensuring(

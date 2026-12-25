@@ -257,6 +257,7 @@ export function queuedSteerBatchEvents(
         ...(message!.senderThreadId === undefined
           ? {}
           : { senderThreadId: message!.senderThreadId }),
+        ...(message!.linkedSender === undefined ? {} : { linkedSender: message!.linkedSender }),
         ...(message!.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: message!.scheduledTaskId }),

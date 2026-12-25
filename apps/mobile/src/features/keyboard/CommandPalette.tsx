@@ -823,14 +823,22 @@ export function CommandPalette(props: {
                       ? gt`Searching…`
                       : search.failed
                         ? gt`Couldn't search messages`
-                        : gt`No results`}
+                        : search.incomplete
+                          ? gt`Couldn't search some environments`
+                          : gt`No results`}
                   </Text>
                 }
-                // Message results from slower environments may still arrive below.
+                // Message results from slower environments may still arrive below, or be missing.
                 ListFooterComponent={
-                  results.length > 0 && search.isPending && !query.startsWith(">") ? (
+                  results.length > 0 &&
+                  !query.startsWith(">") &&
+                  (search.isPending || search.failed || search.incomplete) ? (
                     <Text className="px-5 pt-2 text-xs text-foreground-muted">
-                      <T>Searching messages…</T>
+                      {search.isPending
+                        ? gt`Searching messages…`
+                        : search.failed
+                          ? gt`Couldn't search messages`
+                          : gt`Couldn't search some environments`}
                     </Text>
                   ) : undefined
                 }
