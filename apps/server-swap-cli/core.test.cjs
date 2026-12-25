@@ -855,6 +855,28 @@ const canKeepNew = (f) => f.wrote(TARGET) && !f.broken;
 const updatedItself = (f) => ![SOURCE, TARGET, null].includes(f.running);
 const isComplete = (f) =>
   Boolean(live(f)?.includes("retained-history")) && (canKeepNew(f) || !f.wrote(TARGET));
+const ONE_FOLDER = /To have one of these back/;
+// The folder a person would want back, of those the advice lists with their times: the last one
+// with work that they did not choose to go back from, or else with what was there all along.
+function wantedFolder(f, advice) {
+  const folders = [...advice.matchAll(/(\/\S*\/replaced) \([^:]+T[\d:.]+Z: ([^)]+)\)/g)];
+  const wanted =
+    f.writes.findLast((each) => !f.wentBackFrom.has(each) && !f.strays.includes(each)) ??
+    (f.broken ? undefined : "retained-history");
+  const found = databases(f).filter(({ values }) => values.includes(wanted));
+  return folders.findLast(([, folder]) =>
+    found.some(({ name }) => path.join(f.root, name).startsWith(folder)),
+  );
+}
+// What the advice says to do by hand: everything from that folder, and nothing from another.
+function moveFolderBack(f, advice) {
+  const [, folder, names] = wantedFolder(f, advice);
+  for (const name of names.split(", ")) {
+    if (name !== F.RUNTIME_RECORD)
+      assert.ok(!fs.existsSync(path.join(f.home, name)), `${name} is there already`);
+    fs.renameSync(path.join(folder, name), path.join(f.home, name));
+  }
+}
 const FACTS = [
   [/^If the server that runs now shows everything it should/, isComplete],
   [/^If not, stop it: .* set-aside '/, (f) => !isComplete(f)],
@@ -870,10 +892,14 @@ const FACTS = [
   [/^If the new server (is what runs|comes up)/, (f) => f.running === TARGET],
   [/^If it is stopped/, (f) => f.running === null],
   [/^To keep what version/, () => true],
-  // Work that nobody has chosen to go back from has to come back.
+  // Work that nobody has chosen to go back from has to come back, where that is possible.
   [
-    /^To have back what was set aside/,
-    (f) => !f.broken || f.writes.some((each) => !f.wentBackFrom.has(each)),
+    /^To put the backup back/,
+    (f, advice) => !(/To have .* back instead/.test(advice) && wantedFolder(f, advice)),
+  ],
+  [
+    /^To have (one of these|what was set aside) back/,
+    (f, advice) => Boolean(wantedFolder(f, advice)),
   ],
   [/^(Or try the swap again|To continue the swap)/, () => false],
 ];
@@ -882,7 +908,8 @@ const START =
   "systemctl --user daemon-reload; systemctl --user reset-failed fixture.service; systemctl --user start fixture.service";
 async function type(f, command, again = false) {
   const swap = /cli\.cjs' ([\w-]+) '([^']+)'$/.exec(command);
-  if (swap?.[1] === "set-aside") f.goBack();
+  // Without a database here this only finishes what an earlier one began.
+  if (swap?.[1] === "set-aside" && live(f)) f.goBack();
   if (swap) return await f.engine[swap[1]](swap[2]);
   // It only looks, and no test may use sudo.
   if (command.startsWith("sudo lsof ")) return undefined;
@@ -891,8 +918,7 @@ async function type(f, command, again = false) {
     if (!f.running) f.restartHost();
   } else {
     // Only the tool may move state, except to repair what keeps the tool from reading it.
-    const repair =
-      /^(chmod u\+rw|printf '%s\\n' 'fixture-environment' >|mv -f '[^']*else where|ln '[^']*\/replaced\/)/;
+    const repair = /^(chmod u\+rw|printf '%s\\n' 'fixture-environment' >|mv -f '[^']*else where)/;
     assert.ok(!command.includes(f.userdata) || repair.test(command), command);
     const { status, stderr } = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" });
     if (!again) assert.equal(status, 0, `${command}: ${stderr}`);
@@ -919,8 +945,10 @@ async function followAdvice(f, advice, { twice = false, before = () => {} } = {}
       } else if (taking) break;
       else {
         const fact = FACTS.find(([pattern]) => pattern.test(sentence));
-        taking = commands.length > 0 && (fact ? fact[1](f) : true);
+        const one = ONE_FOLDER.test(sentence);
+        taking = (one || commands.length > 0) && (fact ? fact[1](f, advice) : true);
         if (!taking) continue;
+        if (one) moveFolderBack(f, advice);
       }
       try {
         for (const command of commands) {
@@ -1172,12 +1200,12 @@ const STARTS = {
   },
 };
 // Whatever came between, one server ends up running on one release's data, whole.
-function assertWhole(f, identity) {
+function assertWhole(f, identity, begunEmpty = false) {
   const retained = f.options.wal
     ? ["retained-history", "retained-in-the-wal"]
     : ["retained-history"];
   const values = live(f);
-  assert.deepEqual(values.slice(0, retained.length), retained);
+  if (!begunEmpty) assert.deepEqual(values.slice(0, retained.length), retained);
   if (f.running === SOURCE) assert.ok(!String(values).includes(`written-by-${TARGET}`));
   assertNothingLost(f);
   assert.deepEqual(identityOf(f), identity, "the identity was touched");
@@ -1458,6 +1486,202 @@ test("keep refuses while a database is missing, and names both ways to have one"
     }
 });
 
+const homeFiles = (f) =>
+  fs
+    .readdirSync(f.home, { recursive: true })
+    // Every command records its own state there.
+    .filter((name) => name !== ".fixture-owner.json")
+    .toSorted()
+    .map((name) => [name, fs.statSync(path.join(f.home, name)).ino]);
+// The previous server was killed at the stop, so the backup has its server-runtime.json. The new
+// release's database was set aside with its -wal, and one that a server made since without any.
+async function setAsideTwice(t) {
+  const { f } = await restorable(t, { launcher: true, wal: true });
+  fs.rmSync(path.join(f.userdata, "server-runtime.json"), { force: true });
+  await f.engine["set-aside"](f.planPath);
+  f.broken = null;
+  f.restartHost();
+  f.write();
+  f.goDown();
+  const { replaced } = await f.engine["set-aside"](f.planPath);
+  assert.equal(replaced.length, 2);
+  const file = "userdata/statev2.sqlite";
+  assert.ok(fs.statSync(path.join(replaced[0], `${file}-wal`)).size > 0);
+  assert.ok(!fs.existsSync(path.join(replaced[1], `${file}-wal`)));
+  return { f, replaced, file };
+}
+test("keep lists the set-aside folders and never offers files from two of them", async (t) => {
+  for (const way of ["one folder", "backup"]) {
+    const { f, replaced, file } = await setAsideTwice(t);
+    const before = homeFiles(f);
+    const refusal = await messageOf(f.engine.keep(f.planPath));
+    assert.deepEqual(homeFiles(f), before);
+    if (way === "backup") {
+      f.broken = { version: TARGET };
+      for (const each of f.writes) f.wentBackFrom.add(each);
+    } else f.wentBackFrom.clear();
+    await followAdvice(f, refusal);
+    assert.equal(f.running, way === "backup" ? SOURCE : TARGET);
+    // Whichever way that went, both sets still hold all they held.
+    const kept = databases(f).flatMap(({ values }) => values);
+    for (const each of f.writes) assert.ok(kept.includes(each), `${each} is gone`);
+    assert.doesNotMatch(refusal, /`ln /);
+    for (const [index, folder] of replaced.entries()) {
+      const time = new Date(Number(/-restore-(\d+)\//.exec(folder)[1])).toISOString();
+      const names = index === 0 ? [file, `${file}-shm`, `${file}-wal`] : [file];
+      const line = `${folder} (${time}: ${names.join(", ")})`;
+      assert.ok(refusal.includes(line), `${line} in ${refusal}`);
+    }
+  }
+});
+
+test("files that someone put together from two set-aside folders are refused by every command", async (t) => {
+  for (const [database, wal] of [
+    [1, 0],
+    [0, undefined],
+  ]) {
+    const { f, replaced, file } = await setAsideTwice(t);
+    fs.linkSync(path.join(replaced[database], file), path.join(f.home, file));
+    if (wal !== undefined)
+      fs.linkSync(path.join(replaced[wal], `${file}-wal`), path.join(f.home, `${file}-wal`));
+    const before = homeFiles(f);
+    for (const operation of ["keep", "restore", "set-aside"]) {
+      const refusal = await messageOf(f.engine[operation](f.planPath));
+      assert.match(refusal, /do not belong together/, operation);
+      for (const folder of replaced) assert.ok(refusal.includes(`${folder} (20`), refusal);
+      assert.deepEqual(homeFiles(f), before, operation);
+    }
+    // Taking the second names out again leaves everything where it was set aside.
+    for (const suffix of ["", "-wal"])
+      fs.rmSync(path.join(f.home, `${file}${suffix}`), { force: true });
+    f.wentBackFrom.clear();
+    await followAdvice(f, await messageOf(f.engine.keep(f.planPath)));
+    assert.equal(f.running, TARGET);
+  }
+});
+
+test("a set-aside whose only file is gone before the move says that nothing was moved", async (t) => {
+  const f = await interrupted(t, at("after backup ran"), {
+    launcher: true,
+    leases: false,
+    wal: true,
+  });
+  const record = path.join(f.home, F.RUNTIME_RECORD);
+  fs.writeFileSync(record, "left by a server that was killed");
+  const journal = path.join(f.plan.transactionDir, "journal.json");
+  const { pending } = F.readJson(journal);
+  f.onHold = () => fs.rmSync(record, { force: true });
+  const refusal = await messageOf(f.engine["set-aside"](f.planPath));
+  assert.match(refusal, /^Nothing was moved/);
+  assert.equal(F.readJson(journal).pending, pending);
+  await followAdvice(f, refusal);
+  assert.equal(f.running, SOURCE);
+  assertNothingLost(f);
+});
+
+// Which -wal belongs to which database, as the servers that used them saw it.
+function pairsOf(f) {
+  const file = (folder, suffix) => path.join(folder, `userdata/statev2.sqlite${suffix}`);
+  const seen = new Set();
+  const pair = (folder) => {
+    const [database, wal] = ["", "-wal"].map((suffix) =>
+      fs.statSync(file(folder, suffix), { throwIfNoEntry: false }),
+    );
+    return database && wal?.size > 0 ? `${database.ino} ${wal.ino}` : undefined;
+  };
+  const backup = path.join(f.plan.transactionDir, "backup");
+  const restored = (folder) =>
+    ["", "-wal"].every(
+      (suffix) => F.hashFile(file(folder, suffix)) === F.hashFile(file(backup, suffix)),
+    );
+  return {
+    // A server has just used what is live, so from now on that belongs together.
+    note: () => seen.add(pair(f.home)),
+    check(when) {
+      for (const folder of [f.home, ...fs.globSync(path.join(f.home, ".*-restore-*/replaced"))]) {
+        const found = pair(folder);
+        if (found) assert.ok(seen.has(found) || restored(folder), `mixed in ${folder} ${when}`);
+      }
+    },
+  };
+}
+// Every order of two and three attempts, each killed somewhere or finished, with a server that may
+// run in between. Whatever that leaves, no two sets are ever mixed and the advice still ends well.
+const COMMANDS = ["keep", "restore", "set-aside"];
+const ORDERS = [2, 3].flatMap((length) =>
+  Array.from({ length: COMMANDS.length ** length }, (_, number) =>
+    Array.from({ length }, (_each, place) => COMMANDS[Math.floor(number / 3 ** place) % 3]),
+  ),
+);
+const SAMPLES = 2;
+test("two or three interrupted attempts in any order never mix two sets or lose one", async (t) => {
+  const BETWEEN = { ...STARTS, "goes down cleanly": undefined, "nothing starts": undefined };
+  for (const [layout, options] of Object.entries({
+    launcher: { launcher: true, wal: true },
+    direct: LAYOUTS["direct, with a -wal in the backup"],
+  }))
+    for (const [index, order] of ORDERS.entries())
+      for (let sample = 0; sample < SAMPLES; sample++) {
+        // The same numbers every time, spread over the steps and events.
+        let number = index * 7919 + sample * 104729 + 1;
+        const pick = (count) => {
+          number = (number * 48271) % 2147483647;
+          return number % count;
+        };
+        const plan = order.map((command, place) => ({
+          command,
+          step: 1 + pick({ keep: 12, restore: 60, "set-aside": 40 }[command]),
+          // Only without a server at the end can a database be missing.
+          between: Object.keys(BETWEEN)[place === order.length - 1 && pick(2) ? 3 : pick(4)],
+        }));
+        const broken = pick(2) === 0;
+        const last = ["keep", "status", "keep", "rollback", "keep", "reconcile", ...COMMANDS][
+          pick(9)
+        ];
+        const story = plan.map((each) => Object.values(each).join(", ")).join("; ");
+        await t.test(`${layout}: ${story}; then ${last}${broken ? ", broken" : ""}`, async (t) => {
+          const { f } = await restorable(t, options);
+          const identity = identityOf(f);
+          const pairs = pairsOf(f);
+          pairs.note();
+          // Whoever types this has chosen what is there, even if a server began that empty.
+          let kept = false;
+          const journal = path.join(f.plan.transactionDir, "journal.json");
+          const give = async (command) => {
+            // This choice is about all there is now.
+            if (command === "set-aside" || (command === "restore" && !F.readJson(journal).outgoing))
+              f.goBack();
+            try {
+              return await f.engine[command](f.planPath);
+            } finally {
+              if (command === "keep") kept ||= F.readJson(journal).pending !== "restore";
+            }
+          };
+          for (const { command, step, between } of plan) {
+            const recover = atStep(t, f, step, "killed");
+            await give(command).catch(() => {});
+            recover();
+            pairs.check(`after ${command}`);
+            if (between === "nothing starts") continue;
+            if (between === "goes down cleanly") {
+              f.broken = null;
+              boot(f);
+              if (f.running) f.write();
+              f.goDown();
+            } else STARTS[between](f);
+            pairs.note();
+          }
+          f.broken = broken ? { version: TARGET } : null;
+          await followAdvice(f, await messageOf(give(last)), {
+            before: () => pairs.check("while following the advice"),
+          });
+          pairs.note();
+          pairs.check("in the end");
+          assertWhole(f, identity, kept);
+        });
+      }
+});
+
 test("keep needs no file that a server deletes when it stops cleanly", async (t) => {
   // The previous server was killed at the stop, so the backup has its server-runtime.json.
   const options = { launcher: true, wal: true };
@@ -1536,7 +1760,7 @@ test("a set-aside database never comes back beside a -wal that is not its own", 
     tried += 1;
     f.broken = null;
     const refusal = await messageOf(f.engine.keep(f.planPath));
-    assert.doesNotMatch(refusal, /`ln /);
+    assert.doesNotMatch(refusal, ONE_FOLDER);
     f.broken = { version: TARGET };
     await followAdvice(f, refusal);
     assert.equal(f.running, SOURCE);
@@ -2342,6 +2566,67 @@ test("a swap that began on such a plan names a server that updated itself, and c
         await followAdvice(f, next);
         assert.equal(f.running, "1.2.4");
       }
+      assertNothingLost(f);
+    }
+});
+
+test("the release that runs decides, not what a launcher's version file still names", async (t) => {
+  const { launcherGap } = F;
+  t.after(() => {
+    F.launcherGap = launcherGap;
+  });
+  for (const unbound of [true, false])
+    for (const { name } of INTERRUPTIONS.filter(
+      (each) => !unbound || !each.name.includes("runtime-state"),
+    ))
+      for (const down of [false, true]) {
+        F.launcherGap = () => undefined;
+        const f = await interrupted(t, at(name), { ...UNBOUND, unbound });
+        F.launcherGap = launcherGap;
+        f.installByHand("source");
+        f.restartHost();
+        f.updateItself("1.2.4");
+        const record = path.join(f.home, "runtime/service-state.json");
+        const named = fs.readFileSync(record, "utf8");
+        // Its own config starts the new release without a launcher.
+        fs.copyFileSync(f.plan.target.config.path, f.plan.service.configPath);
+        f.restartHost();
+        assert.equal(f.running, TARGET);
+        f.write();
+        if (down) f.goDown();
+        for (const operation of ["status", "keep", "rollback"]) {
+          const advice = await messageOf(f.engine[operation](f.planPath));
+          assert.doesNotMatch(advice, /1\.2\.4/, `${name}, ${operation}`);
+          // Of a stopped server only its data can tell, and rollback is what looks at that.
+          if (!down || operation === "rollback")
+            assert.match(advice, / reconcile '/, `${name}, ${operation}`);
+        }
+        if (down) await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
+        else assert.equal((await f.engine.reconcile(f.planPath)).status, "committed");
+        assert.equal(f.running, TARGET);
+        assertNothingLost(f);
+        // The only trace of that update is not thrown away.
+        const kept = fs.globSync(path.join(f.plan.transactionDir, "replaced-version-*"));
+        if (!unbound && !down) assert.equal(fs.readFileSync(kept[0], "utf8"), named);
+      }
+});
+
+test("a version file that names another release than the one that runs has a way on", async (t) => {
+  for (const which of ["target", "source"])
+    for (const foreign of [false, true]) {
+      const name = which === "target" ? "after start ran" : "before backup ran";
+      const f = await interrupted(t, at(name), { launcher: true, leases: false });
+      if (which === "source") f.restartHost();
+      const release = f.plan[which].version;
+      assert.equal(f.running, release);
+      const record = path.join(f.home, "runtime/service-state.json");
+      fs.writeFileSync(record, JSON.stringify({ protocol: 4, activeVersion: "9.9.9" }));
+      if (foreign) fs.appendFileSync(f.plan.service.configPath, "# rewritten\n");
+      const refusal = await messageOf(f.engine.keep(f.planPath));
+      assert.ok(refusal.includes(`${release} is what runs`), refusal);
+      await followAdvice(f, refusal);
+      assert.equal(f.running, release);
+      assert.equal(F.readJson(record).activeVersion, release);
       assertNothingLost(f);
     }
 });

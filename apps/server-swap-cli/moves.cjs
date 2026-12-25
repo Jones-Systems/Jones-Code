@@ -126,6 +126,7 @@ function damageOf(file) {
 module.exports = {
   moveAside,
   putInPlace,
+  sameFile,
   dropSecondName,
   proveMovable,
   copyVerified,

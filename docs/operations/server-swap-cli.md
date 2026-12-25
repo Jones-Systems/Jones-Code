@@ -285,7 +285,11 @@ A server that updates itself during an unfinished swap runs a version that is
 neither release of the plan. Its files do not show which release it came from, so
 `rollback` and `reconcile` refuse and name that version. `keep` checks that it is
 what runs, changes nothing and closes the swap as `kept`. A fleet run stops at
-that host.
+that host. Only a launcher reads the file that names that version. When the
+installed configuration starts a release without a launcher, or one of the two
+releases is proved to be what runs, that decides instead: `reconcile` keeps the
+new server and `rollback` the previous one, with a copy of the replaced version
+file in the plan's folder.
 
 The tool can tell which release is installed, but not which one wrote the data.
 Where it asks, for example "If only the previous release has used the data",
@@ -333,12 +337,22 @@ leaves the choice to a person:
 - `keep` leaves what is there now in place. It moves nothing and ends the
   interrupted restore, so `rollback` or `reconcile` can close the swap. It refuses
   while a file from the backup is missing, or while a process still writes to a
-  file that was set aside, and prints how to bring that file back. A missing
-  `server-runtime.json` does not count: a server deletes it whenever it stops
-  cleanly.
+  file that was set aside. A missing `server-runtime.json` does not count: a
+  server deletes it whenever it stops cleanly.
 - `set-aside` moves everything that differs from the backup to `replaced` in a new
   folder of the same kind. `restore` can then put the backup back. When there is
-  nothing to move, it says so and names the next command.
+  nothing to move, or it is gone before the move, it says so and names the next
+  command.
+
+A database and its `-wal`, `-shm` and `-journal` files belong together only as one
+attempt set them aside. When a database is missing, `keep` therefore lists every
+folder that holds something, with the time of the attempt and its files, and
+offers no command that brings single files back. To have one of them back, stop
+the server, move everything in that one folder to the same place in `home`, and
+run `keep`. Never combine files from two folders: SQLite then shows older data or
+loses newer writes. `keep`, `restore` and `set-aside` refuse when they can see
+that this happened, which they can only while the files still have a name in
+their folders too. They cannot recognize files that were moved from two folders.
 
 Without a complete backup, `set-aside` moves only databases the plan does not
 list. It then refuses to move a `-wal`, `-shm` or `-journal` of a database the
