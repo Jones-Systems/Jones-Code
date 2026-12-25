@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Verifies piggybacked WAL observation avoids main-thread statSync calls.
+import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -43,6 +46,9 @@ const writerDiagnostic = vi.hoisted(() => ({
   config: undefined as
     | { fault: WriterFault; port: NodeWorkerThreads.MessagePort; gate: Int32Array }
     | undefined,
+}));
+const walObservationDiagnostic = vi.hoisted(() => ({
+  control: undefined as Int32Array | undefined,
 }));
 const workerTerminals = vi.hoisted(
   () =>
@@ -204,6 +210,68 @@ __sqlite.close = function () {
             ...options,
             workerData: { ...options?.workerData, writerDiagnostic: diagnostic },
             transferList: [...(options?.transferList ?? []), diagnostic.port],
+          },
+        ];
+      }
+      if (walObservationDiagnostic.control && args[1]?.workerData?.observeWal === true) {
+        const [source, options] = args;
+        const control = walObservationDiagnostic.control;
+        const prelude = `
+const __walControl = require("node:worker_threads").workerData.walObservationControl;
+const __walParent = require("node:worker_threads").parentPort;
+const __walSqlite = require("node:sqlite").DatabaseSync.prototype;
+const __walFs = require("node:fs");
+const __walFilename = require("node:worker_threads").workerData.filename + "-wal";
+const __walPrepare = __walSqlite.prepare;
+__walSqlite.prepare = function (sql, ...args) {
+  const statement = Reflect.apply(__walPrepare, this, [sql, ...args]);
+  if (sql === "PRAGMA wal_checkpoint(NOOP)") {
+    Atomics.add(__walControl, 1, 1);
+    const get = statement.get.bind(statement);
+    statement.get = (...params) => {
+      if (Atomics.load(__walControl, 0) === 2) return { busy: 0, log: "invalid", checkpointed: 0 };
+      return get(...params);
+    };
+  }
+  if (sql === "PRAGMA journal_size_limit") {
+    Atomics.add(__walControl, 2, 1);
+    const get = statement.get.bind(statement);
+    statement.get = (...params) => {
+      if (Atomics.load(__walControl, 0) === 3) return { journal_size_limit: Number.NaN };
+      return get(...params);
+    };
+  }
+  return statement;
+};
+const __walStatSync = __walFs.statSync;
+__walFs.statSync = function (target, ...args) {
+  if (target === __walFilename) {
+    Atomics.add(__walControl, 3, 1);
+    const mode = Atomics.load(__walControl, 0);
+    if (mode === 1) throw Object.assign(new Error("synthetic EACCES"), { code: "EACCES" });
+    if (mode === 5) throw Object.assign(new Error("synthetic ENOENT"), { code: "ENOENT" });
+  }
+  return Reflect.apply(__walStatSync, this, [target, ...args]);
+};
+const __walPostMessage = __walParent.postMessage.bind(__walParent);
+__walParent.postMessage = (reply, ...rest) => {
+  if (
+    Atomics.load(__walControl, 0) === 4 &&
+    reply &&
+    typeof reply === "object" &&
+    "wal" in reply
+  ) {
+    const { wal: _omitted, ...withoutWal } = reply;
+    return __walPostMessage(withoutWal, ...rest);
+  }
+  return __walPostMessage(reply, ...rest);
+};
+`;
+        args = [
+          prelude + String(source),
+          {
+            ...options,
+            workerData: { ...options?.workerData, walObservationControl: control },
           },
         ];
       }
@@ -872,6 +940,7 @@ const withWriterFault = <A, E>(
     sql: SqlClient.SqlClient,
     probe: { event: Effect.Effect<string>; release: Effect.Effect<void>; closed: () => number },
   ) => Effect.Effect<A, E>,
+  options: { readonly checkpointWorker?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const { port1, port2 } = new NodeWorkerThreads.MessageChannel();
@@ -900,7 +969,11 @@ const withWriterFault = <A, E>(
         use(sql, { event, release, closed: () => Atomics.load(gate, 1) }).pipe(
           Effect.ensuring(release),
         ),
-      { writerWorker: true, readerWorker: false, checkpointWorker: false },
+      {
+        writerWorker: true,
+        readerWorker: false,
+        checkpointWorker: options.checkpointWorker ?? false,
+      },
     );
   }).pipe(Effect.scoped);
 
@@ -2614,4 +2687,484 @@ it.effect("fails with the statement error when SQLite already rolled the transac
     assert.isTrue(Exit.hasFails(exit), String(exit));
     assert.isFalse(Exit.hasDies(exit), String(exit));
   }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
+);
+
+const withWalObservationControl = <A, E, R>(use: (control: Int32Array) => Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const control = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
+      walObservationDiagnostic.control = control;
+      return control;
+    }),
+    use,
+    () =>
+      Effect.sync(() => {
+        walObservationDiagnostic.control = undefined;
+      }),
+  );
+
+const holdCheckpointMessages = (checkpoint: NodeWorkerThreads.Worker) => {
+  const send = checkpoint.postMessage.bind(checkpoint);
+  const queued: Array<Parameters<typeof checkpoint.postMessage>> = [];
+  let released = false;
+  const spy = vi.spyOn(checkpoint, "postMessage").mockImplementation((...args) => {
+    queued.push(args);
+  });
+  return {
+    queued,
+    release() {
+      if (released) return;
+      released = true;
+      spy.mockRestore();
+      for (const args of queued.splice(0)) send(...args);
+    },
+  };
+};
+
+const spyMainThreadStatSync = <A, E, R>(
+  use: (calls: ReadonlyArray<string>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const fsBuiltin = process.getBuiltinModule("node:fs") as typeof NodeFS & {
+        statSync: typeof NodeFS.statSync;
+      };
+      const original = fsBuiltin.statSync;
+      const calls: Array<string> = [];
+      fsBuiltin.statSync = ((...args: Parameters<typeof NodeFS.statSync>) => {
+        calls.push(String(args[0]));
+        return Reflect.apply(original, fsBuiltin, args);
+      }) as typeof NodeFS.statSync;
+      NodeModule.syncBuiltinESMExports();
+      return { fsBuiltin, original, calls };
+    }),
+    ({ calls }) => use(calls),
+    ({ fsBuiltin, original }) =>
+      Effect.sync(() => {
+        fsBuiltin.statSync = original;
+        NodeModule.syncBuiltinESMExports();
+      }),
+  );
+
+it.effect("piggybacks WAL observation in a single IPC reply without main-thread statSync", () =>
+  withWalObservationControl((control) =>
+    withFileClient(
+      (sql, filename) =>
+        Effect.gen(function* () {
+          yield* sql`PRAGMA journal_mode = WAL`;
+          yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+          yield* sql`PRAGMA journal_size_limit = 16777216`;
+          yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+
+          const writer = startedWorkers
+            .filter((worker) => !checkpointWorkers.includes(worker))
+            .at(-1)!;
+          const replies: Array<{
+            readonly isTransaction?: boolean;
+            readonly wal?: Record<string, unknown>;
+          }> = [];
+          const recordReply = (reply: {
+            readonly isTransaction?: boolean;
+            readonly wal?: Record<string, unknown>;
+          }) => {
+            replies.push(reply);
+          };
+          writer.prependListener("message", recordReply);
+          using messages = vi.spyOn(writer, "postMessage");
+
+          yield* spyMainThreadStatSync((statCalls) =>
+            Effect.gen(function* () {
+              const mainWalStats = () =>
+                statCalls.filter((target) => target === `${filename}-wal`).length;
+
+              // Prove the main-thread statSync spy intercepts live ESM namespace calls.
+              NodeFS.statSync(filename);
+              assert.isTrue(statCalls.includes(filename));
+
+              // Standalone writer statement: 1 IPC round-trip (not 3), 0 main-thread statSync.
+              const workerStatsBefore = Atomics.load(control, 3);
+              yield* sql`INSERT INTO entries VALUES ('standalone')`;
+              assert.equal(messages.mock.calls.length, 1);
+              assert.equal(mainWalStats(), 0);
+              assert.isAbove(Atomics.load(control, 3), workerStatsBefore);
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 16_777_216,
+                oversized: false,
+              });
+              assert.isAbove(Number(replies.at(-1)?.wal?.log), 0);
+
+              // Atomic batch: 1 IPC round-trip (not 3), 0 main-thread statSync.
+              messages.mockClear();
+              replies.length = 0;
+              yield* SqliteClient.withAtomicBatches(sql, (batch) =>
+                batch([
+                  sql`INSERT INTO entries VALUES ('atomic-1')`,
+                  sql`INSERT INTO entries VALUES ('atomic-2')`,
+                ]),
+              );
+              assert.equal(messages.mock.calls.length, 1);
+              assert.equal(mainWalStats(), 0);
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 16_777_216,
+                oversized: false,
+              });
+
+              // Explicit transaction: 3 IPC round-trips (BEGIN, INSERT, COMMIT — not 5).
+              // Only COMMIT carries the piggybacked WAL observation.
+              messages.mockClear();
+              replies.length = 0;
+              yield* sql.withTransaction(sql`INSERT INTO entries VALUES ('tx')`);
+              assert.equal(messages.mock.calls.length, 3);
+              assert.equal(mainWalStats(), 0);
+              assert.lengthOf(replies, 3);
+              assert.isUndefined(replies[0]?.wal);
+              assert.isUndefined(replies[1]?.wal);
+              assert.deepInclude(replies[2]?.wal, {
+                ok: true,
+                journalSizeLimit: 16_777_216,
+                oversized: false,
+              });
+
+              // Prepared WAL pragma StatementSync handles are cached and reused across commits.
+              for (let i = 0; i < 5; i++) {
+                yield* sql`INSERT INTO entries VALUES (${`repeat-${i}`})`;
+              }
+              assert.equal(Atomics.load(control, 1), 1);
+              assert.equal(Atomics.load(control, 2), 1);
+              assert.equal(mainWalStats(), 0);
+            }),
+          ).pipe(Effect.ensuring(Effect.sync(() => writer.off("message", recordReply))));
+        }),
+      {
+        writerWorker: true,
+        checkpointWorker: true,
+        readerPool: readerPoolOptions(2),
+        readerFailureMode: "fail",
+      },
+    ),
+  ),
+);
+
+it.effect(
+  "immediately observes runtime PRAGMA journal_size_limit changes and gates the next queued writer after COMMIT",
+  () =>
+    withWalObservationControl((control) =>
+      withFileClient(
+        (sql, filename) =>
+          Effect.gen(function* () {
+            yield* sql`PRAGMA journal_mode = WAL`;
+            yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+            yield* sql`PRAGMA journal_size_limit = 16777216`;
+            yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+
+            const writer = startedWorkers
+              .filter((worker) => !checkpointWorkers.includes(worker))
+              .at(-1)!;
+            const checkpoint = checkpointWorkers.at(-1)!;
+            const outside = yield* Effect.acquireRelease(
+              Effect.sync(() => new NodeSqlite.DatabaseSync(filename, { readOnly: true })),
+              (db) =>
+                Effect.sync(() => {
+                  if (db.isTransaction) db.exec("ROLLBACK");
+                  db.close();
+                }),
+            );
+            outside.exec("BEGIN; SELECT COUNT(*) FROM entries;");
+
+            const replies: Array<{ readonly wal?: Record<string, unknown> }> = [];
+            const recordReply = (reply: { readonly wal?: Record<string, unknown> }) => {
+              replies.push(reply);
+            };
+            writer.prependListener("message", recordReply);
+            const hold = holdCheckpointMessages(checkpoint);
+
+            yield* Effect.gen(function* () {
+              // Under the 16 MiB limit, an 8 KiB write is not oversized.
+              yield* sql`INSERT INTO entries VALUES (${"a".repeat(8192)})`;
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 16_777_216,
+                oversized: false,
+              });
+
+              // Lower journal_size_limit inside a transaction: COMMIT must observe 1024 immediately
+              // (without caching the previous value) and gate the very next queued writer.
+              hold.queued.length = 0;
+              yield* sql.withTransaction(
+                Effect.gen(function* () {
+                  yield* sql`PRAGMA journal_size_limit = 1024`;
+                  yield* sql`INSERT INTO entries VALUES (${"b".repeat(8192)})`;
+                }),
+              );
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 1024,
+                oversized: true,
+              });
+              // Cached StatementSync handles were reused rather than re-prepared.
+              assert.equal(Atomics.load(control, 1), 1);
+              assert.equal(Atomics.load(control, 2), 1);
+              const checkRequest = hold.queued.find(
+                ([msg]) => typeof msg === "object" && msg !== null && msg.type === "check",
+              )?.[0] as { journalSizeLimit?: number; force?: boolean } | undefined;
+              assert.equal(checkRequest?.journalSizeLimit, 1024);
+              assert.equal(checkRequest?.force, true);
+
+              // The next queued writer must be held before posting to the writer worker.
+              using posts = vi.spyOn(writer, "postMessage");
+              const queued = yield* Effect.forkChild(sql`INSERT INTO entries VALUES ('gated')`, {
+                startImmediately: true,
+              });
+              yield* eventLoopTurn;
+              assert.isUndefined(queued.pollUnsafe());
+              assert.equal(posts.mock.calls.length, 0);
+
+              // Releasing the pin and checkpoint traffic lets the checkpoint clear pressure.
+              outside.exec("ROLLBACK");
+              hold.release();
+              yield* Fiber.join(queued);
+
+              // Raising journal_size_limit at runtime is observed immediately too.
+              yield* sql`PRAGMA journal_size_limit = 33554432`;
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 33_554_432,
+                oversized: false,
+              });
+              assert.equal(Atomics.load(control, 2), 1);
+              assert.equal(yield* countEntries(sql), 3);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  hold.release();
+                  writer.off("message", recordReply);
+                }),
+              ),
+            );
+          }).pipe(Effect.scoped),
+        {
+          writerWorker: true,
+          checkpointWorker: true,
+          readerPool: readerPoolOptions(2),
+          readerFailureMode: "fail",
+        },
+      ),
+    ),
+);
+
+it.effect(
+  "fails closed on piggybacked WAL statSync errors, invalid pragmas, and omitted observations, while allowing ENOENT",
+  () =>
+    withWalObservationControl((control) =>
+      withFileClient(
+        (sql) =>
+          Effect.gen(function* () {
+            yield* sql`PRAGMA journal_mode = WAL`;
+            yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+            yield* sql`PRAGMA journal_size_limit = 16777216`;
+            yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+
+            const writer = startedWorkers
+              .filter((worker) => !checkpointWorkers.includes(worker))
+              .at(-1)!;
+            const checkpoint = checkpointWorkers.at(-1)!;
+            const replies: Array<{ readonly wal?: Record<string, unknown> }> = [];
+            const recordReply = (reply: { readonly wal?: Record<string, unknown> }) => {
+              replies.push(reply);
+            };
+            writer.prependListener("message", recordReply);
+
+            yield* Effect.gen(function* () {
+              // ENOENT means no WAL file exists yet -> not oversized, does not fail closed.
+              {
+                const hold = holdCheckpointMessages(checkpoint);
+                Atomics.store(control, 0, 5);
+                yield* Effect.gen(function* () {
+                  yield* sql`INSERT INTO entries VALUES ('enoent-ok')`;
+                  assert.deepInclude(replies.at(-1)?.wal, {
+                    ok: true,
+                    journalSizeLimit: 16_777_216,
+                    oversized: false,
+                  });
+                  // Next write proceeds immediately without waiting for the held checkpoint worker.
+                  yield* sql`INSERT INTO entries VALUES ('after-enoent')`;
+                }).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      Atomics.store(control, 0, 0);
+                      hold.release();
+                    }),
+                  ),
+                );
+              }
+
+              // Non-ENOENT statSync error, invalid pragma integers, and omitted WAL all fail closed.
+              for (const [label, mode, expectWal] of [
+                ["stat-eacces", 1, { ok: false }],
+                ["invalid-noop", 2, { ok: false }],
+                ["invalid-limit", 3, { ok: false }],
+                ["omitted-wal", 4, undefined],
+              ] as const) {
+                const hold = holdCheckpointMessages(checkpoint);
+                Atomics.store(control, 0, mode);
+                yield* Effect.gen(function* () {
+                  yield* sql`INSERT INTO entries VALUES (${label})`;
+                  assert.deepEqual(replies.at(-1)?.wal, expectWal, label);
+                  assert.isTrue(
+                    hold.queued.some(
+                      ([msg]) =>
+                        typeof msg === "object" &&
+                        msg !== null &&
+                        msg.type === "check" &&
+                        msg.force === true,
+                    ),
+                    `${label}: expected urgent checkpoint check`,
+                  );
+                  const blockedWrite = yield* Effect.forkChild(
+                    sql`INSERT INTO entries VALUES (${`after-${label}`})`,
+                    { startImmediately: true },
+                  );
+                  const blockedRead = yield* Effect.forkChild(
+                    countEntries(sql).pipe(SqliteClient.readOnly),
+                    { startImmediately: true },
+                  );
+                  yield* eventLoopTurn;
+                  assert.isUndefined(blockedWrite.pollUnsafe(), `${label}: write must be held`);
+                  assert.isUndefined(blockedRead.pollUnsafe(), `${label}: read must be held`);
+
+                  Atomics.store(control, 0, 0);
+                  hold.release();
+                  yield* Fiber.join(blockedWrite);
+                  yield* Fiber.join(blockedRead);
+                }).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      Atomics.store(control, 0, 0);
+                      hold.release();
+                    }),
+                  ),
+                );
+              }
+
+              // Normal piggybacked observation works again once faults clear.
+              yield* sql`INSERT INTO entries VALUES ('recovered')`;
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 16_777_216,
+                oversized: false,
+              });
+            }).pipe(Effect.ensuring(Effect.sync(() => writer.off("message", recordReply))));
+          }),
+        {
+          writerWorker: true,
+          checkpointWorker: true,
+          readerPool: readerPoolOptions(2),
+          readerFailureMode: "fail",
+        },
+      ),
+    ),
+);
+
+it.effect("sets PRAGMA temp_store = MEMORY on read-only workers", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    // Pooled reader workers.
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`PRAGMA temp_store`.pipe(SqliteClient.readOnly), [
+        { temp_store: 2 },
+      ]);
+      // Writable writer worker leaves temp_store under caller control (default 0 until configured).
+      assert.deepEqual(yield* sql`PRAGMA temp_store`, [{ temp_store: 0 }]);
+    }).pipe(
+      Effect.provide(
+        SqliteClient.layer({
+          filename,
+          writerWorker: true,
+          checkpointWorker: true,
+          readerPool: readerPoolOptions(2),
+          readerFailureMode: "fail",
+        }),
+      ),
+    );
+
+    // Legacy reader workers.
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`PRAGMA temp_store`.pipe(SqliteClient.readOnly), [
+        { temp_store: 2 },
+      ]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, readerWorker: true })));
+
+    // Read-only writer worker.
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`PRAGMA temp_store`, [{ temp_store: 2 }]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true, readonly: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "reopens coordinated writer after failed rollback, clears cached WAL statements, and restores pragmas",
+  () =>
+    withWalObservationControl((control) =>
+      withWriterFault(
+        "rollback",
+        (sql, probe) =>
+          Effect.gen(function* () {
+            yield* sql`PRAGMA journal_mode = WAL`;
+            yield* sql`PRAGMA foreign_keys = ON`;
+            yield* sql`PRAGMA temp_store = MEMORY`;
+            yield* sql`PRAGMA journal_size_limit = 16777216`;
+            yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+            yield* sql`INSERT INTO entries VALUES ('before-reopen')`;
+            assert.equal(Atomics.load(control, 1), 1);
+
+            const writer = startedWorkers
+              .filter((worker) => !checkpointWorkers.includes(worker))
+              .at(-1)!;
+            const replies: Array<{ readonly wal?: Record<string, unknown> }> = [];
+            const recordReply = (reply: { readonly wal?: Record<string, unknown> }) => {
+              replies.push(reply);
+            };
+            writer.prependListener("message", recordReply);
+
+            yield* Effect.gen(function* () {
+              const failure = yield* sql
+                .withTransaction(
+                  sql`INSERT INTO entries VALUES ('abandoned')`.pipe(
+                    Effect.andThen(Effect.fail("rollback-trigger")),
+                  ),
+                )
+                .pipe(Effect.flip);
+              assert.equal(failure, "rollback-trigger");
+              assert.equal(probe.closed(), 1);
+
+              // Post-reopen commit re-prepares cleared WAL statements and preserves restored pragmas.
+              yield* sql`INSERT INTO entries VALUES ('after-reopen')`;
+              assert.equal(Atomics.load(control, 1), 2);
+              assert.deepInclude(replies.at(-1)?.wal, {
+                ok: true,
+                journalSizeLimit: 16_777_216,
+                oversized: false,
+              });
+              // Subsequent commit reuses the freshly cached handle.
+              yield* sql`INSERT INTO entries VALUES ('after-reopen-2')`;
+              assert.equal(Atomics.load(control, 1), 2);
+              assert.deepEqual(yield* sql`PRAGMA foreign_keys`.values, [[1]]);
+              assert.deepEqual(yield* sql`PRAGMA temp_store`.values, [[2]]);
+              assert.deepEqual(yield* sql`PRAGMA journal_size_limit`.values, [[16_777_216]]);
+              assert.deepEqual(yield* sql`PRAGMA wal_autocheckpoint`.values, [[0]]);
+              assert.deepEqual(yield* sql`SELECT name FROM entries ORDER BY rowid`, [
+                { name: "before-reopen" },
+                { name: "after-reopen" },
+                { name: "after-reopen-2" },
+              ]);
+            }).pipe(Effect.ensuring(Effect.sync(() => writer.off("message", recordReply))));
+          }),
+        { checkpointWorker: true },
+      ),
+    ),
 );
