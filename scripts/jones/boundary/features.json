@@ -5474,6 +5474,11 @@
       "scope": "After a person releases a server browser tab, or closes or disconnects their viewer, the thread's current agent continues in that tab once it has taken a new snapshot, and a later agent session of the same thread inherits a tab whose session's MCP credential was revoked. TabHandoff owns these rules; ServerBrowser and SessionControl carry the hooks because tab ownership and its queue live there. Blocked actions say who has control and what frees the tab. A status call never picks the tab the next action uses: this ports upstream #64484 and is stricter than it for status. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. Browser shows a tab an agent keeps hidden before it opens a blank one, a parent thread lists the browser tabs of its delegated children, looking at a tab again does not take control while a press on the page does, and a popup shows where its opener is shown. No agent gains another thread's tab, and no stored data, wire schema or installed runtime changes."
     },
     {
+      "id": "routine-trace-spans",
+      "tests": ["apps/server/src/jones/runtime/RuntimeCensus.test.ts"],
+      "scope": "Marks 20 high-frequency spans with the upstream t3.trace.routine attribute, so the local trace file leaves out their healthy, short, event-free runs apart from the usual 1 in 256 sample. Failures, slow runs and the OTLP exporter are unchanged. The shared adapters, outbox and projection store carry one annotation per span and no other behavior change."
+    },
+    {
       "id": "antigravity-mcp-discovery-parity",
       "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
       "scope": "Settings MCP discovery reads the Antigravity user file each T3-managed profile links or copies (~/.gemini/config/mcp_config.json, under USERPROFILE on Windows). Servers named only in the older ~/.gemini/antigravity/mcp_config.json, which no T3 profile loads, stay listed with that file as their source so they can still be added; the loaded file wins for a shared name. Discovery stays read-only. The accepted-shared edit to AgentMcpServers.ts reuses the driver's user-home rule."

@@ -8365,6 +8365,14 @@
       ]
     },
     {
+      "id": "jones-routine-trace-spans",
+      "tests": ["apps/server/src/jones/runtime/RuntimeCensus.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/runtime/RuntimeCensus.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-antigravity-mcp-discovery-parity",
       "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
       "commands": [
