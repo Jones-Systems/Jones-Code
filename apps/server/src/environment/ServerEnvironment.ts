@@ -280,6 +280,7 @@ export const make = Effect.gen(function* () {
       // Startup refuses to serve until Jones migrations, including the restore table, have run.
       settlementRestore: SETTLEMENT_RESTORE_CAPABILITY,
       threadMonitorGuardedSettle: THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
+      restartHoldRelease: { version: 1 },
       currentRuntimeStop: {
         targetRequired: true,
         supportedDrivers: ["codex", "claudeAgent"],

@@ -59,7 +59,10 @@ it.effect.each(["current", "revoked", "retired"] as const)(
             Layer.provide(IdAllocator.layer),
             Layer.provide(f.configured),
             Layer.provide(
-              Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
+              Layer.mock(Restart.RestartPreparation)({
+                assertThreadOpen: () => Effect.void,
+                releasedProviderThreads: () => Effect.succeed(new Set()),
+              }),
             ),
             Layer.provide(Layer.mock(ContextHandoff.ContextHandoffServiceV2)({})),
             Layer.provide(

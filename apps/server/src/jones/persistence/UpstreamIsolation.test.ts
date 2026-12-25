@@ -496,6 +496,7 @@ it.effect(
         [202, "SidebarProfiles"],
         [205, "RemoteDelegationKeyIndexes"],
         [209, "RestartHolds"],
+        [210, "RestartHoldReleases"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

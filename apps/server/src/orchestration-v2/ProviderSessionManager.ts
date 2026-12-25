@@ -421,6 +421,15 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly runtimeGeneration: string | undefined;
   }) => Effect.Effect<boolean>;
+  /**
+   * Jones: a person let this thread start without proof that this session's writer ended. The
+   * writer never serves the thread again, and loses the thread's tool credential and open
+   * questions. It is not closed here, and nothing records a stop.
+   */
+  readonly abandonThreadWriter?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
+  }) => Effect.Effect<void>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -4514,6 +4523,7 @@ export const layerWithOptions = (
           runtime: ProviderAdapterSessionRuntime,
           subscribers: Ref.Ref<ReadonlyMap<number, ProviderSessionEventSubscriber>>,
           accept?: ProviderSessionEventSubscriber["accept"],
+          threadId?: ThreadId,
         ): Effect.Effect<ProviderAdapter.ProviderAdapterEventSubscription> =>
           Effect.gen(function* () {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
@@ -4581,6 +4591,13 @@ export const layerWithOptions = (
                       : Effect.failCause(signal.cause),
                   ),
                   Stream.filterEffect((event) => validateProviderEvent(runtime, event)),
+                  // Jones: nobody may be asked to answer for an agent they started over.
+                  Stream.filter(
+                    (event) =>
+                      threadId === undefined ||
+                      !retirements.abandoned(runtime, threadId) ||
+                      !RetirementLedger.waitsForPerson(event),
+                  ),
                   Stream.ensuring(close),
                 );
                 return {
@@ -4798,8 +4815,10 @@ export const layerWithOptions = (
             next.delete(prepared.nativeThreadId);
             return next;
           });
-        const subscribeEvents = (accept?: ProviderSessionEventSubscriber["accept"]) =>
-          makeEventSubscription(runtime, eventSubscribers, accept);
+        const subscribeEvents = (
+          accept?: ProviderSessionEventSubscriber["accept"],
+          threadId?: ThreadId,
+        ) => makeEventSubscription(runtime, eventSubscribers, accept, threadId);
         type NativeLoad = {
           readonly loaded: OrchestrationV2ProviderThread;
           readonly linkedEnvironments: boolean | null | undefined;
@@ -6323,7 +6342,9 @@ export const layerWithOptions = (
                           event.type === "runtime_identity.observed" ||
                           event.type === "subagent.updated" ||
                           (event.type === "turn_item.updated" && event.sessionScoped === true)) &&
-                          !current.attachedThreadIds.has(threadId))
+                          !current.attachedThreadIds.has(threadId)) ||
+                        // Jones: a late question or update must not land in the turn that replaced it.
+                        retirements.abandoned(entry.runtime, threadId)
                       )
                         return;
                       yield* providerEventIngestor
@@ -7470,6 +7491,21 @@ export const layerWithOptions = (
           const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
           return yield* entry?.runtime.refusesNewConversations ?? Effect.succeed(false);
         }),
+        abandonThreadWriter: Effect.fn("ProviderSessionManager.abandonThreadWriter")(
+          function* (input) {
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            retirements.abandon({ ...input, live: entry?.runtime });
+            // The next session would otherwise reuse the credential this writer still holds.
+            yield* clearMcpSession(input.threadId);
+            // A session that already left the live map takes no answer, and its release does this.
+            if (entry === undefined) return;
+            yield* writeReleasedRuntimeRequestEvents({
+              entry: { ...entry, attachedThreadIds: new Set([input.threadId]) },
+              reason: "manual_shutdown",
+              releasedAt: yield* DateTime.now,
+            }).pipe(logReleaseFailure(input.providerSessionId));
+          },
+        ),
         captureThreadRetirement: (binding) =>
           Effect.sync(() => recoveryRetirements.capture(binding)),
         proveThreadWriterAbsent: (input) =>

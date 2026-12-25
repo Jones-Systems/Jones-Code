@@ -217,7 +217,10 @@ const runtime = Layer.mergeAll(
       replay,
       layerIdAllocatorWithRandom,
       Layer.mergeAll(Receipts.layer, Refusals.layer, Control.layer).pipe(Layer.provide(database)),
-      Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
+      Layer.mock(Restart.RestartPreparation)({
+        assertThreadOpen: () => Effect.void,
+        releasedProviderThreads: () => Effect.succeed(new Set()),
+      }),
       Layer.mock(Goals.GoalContinuity)({
         context: () => {
           throw new Error("Unexpected goal continuity context in unattended recovery.");

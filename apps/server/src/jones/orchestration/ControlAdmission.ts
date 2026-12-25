@@ -165,6 +165,11 @@ export class ControlAdmission extends Context.Service<
     ) => Effect.Effect<void, ControlAdmissionHeld>;
     // Only verified physical exit of this full producer key retires its uncertainty.
     readonly retireGeneration: (producer: ControlProducerKey) => Effect.Effect<void>;
+    /**
+     * A person let this thread start without proof that the producer ended. Its unknown requests
+     * keep fencing the producer and its conversation, but no longer the thread's other work.
+     */
+    readonly abandonProducer: (providerSessionId: string, threadId: string) => Effect.Effect<void>;
     readonly snapshot: (instanceId: string) => Effect.Effect<
       ReadonlyArray<{
         readonly binding: ControlDispatchBinding;
@@ -177,12 +182,23 @@ export class ControlAdmission extends Context.Service<
 export const layer = Layer.sync(ControlAdmission, () => {
   const dispatches = new Map<ControlDispatch, boolean>();
   const startups = new Map<StartupHold, ControlAdmissionTarget>();
+  const abandoned = new Set<string>();
+  const abandonedKey = (providerSessionId: string, threadId: string | null) =>
+    JSON.stringify([providerSessionId, threadId]);
+  const heldTarget = (held: ControlAdmissionTarget): ControlAdmissionTarget =>
+    held.producer !== null &&
+    abandoned.has(abandonedKey(held.producer.providerSessionId, held.threadId))
+      ? { ...held, threadId: null }
+      : held;
   const blocked = (target: ControlAdmissionTarget, publishing?: StartupHold) =>
     !validTarget(target) ||
     Array.from(dispatches).some(
-      ([dispatch, unknown]) => unknown && conflicts(targetFromDispatch(dispatch.binding), target),
+      ([dispatch, unknown]) =>
+        unknown && conflicts(heldTarget(targetFromDispatch(dispatch.binding)), target),
     ) ||
-    Array.from(startups).some(([hold, held]) => hold !== publishing && conflicts(held, target));
+    Array.from(startups).some(
+      ([hold, held]) => hold !== publishing && conflicts(heldTarget(held), target),
+    );
   const fail = (instanceId: string) => Effect.fail(new ControlAdmissionHeld({ instanceId }));
   return ControlAdmission.of({
     assertOpen: Effect.fn("ControlAdmission.assertOpen")((target, publication) =>
@@ -279,6 +295,11 @@ export const layer = Layer.sync(ControlAdmission, () => {
         for (const [hold, target] of startups) {
           if (sameProducer(target.producer, producer)) startups.delete(hold);
         }
+      }),
+    ),
+    abandonProducer: Effect.fn("ControlAdmission.abandonProducer")((providerSessionId, threadId) =>
+      Effect.sync(() => {
+        abandoned.add(abandonedKey(providerSessionId, threadId));
       }),
     ),
     snapshot: Effect.fn("ControlAdmission.snapshot")((instanceId) =>

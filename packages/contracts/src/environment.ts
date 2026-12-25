@@ -130,6 +130,8 @@ export type NativeBootstrapCreationCapability = typeof NativeBootstrapCreationCa
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Destructive batch holds: `guardHold.*` RPCs and the agent tool to propose them. */
   supportsDestructiveGuardHolds: Schema.optionalKey(Schema.Boolean),
+  /** A signed-in person can start a thread whose provider restart is held without proof. */
+  restartHoldRelease: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
   /** The server-authoritative `attentionInbox.*` RPCs. */
   supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
   /** Persistent per-thread checklists (`threadChecklist.*` RPCs and MCP tools). */

@@ -142,7 +142,10 @@ const unattendedRecoveryLayer = Layer.mergeAll(
     Layer.mergeAll(
       recoverySink,
       ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
-      Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
+      Layer.mock(Restart.RestartPreparation)({
+        assertThreadOpen: () => Effect.void,
+        releasedProviderThreads: () => Effect.succeed(new Set()),
+      }),
       Layer.mock(Goals.GoalContinuity)({
         context: () => {
           throw new Error("Unexpected goal continuity context in unattended recovery.");

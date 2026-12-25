@@ -195,7 +195,10 @@ it.effect.each([
               state: scenario === "crossed" ? "crossed" : "unknown",
             } as never),
         }),
-        Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
+        Layer.mock(Restart.RestartPreparation)({
+          assertThreadOpen: () => Effect.void,
+          releasedProviderThreads: () => Effect.succeed(new Set()),
+        }),
         Layer.mock(Control.ControlAdmission)({
           assertOpen: () =>
             scenario === "control" ? Effect.die("held original control") : Effect.void,

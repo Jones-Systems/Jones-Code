@@ -13,6 +13,7 @@ import {
   GuardHoldListRpc,
   GuardHoldResolveRpc,
 } from "./jones/attentionInboxRpc.ts";
+import { StartWithoutRestartProofRpc } from "./jones/restartHoldRelease.ts";
 import { MessageOriginsListRpc, MessageOriginsSubscribeRpc } from "./jones/messageOriginsRpc.ts";
 import {
   ThreadChecklistAddItemRpc,
@@ -3318,6 +3319,7 @@ export const WsRpcGroup = RpcGroup.make(
   MessageOriginsSubscribeRpc,
   GuardHoldListRpc,
   GuardHoldResolveRpc,
+  StartWithoutRestartProofRpc,
   ThreadChecklistGetRpc,
   ThreadChecklistSubscribeRpc,
   ThreadChecklistUpsertRpc,

@@ -343,6 +343,7 @@ const RPC_AGGREGATES = {
   "messageOrigins.subscribe": "ingressProvenance",
   "guardHold.list": "attentionInbox",
   "guardHold.resolve": "attentionInbox",
+  "restartHold.startWithoutProof": "restartHold",
   "threadChecklist.get": "threadChecklist",
   "threadChecklist.subscribe": "threadChecklist",
   "threadChecklist.upsert": "threadChecklist",

@@ -1,10 +1,17 @@
 import { Quiescence } from "@t3tools/shared/Quiescence";
-import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  EventId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
   OrchestrationV2ProviderRef,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
 import type {
@@ -24,6 +31,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import type * as SqlError from "effect/sql/SqlError";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -101,6 +109,17 @@ type RestartEffect = EffectOutbox.OrchestrationEffectV2 & {
 };
 type OldTarget = Pick<RestartEffect, "threadId"> &
   Pick<RestartEffect["request"], "providerThreadId" | "providerTurnId" | "interruptedAttemptId">;
+/** `holdId` changes whenever the hold does, so a person can only release the one they were shown. */
+export interface RestartHoldReference {
+  readonly holdId: string;
+  readonly stage: "interrupt" | "detach";
+}
+export interface ReleasedRestartHold {
+  /** The previous agent's session, if this server process opened it. */
+  readonly providerSessionId: ProviderSessionId | undefined;
+}
+export const UNPROVEN_START_NOTICE =
+  "You chose to start without proof that the previous agent stopped. If it is still running, both agents can change the same files.";
 export type RestartPreparationWriteError =
   | ProjectionStore.ProjectionStoreV2Error
   | EventSink.EventSinkV2Error;
@@ -200,6 +219,32 @@ export class RestartPreparation extends Context.Service<
     readonly assertThreadOpen: (
       threadId: ThreadId,
     ) => Effect.Effect<void, RestartThreadHeld | ProjectionStore.ProjectionStoreV2Error>;
+    /** Looks for the exact proof again, then names the hold that is left, if any. */
+    readonly readHold: (
+      threadId: ThreadId,
+    ) => Effect.Effect<RestartHoldReference | null, ProjectionStore.ProjectionStoreV2Error>;
+    /**
+     * Opens the thread on a person's word. It records their choice and a visible notice, never a
+     * Stop. Null when `holdId` is no longer the hold that blocks the thread.
+     */
+    readonly releaseWithoutProof: (input: {
+      readonly threadId: ThreadId;
+      readonly holdId: string;
+      readonly refusedRun: Pick<OrchestrationV2Run, "id" | "rootNodeId" | "providerInstanceId">;
+      readonly releasedBy: RestartHoldStore.RestartHoldReleaser;
+      /**
+       * Takes away what the previous agent could still do for this thread. It runs once the
+       * release is recorded and before the thread opens, so no start can come first.
+       */
+      readonly cutOff: (providerSessionId: ProviderSessionId) => Effect.Effect<void>;
+    }) => Effect.Effect<
+      ReleasedRestartHold | null,
+      ProjectionStore.ProjectionStoreV2Error | EventSink.EventSinkV2Error
+    >;
+    /** Conversations a person released, which this thread must not use again. */
+    readonly releasedProviderThreads: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlySet<ProviderThreadId>, SqlError.SqlError>;
     readonly captureHeldRuntimeStop: (
       threadId: ThreadId,
     ) => Effect.Effect<CapturedRuntimeStop | null>;
@@ -222,6 +267,9 @@ const make = Effect.gen(function* () {
     readonly binding: ProviderRuntimeBinding | undefined;
     readonly capture: CapturedRuntimeStop | null;
     readonly stage: "interrupt" | "detach";
+    readonly heldAt: string;
+    /** Absent once restored: the session belonged to the previous server process. */
+    readonly providerSessionId?: ProviderSessionId;
     readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
     readonly writerEnded: Effect.Effect<boolean>;
     /** Taken over from a previous server process, so nothing here can observe its runtime. */
@@ -312,7 +360,8 @@ const make = Effect.gen(function* () {
   });
   // This service is built before recovery and every start, so a saved hold is back before either.
   yield* Effect.gen(function* () {
-    for (const { restoredBefore, effectId, target, binding, stage } of yield* store.list()) {
+    for (const saved of yield* store.list()) {
+      const { restoredBefore, effectId, target, binding, stage, heldAt } = saved;
       if (stage === "interrupt" && !restoredBefore) {
         // The process that set the hold may have recorded the turn's own ending after the last
         // start it refused. "cancelled" is what its shutdown writes without hearing from the turn.
@@ -328,6 +377,7 @@ const make = Effect.gen(function* () {
         binding,
         capture: null,
         stage,
+        heldAt,
         readRetirement: Effect.succeed(null),
         writerEnded: Effect.succeed(false),
         restored: true,
@@ -374,8 +424,81 @@ const make = Effect.gen(function* () {
       return yield* new RestartThreadHeld({ threadId, stage: hold.stage });
     }
   });
+  const holdIdOf = (effectId: string, hold: Hold) => `${effectId}@${hold.heldAt}`;
+  const readHold = Effect.fn("RestartPreparation.readHold")(function* (threadId: ThreadId) {
+    const open = yield* assertThreadOpen(threadId).pipe(
+      Effect.as(true),
+      Effect.catchTags({ RestartThreadHeld: () => Effect.succeed(false) }),
+    );
+    // The first one left is the one that refused, and the only one a person is asked about.
+    const held = open
+      ? undefined
+      : Array.from(holds).find(([, hold]) => hold.target.threadId === threadId);
+    return held === undefined ? null : { holdId: holdIdOf(...held), stage: held[1].stage };
+  });
+  const releaseWithoutProof = Effect.fn("RestartPreparation.releaseWithoutProof")(
+    function* (input: Parameters<RestartPreparation["Service"]["releaseWithoutProof"]>[0]) {
+      const { threadId, holdId, refusedRun, releasedBy, cutOff } = input;
+      if ((yield* readHold(threadId))?.holdId !== holdId) return null;
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunId: refusedRun.id,
+      });
+      const entry = Array.from(holds).find((held) => holdIdOf(...held) === holdId);
+      if (entry === undefined) return null;
+      const [effectId, hold] = entry;
+      const { target, binding, stage, heldAt } = hold;
+      const now = yield* DateTime.now;
+      const noticeId = `restart-hold-release:${holdId}`;
+      yield* sink.write({
+        // The record, the end of the saved hold and the visible notice commit together.
+        onlyIf: store
+          .recordRelease(
+            { effectId, target, binding, stage, heldAt },
+            { refusedRunId: refusedRun.id, releasedAt: DateTime.formatIso(now), releasedBy },
+          )
+          .pipe(Effect.as(true), Effect.orDie),
+        events: [
+          {
+            id: EventId.make(noticeId),
+            type: "turn-item.updated",
+            threadId,
+            runId: refusedRun.id,
+            ...(refusedRun.rootNodeId === null ? {} : { nodeId: refusedRun.rootNodeId }),
+            providerInstanceId: refusedRun.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(noticeId),
+              threadId,
+              runId: refusedRun.id,
+              nodeId: refusedRun.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: Math.max(0, ...turnItems.map((item) => item.ordinal)) + 1,
+              type: "system_notice",
+              level: "warning",
+              title: null,
+              message: UNPROVEN_START_NOTICE,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      if (hold.providerSessionId !== undefined) yield* cutOff(hold.providerSessionId);
+      yield* release(effectId, hold);
+      return { providerSessionId: hold.providerSessionId };
+    },
+    (effect) => Effect.uninterruptible(effect),
+  );
   return RestartPreparation.of({
     assertThreadOpen,
+    readHold,
+    releaseWithoutProof,
+    releasedProviderThreads: store.released,
     captureHeldRuntimeStop: Effect.fn("RestartPreparation.captureHeldRuntimeStop")(function* (
       threadId: ThreadId,
     ) {
@@ -704,6 +827,8 @@ const make = Effect.gen(function* () {
               binding,
               capture,
               stage,
+              heldAt: DateTime.formatIso(yield* DateTime.now),
+              providerSessionId: request.providerSessionId,
               readRetirement,
               writerEnded: proveWriterEnded?.(binding?.runtimeGeneration) ?? Effect.succeed(false),
             };
@@ -717,7 +842,7 @@ const make = Effect.gen(function* () {
             // Saved before the failure is published, so no restart can fall between the two.
             if (!onlyShutDown)
               yield* store
-                .save({ effectId: effect.id, target: hold.target, binding, stage })
+                .save({ ...hold, effectId: effect.id })
                 .pipe(
                   Effect.catchCause((cause) =>
                     Effect.logError(

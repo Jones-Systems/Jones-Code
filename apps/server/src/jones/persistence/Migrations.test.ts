@@ -537,6 +537,7 @@ it.effect(
           [202, "SidebarProfiles"],
           [205, "RemoteDelegationKeyIndexes"],
           [209, "RestartHolds"],
+          [210, "RestartHoldReleases"],
         ],
       );
       assert.deepStrictEqual(
@@ -571,7 +572,10 @@ it.effect("a database already at 205 starts and gains the restart-hold tables on
     yield* runMigrations();
     const after = yield* readLedger;
     assert.deepStrictEqual(after.slice(0, ledger.length), ledger);
-    const added = [[209, "RestartHolds", "jones_restart_holds"]] as const;
+    const added = [
+      [209, "RestartHolds", "jones_restart_holds"],
+      [210, "RestartHoldReleases", "jones_restart_hold_releases"],
+    ] as const;
     for (const [id, name, table] of added) {
       assert.isTrue(after.some((row) => row.migration_id === id && row.name === name));
       assert.deepStrictEqual(yield* sql.unsafe(`SELECT * FROM ${table}`), []);
@@ -845,6 +849,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [202, "SidebarProfiles"],
       [205, "RemoteDelegationKeyIndexes"],
       [209, "RestartHolds"],
+      [210, "RestartHoldReleases"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

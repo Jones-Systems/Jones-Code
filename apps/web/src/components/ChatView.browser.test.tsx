@@ -14,6 +14,7 @@ import {
   EnvironmentId,
 } from "@t3tools/contracts/baseSchemas";
 import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
+import { PROVIDER_RESTART_HELD_FAILURE_CODE } from "@t3tools/contracts/jones/restartHoldRelease";
 import {
   IssueTrackerKind,
   type IssueRef,
@@ -97,6 +98,7 @@ import {
   threadWithQuestion,
   hasPendingAssetUrl,
   answerAssetUrls,
+  updateFakeServerConfig,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { act, render, fakeTimers, stubGlobal } from "../../test/render";
@@ -2430,4 +2432,96 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
+});
+
+it("starts a held message only for a person who confirms that exact hold", async () => {
+  await using _viewport = await chatViewport();
+  const history = threadWithHistory("thread-restart-held", 2);
+  const refused = history.runs[1]!;
+  const refusal = (runId: RunId, id: string, ordinal: number) =>
+    ({
+      ...history.items[3]!,
+      id: TurnItemId.make(id),
+      runId,
+      ordinal,
+      status: "failed",
+      type: "error",
+      title: "Provider restart is held",
+      failure: {
+        class: "provider_error",
+        message: `${id} is blocked.`,
+        code: PROVIDER_RESTART_HELD_FAILURE_CODE,
+        retryable: false,
+      },
+    }) as never;
+  const thread = {
+    ...history,
+    runs: [history.runs[0]!, { ...refused, status: "failed" as const, startedAt: null }],
+    items: [
+      ...history.items.slice(0, 2),
+      refusal(history.runs[0]!.id, "older-refusal", 2),
+      { ...history.items[2]!, ordinal: 3 },
+      refusal(refused.id, "latest-refusal", 4),
+    ],
+  };
+  using _environment = installFakeEnvironment([thread]);
+  const asked: Array<unknown> = [];
+  let stillHeld = true;
+  using _start = answerRpc(
+    "restartHold.startWithoutProof",
+    (input: { readonly holdId: string | null }) => {
+      asked.push(input);
+      return Effect.succeed(
+        stillHeld && input.holdId === null
+          ? { status: "held", holdId: "hold-shown" }
+          : { status: "started" },
+      );
+    },
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const start = page.getByRole("button", { name: "Start anyway" });
+  await expect
+    .element(page.getByLabelText("Conversation").getByText("latest-refusal is blocked."))
+    .toBeVisible();
+  // An older server has no such request, so its error only explains itself.
+  await expect.element(start).not.toBeInTheDocument();
+
+  await updateFakeServerConfig((config) => ({
+    ...config,
+    environment: {
+      ...config.environment,
+      capabilities: { ...config.environment.capabilities, restartHoldRelease: { version: 1 } },
+    },
+  }));
+  // Only the thread's latest refusal can be answered.
+  await expect.element(start).toBeVisible();
+  expect(start.elements()).toHaveLength(1);
+
+  const dialog = page.getByRole("alertdialog");
+  await start.click();
+  await expect.element(dialog.getByText("Start anyway?")).toBeVisible();
+  await expect
+    .element(
+      dialog.getByText(
+        "Jones Code can't confirm that the previous agent stopped. If it is still running, two agents could change the same files.",
+      ),
+    )
+    .toBeVisible();
+  await dialog.getByRole("button", { name: "Keep blocked" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  const target = { threadId: thread.id, runId: refused.id };
+  expect(asked).toEqual([{ ...target, holdId: null }]);
+
+  await start.click();
+  await dialog.getByRole("button", { name: "Start anyway" }).click();
+  await vi.waitFor(() => expect(asked).toHaveLength(3));
+  expect(asked.at(-1)).toEqual({ ...target, holdId: "hold-shown" });
+
+  // The server found its proof meanwhile, so nobody is asked.
+  stillHeld = false;
+  await expect.element(start).toBeEnabled();
+  await start.click();
+  await vi.waitFor(() => expect(asked).toHaveLength(4));
+  await expect.element(start).toBeEnabled();
+  await expect.element(dialog).not.toBeInTheDocument();
 });

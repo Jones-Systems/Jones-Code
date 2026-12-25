@@ -1,3 +1,4 @@
+import { PROVIDER_RESTART_HELD_FAILURE_CODE } from "@t3tools/contracts/jones/restartHoldRelease";
 import {
   CommandId,
   RunId,
@@ -65,6 +66,7 @@ import {
   ExecutionSessionRevalidationError,
   ExecutionSessionRevalidationUnavailableError,
   prepareExecutionSession,
+  withoutReleasedConversations,
 } from "../jones/threadConfiguration/prepareExecutionSession.ts";
 import { isWorkModeKeepWarm, workModeProviderPrompt } from "../jones/provider/workModePrompt.ts";
 import { IngressProvenanceService } from "../jones/ingressProvenance/IngressProvenanceService.ts";
@@ -1555,7 +1557,8 @@ export const layer: Layer.Layer<
             failure: {
               class: "provider_error",
               message: held?.message ?? "Provider restart preparation could not be verified.",
-              code: null,
+              // Jones: a client offers "Start anyway" on this code.
+              code: held === undefined ? null : PROVIDER_RESTART_HELD_FAILURE_CODE,
               retryable: false,
             },
           };
@@ -2909,7 +2912,12 @@ export const layer: Layer.Layer<
       const preparation = yield* prepareExecutionSession(
         run,
         providerThread,
-        projection,
+        withoutReleasedConversations(
+          projection,
+          yield* restartPreparation.value
+            .releasedProviderThreads(input.threadId)
+            .pipe(Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause }))),
+        ),
         revalidateReplacement.pipe(
           Effect.andThen(
             capturedAdmission.revalidate.pipe(

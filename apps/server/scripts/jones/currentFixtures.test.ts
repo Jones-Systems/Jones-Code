@@ -303,6 +303,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 202, name: "SidebarProfiles" },
           { id: 205, name: "RemoteDelegationKeyIndexes" },
           { id: 209, name: "RestartHolds" },
+          { id: 210, name: "RestartHoldReleases" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

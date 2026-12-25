@@ -529,6 +529,7 @@ export function layerWithRegistry<Error>(
   | CommandReceiptStore.CommandReceiptStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | RestartPreparation.RestartPreparation
+  | ControlAdmission.ControlAdmission
   | RuntimePolicy.RuntimePolicyV2
   | ThreadTitleRegenerationService.ThreadTitleRegenerationService
   | BackgroundCompactionService.BackgroundCompactions,
@@ -589,6 +590,7 @@ export function layerWithRegistry<Error>(
       ProjectionMaintenance.ProjectionMaintenanceV2,
     ),
     Layer.effect(RestartPreparation.RestartPreparation, RestartPreparation.RestartPreparation),
+    Layer.effect(ControlAdmission.ControlAdmission, ControlAdmission.ControlAdmission),
     Layer.effect(RuntimePolicy.RuntimePolicyV2, RuntimePolicy.RuntimePolicyV2),
     Layer.effect(
       ThreadTitleRegenerationService.ThreadTitleRegenerationService,
@@ -696,6 +698,7 @@ export function layerWithRegistryAndServices<Error>(
   | CommandReceiptStore.CommandReceiptStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | RestartPreparation.RestartPreparation
+  | ControlAdmission.ControlAdmission
   | RuntimePolicy.RuntimePolicyV2
   | ThreadTitleRegenerationService.ThreadTitleRegenerationService
   | BackgroundCompactionService.BackgroundCompactions,
@@ -1083,6 +1086,12 @@ export function layerWithRegistryAndServices<Error>(
         assertProviderInstanceEnabled: () => Effect.void,
         isProviderInstanceEnabledForProject: () => Effect.succeed(true),
         getCommandReceipt: receipts.getByCommandId,
+        hasAcceptedReceipt: (commandId) =>
+          receipts.getByCommandId(commandId).pipe(
+            Effect.map((receipt) => receipt._tag === "Some" && receipt.value.status === "accepted"),
+            Effect.orDie,
+          ),
+        getMessagesById: orchestrator.getMessagesById,
         dispatch: orchestrator.dispatch,
         getThreadShell: orchestrator.getThreadShell,
         listActiveShellIndex: orchestrator.listActiveShellIndex,
@@ -1234,6 +1243,7 @@ export function layerWithRegistryAndServices<Error>(
     ThreadCommandExecutor.layer,
     // Upstream's runtime exposes these to the suites that build on the replay harness.
     layerProjectionMaintenanceProvided,
+    layerControlAdmission,
     layerRestartPreparation,
     layerRuntime,
     layerThreadTitleRegenerationTest,

@@ -411,7 +411,10 @@ function startWithMissingWorktree(
           assertRuntimeStopStartAllowed: () => Effect.void,
         }),
         Layer.mock(StartRefusals.StartRefusals)({ cross: () => Effect.void }),
-        Layer.mock(RestartPreparation.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
+        Layer.mock(RestartPreparation.RestartPreparation)({
+          assertThreadOpen: () => Effect.void,
+          releasedProviderThreads: () => Effect.succeed(new Set()),
+        }),
         Layer.succeed(StartAdmission.StartAdmission, {
           capture: () =>
             Effect.succeed({
@@ -2182,6 +2185,7 @@ function makeLocalCommandHarness(
         Layer.mock(RestartPreparation.RestartPreparation)({
           assertThreadOpen: (id) =>
             workerPersistence?.restartPreparation.assertThreadOpen(id) ?? Effect.void,
+          releasedProviderThreads: () => Effect.succeed(new Set()),
         }),
         Layer.succeed(StartAdmission.StartAdmission, {
           capture: () =>

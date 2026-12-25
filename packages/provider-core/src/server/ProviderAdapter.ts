@@ -1219,9 +1219,13 @@ export interface ProviderAdapterSessionRuntime {
   readonly events: Stream.Stream<ProviderAdapterEvent, ProviderAdapterError>;
   /** Called with the original item after the event pump has persisted or forwarded its update. */
   readonly onTurnItemDelivered?: (item: OrchestrationV2TurnItem) => void;
-  /** Manager runtimes broadcast independent subscriptions; adapters may expose only a single-consumer stream. */
+  /**
+   * Manager runtimes broadcast independent subscriptions; adapters may expose only a single-consumer stream.
+   * Jones: `threadId` is the app thread whose run reads the events, native children included.
+   */
   readonly subscribeEvents?: (
     accept?: (event: ProviderAdapterEvent) => boolean,
+    threadId?: ThreadId,
   ) => Effect.Effect<ProviderAdapterEventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly readThreadActivity?: (
