@@ -4,7 +4,7 @@ import { cn } from "~/lib/utils";
 
 /**
  * The account initials on a provider logo's corner. M Jones chose this small badge over
- * upstream's larger tab (#35777, #57299, #57307), so keep it when a sync changes that tab.
+ * upstream's larger tab, so keep it when a sync changes that tab.
  * It overlays the logo and takes no room of its own. The accent variables come from
  * `ProviderInstanceIcon`.
  */
