@@ -340,19 +340,27 @@ leaves the choice to a person:
   file that was set aside. A missing `server-runtime.json` does not count: a
   server deletes it whenever it stops cleanly.
 - `set-aside` moves everything that differs from the backup to `replaced` in a new
-  folder of the same kind. `restore` can then put the backup back. When there is
-  nothing to move, or it is gone before the move, it says so and names the next
-  command.
+  folder of the same kind. `restore` can then put the backup back. While a file
+  from the backup is missing, it also moves what is in the place of an earlier
+  folder's files, even if that matches the backup, so that folder can come back.
+  When there is nothing to move, or it is gone before the move, it says so and
+  names the next command.
 
 A database and its `-wal`, `-shm` and `-journal` files belong together only as one
-attempt set them aside. When a database is missing, `keep` therefore lists every
+attempt set them aside. When a file is missing, `keep` therefore lists every
 folder that holds something, with the time of the attempt and its files, and
 offers no command that brings single files back. To have one of them back, stop
-the server, move everything in that one folder to the same place in `home`, and
+the server, and run `set-aside` first if `keep` names files in `home` that are in
+its place. Then move everything in that one folder to the same place in `home`, and
 run `keep`. Never combine files from two folders: SQLite then shows older data or
 loses newer writes. `keep`, `restore` and `set-aside` refuse when they can see
 that this happened, which they can only while the files still have a name in
 their folders too. They cannot recognize files that were moved from two folders.
+
+When only `settings.json` or `keybindings.json` is missing, `restore` and `keep`
+can both refuse, because a server has used the data since. Putting that file back
+by hand and running `keep` ends it. A new file is enough: `{}` for
+`settings.json`, `[]` for `keybindings.json`. The server then uses its defaults.
 
 Without a complete backup, `set-aside` moves only databases the plan does not
 list. It then refuses to move a `-wal`, `-shm` or `-journal` of a database the

@@ -987,7 +987,7 @@ function createEngine(adapters = {}) {
     const newer = usedSince(p, moved, chosen);
     if (newer.length > 0)
       refuse(
-        `A server used ${newer.join(", ")} while that was being set aside, so the newest work is in ${replaced}. Set aside so far: ${listed(setAsideFolders(p))}`,
+        `A server used ${newer.join(", ")} while that was being set aside, so the newest version of that is in ${replaced}. Set aside so far: ${listed(setAsideFolders(p))}`,
         hasBackupReceipt(p) ? eitherWay(p) : undefined,
       );
   }
@@ -1133,13 +1133,21 @@ function createEngine(adapters = {}) {
         `Nothing was moved: ${held.join(", ")} holds part of a database the plan lists, so it has to stay beside it`,
         changedDataNext(p, state, unlisted),
       );
-    const going = restorable
-      ? differences(p, verifyBackup(p).records, seen).filter(({ aside }) => aside)
-      : [...new Set(unlisted.map(Native.databaseOf))].map((database) => ({ database }));
+    // While something is missing, what is in the place of an earlier folder goes too, even where it is
+    // as in the backup. Otherwise that folder could never come back.
+    const inTheWay = missingFiles(p).length > 0 ? waysBack(p).flatMap((each) => each.inTheWay) : [];
+    const going = new Set(
+      (restorable
+        ? differences(p, verifyBackup(p).records, seen)
+            .flatMap(({ database, aside }) => (aside ? [database] : []))
+            .concat(inTheWay)
+        : unlisted
+      ).map(Native.databaseOf),
+    );
     const before = setAsideFolders(p);
     const earlier = before.length > 0 ? `. Set aside earlier: ${listed(before)}` : "";
     F.insist(
-      going.length > 0,
+      going.size > 0,
       `Nothing was moved, because ${restorable ? "nothing here stands in the way of the backup" : "there is no complete backup, and the plan lists every database here"}${earlier}`,
     );
     const { pending } = state;
@@ -1147,13 +1155,13 @@ function createEngine(adapters = {}) {
     if (restorable) chooseOutgoing(p, state, seen);
     await whileUnused(p, service, seen, [], async () => {
       if (restorable) beginRestore(p, state);
-      for (const { database } of going) await moveDatabaseAside(p, service, seen, database, folder);
+      for (const database of going) await moveDatabaseAside(p, service, seen, database, folder);
     });
     // A server deletes some files itself. What went is what the folder holds, not what was planned.
     if (!setAsideFolders(p).some((each) => each.folder === path.join(folder, "replaced"))) {
       save(p, state, { pending });
       throw new Error(
-        `Nothing was moved, because ${going.map(({ database }) => database).join(", ")} went away before that${earlier}`,
+        `Nothing was moved, because ${[...going].join(", ")} went away before that${earlier}`,
       );
     }
     return { ...state, status: "set-aside", replaced: inFolders(p, "replaced") };
@@ -1167,22 +1175,44 @@ function createEngine(adapters = {}) {
         fs.existsSync(path.join(backupPath(p), name)) &&
         !fs.existsSync(path.join(p.home, name)),
     );
-  // Only a person can tell which folder holds what they want. None can come back beside a file that
-  // is left of another database.
+  // Each folder that a person may want back, with what home has in its place. Moved in beside that, it
+  // would overwrite one database or mix two.
+  function waysBack(p) {
+    const here = native.everyFile(p).map(({ name }) => name);
+    return setAsideFolders(p)
+      .filter(({ names }) => names.some(Native.isDatabase))
+      .map(({ folder, names }) => {
+        const databases = names.map(Native.databaseOf);
+        const inTheWay = here.filter((name) => databases.includes(Native.databaseOf(name)));
+        return { folder, inTheWay };
+      });
+  }
+  // Only a person can tell which folder holds what they want.
   function eitherWay(p) {
-    const folders = setAsideFolders(p).filter(({ names }) => names.some(Native.isDatabase));
-    const left = missingFiles(p)
-      .flatMap((name) => Native.COMPANIONS.map((suffix) => `${name}${suffix}`))
-      .filter((name) => fs.existsSync(path.join(p.home, name)));
+    const keep = swap(p, "keep");
+    const folders = waysBack(p);
+    const inTheWay = new Set(folders.flatMap((each) => each.inTheWay));
     const choices = [`To put the backup back: ${swap(p, "restore")}. Then: ${swap(p, "rollback")}`];
-    if (folders.length > 0 && left.length === 0)
-      choices.push(
-        `To have one of these back instead, move everything in that one folder to the same place in ${p.home} by hand while the server is stopped, and never files from two of them. Then: ${swap(p, "keep")}`,
-      );
-    else if (left.every((name) => folders.some(({ folder }) => isSecondName(p, folder, name))))
-      choices.push(
-        `To have what was set aside back instead, finish setting it aside: ${swap(p, "set-aside")}. Then: ${swap(p, "keep")}`,
-      );
+    const offer = (some, how) => {
+      const all = some.length === folders.length;
+      const which = all ? "one of these" : some.map(({ folder }) => folder).join(" or ");
+      if (some.length > 0) choices.push(`To have ${which} back instead, ${how}. Then: ${keep}`);
+    };
+    offer(
+      folders.filter((each) => each.inTheWay.length === 0),
+      `move everything in that one folder to the same place in ${p.home} by hand while the server is stopped, and never files from two of them`,
+    );
+    offer(
+      folders.filter((each) => each.inTheWay.length > 0),
+      `first set aside what ${p.home} has in its place, which is ${[...inTheWay].join(", ")}: ${swap(p, "set-aside")}`,
+    );
+    const missing = missingFiles(p);
+    const first =
+      missing.length > 0
+        ? `, put back ${missing.join(", ")} by hand: copy it from ${backupPath(p)} or a folder named above, or make a new one, where {} is enough for settings.json and [] for keybindings.json. Then`
+        : "";
+    if (!missing.some(Native.isDatabase))
+      choices.push(`To keep what is there now instead${first}: ${keep}`);
     return choices.join(". ");
   }
   const runs = (p, release, service) =>
