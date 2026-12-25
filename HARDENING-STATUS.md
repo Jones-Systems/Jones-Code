@@ -3,6 +3,13 @@
 Working notes for the overseer. This branch never gets a pull request. Newest section first.
 The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; IDs such as A-G1 come from there.
 
+## 2026-12-25, launcher fixes ready, last sweep done
+
+- **C-F2 and C-F4 confirmed and fixed** on the launcher branch, with L-1, B-B1 and B-B2. The lead re-ran its three test files: 9 fail with `main`'s code, 142 pass with the fixes. Agent B is checking the first three commits before the pull request opens.
+- **C-F2, effect to know about:** a host with `--launcher-pointer` whose launcher is behind restarts its service one extra time after its next update, as `docs/internals/launcher-handoff.md` intends.
+- **Last sweep:** the update files the first run never reached (install doctor, closeout, copies, recovery of a stage, diagnostics, qualification, capability, source relation, admission, `cli/update.ts`, `servicePreflight.ts`, update continuity). One low finding, so sweeping stops here.
+- **SW-1 (low, reproduced, not fixed):** `t3 jones install doctor --export-fixture` always refuses when a plan or linked computer is labelled exactly `mini`, `vps`, `test` or `host`, or the Mac user name is `jones` or `install`. The leak check in `installDoctorFleet.ts` (1337-1354) finds those words in text the export writes itself. Nothing leaks and installs are unaffected. #1979 and #2105 change this file but not this code.
+
 ## 2026-12-25, startup and laptop fixes delivered
 
 - **A-G1, fixed in #2120.** Confirmed with the real orchestrator. Reached when the thread's provider account was removed, or when the thread moved after the turn that started the task was rewound. A plain move is refused while the task is open, so it does not reach it. The refused notice stays saved. Left for `ObservationHooks.ts` (#1988): one refused row still stops the rows after it in the same pass.
