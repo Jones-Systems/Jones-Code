@@ -180,7 +180,11 @@ but its directory remains (read-only folders, such as a Go module cache, can sto
 **Retire** makes those regenerable folders writable and deletes the leftover, but only when it holds
 nothing else: tracked files that match the branch, folders the retirement already covered, and
 empty folders. Any other file keeps the checkout held and is named in the result. **Retire** is not
-offered for a checkout that covers more than 200 paths, and the result says so. The status line
+offered for a checkout that covers more than 200 paths, and the result says so.
+
+A checkout stays under **Kept**, with the reason and a link to the thread, while any of its threads
+is pinned, watching a pull request, waiting for your answer or another thread, or has work running
+or queued. A pull request that no thread is watching does not keep a checkout. The status line
 under **Delete now** shows the last run even when no cleanup rule is on.
 
 The inactive and settled retention periods also apply to the folders of
