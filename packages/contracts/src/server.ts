@@ -27,6 +27,7 @@ import {
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
+import { PullRequestWatchUnavailableIssue } from "./jones/pullRequestCheckObservation.ts";
 import { SettingsMalformedIssue, SettingsUnreadableIssue } from "./jones/settingsHealth.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
@@ -64,10 +65,12 @@ export const ServerConfigIssue = Schema.Union([
   KeybindingsInvalidEntryIssue,
   SettingsMalformedIssue,
   SettingsUnreadableIssue,
+  PullRequestWatchUnavailableIssue,
 ]);
 export type ServerConfigIssue = typeof ServerConfigIssue.Type;
 
 const ServerConfigIssues = ForwardCompatibleArray(ServerConfigIssue);
+export { replaceServerConfigIssues } from "./jones/settingsHealth.ts";
 
 export const ServerProviderState = Schema.Literals(["ready", "warning", "error", "disabled"]);
 export type ServerProviderState = typeof ServerProviderState.Type;
@@ -1411,10 +1414,14 @@ const TelemetryStatusPush = {
   relayTracingAllowed: Schema.optionalKey(Schema.Boolean),
 };
 
+const SettingsIssuePush = {
+  /** Config issues paired with the settings update, replacing earlier issues from that stream. */
+  settingsIssues: Schema.optionalKey(ServerConfigIssues),
+};
+
 export const ServerConfigSettingsUpdatedPayload = Schema.Struct({
   settings: ServerSettingsFullWire,
-  /** The settings file's current issues, replacing earlier `settings.*` issues. Older servers omit it. */
-  settingsIssues: Schema.optionalKey(ServerConfigIssues),
+  ...SettingsIssuePush,
   ...TelemetryStatusPush,
 });
 export type ServerConfigSettingsUpdatedPayload = typeof ServerConfigSettingsUpdatedPayload.Type;
@@ -1582,7 +1589,11 @@ export type ServerConfigStreamSettingsUpdatedEvent =
 export const ServerConfigStreamSettingsPatchedEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("settingsPatched"),
-  payload: Schema.Struct({ ...ServerSettingsWirePatch.fields, ...TelemetryStatusPush }),
+  payload: Schema.Struct({
+    ...ServerSettingsWirePatch.fields,
+    ...SettingsIssuePush,
+    ...TelemetryStatusPush,
+  }),
 });
 export type ServerConfigStreamSettingsPatchedEvent =
   typeof ServerConfigStreamSettingsPatchedEvent.Type;

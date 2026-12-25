@@ -19,6 +19,7 @@ import {
   RetirementError,
   type RecoverableSettlement,
   type SettlementIntent,
+  TARGET_OBSERVATION_UNAVAILABLE,
 } from "./Receipts.ts";
 
 const isRetirementError = Schema.is(RetirementError);
@@ -269,7 +270,11 @@ export const make = Effect.fn("WorkspaceRetirement.makeSettlementRecovery")(func
           ),
         );
         if (presence.status !== "present") {
-          const outcome = presenceOutcome(intent.worktree, presence);
+          const observed = presenceOutcome(intent.worktree, presence);
+          const outcome =
+            presence.status === "unobservable"
+              ? { ...observed, reasonCodes: [TARGET_OBSERVATION_UNAVAILABLE] }
+              : observed;
           if (presence.status === "absent_unregistered" && intent.script_state === "pending") {
             // State CAS and claim release share a transaction; an issued script cannot be cancelled here.
             yield* store.cancelPendingScript(intent.event_id, revalidate, outcome);

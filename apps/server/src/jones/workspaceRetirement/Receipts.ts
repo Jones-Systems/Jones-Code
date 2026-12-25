@@ -93,6 +93,7 @@ export interface SettlementIntent {
   script_exit_code: number | null;
 }
 export const settlementClaimId = (event: string) => `settlement-intent:${event}`;
+export const TARGET_OBSERVATION_UNAVAILABLE = "target_observation_unavailable";
 export interface RecoverableSettlement extends SettlementIntent {
   cursor: number;
   identity_json: string | null;
@@ -299,6 +300,27 @@ export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties"
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const retryableReasons = sql.in([
+    "observation_failed",
+    "consumer_evidence_unavailable",
+    "settlement_recovery_unavailable",
+    "native_output_observation_unavailable",
+    TARGET_OBSERVATION_UNAVAILABLE,
+    "settle_script_pending",
+    "settle_script_recovery_pending",
+    // Older recovery passes persisted the observation detail itself as the outcome reason.
+    "target_presence_unavailable",
+    "target_path_invalid",
+    "target_parent_unreadable",
+    "project_repository_changed",
+    "project_root_changed",
+    "target_parent_changed",
+  ]);
+  const needsOutcome = sql`i.outcome_json IS NULL OR (
+    i.script_state='completed' AND json_extract(i.outcome_json,'$.state')='held'
+    AND json_array_length(json_extract(i.outcome_json,'$.reasonCodes'))>0
+    AND NOT EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes')
+      WHERE value NOT IN ${retryableReasons}))`;
   const writable = (worktree: string) => assertWritable(sql, worktree);
   const claims = Effect.fn("WorkspaceRetirement.claims")(function* (worktree: string) {
     return yield* sql<{
@@ -386,20 +408,15 @@ const make = Effect.gen(function* () {
     }, mapError("workspace")),
     recoveryBatch: Effect.fn("WorkspaceRetirement.recoveryBatch")(function* (after) {
       return yield* sql<RecoverableSettlement>`SELECT i.*,i.rowid AS cursor,d.identity_json,d.native_owner_json,c.holder_json,
-        (i.outcome_json IS NULL OR (i.script_state='completed' AND json_extract(i.outcome_json,'$.state')='held'
-        AND json_array_length(json_extract(i.outcome_json,'$.reasonCodes'))>0
-        AND NOT EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes') WHERE value NOT IN
-        ('observation_failed','consumer_evidence_unavailable','settlement_recovery_unavailable','native_output_observation_unavailable','target_observation_unavailable','settle_script_pending','settle_script_recovery_pending')))) AS needs_outcome,
+        (${needsOutcome}) AS needs_outcome,
         EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes') WHERE value='consumer_evidence_unavailable') AS awaits_host,
         t.updated_at AS thread_updated_at
         FROM jones_workspace_retirement_intents i
         LEFT JOIN jones_workspace_duty_claims c ON c.claim_id='settlement-intent:'||i.event_id AND c.worktree=i.worktree AND c.owner=i.thread_id AND c.kind='settlement-intent'
         LEFT JOIN jones_workspace_duty_identity d ON d.claim_id=c.claim_id
         LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=i.thread_id
-        WHERE i.rowid>${after} AND (i.script_state IN ('pending','running') OR i.outcome_json IS NULL OR (i.script_state='completed' AND json_extract(i.outcome_json,'$.state')='held'
-        AND json_array_length(json_extract(i.outcome_json,'$.reasonCodes'))>0
-        AND NOT EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes') WHERE value NOT IN
-        ('observation_failed','consumer_evidence_unavailable','settlement_recovery_unavailable','native_output_observation_unavailable','target_observation_unavailable','settle_script_pending','settle_script_recovery_pending')))) ORDER BY i.rowid LIMIT 100`;
+        WHERE i.rowid>${after} AND (i.script_state IN ('pending','running') OR ${needsOutcome})
+        ORDER BY i.rowid LIMIT 100`;
     }, mapError("workspace")),
     cancelAbsentScript: Effect.fn("WorkspaceRetirement.cancelAbsentScript")(function* (
       event,

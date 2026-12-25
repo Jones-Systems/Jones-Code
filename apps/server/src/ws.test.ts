@@ -310,6 +310,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
   },
   // Jones: a settings service to serve the config instead of the test's own.
   settings?: ServerSettings.ServerSettingsService["Service"],
+  payload: typeof WsSubscribeServerConfigRpc.payloadSchema.Type = {},
 ) {
   const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
   const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
@@ -359,7 +360,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
     _tag: "Request",
     id: requestId,
     tag: WS_METHODS.subscribeServerConfig,
-    payload: {},
+    payload,
     headers: Headers.empty,
   });
   return {
@@ -6367,6 +6368,49 @@ it.effect("sends a settings update with the issues it was published with", () =>
     assert.deepEqual(repaired?.type === "settingsUpdated" && repaired.payload.settingsIssues, []);
     yield* rpc.interrupt;
   }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+it.effect.each([false, true])(
+  "publishes and clears a pull request watch issue (sparse settings: %s)",
+  (sparseSettings) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const issue = {
+        kind: "pull-request-watch.unavailable",
+        message: "The pull request watcher could not recover after repeated restarts.",
+      } as const;
+      const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings, {
+        sparseSettings,
+        settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+      });
+      const snapshot = yield* Queue.take(rpc.responses);
+      assert.strictEqual(snapshot.type, sparseSettings ? "compactSnapshot" : "snapshot");
+      yield* rpc.acknowledge;
+
+      yield* settings.setPullRequestWatchIssue!(issue);
+      yield* settings.setPullRequestWatchIssue!({ ...issue });
+      const reconnect = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings);
+      const reconnectSnapshot = yield* Queue.take(reconnect.responses);
+      assert.deepEqual(reconnectSnapshot.type === "snapshot" && reconnectSnapshot.config.issues, [
+        issue,
+      ]);
+      yield* reconnect.interrupt;
+      yield* settings.setPullRequestWatchIssue!(null);
+
+      const nextIssues = Effect.gen(function* () {
+        while (true) {
+          const event = yield* Queue.take(rpc.responses);
+          yield* rpc.acknowledge;
+          if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
+            assert.strictEqual(event.type, sparseSettings ? "settingsPatched" : "settingsUpdated");
+            if (event.payload.settingsIssues !== undefined) return event.payload.settingsIssues;
+          }
+        }
+      });
+      assert.deepEqual(yield* nextIssues, [issue]);
+      assert.deepEqual(yield* nextIssues, []);
+      yield* rpc.interrupt;
+    }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
 );
 
 it.effect(

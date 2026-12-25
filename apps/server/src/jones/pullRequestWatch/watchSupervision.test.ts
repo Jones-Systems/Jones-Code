@@ -468,6 +468,7 @@ const superviseScripted = <E>(
         follow: Effect.void,
         awaited: Effect.succeed([]),
         wasRead: () => false,
+        setSweepIssue: () => Effect.void,
         ...loops,
         sweep: Effect.suspend(() => {
           sweeps++;
@@ -570,6 +571,44 @@ describe("superviseWatches", () => {
           assert.isAtMost(replaced(logs).length, 8);
         }),
     ),
+  );
+
+  it.effect("reports an environment outage with no waiting threads and clears it on recovery", () =>
+    Effect.suspend(() => {
+      let healthy = false;
+      const issues: Array<{ readonly kind: string; readonly message: string } | null> = [];
+      const loops = {
+        sweep: Effect.sync(() => healthy),
+        setSweepIssue: (issue: (typeof issues)[number]) =>
+          Effect.sync(() => {
+            // The config issue publisher emits only changes in its current issue.
+            if (issue !== (issues.at(-1) ?? null)) issues.push(issue);
+          }),
+      };
+      return withLoops(loops, ({ gaveUp, logs }) =>
+        Effect.gen(function* () {
+          yield* pass(22);
+          assert.isEmpty(issues);
+          yield* pass(10);
+          assert.lengthOf(replaced(logs), 3);
+          assert.isEmpty(gaveUp);
+          assert.lengthOf(issues, 1);
+          const outage = issues[0];
+          assert.strictEqual(outage?.kind, "pull-request-watch.unavailable");
+          yield* pass(40);
+          assert.deepEqual(issues, [outage]);
+
+          healthy = true;
+          yield* pass(5);
+          assert.deepEqual(issues, [outage, null]);
+
+          healthy = false;
+          yield* pass(32);
+          assert.deepEqual(issues, [outage, null, outage]);
+          assert.isEmpty(gaveUp);
+        }),
+      );
+    }),
   );
 
   it.effect("takes a machine that slept for neither a stalled loop nor missed checks", () =>

@@ -52,7 +52,7 @@ export const settingsFileIssue = (
       };
 
 /**
- * Settings as published to subscribers, with the settings file's issues as they stood when that
+ * Settings as published to subscribers, with config issues as they stood when that
  * revision was published. A subscriber that reads health later cannot tell which revision it
  * describes, so every publication carries its own.
  */
@@ -71,8 +71,8 @@ interface SettingsChangeSource {
 }
 
 /**
- * Subscribes to settings changes with the issues each was published with. A settings service
- * without file health publishes none, which clients read as "no issues".
+ * Subscribes to settings and config issue changes. Test services that publish only settings
+ * send an empty list of issues.
  */
 export const subscribeSettingsChanges = (
   service: SettingsChangeSource,
