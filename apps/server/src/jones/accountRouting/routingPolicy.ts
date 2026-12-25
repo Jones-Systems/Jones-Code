@@ -8,14 +8,16 @@ import {
   chooseAccount,
   currentObservation,
   blockingReset,
-  isPaidSafetyOff,
-  paidSafetyStatus,
+  admitsPaidSafety,
+  paidSafety,
+  reconciledBilling,
   type AccountAllowance,
   type FamilyRoutingTraits,
   type ObservedPaidSafety,
   type AccountQuotaWindow,
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
+import type { ReportedBillingByAccount } from "./claudeBilling.ts";
 import { matchingLimit, type ReactiveLimit } from "./reactiveAccountLimits.ts";
 
 export { FamilyRoutingPolicy } from "@t3tools/contracts/jones/accountRouting";
@@ -65,23 +67,6 @@ function validBillingAttestation(attestation: BillingSafetyAttestation): boolean
   const issuedAt = timestamp(attestation.issuedAt, NaN);
   const expiresAt = timestamp(attestation.expiresAt, NaN);
   return expiresAt > issuedAt && expiresAt - issuedAt <= MAX_ATTESTATION_AGE_MS;
-}
-
-export function hasActiveBillingAttestation(
-  policy: FamilyRoutingPolicy | undefined,
-  accountKey: string,
-  now: number,
-): boolean {
-  return (
-    policy?.family === "claudeAgent" &&
-    (policy.billingSafetyAttestations ?? []).some(
-      (attestation) =>
-        attestation.accountKey === accountKey &&
-        validBillingAttestation(attestation) &&
-        timestamp(attestation.issuedAt, NaN) <= now &&
-        now < timestamp(attestation.expiresAt, NaN),
-    )
-  );
 }
 
 export function validateRoutingPolicy(policy: FamilyRoutingPolicy): string | undefined {
@@ -206,6 +191,8 @@ export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
   readonly billingSafety: ReturnType<typeof billingSnapshot>;
+  /** Saved reports that no newer live check contradicts. */
+  readonly reportedBilling: ReportedBillingByAccount;
   readonly billingDrops: ReadonlyMap<
     ProviderInstanceId,
     "billingSafetyUnverified" | "paidUsageEnabled"
@@ -252,23 +239,37 @@ export interface BillingObservation {
   readonly observe: RoutingCandidate["billingSafety"];
 }
 
-export function billingSnapshot(observations: readonly BillingObservation[], now: number) {
-  const aliases = observations.map(({ instanceId, accountKey, observe }) => {
-    const evidence = observe?.(now);
-    return {
-      instanceId,
-      accountKey,
-      status: evidence?.status ?? ("unknown" as const),
-      attestationAllowed: evidence?.status === "unknown" && evidence.attestationAllowed,
-    };
-  });
-  const veto = new Set(aliases.filter((row) => row.status === "on").map((row) => row.accountKey));
-  return aliases.map((row) => ({ ...row, paidOnVeto: veto.has(row.accountKey) }));
+export const UNOBSERVED = { status: "unknown", attestationAllowed: false } as const;
+
+export function billingSnapshot(
+  observations: readonly BillingObservation[],
+  now: number,
+  saved: ReportedBillingByAccount = new Map(),
+) {
+  const observed = observations.map((alias) => ({
+    ...alias,
+    safety: alias.observe?.(now) ?? UNOBSERVED,
+  }));
+  const reported = reconciledBilling(saved, observed);
+  const aliases = observed.map(({ instanceId, accountKey, safety }) => ({
+    instanceId,
+    accountKey,
+    status: safety.status,
+    attestationAllowed: safety.status === "unknown" && safety.attestationAllowed,
+    decision: paidSafety(safety, reported.get(accountKey)?.state),
+  }));
+  const veto = new Set(aliases.filter((row) => row.decision === "on").map((row) => row.accountKey));
+  return aliases.map((row) =>
+    veto.has(row.accountKey)
+      ? { ...row, decision: "on" as const, paidOnVeto: true }
+      : { ...row, paidOnVeto: false },
+  );
 }
 
 export function evaluateRoutingPolicy(input: {
   readonly limits?: readonly ReactiveLimit[];
   readonly billingObservations?: readonly BillingObservation[];
+  readonly reportedBilling?: ReportedBillingByAccount;
   readonly family: ProviderDriverKind;
   readonly policy?: FamilyRoutingPolicy;
   readonly traits?: FamilyRoutingTraits;
@@ -281,35 +282,48 @@ export function evaluateRoutingPolicy(input: {
   const policy = input.policy?.family === family ? input.policy : undefined;
   const excluded = new Set(policy?.exclude);
   const traits = input.traits ?? {};
-  const observed = input.candidates.map((candidate) => ({
+  const checked = input.candidates.map((candidate) => {
+    const accountKey = candidate.accountIdentityDigest;
+    const safety = accountKey === undefined ? undefined : candidate.billingSafety?.(now);
+    return { candidate, accountKey, safety: safety ?? UNOBSERVED };
+  });
+  const reportedBilling = reconciledBilling(input.reportedBilling ?? new Map(), [
+    ...(input.billingObservations ?? []).map(({ accountKey, observe }) => ({
+      accountKey,
+      safety: observe?.(now) ?? UNOBSERVED,
+    })),
+    ...checked.flatMap(({ accountKey, safety }) =>
+      accountKey === undefined ? [] : [{ accountKey, safety }],
+    ),
+  ]);
+  const observed = checked.map(({ candidate, accountKey, safety }) => ({
     candidate,
-    billing: candidate.billingSafety?.(now),
+    safety: paidSafety(
+      safety,
+      accountKey === undefined ? undefined : reportedBilling.get(accountKey)?.state,
+    ),
   }));
   const paidAccounts = new Set(
-    observed.flatMap(({ candidate, billing }) =>
-      billing?.status === "on" ? [candidate.accountIdentityDigest] : [],
+    observed.flatMap(({ candidate, safety }) =>
+      safety === "on" ? [candidate.accountIdentityDigest] : [],
     ),
   );
-  const billingSafety = billingSnapshot(input.billingObservations ?? [], now);
+  const billingSafety = billingSnapshot(input.billingObservations ?? [], now, reportedBilling);
   for (const alias of billingSafety) if (alias.paidOnVeto) paidAccounts.add(alias.accountKey);
   const billingDrops = new Map<
     ProviderInstanceId,
     "billingSafetyUnverified" | "paidUsageEnabled"
   >();
   const candidates = deduplicateCandidatesByAccount(
-    observed.flatMap(({ candidate, billing }) => {
+    observed.flatMap(({ candidate, safety }) => {
       const key = candidate.accountIdentityDigest;
       if (key && excluded.has(key)) return [];
       if (!traits.requiresPaidSafety) return [candidate];
-      if (paidAccounts.has(key)) {
+      if (paidAccounts.has(key) || safety === "reported_limited") {
         billingDrops.set(candidate.instanceId, "paidUsageEnabled");
         return [];
       }
-      if (
-        key === undefined ||
-        billing === undefined ||
-        !isPaidSafetyOff(paidSafetyStatus(billing, hasActiveBillingAttestation(policy, key, now)))
-      ) {
+      if (!admitsPaidSafety(safety)) {
         billingDrops.set(candidate.instanceId, "billingSafetyUnverified");
         return [];
       }
@@ -345,6 +359,7 @@ export function evaluateRoutingPolicy(input: {
   const base = {
     candidates,
     billingSafety,
+    reportedBilling,
     billingDrops,
     ruleId: rule?.id ?? null,
     preferenceSource: "rule" as const,

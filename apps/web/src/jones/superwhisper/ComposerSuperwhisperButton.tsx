@@ -5,17 +5,13 @@ import type {
 } from "@t3tools/contracts/jones/superwhisper";
 import { msg, useMessages } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
-import { useId, useRef, type PointerEvent } from "react";
+import { useId, type PointerEvent } from "react";
 import { Button } from "../../components/ui/button";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import type { MessageResolver } from "../../i18n/messages";
 import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
 import { superwhisperArmLabel } from "./superwhisperPresentation";
 import { useSuperwhisperCaptureForTarget, useSuperwhisperSupported } from "./superwhisperStore";
-import {
-  useSuperwhisperEnterShortcut,
-  type CanCaptureOnEnter,
-} from "./useSuperwhisperEnterShortcut";
 
 const keepFocus = (event: PointerEvent) => event.preventDefault();
 
@@ -45,13 +41,13 @@ export function ComposerSuperwhisperButton({
   target,
   compact = false,
   disabled = false,
-  canCaptureOnEnter,
+  onlyDuringCapture = false,
 }: {
   target: SuperwhisperTarget;
   compact?: boolean;
   disabled?: boolean;
-  /** Lets plain Enter capture a running recording while this returns true. */
-  canCaptureOnEnter?: CanCaptureOnEnter;
+  /** Shows a capture's progress where there is no room for the idle button. */
+  onlyDuringCapture?: boolean;
 }) {
   const supported = useSuperwhisperSupported();
   if (!supported) return null;
@@ -60,7 +56,7 @@ export function ComposerSuperwhisperButton({
       target={target}
       compact={compact}
       disabled={disabled}
-      canCaptureOnEnter={canCaptureOnEnter}
+      onlyDuringCapture={onlyDuringCapture}
     />
   );
 }
@@ -69,16 +65,14 @@ function SupportedComposerSuperwhisperButton({
   target,
   compact,
   disabled,
-  canCaptureOnEnter,
+  onlyDuringCapture,
 }: {
   target: SuperwhisperTarget;
   compact: boolean;
   disabled: boolean;
-  canCaptureOnEnter: CanCaptureOnEnter | undefined;
+  onlyDuringCapture: boolean;
 }) {
   const router = useRouter();
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  useSuperwhisperEnterShortcut({ target, router, buttonRef, disabled, canCaptureOnEnter });
   const { arm, pending } = useSuperwhisperCaptureForTarget(target);
   const resolve = useMessages();
   const reasonId = useId();
@@ -102,6 +96,7 @@ function SupportedComposerSuperwhisperButton({
         ? resolve(msg("Superwhisper needs a composer ready for a new message."))
         : null;
 
+  if (onlyDuringCapture && !status) return null;
   return (
     <SharedTooltipTrigger
       label={reason ?? label}
@@ -115,7 +110,6 @@ function SupportedComposerSuperwhisperButton({
           role={reason ? "group" : undefined}
         >
           <Button
-            ref={buttonRef}
             type="button"
             size={status ? (compact ? "xs" : "sm-pill") : compact ? "icon-xs" : "icon-sm"}
             variant={status ? "destructive" : "ghost"}

@@ -1150,7 +1150,7 @@ const orderedRule = (accounts: ReadonlyArray<string>) =>
   }) as const;
 
 it.effect(
-  "routes fleet Claude by attested identity, skips reactive blocks, and expires the attestation",
+  "routes fleet Claude without an attestation, skips reactive blocks, and vetoes paid aliases",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1175,8 +1175,6 @@ it.effect(
         billingSafetyAttestations: [attestation],
       } as const;
       yield* store.save(policy, 0, 0);
-      assert.isTrue(yield* store.hasClaudeBillingAttestation(fleetKey));
-      assert.isFalse(yield* store.hasClaudeBillingAttestation(standardKey));
       assert.deepEqual((yield* store.read(family, 0))?.policy.billingSafetyAttestations, [
         attestation,
       ]);
@@ -1237,10 +1235,6 @@ it.effect(
           attestationAllowed: false,
         }),
         { id: "claude_unverified", observe: Effect.undefined },
-        candidate("claude_other", "different-identity", eligible, {
-          status: "unknown",
-          attestationAllowed: true,
-        }),
       ]) {
         const error = yield* fail(select([unsafe]));
         assert.equal(error.code, "no_verified_account");
@@ -1264,13 +1258,22 @@ it.effect(
       );
       assert.equal((yield* select([standard, fleet, third])).binding.instanceId, third.id);
 
+      // The saved attestation expires. It never decided anything, so nothing changes.
       yield* TestClock.adjust("7 seconds");
-      assert.isFalse(yield* store.hasClaudeBillingAttestation(fleetKey));
-      const expired = yield* fail(select([fleet]));
-      assert.equal(expired.code, "no_verified_account");
-      assert.equal(expired.reason, "billing_unverifiable");
-      assert.include(expired.message, "current owner attestation");
-      assert.notInclude(expired.message, "select an account explicitly");
+      assert.equal((yield* select([fleet])).binding.instanceId, fleet.id);
+      const unread = yield* fail(
+        select([
+          candidate("claude_failed", "fleet-identity", eligible, {
+            status: "unknown",
+            attestationAllowed: false,
+          }),
+        ]),
+      );
+      assert.equal(unread.reason, "billing_unverifiable");
+      for (const { message } of [unread, paidError]) {
+        assert.match(message, /select a specific Claude account/i);
+        assert.notMatch(message, /attest|owner/i);
+      }
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
@@ -1550,7 +1553,7 @@ it.effect.each(["modeUnsupported", "modelUnsupported"] as const)(
 );
 
 it.effect(
-  "diagnoses dropped Claude candidates and writes only fresh account-bound attestations",
+  "diagnoses dropped Claude candidates and still accepts account-bound attestations",
   () => {
     const family = "claudeAgent";
     const candidate = (
@@ -1583,13 +1586,14 @@ it.effect(
         rpc[WS_METHODS.serverPreviewAccountRouting]({ family, projectId, model });
       const update = rpc[WS_METHODS.serverUpdateAccountRoutingPolicy];
       const initial = yield* preview();
-      assert.isFalse(initial.eligible);
+      assert.equal(initial.selectedInstanceId, "claude_fleet");
+      // Older clients offer to attest any row that allows it, so no row does.
+      assert.isFalse(initial.billingSafety?.some((row) => row.attestationAllowed));
       assert.sameDeepMembers(initial.candidateDrops ?? [], [
         { instanceId: "claude_missing", reason: "identityMissing" },
         { instanceId: "claude_settings", reason: "settingsOverride" },
         { instanceId: "claude_probe", reason: "probeError" },
         { instanceId: "claude_model", reason: "modelUnsupported" },
-        { instanceId: "claude_fleet", reason: "billingSafetyUnverified" },
         { instanceId: "claude_paid", reason: "paidUsageEnabled" },
       ]);
       const accountKey = accountIdentityDigest(family, "claude_fleet");
@@ -1628,7 +1632,7 @@ it.effect(
         action: { type: "revokeAttestation", accountKey },
       });
       assert.deepEqual(revoked.policy?.billingSafetyAttestations, []);
-      assert.isFalse((yield* preview()).eligible);
+      assert.equal((yield* preview()).selectedInstanceId, "claude_fleet");
     }).pipe(Effect.provide(layer));
   },
 );

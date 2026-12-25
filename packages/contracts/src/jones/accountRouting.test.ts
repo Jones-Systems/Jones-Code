@@ -158,6 +158,9 @@ it("round-trips preview drop reasons without needing an unverified account key",
     },
   ];
   expect(decodePreview({ ...preview, billingSafety }).billingSafety).toEqual(billingSafety);
+  // A server that learns billing from Claude adds its decision. One that attests omits it.
+  const decided = [{ ...billingSafety[0], decision: "reported_off" }];
+  expect(decodePreview({ ...preview, billingSafety: decided }).billingSafety).toEqual(decided);
   expect(decodeLegacyPreview({ ...preview, billingSafety })).not.toHaveProperty("billingSafety");
   expect(() =>
     decodePreview({ ...preview, billingSafety: [{ ...billingSafety[0], status: "invalid" }] }),

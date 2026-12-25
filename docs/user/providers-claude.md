@@ -28,16 +28,11 @@ Add a second Claude instance with **Add provider** in **Settings → Providers**
 
 ## Check extra usage for automatic routing
 
-In **Settings → Providers → Automatic account routing**, select a project and Claude model and choose **Run preview**. If Claude cannot report billing status, confirm that extra usage is off in Claude before choosing **Attest extra usage off**. Choose 1, 7 or 30 days. A paid-on report from any verified alias blocks the whole account. An attestation does not change billing settings.
+Claude Auto never starts an account while Claude reports paid extra usage on. You do not need to confirm anything: Claude reports the setting as it works, and the server remembers the latest report for each account. A report that extra usage is off stands until a newer one replaces it. A report that it is on stops applying after 24 hours, or as soon as a newer check of that account finds it off. An account that cannot report the setting before its first message can still start.
 
-Use **Revoke attestation** to withdraw a saved confirmation, even if the account is missing from the preview. Both actions require settings write and provider management access.
+To see what the server knows, open **Settings → Providers → Automatic account routing**, select a project and Claude model and choose **Run preview**. If one alias reports paid extra usage on, Auto skips every alias of that account. You can still select a specific account yourself.
 
-The local owner CLI accepts the account key from the preview, the project ID, and the current policy revision. Use a timestamp with a time zone within 30 days. After a conflict, review the latest status and preview before retrying.
-
-```text
-t3 routing attest claudeAgent <account-key> --project <project-id> --model <model> --expires-at <timestamp> --expected-revision <revision>
-t3 routing revoke-attestation claudeAgent <account-key> --expected-revision <revision>
-```
+Attestations saved by earlier versions no longer affect routing. Use **Revoke attestation** to remove one. An older server you connect to can still ask for one.
 
 ## Compact long conversations
 

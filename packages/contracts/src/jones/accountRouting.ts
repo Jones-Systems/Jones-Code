@@ -194,8 +194,20 @@ export const AccountRoutingPreview = Schema.Struct({
         instanceId: ProviderInstanceId,
         accountKey: AccountKey,
         status: Schema.Literals(["on", "verified_off", "unknown"]),
+        // Only a server that still needs an owner attestation sends true.
         attestationAllowed: Schema.Boolean,
         paidOnVeto: Schema.Boolean,
+        // What the server decided. Servers that required attestations omit it.
+        decision: Schema.optionalKey(
+          Schema.Literals([
+            "verified_off",
+            "reported_off",
+            "unreported",
+            "reported_limited",
+            "unknown",
+            "on",
+          ]),
+        ),
       }),
     ),
   ),
