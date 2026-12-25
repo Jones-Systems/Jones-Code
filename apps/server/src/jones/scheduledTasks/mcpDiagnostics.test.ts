@@ -51,7 +51,8 @@ const dependencies = Layer.mergeAll(
   Layer.mock(Threads.ThreadManagementService)({}),
   Layer.mock(Launch.ThreadLaunchService)({}),
   Layer.mock(Git.GitVcsDriver)({
-    resolvePrimaryRemoteName: () => Effect.succeed(null),
+    resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+    resolveDefaultBranchName: () => Effect.succeed("main"),
     resolveCommit: () => Effect.succeed({ commitSha: "abc123" }),
   }),
   Layer.mock(Secrets.SecretRequests)({}),

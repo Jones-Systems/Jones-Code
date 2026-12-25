@@ -3,8 +3,7 @@
   "feature": "scheduled-task-model-settings",
   "jonesOwnedPaths": [
     "apps/server/src/jones/scheduledTasks/compareAndSetModelSelection.ts",
-    "apps/server/src/jones/scheduledTasks/gateScript.ts",
-    "packages/contracts/src/jones/scheduledTaskGate.ts"
+    "apps/server/src/jones/scheduledTasks/gateScript.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
