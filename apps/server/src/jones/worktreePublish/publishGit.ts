@@ -176,14 +176,13 @@ function runNetworkGit(
         killSignal: "SIGKILL",
         maxBuffer: 4 * 1024 * 1024,
       },
-      (error, stdout, stderr) => {
+      (error, stdout, output) => {
+        const stderr = removeLogins(output);
         if (error !== null && !(options.allowMissing && error.code === 1)) {
           reject(
             new WorktreePublishGitError(
               "git_command_failed",
-              removeLogins(stderr || error.message || "Git command failed.")
-                .trim()
-                .slice(0, 400),
+              (stderr || error.message || "Git command failed.").trim().slice(0, 400),
               { timedOut: error.killed === true },
             ),
           );
