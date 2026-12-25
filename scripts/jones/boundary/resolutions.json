@@ -466,7 +466,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts",
-      "sourceSha256": "2491886430417ed31e55a71fe38cd603994f7b7749d3aa1fcefa181817ea940a",
+      "sourceSha256": "1b2e0a346b9609609bcbbaf9a72d8d14015d1406e2ceee625cb37bbf5581f52c",
       "expression": "\"#nitro/T3Platform\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],

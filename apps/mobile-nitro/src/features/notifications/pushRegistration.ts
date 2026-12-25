@@ -95,6 +95,9 @@ let lastPushToken: string | null = null;
 let running: Promise<boolean> | null = null;
 let rerun = false;
 let registrationQueue: Promise<unknown> = Promise.resolve();
+let endSession = () => {};
+/** Resolves when the session's account leaves, so nothing of the next account waits for it. */
+let sessionEnded = nextSessionEnd();
 let liveActivitiesOverride: boolean | undefined;
 let stopForegroundListener: (() => void) | null = null;
 let initialReconcileTimer: ReturnType<typeof setTimeout> | null = null;
@@ -102,6 +105,12 @@ let liveActivityRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let widgetSnapshotReads = 0;
 let liveActivityTokenListenerInstalled = false;
 const registeredActivityPushTokens = new Map<string, number>();
+
+function nextSessionEnd(): Promise<null> {
+  return new Promise((resolve) => {
+    endSession = () => resolve(null);
+  });
+}
 
 function setState(next: PushRegistrationState): void {
   const current = appAtomRegistry.get(pushRegistrationAtom);
@@ -138,6 +147,7 @@ function appUrlScheme(bundleId: string): string {
 async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> {
   const current = session;
   const expected = generation;
+  const ended = sessionEnded;
   if (current === null) return true;
   // Sign-in can start this before App reads the saved preferences.
   await loadPreferences();
@@ -162,7 +172,8 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
 
   const permission = await t3Platform().getNotificationPermission();
   // Android FCM data delivery is independent of notification permission; iOS requires permission.
-  const pushToken = permission === "granted" || isAndroid ? await readPushToken() : null;
+  const pushToken =
+    permission === "granted" || isAndroid ? await Promise.race([readPushToken(), ended]) : null;
   // Read after the waits above so a switch flipped meanwhile is what gets sent.
   const alertKinds = resolveThreadAlertKinds(readPreferences().notificationsOnlyWhenNeeded);
   const parsedMajor = Number.parseInt(build.systemVersion.split(".")[0] ?? "", 10);
@@ -205,9 +216,9 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
     return true;
   }
   markStartupPhase("Push registration authorization started");
-  const clerkToken = await current
-    .readClerkToken()
-    .finally(() => markStartupPhase("Push registration authorization finished"));
+  const clerkToken = await Promise.race([current.readClerkToken(), ended]).finally(() =>
+    markStartupPhase("Push registration authorization finished"),
+  );
   if (expected !== generation) return true;
   if (!clerkToken) {
     setState({ status: "unknown", withPushToken: false });
@@ -509,6 +520,8 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
     return;
   }
   generation++;
+  endSession();
+  sessionEnded = nextSessionEnd();
   acceptedSignature = null;
   registeredActivityPushTokens.clear();
   if (initialReconcileTimer !== null) {
@@ -530,6 +543,12 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
       void t3Platform()
         .endAllAgentLiveActivities()
         .catch(() => undefined);
+      // Works offline and without a sign-in. The relay drops the old token once Apple reports it
+      // unregistered, and the next registration asks for a new one.
+      lastPushToken = null;
+      try {
+        t3Platform().unregisterForPushNotifications();
+      } catch {}
     }
     publishAgentActivityWidget({ kind: "signed-out" });
     setState({ status: "unknown", withPushToken: false });
@@ -551,13 +570,19 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
   }, INITIAL_RECONCILE_DELAY_MS);
 }
 
-/** Removes this device from the account before sign-out, so its pushes stop. Best effort. */
-export async function unregisterPushDevice(readClerkToken: () => Promise<string | null>) {
-  const deviceId = loadDeviceId();
-  if (!deviceId) return;
-  const clerkToken = await readClerkToken().catch(() => null);
-  if (!clerkToken) return;
-  await runAtomCommand(appAtomRegistry, unregisterDevice, { clerkToken, deviceId });
+/**
+ * Removes this device from the account `clerkToken` belongs to, which has just left. It takes its
+ * turn: after a registration already on its way, which would put the device back, and before one of
+ * a later sign-in, which it would undo.
+ */
+export function unregisterPushDevice(clerkToken: string): Promise<void> {
+  const removal = registrationQueue.then(async () => {
+    const deviceId = loadDeviceId();
+    if (!deviceId) return;
+    await runAtomCommand(appAtomRegistry, unregisterDevice, { clerkToken, deviceId });
+  });
+  registrationQueue = removal.catch(() => undefined);
+  return removal;
 }
 
 export type NotificationPermission = "granted" | "denied" | "undetermined";

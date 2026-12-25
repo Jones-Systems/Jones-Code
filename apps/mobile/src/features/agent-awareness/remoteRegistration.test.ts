@@ -11,6 +11,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as TestClock from "effect/testing/TestClock";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -41,6 +42,7 @@ import {
   refreshAgentAwarenessRegistration,
   registerLiveActivityPushToken,
   setAgentAwarenessRelayTokenProvider,
+  unregisterAgentAwarenessDeviceForCurrentUser,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
@@ -123,6 +125,7 @@ vi.mock("expo-notifications", () => ({
   addPushTokenListener: vi.fn(() => ({ remove: vi.fn() })),
   getDevicePushTokenAsync: vi.fn(() => Promise.resolve({ type: "ios", data: "apns-token" })),
   getPermissionsAsync: vi.fn(() => Promise.resolve({ granted: true })),
+  unregisterForNotificationsAsync: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("expo-crypto", () => ({
@@ -336,6 +339,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       granted: true,
     } as Awaited<ReturnType<typeof Notifications.getPermissionsAsync>>);
     vi.mocked(Notifications.getNotificationChannelAsync).mockResolvedValue(null);
+    vi.mocked(Notifications.unregisterForNotificationsAsync).mockReset().mockResolvedValue();
     vi.unstubAllGlobals();
     vi.stubGlobal("__DEV__", false);
     secureStore.clear();
@@ -544,6 +548,121 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       yield* refreshAgentAwarenessRegistration();
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
     }).pipe(Effect.provide(layerRelayTest));
+  });
+
+  describe("sign-out", () => {
+    // The relay's device rows, by the account whose token registered them.
+    const stubRelayDevices = (onRegister = () => Promise.resolve()) => {
+      Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test" } };
+      const devices = new Set<string>();
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith("/v1/client/dpop-token")) {
+          const clerkToken = new URLSearchParams(await request.text()).get("subject_token");
+          return Response.json({
+            access_token: clerkToken,
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 300,
+            scope: "mobile:registration",
+          });
+        }
+        const account = request.headers.get("authorization")?.replace("DPoP ", "") ?? "";
+        if (request.method === "DELETE") devices.delete(account);
+        else if (request.url.endsWith("/v1/mobile/devices")) {
+          await onRegister();
+          devices.add(account);
+        }
+        return Response.json({ ok: true });
+      });
+      return devices;
+    };
+    const withRelay = <A, E>(
+      effect: Effect.Effect<A, E, AgentAwarenessRegistrationServices>,
+    ): Effect.Effect<A, E> =>
+      effect.pipe(
+        Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+        Effect.provide(layerRelayTest),
+      );
+
+    it.effect("removes the device after a registration still running", () => {
+      const answer = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const devices = stubRelayDevices(() => {
+        sent.resolve();
+        return answer.promise;
+      });
+      const readToken = () => Promise.resolve("ada");
+      setAgentAwarenessRelayTokenProvider(readToken, "ada");
+
+      return Effect.gen(function* () {
+        const registering = yield* Effect.forkChild(runBackgroundOperations());
+        yield* Effect.promise(() => sent.promise);
+        setAgentAwarenessRelayTokenProvider(null);
+        const removing = yield* Effect.forkChild(
+          unregisterAgentAwarenessDeviceForCurrentUser(readToken),
+        );
+        yield* TestClock.adjust("1 second");
+        answer.resolve();
+        yield* Fiber.join(registering);
+        yield* Fiber.join(removing);
+
+        expect([...devices]).toEqual([]);
+      }).pipe(withRelay);
+    });
+
+    it.effect("registers the next account while the last one's sign-in never answers", () => {
+      const devices = stubRelayDevices();
+      const readToken = vi.fn(() => new Promise<string>(() => {}));
+      setAgentAwarenessRelayTokenProvider(readToken, "ada");
+
+      return Effect.gen(function* () {
+        // One for the Live Activities, one for the device.
+        yield* Effect.forkChild(runBackgroundOperations());
+        yield* Effect.forkChild(runBackgroundOperations());
+        yield* Effect.promise(() => vi.waitFor(() => expect(readToken).toHaveBeenCalledTimes(2)));
+        setAgentAwarenessRelayTokenProvider(() => Promise.resolve("bob"), "bob");
+        yield* Effect.forkChild(runBackgroundOperations());
+
+        yield* Effect.promise(() => vi.waitFor(() => expect([...devices]).toEqual(["bob"])));
+        expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
+      }).pipe(withRelay);
+    });
+
+    it("turns pushes off on the phone itself, which needs no connection", async () => {
+      setAgentAwarenessRelayTokenProvider(() => Promise.resolve("ada"), "ada");
+      expect(Notifications.unregisterForNotificationsAsync).not.toHaveBeenCalled();
+
+      setAgentAwarenessRelayTokenProvider(null);
+
+      await vi.waitFor(() =>
+        expect(Notifications.unregisterForNotificationsAsync).toHaveBeenCalledOnce(),
+      );
+    });
+
+    it.effect("keeps pushes on for an account that signs in while a token is looked up", () => {
+      const devices = stubRelayDevices();
+      const asked = Promise.withResolvers<void>();
+      const token = Promise.withResolvers<{ type: "ios"; data: string }>();
+      vi.mocked(Notifications.getDevicePushTokenAsync).mockImplementation(() => {
+        asked.resolve();
+        return token.promise;
+      });
+      setAgentAwarenessRelayTokenProvider(() => Promise.resolve("ada"), "ada");
+
+      return Effect.gen(function* () {
+        const registering = yield* Effect.forkChild(runBackgroundOperations());
+        yield* Effect.promise(() => asked.promise);
+        setAgentAwarenessRelayTokenProvider(null);
+        setAgentAwarenessRelayTokenProvider(() => Promise.resolve("bob"), "bob");
+        token.resolve({ type: "ios", data: "apns-token" });
+        yield* Fiber.join(registering);
+        yield* runBackgroundOperations();
+
+        expect([...devices]).toEqual(["bob"]);
+        expect(Notifications.unregisterForNotificationsAsync).not.toHaveBeenCalled();
+      }).pipe(withRelay);
+    });
   });
 
   it.effect("does not re-register the same account when nothing has changed", () => {

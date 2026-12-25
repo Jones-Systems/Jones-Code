@@ -102,6 +102,7 @@ const registeredActivityPushTokens = new Map<string, number>();
 let widgetSnapshotReads = 0;
 let androidDeviceReplayedAt: number | null = null;
 let lastNativePushToken: string | null = null;
+let nativePushTokenLookup: Promise<unknown> = Promise.resolve();
 let registeredWithPushToken = false;
 let nativePushTokenRotations = 0;
 let pushTokenSubscription: { remove: () => void } | null = null;
@@ -145,6 +146,8 @@ let activeLiveActivityRegistrationRetry: ReturnType<typeof setTimeout> | null = 
 let relayTokenProvider: (() => Promise<string | null>) | null = null;
 let relayTokenProviderIdentity: string | null = null;
 let deviceRegistrationGeneration = 0;
+/** Resolves when the account that registrations are for leaves. */
+let accountLeft = Promise.withResolvers<null>();
 // Queued, settings and Live Activity registrations each read preferences, then send. Holding one
 // permit from read to send keeps an older read from reaching the relay after a newer one.
 let deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
@@ -198,6 +201,37 @@ function shouldRegisterAgentAwarenessDeviceForProvider(
   return identity === undefined || identity !== previousIdentity;
 }
 
+function endRegistrationsOfAccount(): void {
+  deviceRegistrationGeneration++;
+  accountLeft.resolve(null);
+  accountLeft = Promise.withResolvers<null>();
+}
+
+/**
+ * Stops iOS from showing pushes to this phone, without a connection or a sign-in. The relay drops
+ * the old token once Apple reports it unregistered, and the next registration asks for a new one.
+ * Android needs nothing here: its message service ignores an account that is no longer configured.
+ */
+function stopNativePushes(): void {
+  if (Platform.OS !== "ios") return;
+  lastNativePushToken = null;
+  // A lookup still running (Apple answers only online) is shared with the next account, which
+  // would never get a token if it were cut off.
+  void nativePushTokenLookup
+    .then(() =>
+      relayTokenProvider === null ? Notifications.unregisterForNotificationsAsync() : undefined,
+    )
+    .catch((error: unknown) => {
+      logRegistrationError("turning pushes off on sign-out failed", error);
+    });
+}
+
+function readNativePushToken(): Promise<Notifications.DevicePushToken> {
+  const lookup = Notifications.getDevicePushTokenAsync();
+  nativePushTokenLookup = lookup.catch(() => undefined);
+  return lookup;
+}
+
 export function setAgentAwarenessRelayTokenProvider(
   provider: (() => Promise<string | null>) | null,
   identity?: string,
@@ -214,7 +248,7 @@ export function setAgentAwarenessRelayTokenProvider(
       publishWidget({ kind: "loading" });
     }
     androidDeviceReplayedAt = null;
-    deviceRegistrationGeneration++;
+    endRegistrationsOfAccount();
     activeDeviceRegistration = null;
     pendingDeviceRegistration = null;
     registeredActivityPushTokens.clear();
@@ -223,6 +257,7 @@ export function setAgentAwarenessRelayTokenProvider(
   relayTokenProviderIdentity = provider ? (identity ?? null) : null;
   if (!provider) {
     clearAndroidAgentNotifications();
+    stopNativePushes();
     pushTokenSubscription?.remove();
     pushTokenSubscription = null;
     appStateSubscription?.remove();
@@ -259,7 +294,7 @@ export function setAgentAwarenessRelayTokenProvider(
 export function releaseAgentAwarenessRelayTokenProvider(): void {
   relayTokenProvider = null;
   relayTokenProviderIdentity = null;
-  deviceRegistrationGeneration++;
+  endRegistrationsOfAccount();
   activeDeviceRegistration = null;
   pendingDeviceRegistration = null;
   androidDeviceReplayedAt = null;
@@ -325,7 +360,7 @@ const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushToke
     }
     const rotationsBeforeLookup = nativePushTokenRotations;
     const token = yield* Effect.tryPromise({
-      try: () => Notifications.getDevicePushTokenAsync(),
+      try: readNativePushToken,
       catch: (cause) =>
         new AgentAwarenessOperationError({
           operation: "read-native-push-token",
@@ -364,8 +399,10 @@ const relayToken = Effect.fn("remoteRegistration.relayToken")(function* (
   if (!provider) {
     return null;
   }
+  const { promise: left } = accountLeft;
   return yield* Effect.tryPromise({
-    try: provider,
+    // A sign-in that no longer answers must not hold back the next account.
+    try: () => Promise.race([provider(), left]),
     catch: (cause) => new AgentAwarenessOperationError({ operation, cause }),
   });
 });
@@ -919,6 +956,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   registeredWithPushToken = false;
   androidDeviceReplayedAt = null;
   lastNativePushToken = null;
+  nativePushTokenLookup = Promise.resolve();
   nativePushTokenRotations = 0;
   registrationStatusListeners.clear();
   registeredActivityPushTokens.clear();
@@ -947,6 +985,9 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
     }
     yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
   },
+  // Waits for its turn at once: it follows a send already on its way, which would put the device
+  // back, and comes before one of a later sign-in, which it would undo.
+  (effect) => Effect.suspend(() => deviceRegistrationSendLock.withPermit(effect)),
   Effect.catch((error) =>
     Effect.sync(() => {
       logRegistrationError("device unregistration failed", error);

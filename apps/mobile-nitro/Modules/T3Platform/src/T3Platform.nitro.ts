@@ -196,6 +196,12 @@ export declare class T3Platform extends HybridObject {
   registerForPushNotifications(): Promise<string>;
 
   /**
+   * Stops APNs from delivering to this app until it registers again; needs no connection. Does
+   * nothing on Android, whose message service drops pushes of an account that is not configured.
+   */
+  unregisterForPushNotifications(): void;
+
+  /**
    * Calls `listener` with the JSON of each opened notification's `body` (the relay's
    * `{ environmentId, threadId, deepLink }`), starting with the tap that launched the app.
    */
