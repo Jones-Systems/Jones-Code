@@ -3,9 +3,11 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -730,6 +732,14 @@ it("keeps quietAllThreadShellsAtom stable on streaming-only ticks, retains tag-h
     environmentId: env,
     id: ThreadId.make("visible"),
     title: "Visible",
+    runtime: {
+      status: "running",
+      activeRunId: RunId.make("run-visible"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-12-25T11:59:00Z",
+    },
   });
   const tagHidden = makeThreadFixture({
     environmentId: env,
@@ -767,7 +777,7 @@ it("keeps quietAllThreadShellsAtom stable on streaming-only ticks, retains tag-h
       const before = registry.get(quietAllThreadShellsAtom);
       expect(before.map((shell) => shell.id)).toEqual([visible.id, tagHidden.id]);
 
-      // Streaming-only changes must not invalidate quietAllThreadShellsAtom.
+      // Streaming-only changes on a running shell must not invalidate quietAllThreadShellsAtom.
       currentShells = [
         {
           ...visible,
@@ -784,6 +794,23 @@ it("keeps quietAllThreadShellsAtom stable on streaming-only ticks, retains tag-h
       expect(registry.get(quietAllThreadShellsAtom)).toBe(before);
       expect(emissions).not.toHaveBeenCalled();
 
+      // Timestamp updates on a non-running shell (e.g. failure-edge updatedAt) must propagate.
+      currentShells = [
+        currentShells[0]!,
+        {
+          ...tagHidden,
+          source: {
+            ...hiddenSource,
+            updatedAt: DateTime.makeUnsafe("2026-12-25T12:05:00Z"),
+          },
+        },
+      ];
+      registry.refresh(environmentThreadShells.threadShellsAtom);
+      expect(emissions).toHaveBeenCalledTimes(1);
+      expect(
+        DateTime.toEpochMillis(registry.get(quietAllThreadShellsAtom)[1]!.source.updatedAt),
+      ).toBe(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-25T12:05:00Z")));
+
       // Non-streaming changes (e.g. title rename) still propagate through quietAllThreadShellsAtom.
       currentShells = [
         {
@@ -791,10 +818,10 @@ it("keeps quietAllThreadShellsAtom stable on streaming-only ticks, retains tag-h
           title: "Renamed",
           source: { ...visible.source, title: "Renamed" },
         },
-        { ...tagHidden, source: hiddenSource },
+        currentShells[1]!,
       ];
       registry.refresh(environmentThreadShells.threadShellsAtom);
-      expect(emissions).toHaveBeenCalledTimes(1);
+      expect(emissions).toHaveBeenCalledTimes(2);
       expect(registry.get(quietAllThreadShellsAtom)[0]?.title).toBe("Renamed");
 
       // Mounting coordinator with no snoozed shells must not subscribe to minuteTick.

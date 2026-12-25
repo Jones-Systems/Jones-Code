@@ -6,7 +6,10 @@ import {
   guardHoldBatchView,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import { arrayElementsEqual, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
 import { sameQuietThread } from "@t3tools/client-runtime/state/threads";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
@@ -53,8 +56,12 @@ const getStaticMinute = () => "";
 function sameQuietAllSource(
   previous: EnvironmentThreadShell["source"],
   next: EnvironmentThreadShell["source"],
+  running: boolean,
 ): boolean {
   if (previous === next) return true;
+  if (!running) {
+    return sameQuietThread(previous, next, false);
+  }
   if (
     previous.itemCount > 0 === next.itemCount > 0 &&
     previous.visibleItemCount > 0 === next.visibleItemCount > 0
@@ -78,7 +85,7 @@ function sameQuietAllThreadShell(
       previous.connectionPhase === next.connectionPhase &&
       previous.pendingSubagentRequest === next.pendingSubagentRequest &&
       previous.remoteWorking === next.remoteWorking &&
-      sameQuietAllSource(previous.source, next.source))
+      sameQuietAllSource(previous.source, next.source, threadRuntimeIsActive(next.runtime)))
   );
 }
 

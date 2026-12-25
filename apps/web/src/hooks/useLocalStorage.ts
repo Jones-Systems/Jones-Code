@@ -192,27 +192,42 @@ export function readLocalStorageValue<T, E>(
   return decodeOrInitial(key, schema, readSerializedValue(key), initialValue);
 }
 
-const listenersByKey = new Map<string, Set<() => void>>();
+interface LocalStorageListenerEntry {
+  readonly key: string;
+  readonly onChange: () => void;
+}
+
+const listenersByKey = new Map<string, Set<LocalStorageListenerEntry>>();
 let sharedListenerWindow: Window | null = null;
+
+function invokeListenerEntry(entry: LocalStorageListenerEntry) {
+  const listeners = listenersByKey.get(entry.key);
+  if (listeners === undefined || !listeners.has(entry)) return;
+  try {
+    entry.onChange();
+  } catch (error) {
+    console.error("[LOCALSTORAGE] Could not notify listener.", error);
+  }
+}
 
 function notifyKeyListeners(key: string) {
   const listeners = listenersByKey.get(key);
   if (listeners === undefined || listeners.size === 0) return;
-  for (const listener of Array.from(listeners)) {
-    listener();
+  for (const entry of Array.from(listeners)) {
+    invokeListenerEntry(entry);
   }
 }
 
 function notifyAllKeyListeners() {
   if (listenersByKey.size === 0) return;
-  const pending: Array<() => void> = [];
+  const pending: Array<LocalStorageListenerEntry> = [];
   for (const listeners of listenersByKey.values()) {
-    for (const listener of listeners) {
-      pending.push(listener);
+    for (const entry of listeners) {
+      pending.push(entry);
     }
   }
-  for (const listener of pending) {
-    listener();
+  for (const entry of pending) {
+    invokeListenerEntry(entry);
   }
 }
 
@@ -259,17 +274,18 @@ export function subscribeLocalStorageKey(key: string, onChange: () => void): () 
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => {};
   }
+  const entry: LocalStorageListenerEntry = { key, onChange };
   let listeners = listenersByKey.get(key);
   if (listeners === undefined) {
     listeners = new Set();
     listenersByKey.set(key, listeners);
   }
-  listeners.add(onChange);
+  listeners.add(entry);
   attachSharedStorageListeners();
   return () => {
     const current = listenersByKey.get(key);
     if (current !== undefined) {
-      current.delete(onChange);
+      current.delete(entry);
       if (current.size === 0) {
         listenersByKey.delete(key);
       }

@@ -553,7 +553,8 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         threadStatusKey !== lastThreadStatusKey ||
         detail.unavailableReason !== lastPublished.unavailableReason ||
         !Equal.equals(detail.request, lastPublished.request) ||
-        !Equal.equals(detail.plan, lastPublished.plan);
+        !Equal.equals(detail.plan, lastPublished.plan) ||
+        !sameRuntimeRequestIdSet(lastPendingDecisionIds, pendingDecisionIds);
 
       if (immediate) {
         cancelCoalesce();

@@ -493,10 +493,7 @@ export function createSettlementNotificationController(deps: {
     ) {
       return false;
     }
-    if (
-      state.removedAt !== previousState.removedAt &&
-      (state.removedAt.size !== 0 || previousState.removedAt.size !== 0)
-    ) {
+    if (state.removedAt.size > 0 || previousState.removedAt.size > 0) {
       return false;
     }
     const previousFamilies = families.get(environmentId) ?? EMPTY_FAMILIES;
@@ -605,6 +602,12 @@ export function createSettlementNotificationController(deps: {
     },
     getSnapshot(): SettlementNotificationSnapshot {
       return snapshot;
+    },
+    getTrackedThreadIds(environmentId: EnvironmentId): readonly ThreadId[] {
+      return visibleEntries(inbox)
+        .filter((entry) => entry.environmentId === environmentId)
+        .map((entry) => entry.threadId)
+        .sort();
     },
     async flush(): Promise<void> {
       await hydrate();

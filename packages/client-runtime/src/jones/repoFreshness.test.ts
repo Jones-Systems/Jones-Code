@@ -215,8 +215,9 @@ it("alerts only after 12 hours behind, excludes non-default/detached checkouts, 
     healthRow("unknown-since", { behindCount: 60, behindSinceMs: null }),
   ];
 
-  const { visible, resolvedKeys } = repoFreshnessIncidents(rows, [], NOW_MS);
+  const { visible, resolvedKeys, nextDeadlineMs } = repoFreshnessIncidents(rows, [], NOW_MS);
   expect(visible.map((row) => row.projectId)).toEqual(["stale-blocked", "stale-clean"]);
+  expect(nextDeadlineMs).toBe(NOW_MS + 1 * HOUR_MS);
   for (const id of [
     "recent-clean",
     "recent-blocked",
@@ -246,13 +247,13 @@ it("suppresses dismissed incidents for 12 hours and re-alerts after 12 hours or 
       dismissedAtMs: NOW_MS - 11 * HOUR_MS,
     },
   ];
-  expect(
-    repoFreshnessIncidents(
-      [healthRow("stale", { behindCount: 100, behindSinceMs: NOW_MS - 24 * HOUR_MS })],
-      dismissed,
-      NOW_MS,
-    ).visible,
-  ).toHaveLength(0);
+  const suppressed = repoFreshnessIncidents(
+    [healthRow("stale", { behindCount: 100, behindSinceMs: NOW_MS - 24 * HOUR_MS })],
+    dismissed,
+    NOW_MS,
+  );
+  expect(suppressed.visible).toHaveLength(0);
+  expect(suppressed.nextDeadlineMs).toBe(NOW_MS + 1 * HOUR_MS);
 
   expect(
     repoFreshnessIncidents(

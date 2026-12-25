@@ -3,6 +3,8 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
+  ProviderSessionId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -29,7 +31,7 @@ import type { AppRouter } from "../../router";
 const ports = vi.hoisted(() => ({
   inputs: [] as ReadonlyArray<MonitorEnvironmentInput>,
   detail: null as {
-    status: "empty" | "loading" | "ready" | "error";
+    status: "empty" | "loading" | "live" | "ready" | "error";
     data: Option.Option<unknown>;
     error: Option.Option<unknown>;
   } | null,
@@ -763,12 +765,34 @@ describe("authenticated publisher replay into recreated peers", () => {
     });
     using _bridge = stubGlobal("desktopBridge", { threadMonitor });
 
-    const setDetailProjection = (messageText: string, status: "ready" | "loading" = "ready") => {
+    const makePendingRequest = (id: string, kind: "user_input" | "command") => ({
+      id: RuntimeRequestId.make(id),
+      kind,
+      nodeId: NodeId.make("node-coalesce"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      status: "pending" as const,
+      responseCapability: {
+        type: "live" as const,
+        providerSessionId: ProviderSessionId.make("session-coalesce"),
+      },
+      createdAt: baseProjection.thread.createdAt,
+      resolvedAt: null,
+    });
+    const headRequest = makePendingRequest("req-head", "command");
+    const nonHeadRequest = makePendingRequest("req-tail", "user_input");
+
+    const setDetailProjection = (
+      messageText: string,
+      status: "live" | "loading" = "live",
+      runtimeRequests: ReadonlyArray<ReturnType<typeof makePendingRequest>> = [headRequest],
+    ) => {
       const createdAt = baseProjection.thread.createdAt;
       ports.detail = {
         status,
         data: Option.some({
           ...baseProjection,
+          runtimeRequests,
           messages: [
             {
               id: MessageId.make("msg-stream"),
@@ -817,11 +841,17 @@ describe("authenticated publisher replay into recreated peers", () => {
       await flush(150);
       expect(detailFrames).toHaveLength(2);
 
-      // Detail availability/status transition flushes immediately without waiting 75ms.
-      setDetailProjection("final answer", "loading");
+      // Concurrent non-head pending decision ID change alongside streaming text flushes immediately.
+      setDetailProjection("token 1 2 3 4 5", "live", [headRequest, nonHeadRequest]);
       await flush(0);
       expect(detailFrames).toHaveLength(3);
-      expect(detailFrames[2]?.detail.entries[0]?.text).toBe("final answer");
+      expect(detailFrames[2]?.detail.entries[0]?.text).toBe("token 1 2 3 4 5");
+
+      // Detail availability/status transition flushes immediately without waiting 75ms.
+      setDetailProjection("final answer", "loading", [headRequest, nonHeadRequest]);
+      await flush(0);
+      expect(detailFrames).toHaveLength(4);
+      expect(detailFrames[3]?.detail.entries[0]?.text).toBe("final answer");
     } finally {
       ports.detail = null;
     }

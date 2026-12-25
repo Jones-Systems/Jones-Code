@@ -194,12 +194,14 @@ export function RepoFreshnessNotice() {
     dismissalsSchema,
   );
   const [clockActive, setClockActive] = useState(false);
-  const nowMs = useSyncExternalStore(
+  const [deadlineNowMs, setDeadlineNowMs] = useState(0);
+  const minuteNowMs = useSyncExternalStore(
     clockActive ? subscribeMinuteClock : noopSubscribe,
     getMinuteSnapshot,
     getMinuteSnapshot,
   );
-  const { visible, resolvedKeys } = repoFreshnessIncidents(
+  const nowMs = Math.max(minuteNowMs, deadlineNowMs);
+  const { visible, resolvedKeys, nextDeadlineMs } = repoFreshnessIncidents(
     targets.flatMap((environment, index) => {
       const result = health[index];
       const rows =
@@ -216,6 +218,33 @@ export function RepoFreshnessNotice() {
   const shouldTick = visible.length > 0;
   if (clockActive !== shouldTick) setClockActive(shouldTick);
   const active = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Wake at the earliest 12h staleness or dismissal-expiry deadline when idle.
+  useEffect(() => {
+    if (visible.length > 0 || nextDeadlineMs === null) return;
+    let timer: number | undefined;
+    const check = () => {
+      window.clearTimeout(timer);
+      const current = Date.now();
+      if (current >= nextDeadlineMs) {
+        setDeadlineNowMs(current);
+        return;
+      }
+      timer = window.setTimeout(
+        check,
+        Math.max(1, Math.min(Math.ceil(nextDeadlineMs - current), 2_147_483_647)),
+      );
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    check();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [visible.length, nextDeadlineMs]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the imperative toast when the app notice unmounts.
   useEffect(

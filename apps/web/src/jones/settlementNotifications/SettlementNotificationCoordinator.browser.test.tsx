@@ -372,6 +372,90 @@ describe("persistent settlement notification", () => {
     expect(state.controller!.getSnapshot().visible).toHaveLength(1);
   });
 
+  it("hides and dismisses omitted subagent notices from familyAtom without re-entrancy errors in live and cached shells", async () => {
+    await using _fixture = await setupTest();
+    const parent = thread("parent", 200);
+    const omittedChild = thread("omitted-child", 300, {
+      lineage: {
+        rootThreadId: parent.id,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent",
+      },
+    });
+    const savedEntry = {
+      ...entry(omittedChild.id, env),
+      title: omittedChild.title,
+    };
+
+    // 1. Live shell: familyAtom resolves after hydration -> dismisses cleanly with zero listener errors.
+    storage.clear();
+    const liveStore = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+    await liveStore.saveInbox(inbox([savedEntry]));
+    const liveLog = vi.fn();
+    state.controller = createSettlementNotificationController({ store: liveStore, log: liveLog });
+    state.environmentIds = [env];
+    state.shellAtom = Atom.make(shell(2, [parent]));
+    const liveFamilyAtom = Atom.make<FamilyResult>(AsyncResult.initial());
+    state.familyAtom = liveFamilyAtom;
+    await render();
+    await act(async () => {
+      await state.controller!.flush();
+    });
+    expect(state.controller.getSnapshot().visible.map((row) => row.threadId)).toEqual([
+      omittedChild.id,
+    ]);
+    await act(async () => {
+      registry.set(
+        liveFamilyAtom,
+        AsyncResult.success({ snapshotSequence: 2, threads: [omittedChild] }),
+      );
+      await state.controller!.flush();
+    });
+    expect(state.controller.getSnapshot().visible).toEqual([]);
+    expect(JSON.parse((await liveStore.loadInbox())!).acknowledged).toEqual([savedEntry.id]);
+    expect(liveLog).not.toHaveBeenCalled();
+
+    // 2. Cached shell: familyAtom hides omitted child without acknowledging or looping, then acknowledges on live.
+    await act(async () => root.unmount());
+    mounted = false;
+    storage.clear();
+    const cachedStore = createLocalStorageSettlementStore(
+      () => storage,
+      events as unknown as Window,
+    );
+    await cachedStore.saveInbox(inbox([savedEntry]));
+    const cachedLog = vi.fn();
+    state.controller = createSettlementNotificationController({
+      store: cachedStore,
+      log: cachedLog,
+    });
+    const cachedShell: EnvironmentShellState = { ...shell(2, [parent]), status: "cached" };
+    const cachedShellAtom = Atom.make(cachedShell);
+    state.shellAtom = cachedShellAtom;
+    state.familyAtom = Atom.make<FamilyResult>(
+      AsyncResult.success({ snapshotSequence: 2, threads: [omittedChild] }),
+    );
+    root = await renderTest(null, { container });
+    await render();
+    await act(async () => {
+      await state.controller!.flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(state.controller.getSnapshot().visible).toEqual([]);
+    expect(JSON.parse((await cachedStore.loadInbox())!).acknowledged).toEqual([]);
+    expect(cachedLog).not.toHaveBeenCalled();
+
+    // Transitioning cached -> live retains the family subscription and acknowledges the omitted child.
+    await act(async () => {
+      registry.set(cachedShellAtom, { ...cachedShell, status: "live" });
+      await state.controller!.flush();
+    });
+    expect(state.controller.getSnapshot().visible).toEqual([]);
+    expect(JSON.parse((await cachedStore.loadInbox())!).acknowledged).toEqual([savedEntry.id]);
+    expect(cachedLog).not.toHaveBeenCalled();
+  });
+
   it("hides cached children before hydration without acknowledging them when the parent is dismissed", async () => {
     await using _fixture = await setupTest();
     storage.clear();

@@ -998,4 +998,31 @@ describe("settlement notification controller", () => {
     await controller.flush();
     expect(controller.getSnapshot().visible[0]?.title).toBe("Updated title after streaming");
   });
+
+  it("bails out of the streaming fast path when removedAt is non-empty so sequence crossings clear threadGone", async () => {
+    const h = harness();
+    h.data.inbox = encodeSettlementInbox({ ...emptyInbox(), entries: [entry("thread-a", 300)] });
+    const controller = createSettlementNotificationController({ store: h.store });
+    await controller.hydrate();
+
+    const baseA = thread("thread-a", 300);
+    const baseB = thread("thread-b");
+    const removedAt = new Map([[baseA.id, 10]]);
+    const threadsAt9 = [baseA, baseB];
+    controller.observe(env, { ...shell(9, threadsAt9), generation: 1, removedAt });
+    await controller.flush();
+    expect(controller.getSnapshot().visible[0]?.threadGone).toBe(true);
+
+    // Same removedAt Map reference and single-thread streaming replacement crossing sequence 10
+    // must bail out of tryObserveStreamingOnly so threadA clears threadGone.
+    const threadsAt10 = replaceShellArrayAt(threadsAt9, 1, {
+      ...baseB,
+      updatedAt: DateTime.makeUnsafe(400),
+      itemCount: 3,
+      visibleItemCount: 3,
+    });
+    controller.observe(env, { ...shell(10, threadsAt10), generation: 1, removedAt });
+    await controller.flush();
+    expect(controller.getSnapshot().visible[0]?.threadGone).toBe(false);
+  });
 });

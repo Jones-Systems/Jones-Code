@@ -94,6 +94,10 @@ export function SettlementNotificationCoordinator() {
     controller.noteCatalog(ids);
     if (ids.length === 0) return;
 
+    let disposed = false;
+    let observing = false;
+    let syncQueued = false;
+
     const observers = ids.map((environmentId) => {
       const stateAtom = environmentShell.stateValueAtom(environmentId);
       const resolveOrigins: SettlementOriginResolver = (arrivals) =>
@@ -104,23 +108,36 @@ export function SettlementNotificationCoordinator() {
       let stopFamilies: (() => void) | null = null;
       let lastState: Atom.Type<typeof stateAtom> | undefined;
       let lastFamilies: ReadonlyArray<SettlementThreadFamilyEvidence> | undefined;
+      let pendingObserve = false;
 
       const observe = () => {
+        if (disposed) return;
+        if (observing) {
+          pendingObserve = true;
+          return;
+        }
         const state = registry.get(stateAtom);
         const families =
           familiesAtom === EMPTY_FAMILIES_ATOM ? EMPTY_FAMILIES : registry.get(familiesAtom);
         if (state === lastState && families === lastFamilies) return;
         lastState = state;
         lastFamilies = families;
-        controller.observe(environmentId, state, { resolveOrigins, families });
+        observing = true;
+        try {
+          controller.observe(environmentId, state, { resolveOrigins, families });
+        } finally {
+          observing = false;
+        }
+        syncFamiliesSubscription();
+        if (pendingObserve && !disposed) {
+          pendingObserve = false;
+          observe();
+        }
       };
 
       const syncFamiliesSubscription = () => {
-        const threadIds = controller
-          .getSnapshot()
-          .visible.filter((entry) => entry.environmentId === environmentId)
-          .map((entry) => entry.threadId)
-          .sort();
+        if (disposed) return;
+        const threadIds = controller.getTrackedThreadIds(environmentId);
         const nextKey = threadIds.length === 0 ? "" : JSON.stringify([environmentId, threadIds]);
         if (nextKey === familyKey) return;
         stopFamilies?.();
@@ -134,10 +151,9 @@ export function SettlementNotificationCoordinator() {
       };
 
       const stopState = registry.subscribe(stateAtom, observe);
-      syncFamiliesSubscription();
-      observe();
 
       return {
+        observe,
         syncFamiliesSubscription,
         dispose() {
           stopFamilies?.();
@@ -147,11 +163,32 @@ export function SettlementNotificationCoordinator() {
       };
     });
 
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
+      queueMicrotask(() => {
+        syncQueued = false;
+        if (disposed) return;
+        for (const observer of observers) observer.syncFamiliesSubscription();
+      });
+    };
+
     const stopController = controller.subscribe(() => {
+      if (disposed) return;
+      if (observing) {
+        scheduleSync();
+        return;
+      }
       for (const observer of observers) observer.syncFamiliesSubscription();
     });
 
+    for (const observer of observers) {
+      observer.syncFamiliesSubscription();
+      observer.observe();
+    }
+
     return () => {
+      disposed = true;
       stopController();
       for (const observer of observers) observer.dispose();
     };
