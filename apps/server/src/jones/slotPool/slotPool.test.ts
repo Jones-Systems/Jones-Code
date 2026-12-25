@@ -1948,6 +1948,69 @@ describe("Server-Side Slot Pool", () => {
       },
     );
 
+    const unreadable = new Orchestrator.OrchestratorDomainEventStreamError({ cause: "disk full" });
+    it.effect.each([
+      ["its first read of the events fails", Effect.fail(unreadable)],
+      ["the event stream breaks", Effect.succeed(Stream.fail(unreadable))],
+    ] as const)("hears that leaves ended after %s", ([, broken]) => {
+      const { launches, serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) =>
+          slot.generation === 1
+            ? {
+                kind: "terminal",
+                taskId: slot.taskId,
+                childThreadId: slot.childThreadId,
+                childRunId: slot.childRunId,
+                status: "completed",
+                error: null,
+                lastEvidenceAt: FIXED_ISO,
+              }
+            : confirmedLive(slot),
+      });
+      return Effect.gen(function* () {
+        const { status } = yield* open("deaf" as SlotPoolId);
+        const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const scope = yield* Effect.scope;
+        let reads = 0;
+        type Events = Orchestrator.OrchestratorV2["Service"]["acquireDomainEvents"];
+        const acquireDomainEvents: Events = Effect.suspend((): Events =>
+          // The read at startup is broken, and so is the next one.
+          ++reads < 3
+            ? broken
+            : PubSub.subscribe(events).pipe(
+                Effect.provideService(Scope.Scope, scope),
+                Effect.map(Stream.fromSubscription),
+              ),
+        );
+        yield* SlotPoolReconciler.SlotPoolReconciler.pipe(
+          Effect.flatMap((reconciler) => reconciler.start()),
+          Effect.provide(
+            SlotPoolReconciler.layer.pipe(
+              Layer.provide(
+                Layer.mock(Orchestrator.OrchestratorV2)({
+                  ...unusedCorePorts(),
+                  acquireDomainEvents,
+                  streamDomainEvents: Stream.unwrap(acquireDomainEvents),
+                }),
+              ),
+            ),
+          ),
+        );
+        yield* TestClock.adjust("10 seconds");
+        expect((yield* status).counts).toMatchObject({ completed: 1, live: 1 });
+        const second = taskUpdated({
+          id: "task-deaf-s0-g2",
+          origin: "app_owned",
+          status: "completed",
+          result: "Done.",
+        } as never);
+        yield* PubSub.publish(events, second);
+        yield* TestClock.adjust("1 second");
+        expect((yield* status).counts).toMatchObject({ completed: 2, live: 1 });
+        expect(launches).toHaveLength(3);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
     it.effect("still hears that a leaf ended", () => {
       const { launches, serviceLayer } = makeTestHarness();
       return Effect.gen(function* () {

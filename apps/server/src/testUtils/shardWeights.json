@@ -211,7 +211,6 @@
   "src/jones/cloud/qualifiedTrialEvidence.test.ts": 0.631,
   "src/jones/cloud/serviceLauncherClient.jones.test.ts": 0.81,
   "src/jones/cloud/serviceLog.test.ts": 1.799,
-  "src/jones/cloud/shutdownBudget.test.ts": 0.196,
   "src/jones/cloud/stoppedServerOwnership.test.ts": 2.329,
   "src/jones/codexFailover/CodexFailover.integration.test.ts": 7.843,
   "src/jones/codexFailover/CodexFailover.test.ts": 2.907,
