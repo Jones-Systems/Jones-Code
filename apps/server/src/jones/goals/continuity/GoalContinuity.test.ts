@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
@@ -18,6 +19,8 @@ import * as Threads from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../../orchestration-v2/ProviderSessionManager.ts";
 import { RecordedAppThreadJson, RecordedRunJson } from "../../../orchestration-v2/RecordedTypes.ts";
 import migration from "../../persistence/Migrations/134_JonesGoalContinuity.ts";
+import { continuityAdmissionRefusal, continuityRecoveryCapability } from "./admission.ts";
+import { makeCodexRecovery } from "./CodexRecovery.ts";
 import * as Store from "./GoalContinuityStore.ts";
 import * as Continuity from "./GoalContinuity.ts";
 import { canonicalJson, continuityDigest, snapshotRef } from "./model.ts";
@@ -217,6 +220,7 @@ function applied(
     throw new Error("Expected applied receipt");
   return result.receipt.result.snapshot;
 }
+const capability = continuityRecoveryCapability(owner.driver, true);
 const start = Effect.gen(function* () {
   const service = yield* Continuity.GoalContinuity;
   const caller = yield* service.authorize(owner.threadId);
@@ -826,6 +830,68 @@ it.effect(
         canonicalJson(snapshot),
       );
     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
+);
+
+it.effect.each([
+  { end: "closed", hold: "nothing" },
+  { end: "abandoned", hold: "nothing" },
+  { end: "abandoned with an unresolved effect", hold: "terminal" },
+  { end: "abandoned while detached", hold: "detached" },
+] as const)("a goal that was $end holds its thread for: $hold", ({ end, hold }) =>
+  Effect.gen(function* () {
+    const { service, caller, snapshot } = yield* start;
+    const first = { clientRequestId: "before-end", expected: target(snapshot) };
+    const finish = { id: "b", text: "Done", finishIds: ["finish"], evidenceIds: ["start"] };
+    const effect = { id: "deploy", description: "Unknown deploy result" };
+    const ready = applied(
+      yield* service.execute(
+        caller,
+        end === "abandoned while detached"
+          ? { ...first, action: "detach", reason: "Moved" }
+          : {
+              ...first,
+              action: "checkpoint",
+              patch:
+                end === "abandoned with an unresolved effect"
+                  ? { unresolvedEffect: { operation: "set", effect } }
+                  : { boundaries: { append: [finish] } },
+            },
+      ),
+    );
+    const last = { clientRequestId: "end", expected: target(ready) };
+    applied(
+      yield* service.execute(
+        caller,
+        end === "closed"
+          ? { ...last, action: "close", completionEvidenceIds: ["start"] }
+          : { ...last, action: "abandon", reason: "Owner stopped", evidenceIds: ["start"] },
+      ),
+    );
+
+    // The thread's next message.
+    const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId);
+    expect(continuityAdmissionRefusal(requirement, owner) ?? "nothing").toBe(hold);
+
+    // The next compaction of the run that ended the goal.
+    const stopped: Array<string | undefined> = [];
+    const recovery = makeCodexRecovery({
+      context: service.context(capability),
+      boundary: { ...boundary(), point: { type: "turn_start" } },
+      scope: yield* Scope.Scope,
+      revalidate: Effect.void,
+      inject: () => Effect.die("an ended goal has no context to send"),
+      stop: (nativeTurnId) => Effect.sync(() => void stopped.push(nativeTurnId)),
+    });
+    const point = { type: "compaction", nativeTurnId: "next-turn", itemId: "next-item" } as const;
+    yield* recovery.transition(point, "started", true).pipe(Effect.ignore);
+    yield* recovery.transition(point, "completed", true).pipe(Effect.ignore);
+    expect(yield* recovery.checkContinuation).toBe(hold === "nothing");
+    expect(stopped.length === 0).toBe(hold === "nothing");
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(Invocation.McpInvocationContext, scope()),
+    Effect.provide(layer),
+  ),
 );
 
 it.effect("authenticated owner repairs an idle source with no provider session or live run", () =>
