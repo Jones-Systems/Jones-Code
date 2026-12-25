@@ -66,6 +66,13 @@ export const HostPressure = Schema.Struct({
   ),
   /** Older servers omit it. */
   severeSince: Schema.optionalKey(HostPressureSevereSince),
+  /**
+   * The app database's log and the free space on the disk that holds it, coarsely rounded. Sent
+   * only while that disk could not take the log back; `diskFreeBytes` may describe another disk.
+   */
+  databaseLog: Schema.optionalKey(
+    Schema.Struct({ bytes: NonNegativeInt, freeBytes: NonNegativeInt }),
+  ),
 });
 export type HostPressure = typeof HostPressure.Type;
 
