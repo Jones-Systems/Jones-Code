@@ -16,6 +16,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const focusWorkstream = vi.hoisted(() => vi.fn());
+const workstream = vi.hoisted(() => ({ name: "Dispatcher" }));
 
 vi.mock(import("./AttentionInputBody"), () => ({
   AttentionInputBody: (({
@@ -36,6 +37,16 @@ vi.mock(import("../../components/ProjectFavicon"), () => ({
 vi.mock(import("../workstreams/workstreamSidebarFocus"), () => ({
   requestWorkstreamSidebarFocus: focusWorkstream,
 }));
+vi.mock(import("../../hooks/useSettings"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    useClientSettings: ((select: (settings: object) => unknown) =>
+      original.useClientSettings((settings) =>
+        select({ ...settings, timestampFormat: "24-hour" }),
+      )) as never,
+  };
+});
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useThreadShell: ((ref: { threadId: string } | null) =>
@@ -61,7 +72,7 @@ vi.mock(import("../../state/workstreamsPersonal"), async (importOriginal) => ({
           { workstreamId: "ws-1" },
         ],
       ]),
-      workstreams: [{ id: "ws-1", name: "Dispatcher", color: "#3b82f6" }],
+      workstreams: [{ id: "ws-1", name: workstream.name, color: "#3b82f6" }],
     },
   })) as never,
 }));
@@ -76,11 +87,13 @@ vi.mock(import("../../lib/openPullRequestLink"), async (importOriginal) => ({
 }));
 
 import { render, stubGlobal, type Screen } from "../../../test/render";
+import "~/index.css";
 import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { makeThreadFixture } from "../../test-fixtures";
+import { AttentionRequestHeader } from "./AttentionCardChrome";
 import { AttentionNotificationCoordinator } from "./AttentionNotificationCoordinator";
 import { AttentionNotificationDock, type AttentionTombstone } from "./AttentionNotificationDock";
 import type { AttentionEntry } from "./attentionStack";
@@ -462,9 +475,9 @@ it("offers a quick hide on input pills only", async () => {
     dock({ entries: [holdEntry(), inputEntry("a"), inputEntry("b")], onHide }),
   );
   expect(screen.container.querySelectorAll('[data-slot="attention-pill-hide"]')).toHaveLength(2);
-  await screen
-    .getByRole("button", { name: "Hide Thread b from notifications" })
-    .click({ force: true });
+  // The control appears only while its pill is pointed at.
+  await screen.getByRole("button", { name: "Thread b", exact: true }).hover();
+  await screen.getByRole("button", { name: "Hide Thread b from notifications" }).click();
   expect(onHide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-b" }));
 });
 
@@ -596,4 +609,115 @@ it("floats at the bottom right, at the top right for the in-page pop-out, and fi
   await using fill = await render(dock({ layout: "fill" }));
   expect(slot(fill)).not.toContain("fixed");
   expect(slot(fill)).toContain("h-full");
+});
+
+const LONG_NAME = "A workstream whose name is far longer than any card could show on one line";
+
+/** A minute as `minuteTick` reports it, from a local wall-clock time. */
+const minute = (date: Date) => date.toISOString().slice(0, 16);
+const asked = new Date(2026, 11, 11, 15, 42);
+
+function useWorkstreamName(name: string): Disposable {
+  const previous = workstream.name;
+  workstream.name = name;
+  return { [Symbol.dispose]: () => void (workstream.name = previous) };
+}
+
+function askedEntry(threadId: string, waitingSince: string | null = asked.toISOString()) {
+  return { ...inputEntry(threadId), waitingSince };
+}
+
+/** The header alone, at a card width. Thread a has a workstream and a pull request; b has neither. */
+function header(props: Partial<Parameters<typeof AttentionRequestHeader>[0]> = {}, width = 448) {
+  return (
+    <div style={{ width }}>
+      <AttentionRequestHeader
+        entry={askedEntry("a")}
+        poppedOut={false}
+        onTogglePopout={vi.fn()}
+        onHide={vi.fn()}
+        onMinimize={vi.fn()}
+        onOpenThread={vi.fn()}
+        contextToggle={<button data-slot="attention-context-toggle">Context</button>}
+        {...props}
+      />
+    </div>
+  );
+}
+
+const slot = (screen: Screen, name: string) =>
+  screen.container.querySelector<HTMLElement>(`[data-slot="${name}"]`);
+const box = (screen: Screen, name: string) => slot(screen, name)!.getBoundingClientRect();
+
+it.each([448, 288])(
+  "keeps workstream, Context and time on one row under the controls at %ipx, truncating the workstream",
+  async (width) => {
+    using _minute = vi
+      .spyOn(minuteTick, "getSnapshot")
+      .mockReturnValue(minute(new Date(2027, 0, 2, 9, 0)));
+    using _workstream = useWorkstreamName(LONG_NAME);
+    await using screen = await render(header({}, width));
+
+    const details = slot(screen, "attention-header-details")!;
+    expect([...details.children].map((child) => child.getAttribute("data-slot"))).toEqual([
+      "attention-workstream",
+      "attention-context-toggle",
+      "attention-asked-at",
+    ]);
+    const [chip, context, time, minimize] = [
+      box(screen, "attention-workstream"),
+      box(screen, "attention-context-toggle"),
+      box(screen, "attention-asked-at"),
+      box(screen, "attention-minimize"),
+    ];
+    expect(chip.width).toBeGreaterThan(0);
+    expect(chip.right).toBeLessThanOrEqual(context.left);
+    expect(context.right).toBeLessThanOrEqual(time.left);
+    expect(time.right).toBeCloseTo(minimize.right, 0);
+    expect(time.top).toBeGreaterThanOrEqual(minimize.bottom);
+
+    const label = slot(screen, "attention-asked-at")!;
+    expect(label.textContent).toBe("Dec 11, 2026, 15:42");
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(time.height).toBeLessThan(24);
+    const name = slot(screen, "attention-workstream")!.querySelector(".truncate")!;
+    expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+  },
+);
+
+it("keeps the time on the right when nothing else is on its row", async () => {
+  await using screen = await render(header({ entry: askedEntry("b"), contextToggle: null }));
+  expect(slot(screen, "attention-header-details")!.children).toHaveLength(1);
+  expect(box(screen, "attention-asked-at").right).toBeCloseTo(
+    box(screen, "attention-minimize").right,
+    0,
+  );
+});
+
+it.each([null, "not a date"])("shows no time when the request has %s for one", async (since) => {
+  await using screen = await render(header({ entry: askedEntry("b", since), contextToggle: null }));
+  expect(slot(screen, "attention-asked-at")).toBeNull();
+  // The row goes away with its last item rather than leaving a gap.
+  expect(getComputedStyle(slot(screen, "attention-header-details")!).display).toBe("none");
+});
+
+it("changes from the time to the date when midnight passes, and gives the full date on hover", async () => {
+  let current = minute(new Date(2026, 11, 11, 23, 59));
+  const listeners = new Set<() => void>();
+  using _minute = vi.spyOn(minuteTick, "getSnapshot").mockImplementation(() => current);
+  using _subscribe = vi.spyOn(minuteTick, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  });
+  await using screen = await render(header());
+  const time = slot(screen, "attention-asked-at") as HTMLTimeElement;
+  expect(time.textContent).toBe("15:42");
+  expect(time.dateTime).toBe(asked.toISOString());
+
+  current = minute(new Date(2026, 11, 12, 0, 0));
+  for (const listener of listeners) listener();
+  await expect.poll(() => time.textContent).toBe("Dec 11, 15:42");
+
+  await page.elementLocator(time).hover();
+  await expect.element(page.getByText("Asked at 15:42, 11th December 2026")).toBeVisible();
 });

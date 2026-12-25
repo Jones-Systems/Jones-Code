@@ -5170,7 +5170,6 @@
         "apps/web/src/jones/attentionNotifications/contextMessage.test.ts",
         "apps/web/src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx",
         "apps/web/src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx",
-        "apps/web/src/jones/attentionNotifications/AttentionRequestHeader.browser.test.tsx",
         "apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx",
         "apps/web/src/jones/attentionNotifications/guardHoldActions.browser.test.tsx",
         "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx",
