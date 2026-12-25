@@ -73,6 +73,7 @@
     "./jones/jonesUpdateDiagnostics": "./src/jones/jonesUpdateDiagnostics.ts",
     "./jones/jonesUpdates": "./src/jones/jonesUpdates.ts",
     "./jones/linkedSendReceipt": "./src/jones/linkedSendReceipt.ts",
+    "./jones/mainStatus": "./src/jones/mainStatus.ts",
     "./jones/linkedThreads": "./src/jones/linkedThreads.ts",
     "./jones/linkedThreadsCapability": "./src/jones/linkedThreadsCapability.ts",
     "./jones/linkedThreadsRpc": "./src/jones/linkedThreadsRpc.ts",

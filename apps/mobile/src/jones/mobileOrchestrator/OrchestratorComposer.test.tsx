@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import type { MainRow, Mains } from "@t3tools/client-runtime/jones/mains";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommonActions,
@@ -79,6 +80,7 @@ import type { DispatcherRecovery } from "./dispatcherFailure";
 import type { DispatcherNoticeDismissal } from "./dispatcherNoticePresentation";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
+import { OrchestratorMainsSheet } from "./OrchestratorMainsSheet";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
   OrchestratorDirectThreadScreen,
@@ -152,6 +154,7 @@ const mocks = vi.hoisted(() => ({
   recoveries: [] as readonly DispatcherRecovery[],
   noticeDismissals: [] as readonly DispatcherNoticeDismissal[],
   statusSwipeEnabled: true,
+  mains: null as Mains | null,
   dismissAnswer: vi.fn(),
   dispatcherSlot: undefined as DispatcherSlotState | undefined,
   answers: [] as readonly AnswerNotice[],
@@ -969,6 +972,18 @@ vi.mock("../../features/threads/useOpenLinkedThread", () => ({
   useOpenLinkedThread: () => vi.fn(),
   useOpenLinkedThreadRead: () => vi.fn(),
 }));
+vi.mock("./useMains", () => ({ useMains: () => mocks.mains }));
+vi.mock("../../components/ui/FitSheet", () => ({
+  FitSheet: ({ header, children }: { header: ReactNode; children: ReactNode }) => (
+    <section role="dialog">
+      {header}
+      {children}
+    </section>
+  ),
+}));
+vi.mock("../../components/ui/SheetHeader", () => ({
+  SheetHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
+}));
 vi.mock("./NewDispatcherProjectPicker", () => ({
   NewDispatcherProjectPicker: ({
     onCreate,
@@ -1032,6 +1047,7 @@ beforeEach(() => {
   mocks.keyboardShowing = false;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
+  mocks.mains = null;
   mocks.completedThread = null;
   mocks.linkedReader = false;
   mocks.blocked = false;
@@ -1806,6 +1822,59 @@ function mountNavigationScreen() {
     },
   };
 }
+
+describe("watched mains", () => {
+  it("shows one icon beside the Dispatcher and replaces its list with the chosen thread", () => {
+    const row = (name: string, fields: Partial<MainRow>): MainRow => ({
+      key: name,
+      name,
+      state: "green",
+      doubt: null,
+      lastSeenRed: false,
+      action: null,
+      threadRef: routedTarget,
+      runUrl: null,
+      failure: null,
+      redSince: null,
+      asOf: "2026-12-01T00:00:00Z",
+      checkedAt: "2026-12-01T00:00:00Z",
+      ...fields,
+    });
+    {
+      using screen = mountScreen();
+      expect(screen.container.querySelector('[aria-label^="Mains"]')).toBeNull();
+    }
+    mocks.mains = {
+      tone: "red",
+      red: [row("atlas", { state: "red", action: "needs_you", failure: "Server tests" })],
+      unknown: [row("comet", { state: "unknown", doubt: "stale", threadRef: null })],
+      green: [],
+      oldestAsOf: null,
+      lastCheckedAt: "2026-12-01T00:00:00Z",
+    };
+    using screen = mountScreen();
+    screen.click("Mains: 1 broken, 1 can't be checked");
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("OrchestratorMains");
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => root.render(<OrchestratorMainsSheet />));
+    expect(container.querySelector("h2")?.textContent).toBe("1 broken");
+    const [atlas, comet] = Array.from(container.querySelectorAll("button"));
+    expect(atlas!.getAttribute("aria-label")).toMatch(
+      /^atlas, Server tests · red · .*, Needs you$/,
+    );
+    expect(comet!.getAttribute("aria-label")).toMatch(/^comet, Can't check · checks stopped/);
+    expect(comet!.disabled).toBe(true);
+    act(() => atlas!.click());
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      StackActions.replace(ORCHESTRATOR_DIRECT_THREAD_ROUTE, routedTarget),
+    );
+    act(() => root.unmount());
+    container.remove();
+  });
+});
 
 describe("direct Orchestrator thread navigation", () => {
   it.each([

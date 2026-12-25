@@ -302,6 +302,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 201, name: "ReactiveAccountLimits" },
           { id: 202, name: "SidebarProfiles" },
           { id: 205, name: "RemoteDelegationKeyIndexes" },
+          { id: 208, name: "ScheduledTaskMainStatus" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
+import type { MainRow, Mains } from "@t3tools/client-runtime/jones/mains";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
@@ -24,6 +25,7 @@ import {
   useDispatcherHosts,
   useRotateDispatcher,
 } from "./useDispatcherHosts";
+import { useMains } from "./useMains";
 
 const failoverRpc = vi.hoisted(() => ({
   read: vi.fn<(call: { environmentId: EnvironmentId }) => Promise<unknown>>(),
@@ -58,6 +60,7 @@ vi.mock("./useDispatcherHosts", () => ({
   useDispatcherHosts: vi.fn(),
   useRotateDispatcher: vi.fn(),
 }));
+vi.mock("./useMains", () => ({ useMains: vi.fn(() => null) }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   usePrimaryEnvironmentId: () => null,
@@ -120,6 +123,7 @@ function useFixture() {
   vi.mocked(useRotateDispatcher).mockReturnValue(rotate);
   rotate.mockReset().mockResolvedValue({ kind: "result", result: AsyncResult.success(rotated) });
   open.mockReset();
+  vi.mocked(useMains).mockReset().mockReturnValue(null);
   vi.mocked(retryDispatcherSlot).mockReset();
   vi.mocked(readObservedDispatcherSlot).mockReset().mockReturnValue(undefined);
   return {
@@ -241,7 +245,7 @@ it.each(["ready", "routing"] as const)(
   },
 );
 
-it("recovers a failure directly and replays the same request on the original host after failover", async () => {
+it("confirms recovering a failure and replays the same request on the original host after failover", async () => {
   using _fixture = useFixture();
   const failure = host({ ...bound, status: "needs_reset", issueReason: "run_failed" });
   vi.mocked(useDispatcherHosts).mockReturnValue({
@@ -254,6 +258,9 @@ it("recovers a failure directly and replays the same request on the original hos
   await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
   await userEvent.click(page.getByRole("button", { name: /MacBook Pro Needs reset/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
+  await expect.element(page.getByText(/isn't working\. A new one takes over/)).toBeVisible();
+  expect(rotate).not.toHaveBeenCalled();
+  await userEvent.click(page.getByRole("button", { name: "Start new thread", exact: true }));
   await expect.element(screen.getByText(/rotation.*unconfirmed/i)).toBeVisible();
   expect(rotate).toHaveBeenCalledTimes(1);
   vi.mocked(useDispatcherHosts).mockReturnValue({
@@ -279,6 +286,7 @@ it("keeps another host rotatable while an offline host holds an unconfirmed rota
   await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
   await userEvent.click(page.getByRole("button", { name: /MacBook Pro Needs reset/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
+  await userEvent.click(page.getByRole("button", { name: "Start new thread", exact: true }));
   await expect.element(screen.getByText(/rotation on MacBook Pro.*unconfirmed/i)).toBeVisible();
 
   vi.mocked(useDispatcherHosts).mockReturnValue({
@@ -620,4 +628,89 @@ it("shows active and standby backing thread names on hover and in the failover m
   await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
   await expect.element(page.getByText("Dispatcher-12/15", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Dispatcher-12/10", { exact: true })).toBeVisible();
+});
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const mainRow = (name: string, fields: Partial<MainRow> = {}): MainRow => ({
+  key: name,
+  name,
+  state: "green",
+  doubt: null,
+  lastSeenRed: false,
+  action: null,
+  threadRef: { environmentId: mini, threadId: ThreadId.make(`watch-${name}`) },
+  runUrl: null,
+  failure: null,
+  redSince: null,
+  asOf: minutesAgo(125),
+  checkedAt: minutesAgo(4),
+  ...fields,
+});
+const brokenMains = (count: number): Mains => ({
+  tone: "red",
+  red: [
+    mainRow("atlas", {
+      state: "red",
+      action: "needs_you",
+      failure: "Server tests",
+      redSince: minutesAgo(185),
+    }),
+    ...Array.from({ length: count - 1 }, (_, index) =>
+      mainRow(`beacon-${index}`, { state: "red", action: "diagnosing" }),
+    ),
+  ],
+  unknown: [mainRow("comet", { state: "unknown", doubt: "disconnected" })],
+  green: [mainRow("delta", { threadRef: null, runUrl: "https://github.com/acme/delta/runs/1" })],
+  oldestAsOf: minutesAgo(125),
+  lastCheckedAt: minutesAgo(4),
+});
+
+it("lists every watched main and opens the thread watching it", async () => {
+  using _fixture = useFixture();
+  await using screen = await render(card());
+  await expect.element(screen.getByRole("button", { name: /^Mains/ })).not.toBeInTheDocument();
+
+  vi.mocked(useMains).mockReturnValue(brokenMains(2));
+  await screen.rerender(card());
+  const icon = screen.getByRole("button", {
+    name: "Mains: 2 broken, 1 green, 1 can't be checked. Oldest result 2h ago",
+  });
+  await userEvent.click(icon);
+  await expect.element(page.getByText("2 broken", { exact: true })).toBeVisible();
+  const rows = page.getByRole("dialog").getByRole("listitem");
+  expect(rows.elements().map((row) => row.textContent)).toEqual([
+    "atlasNeeds youServer tests · red 3h · as of 2h agoOpen thread",
+    "beacon-0Diagnosingred · as of 2h agoOpen thread",
+    "cometCan't check · computer not connected · last result 2h agoOpen thread",
+    "deltaGreen as of 2h agoOpen the run on GitHub",
+  ]);
+  await expect
+    .element(page.getByRole("link", { name: /delta/ }))
+    .toHaveAttribute("href", "https://github.com/acme/delta/runs/1");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(icon).toHaveFocus();
+
+  await userEvent.click(icon);
+  await userEvent.click(page.getByRole("button", { name: /atlas/ }));
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    environmentId: mini,
+    threadId: ThreadId.make("watch-atlas"),
+  });
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("keeps the narrowest card's title whole and its icons one size whatever the count", async () => {
+  using _fixture = useFixture();
+  vi.mocked(useMains).mockReturnValue(brokenMains(12));
+  await using screen = await render(<div style={{ width: 192 }}>{card()}</div>);
+  await expect.element(screen.getByText("9+")).toBeVisible();
+  const root = screen.container.querySelector("[data-dispatcher-sidebar]")!;
+  const sizes = Array.from(root.querySelectorAll("button"))
+    .slice(-3)
+    .map((button) => button.offsetWidth);
+  expect(sizes).toEqual([24, 24, 24]);
+  const title = screen.getByText("Dispatcher", { exact: true }).element();
+  expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth);
+  expect(root.scrollWidth).toBeLessThanOrEqual(192);
 });

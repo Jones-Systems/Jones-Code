@@ -98,6 +98,15 @@
         "apps/web/src/jones/sidebarProfiles/NewWorkstreamProfilePicker.tsx",
         "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx"
       ]
+    },
+    {
+      "id": "dispatcherMains",
+      "title": "Watched mains in the Dispatcher card",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx",
+        "apps/web/src/jones/dispatcher/MainsIndicator.tsx"
+      ]
     }
   ]
 }
