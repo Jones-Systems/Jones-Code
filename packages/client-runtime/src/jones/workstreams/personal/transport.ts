@@ -5,7 +5,8 @@ import type { PersonalConnection, PersonalWorkstreamsTransport } from "./control
 
 /** Resolve only the captured generation. Returning a replacement session here would
  * attribute a new server response to an old generation. The connection supervisor
- * owns reconnects; this adapter makes one attempt and never replays mutations. */
+ * owns reconnects and the controller opens an ended subscription again; this adapter
+ * makes one attempt and never replays mutations. */
 export function createPersonalWorkstreamsRpcTransport(
   resolveClient: (connection: PersonalConnection) => WsRpcProtocolClient | undefined,
 ): PersonalWorkstreamsTransport {
@@ -33,9 +34,13 @@ export function createPersonalWorkstreamsRpcTransport(
       void Effect.runPromise(
         Stream.runForEach(stream, (snapshot) => Effect.sync(() => onSnapshot(snapshot))),
         { signal: abort.signal },
-      ).catch((error) => {
-        if (!abort.signal.aborted) onError(error);
-      });
+      )
+        .then(() => {
+          throw new Error("Personal Workstreams subscription ended");
+        })
+        .catch((error) => {
+          if (!abort.signal.aborted) onError(error);
+        });
       return () => abort.abort();
     },
     members: (connection, workstreamId) =>

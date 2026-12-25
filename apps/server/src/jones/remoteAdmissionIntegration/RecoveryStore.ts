@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
+import { ReceiverAccessGrantIneligible } from "../remoteAdmission/ReceiverAccess.ts";
 import {
   classifyLaunchEvidence,
   evidenceDigest,
@@ -363,13 +364,18 @@ export const makeRecoveryStore = (
         yield* sql`INSERT INTO jones_remote_admission_fences VALUES(${record.envelope.identity.clientId},${record.idempotencyKey},${record.id},${childId},'superseded',${now})`;
         yield* sql`INSERT INTO jones_remote_admissions(id,client_id,idempotency_key,request_digest,binding_digest,envelope_json,status,created_at,updated_at)
         VALUES(${childId},${record.envelope.identity.clientId},${childKey},${evidenceDigest({ version: 1, incoming })},${bindingDigest},${canonicalJsonStrict(envelope)},'approved',${now},${now})`;
-        const binding = (yield* sql<{
+        const extension = (yield* sql<{
           binding_json: string | null;
-        }>`SELECT binding_json FROM jones_remote_admission_extensions WHERE admission_id=${record.id}`)[0]
-          ?.binding_json;
-        yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,binding_json,attempt_id) VALUES(${childId},${binding ?? null},${attemptId})`;
+          evaluator_json: string | null;
+        }>`SELECT binding_json,evaluator_json FROM jones_remote_admission_extensions WHERE admission_id=${record.id}`)[0];
+        const binding = extension?.binding_json;
+        // The child repeats the same request, so it keeps the verdict that request received.
+        yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,binding_json,evaluator_json,attempt_id)
+          VALUES(${childId},${binding ?? null},${extension?.evaluator_json ?? null},${attemptId})`;
         if (input.grant) {
           if (!binding) return yield* new RecoveryConflict({ reason: "grant_ineligible" });
+          if ((yield* admissions.access.ownerOnly(record)) !== null)
+            return yield* new ReceiverAccessGrantIneligible({});
           yield* admissions.access.createGrantInTransaction({
             admissionId: childId,
             binding: yield* decodeAccessBindingJson(binding),

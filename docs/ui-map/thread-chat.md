@@ -271,23 +271,76 @@ The mic and waveform use the same idle styling, and Send uses the theme color. I
 [synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
 click **Consume Superwhisper recording** with setup pending. Expect a red
 **Starting…** button, then **Waiting…** when the desktop announces the capture.
-Click again during either state, recording or post-processing. Cancellation
-should restore the waveform without sending, even after a delayed setup reply.
+Click again during either state or while recording. Cancellation should restore
+the waveform without sending, even after a delayed setup reply. At
+**Post-processing…** a click stops the transcript from being sent, and a notice
+says that the recording is still in Superwhisper.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
 A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
 transcribe it again; the second transcript is sent, or the first if none comes.
+If a second one was expected, a warning then says that only the first was used.
+A recording has no length limit. If it is cancelled in Superwhisper, or paused for
+over two minutes, the capture ends with a notice and the next recording goes to the
+next waiting thread, which is told how to move the recording over. If a recording
+fails, its thread waits 30 seconds for another and a notice says so.
+A capture started during a recording takes that one, even while
+an earlier recording is still being transcribed.
+After a cancelled or expired capture, starting another one takes the same recording
+again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
+
+If Jones Code closes before a transcript arrives, the next start shows a notice
+that links to the thread and stays until it is dismissed. It also says when the
+text was left in the draft or may not have been sent. The
+[capture records](../../apps/web/src/jones/superwhisper/captureRecords.ts) behind it hold
+no transcript text, and they stop a window reload from adding a transcript twice.
+A reload during a send repeats only the transcript and leaves newer text in the draft.
+If you had sent or deleted the transcript yourself, nothing is sent and a notice says so.
+A transcript for an archived thread, or for a question in it, stays in that thread's
+draft. One for a deleted thread stays in Superwhisper only. A notice says so in both cases.
+
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
-While Superwhisper is recording or transcribing, plain Enter does the same as the
-idle button when the composer is empty, or when focus is on the page rather than
-a control. It never cancels a capture. Without a recording, Enter keeps its usual
-action, including **Resume thread**. With a question card open, Enter in its empty
-answer box or on the page records for the open question instead; the composer
-still records for the thread. The same fixture file covers side-by-side threads, and the
-[full-app question tests](../../apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx)
-cover Enter with a card open.
+While Superwhisper is recording or transcribing, plain Enter with nothing typed
+attaches the recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
+decides where it goes:
+
+- From the message box, to the thread, even with a question open.
+- From a question's empty answer box or the page, to the open question. If that
+  question takes no written answer, to the thread.
+- In another thread, that thread lines up behind the one already waiting or recording
+  and gets the next recording.
+
+It works at every window width and through popovers opened by hovering. A narrow,
+collapsed composer shows the capture only once it has started. Enter never cancels
+a capture, and a thread takes one at a time.
+
+If Enter cannot attach a running recording, it does nothing else and one
+[notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
+an approval is pending, the thread already has a recording, focus is on a button
+that no key moved it to, a menu or dialog is open, the question is minimized, or
+the message box is not empty. In a mode with AI formatting, the desktop reports that
+the recording has stopped once its raw words are there. For the few seconds until the
+formatted text, Enter on a clicked button attaches the recording, or presses the button
+if another capture has it. If the check fails or takes over a second, the
+notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
+including **Resume thread**, and shows nothing. Typed text, dictation and controls
+that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts
+as one press. While a thread's recording is recorded or transcribed, which the
+desktop reports as one state, another Enter there shows the notice too. A Mac
+without a Superwhisper recordings folder skips all of this.
+
+After you pick an answer with the mouse, focus stays on an option. While a
+recording runs, Enter there records for the open question instead of picking.
+Otherwise every key works on the options as usual.
+
+Only a key that [moves focus](../../apps/web/src/jones/superwhisper/keyboardFocus.ts)
+makes a button the keyboard's. Copy, Escape, Page Down or a letter after a click
+does not, nor does the app moving focus itself. The same holds for the notification
+dock, which shows other threads' questions, so Enter there never records for them.
+The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
+and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 
 #### Answer questions with one recording
 

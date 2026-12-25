@@ -170,7 +170,7 @@ export class SessionControl {
     return this.around(run, true);
   }
 
-  system<A>(run: () => Promise<A>) {
+  async system<A>(run: () => Promise<A>) {
     this.assertOpen();
     return this.enqueue(async () => {
       this.assertOpen();

@@ -230,6 +230,7 @@ export function git(cwd: string, args: readonly string[], timeout = 10000): Prom
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_TERMINAL_PROMPT: "0",
     GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
   };
   for (const key of Object.keys(env))
     if (

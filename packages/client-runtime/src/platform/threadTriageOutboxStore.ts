@@ -23,9 +23,22 @@ export const PendingThreadTriage = Schema.Struct({
 export type PendingThreadTriage = typeof PendingThreadTriage.Type;
 export type PendingThreadTriages = ReadonlyArray<PendingThreadTriage>;
 
-const Stored = Schema.fromJsonString(Schema.Struct({ entries: Schema.Array(PendingThreadTriage) }));
-const decodeStored = Schema.decodeUnknownExit(Stored);
-const encodeStored = Schema.encodeSync(Stored);
+const encodeStored = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct({ entries: Schema.Array(PendingThreadTriage) })),
+);
+const decodeStored = Schema.decodeUnknownExit(
+  Schema.fromJsonString(Schema.Struct({ entries: Schema.Array(Schema.Unknown) })),
+);
+const decodeEntry = Schema.decodeUnknownExit(PendingThreadTriage);
+
+function readStored(raw: string | null): PendingThreadTriages {
+  const stored = decodeStored(raw);
+  if (Exit.isFailure(stored)) return [];
+  return stored.value.entries.flatMap((entry) => {
+    const decoded = decodeEntry(entry);
+    return Exit.isSuccess(decoded) ? [decoded.value] : [];
+  });
+}
 
 export class ThreadTriageOutboxStorageError extends Schema.TaggedError<ThreadTriageOutboxStorageError>()(
   "ThreadTriageOutboxStorageError",
@@ -53,8 +66,8 @@ export interface ThreadTriageOutboxStoreShape {
 }
 
 /**
- * `modify` replaces the stored text with `next(stored)`, or keeps it when that is null. Text that
- * no longer decodes reads as empty. `changes` defaults to none, for a store with one writer.
+ * `modify` replaces the stored text with `next(stored)`, or keeps it when that is null. An entry that
+ * no longer decodes drops only itself. `changes` defaults to none, for a store with one writer.
  */
 export function makeThreadTriageOutboxStore(
   modify: (
@@ -69,9 +82,7 @@ export function makeThreadTriageOutboxStore(
       Effect.suspend(() => {
         let result: PendingThreadTriages = [];
         return modify((raw) => {
-          const decoded = raw === null ? undefined : decodeStored(raw);
-          const stored =
-            decoded !== undefined && Exit.isSuccess(decoded) ? decoded.value.entries : [];
+          const stored = readStored(raw);
           result = change(stored);
           return result === stored ? null : encodeStored({ entries: result });
         }).pipe(Effect.map(() => result));

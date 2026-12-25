@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
+import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
@@ -86,6 +87,31 @@ function claimedPreparation(home: string, transactionId: unknown): string {
     transactionId,
     status: "preparation-claimed",
   });
+}
+
+/** Records under their final name before their content is there: a power cut would leave them so. */
+async function watchUnfinishedRecords(home: string) {
+  const probe = await NodeFSP.open(home, "r");
+  const files: NodeFSP.FileHandle = Object.getPrototypeOf(probe);
+  await probe.close();
+  const written: string[] = [];
+  const unfinished: string[] = [];
+  const writeFile = files.writeFile;
+  const spy = vi.spyOn(files, "writeFile").mockImplementation(async function (
+    this: NodeFSP.FileHandle,
+    ...args
+  ) {
+    const root = NodePath.join(home, "runtime");
+    for (const name of await NodeFSP.readdir(root, { recursive: true })) {
+      const info = await NodeFSP.lstat(NodePath.join(root, name));
+      if (!info.isFile() || info.size > 0) continue;
+      const [record, scratch] = NodePath.basename(name).split(/\.(?=[0-9a-f]{32}$)/);
+      written.push(record!);
+      if (scratch === undefined) unfinished.push(name);
+    }
+    return writeFile.apply(this, args);
+  });
+  return { written, unfinished, stop: () => spy.mockRestore() };
 }
 
 const fixtures = new Set<string>();
@@ -751,6 +777,28 @@ describe("Jones desktop updates", () => {
     }
   });
 
+  it("finishes a helper whose write was cut off and holds any other file of its name", async () => {
+    const f = await fixture();
+    try {
+      const digest = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
+      const updates = NodePath.join(f.home, "runtime", "jones-updates");
+      const helper = NodePath.join(updates, `activate-v1-${digest}.py`);
+      await NodeFSP.mkdir(updates);
+      for (const [found, phase, kept] of [
+        ["foreign helper", "blocked", "foreign helper"],
+        [jonesNativeHelperSource.slice(0, 4096), "no-new", jonesNativeHelperSource],
+      ]) {
+        await NodeFSP.writeFile(helper, found!);
+        const controller = f.restart();
+        await controller.configure();
+        expect(controller.state.jones?.phase).toBe(phase);
+        expect(await NodeFSP.readFile(helper, "utf8")).toBe(kept);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it("blocks native activation when its explicit fleet binding cannot persist", async () => {
     const f = await fixture();
     const nativeCommand = vi.mocked(NodeChildProcess.execFile);
@@ -945,6 +993,7 @@ describe("Jones desktop updates", () => {
       const nativeSpawn = vi.mocked(NodeChildProcess.spawn);
       const preflight = vi.mocked(preflightJonesCandidateStartupGate);
       const states: DesktopUpdateState[] = [];
+      const records = await watchUnfinishedRecords(f.home);
       let transactionId = "";
       try {
         const controller = new JonesDesktopUpdateController({
@@ -1080,7 +1129,12 @@ describe("Jones desktop updates", () => {
             "continuation.json",
           ),
         );
+        expect(records.written).toEqual(
+          expect.arrayContaining(["prepare-request.json", "activation-request.json"]),
+        );
+        expect(records.unfinished).toEqual([]);
       } finally {
+        records.stop();
         preflight.mockReset();
         nativeCommand.mockReset();
         nativeSpawn.mockReset();
@@ -1708,6 +1762,38 @@ describe("Jones desktop updates", () => {
       }
     },
   );
+  it("starts without running the helper for the updates this app came from", async () => {
+    const f = await fixture(true, "committed");
+    const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+    try {
+      const transactions = NodePath.join(f.home, "runtime", "jones-updates", "transactions");
+      const file = (id: string) => NodePath.join(transactions, id, "journal.json");
+      const { intent, phase } = JSON.parse(await NodeFSP.readFile(file(handle), "utf8"));
+      const line = [handle, "1".repeat(64), "2".repeat(64), "3".repeat(64)];
+      await NodeFSP.mkdir(NodePath.join(transactions, "3".repeat(64)));
+      for (const [index, transactionId] of line.slice(0, -1).entries()) {
+        const prior = { transactionId: line[index + 1], generation: line[index + 1] };
+        const expected = { ...intent.expected, ...prior };
+        await NodeFSP.mkdir(NodePath.dirname(file(transactionId)), { recursive: true });
+        await NodeFSP.writeFile(
+          file(transactionId),
+          JSON.stringify({ phase, intent: { ...intent, transactionId, expected } }),
+        );
+      }
+      const operations: unknown[] = [];
+      nativeCommand.mockImplementation((_command, args, _options, callback) => {
+        operations.push(args?.[3]);
+        callback?.(new Error("Unexpected helper run."), "", "");
+        return new NodeChildProcess.ChildProcess();
+      });
+      await f.controller.configure();
+      expect(operations).toEqual([]);
+      expect(f.controller.state.jones?.phase).toBe("committed");
+    } finally {
+      nativeCommand.mockReset();
+      await f.cleanup();
+    }
+  });
   it.each(["retired", "writer-busy", "uncertain", "wrong-binding"] as const)(
     "retains current and failed generations while guarded old-success retirement reports %s",
     async (outcome) => {
@@ -2019,6 +2105,7 @@ describe("Jones desktop updates", () => {
       const nativeCommand = vi.mocked(NodeChildProcess.execFile);
       const preflight = vi.mocked(preflightJonesCandidateStartupGate);
       const proofs = [{ pid: 4242, identity: "Sun Oct 18 10:00:00 2026 Jones Code" }];
+      const records = await watchUnfinishedRecords(f.home);
       let transactionId = "";
       let request: unknown;
       try {
@@ -2133,7 +2220,10 @@ describe("Jones desktop updates", () => {
           expect(controller.state.message).toContain("Install can be retried");
         }
         expect(await NodeFSP.readFile(f.databasePath, "utf8")).toBe("live-state");
+        expect(records.written).toContain("prepare-failure.json");
+        expect(records.unfinished).toEqual([]);
       } finally {
+        records.stop();
         preflight.mockReset();
         nativeCommand.mockReset();
         await f.cleanup();
@@ -2664,6 +2754,20 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
     };
     const ready = { owner, backendPid: 4242, run: {} };
     const readiness = vi.fn(async () => ready);
+    // The app was stopped just after it had finished each of these, before it dropped the name
+    // that it wrote them under.
+    const updates = NodePath.join(f.home, "runtime", "jones-updates");
+    const staging = NodePath.join(updates, "staging");
+    const [staged] = await NodeFSP.readdir(staging);
+    const [helper] = (await NodeFSP.readdir(updates)).filter((name) =>
+      name.startsWith("activate-v1-"),
+    );
+    const published = [
+      f.controller.manifestPath,
+      NodePath.join(staging, staged!),
+      NodePath.join(updates, helper!),
+    ];
+    for (const file of published) await NodeFSP.link(file, `${file}.${"a".repeat(32)}`);
     const controller = new JonesDesktopUpdateController({
       ...f.options,
       ordinaryRecoveryReadiness: readiness,
@@ -2737,6 +2841,7 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
       activeSource: f.active.sourceSha,
       activeTree: f.active.sourceTree,
     });
+    for (const file of published) expect((await NodeFSP.lstat(file)).nlink).toBe(1);
     status = "refused";
     expect((await inspect()).startupInspectionComplete).toBeUndefined();
     status = "settled";

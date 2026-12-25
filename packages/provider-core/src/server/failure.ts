@@ -29,6 +29,7 @@ import {
 } from "./jones/ProviderRuntimeBindingDiagnostics.ts";
 import {
   classifyStartRefusal,
+  claudeAccountCheckFailure,
   claudeAutoAllowanceMessage,
   codexRefusalMessage,
 } from "./jones/startRefusal.ts";
@@ -136,6 +137,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly processExited?: true;
+  readonly retryable?: boolean | null;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -221,11 +223,8 @@ function curatedCauseMessages(cause: unknown): {
             };
           }
           if (error.method === "verifyAutoAccount" && error.nativeOutcome !== "unknown") {
-            return {
-              known:
-                "T3 Code could not verify this thread's Claude subscription. Check the selected login and try again.",
-              category: categoryMessage(),
-            };
+            const { message: known, retryable } = claudeAccountCheckFailure(error.cause);
+            return { known, retryable, category: categoryMessage() };
           }
           break;
         }
@@ -466,7 +465,9 @@ export function makeProviderFailure(input: {
     class: input.class ?? "unknown",
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
-    retryable: requestTooLarge ? false : (input.retryable ?? startRefusal?.retryable ?? null),
+    retryable: requestTooLarge
+      ? false
+      : (input.retryable ?? curated.retryable ?? startRefusal?.retryable ?? null),
     ...(input.class === "usage_limit" &&
     input.resetAt != null &&
     Number.isFinite(Date.parse(input.resetAt))

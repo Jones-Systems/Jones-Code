@@ -266,7 +266,7 @@ export class GenerationJournal {
       throw computeFailure("retirement-unknown");
     await unchanged(NodePath.join(this.directory, "pool.claim"), this.ownedClaim);
   }
-  async reserve(slotId: number, generation: number, nonce: string): Promise<void> {
+  async reserve(slotId: number, generation: number, nonce: string): Promise<() => Promise<void>> {
     await this.write({
       version: 1,
       authorityId: this.claim.authorityId,
@@ -275,6 +275,16 @@ export class GenerationJournal {
       nonce,
       state: "starting",
     });
+    const reserved = this.records.get(slotId)!;
+    return async () => {
+      await this.verify();
+      if (this.records.get(slotId) !== reserved) throw computeFailure("retirement-unknown");
+      const path = NodePath.join(this.directory, `slot-${slotId}.json`);
+      await unchanged(path, reserved);
+      await NodeFSP.unlink(path);
+      await syncDir(this.directory);
+      this.records.delete(slotId);
+    };
   }
   async registered(slotId: number, generation: number, nonce: string, pid: number): Promise<void> {
     await this.write({
