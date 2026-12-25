@@ -5940,7 +5940,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (threadInput.runtimePolicy !== undefined) {
             yield* readModelsOnce(threadInput.runtimePolicy.cwd);
           }
-          const native = yield* client.session.get({ sessionID: Session.ID.make(sessionId) });
+          const native = yield* client.session.get({ sessionID: Session.ID.make(sessionId) }).pipe(
+            Effect.catchTags({
+              SessionNotFoundError: (cause) =>
+                Effect.fail(
+                  cause.sessionID === sessionId
+                    ? new ProviderAdapter.ProviderAdapterResumeThreadError({
+                        driver,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: threadInput.providerThread.id,
+                        unappliedSourceNativeId: sessionId,
+                        cause,
+                      })
+                    : cause,
+                ),
+            }),
+          );
           const providerThread: OrchestrationV2ProviderThread = {
             ...threadInput.providerThread,
             providerSessionId: input.providerSessionId,
