@@ -1,6 +1,9 @@
 import type { MessageId, NodeId, TurnItemId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { RemoteTaskSendProof } from "@t3tools/contracts/jones/remoteTaskObservation";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -10,9 +13,14 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { runtimeRequestRun } from "./BlockingQuestions.ts";
 import { delegatedPeerOrigin } from "./LaunchFences.ts";
 
+type SendOrigin = Pick<
+  NonNullable<ReturnType<typeof delegatedPeerOrigin>>,
+  "environmentId" | "threadId"
+>;
+
 export interface LinkedDelegatedSend {
   readonly messageId: MessageId;
-  readonly origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>;
+  readonly origin: SendOrigin;
 }
 
 export interface LinkedDelegatedSendResult {
@@ -53,7 +61,7 @@ export const readTaskSendReceipt = Effect.fn("RemoteDelegation.readTaskSendRecei
 });
 
 export function attributedTaskSend(
-  origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>,
+  origin: SendOrigin,
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "attempts">,
   runId: RunId,
   messageId: string,
@@ -72,6 +80,26 @@ export function attributedTaskSend(
     (candidate) => candidate.runId === run.id && candidate.rootNodeId === message.nodeId,
   );
   return { run, message, attempt };
+}
+
+/**
+ * The run that answers a linked task whose queued message Send now moved to `taker`. A turn the
+ * message restarted answers through its own attempt. Undefined when the turn was restarted for
+ * another message, so its answer is not this task's.
+ */
+export function movedTaskRun(
+  { attempts, messages }: Pick<OrchestrationV2ThreadProjection, "attempts" | "messages">,
+  taker: OrchestrationV2Run,
+  messageId: MessageId,
+): { readonly runId: RunId; readonly send?: LinkedDelegatedSend } | undefined {
+  const restarted = attempts.some(
+    ({ runId, reason }) => runId === taker.id && reason === "steering_restart",
+  );
+  if (!restarted) return { runId: taker.id };
+  const origin = messages.find(({ id }) => id === messageId)?.linkedSender;
+  return origin === undefined || taker.userMessageId !== messageId
+    ? undefined
+    : { runId: taker.id, send: { messageId, origin } };
 }
 
 type TaskResultProjection = Pick<

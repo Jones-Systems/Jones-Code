@@ -25,9 +25,10 @@ import {
   blockingQuestions,
   questionsChanged,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
-import type {
-  LinkedDelegatedSend,
-  LinkedDelegatedSendResult,
+import {
+  type LinkedDelegatedSend,
+  type LinkedDelegatedSendResult,
+  movedTaskRun,
 } from "../jones/remoteDelegation/SendProof.ts";
 import {
   CommandId,
@@ -1908,11 +1909,24 @@ const make = Effect.gen(function* () {
       const selectResult = current.settled && untilDelegatedWorkSettled;
       const observeBlockingQuestions = input.observeBlockingQuestions === true;
       if (resultForRunId !== undefined) {
+        // Jones: Send now can move a task's queued message, and its answer, to another run.
+        const messageId = selectedRun.userMessageId;
+        const moved =
+          input.delegatedResultForSend === undefined && anchorRun.id !== resultForRunId
+            ? movedTaskRun(
+                yield* getProjectThreadRecords(input, ["attempts", "messages"], {
+                  attemptRunIds: [anchorRun.id],
+                  messageIds: [messageId],
+                }),
+                anchorRun,
+                messageId,
+              )
+            : undefined;
         const { resultRun, questions, acceptedSend } = yield* orchestrator
-          .linkedDelegatedTaskState(input.threadId, resultForRunId, {
+          .linkedDelegatedTaskState(input.threadId, moved?.runId ?? resultForRunId, {
             selectResult,
             observeBlockingQuestions: true,
-            send: input.delegatedResultForSend,
+            send: moved === undefined ? input.delegatedResultForSend : moved.send,
           })
           .pipe(Effect.mapError(loadError));
         return {
