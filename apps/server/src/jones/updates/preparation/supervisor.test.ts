@@ -683,6 +683,45 @@ describe("real preparation worker", () => {
     ).toEqual([]);
   });
 
+  it("lets the next download start after one was stopped while its worker was starting", async () => {
+    const fixture = await home();
+    const actions = await actionsFixture(fixture);
+    const exits: PreparationWorkerExit[] = [];
+    const supervisor = makePreparationSupervisor({
+      baseDir: fixture.base,
+      cacheRoot: fixture.cacheRoot,
+      command: sourceWorkerCommand,
+      env: actions.env,
+      observe: (exit) => exits.push(exit),
+    });
+    const jobId = NodeCrypto.randomUUID();
+    const controller = new AbortController();
+    const stopped = supervisor.start(stageJob(fixture, actions), {
+      jobId,
+      signal: controller.signal,
+    });
+    void stopped.outcome.catch(() => undefined);
+    const launch = NodePath.join(
+      fixture.base,
+      "runtime",
+      "jones-preparation",
+      "lifecycle",
+      `${jobId}.json`,
+    );
+    await vi.waitFor(
+      async () => expect(await NodeFSP.readFile(launch, "utf8")).toContain('"started"'),
+      { timeout: 20_000, interval: 5 },
+    );
+    controller.abort(new Error("stopped"));
+    // The worker had not begun: it died before it could handle the signal.
+    expect(await stopped.settled).toEqual({ jobId, kind: "stopped", reason: "cancelled" });
+    expect(exits[0]).toMatchObject({ signal: "SIGTERM", stopped: "cancelled", reaped: true });
+    expect(await supervisor.unreleasedJobs!()).toEqual([]);
+    await expect(supervisor.run(stageJob(fixture, actions))).resolves.toMatchObject({
+      kind: "stage",
+    });
+  });
+
   it("stops by itself when its server dies, and the next server sweeps what it left", async () => {
     const fixture = await home();
     const actions = await actionsFixture(fixture, { hang: true });

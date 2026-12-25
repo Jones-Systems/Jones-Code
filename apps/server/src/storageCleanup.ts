@@ -1572,7 +1572,16 @@ const make = Effect.gen(function* () {
           if (original !== null) {
             // An issued start survives crashes, policy changes and path absence.
             // Recovery observes its original operation and never invokes removal.
-            yield* deletionRemoval.observe(original.start.effectId);
+            const { after } = yield* deletionRemoval.observe(original.start.effectId);
+            // The path may hold something else by now, so report only a worktree Git still lists.
+            if (
+              group.length === 0 &&
+              DeletionWorktreeRemoval.stillHoldsWorktree(after, original.start.target) &&
+              (yield* isLinkedWorktree(worktreePath).pipe(
+                Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+              ))
+            )
+              return keep("an earlier removal was tried once and is not repeated");
             return;
           }
         }

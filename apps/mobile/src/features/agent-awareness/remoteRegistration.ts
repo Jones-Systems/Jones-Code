@@ -45,6 +45,7 @@ import {
   getAgentLiveActivities,
   startAgentLiveActivity,
 } from "./agentLiveActivity";
+import { lookUpNativePushToken, turnNativePushesOff } from "../../jones/signOut/nativePushes";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
@@ -65,7 +66,6 @@ const AgentAwarenessOperation = Schema.Literals([
   "list-active-live-activities",
   "load-live-activity-prime-preferences",
   "prime-live-activity",
-  "clear-registration-record",
 ]);
 
 export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwarenessOperationError>()(
@@ -145,6 +145,14 @@ let activeLiveActivityRegistrationRetry: ReturnType<typeof setTimeout> | null = 
 let relayTokenProvider: (() => Promise<string | null>) | null = null;
 let relayTokenProviderIdentity: string | null = null;
 let deviceRegistrationGeneration = 0;
+/** Resolves when the account that registrations are for leaves. */
+let accountLeft = Promise.withResolvers<null>();
+/**
+ * What the relay accepted since the app started, for the account that is still signed in. The
+ * saved record cannot stand in for it: a sign-out removes this phone from the relay even when the
+ * record cannot be cleared.
+ */
+let acceptedRegistration: MobileStorage.AgentAwarenessRegistrationRecord | null = null;
 // Queued, settings and Live Activity registrations each read preferences, then send. Holding one
 // permit from read to send keeps an older read from reaching the relay after a newer one.
 let deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
@@ -198,6 +206,17 @@ function shouldRegisterAgentAwarenessDeviceForProvider(
   return identity === undefined || identity !== previousIdentity;
 }
 
+function endRegistrationsOfAccount(): void {
+  deviceRegistrationGeneration++;
+  accountLeft.resolve(null);
+  accountLeft = Promise.withResolvers<null>();
+}
+
+/** Registrations started for an account that has left are dropped, and nothing registers signed out. */
+function isCurrentRegistration(generation: number): boolean {
+  return generation === deviceRegistrationGeneration && relayTokenProvider !== null;
+}
+
 export function setAgentAwarenessRelayTokenProvider(
   provider: (() => Promise<string | null>) | null,
   identity?: string,
@@ -209,12 +228,13 @@ export function setAgentAwarenessRelayTokenProvider(
     // An unset JS identity may mean remount; native configure checks the persisted account on cold start.
     if (relayTokenProviderIdentity && identity !== relayTokenProviderIdentity) {
       clearAndroidAgentNotifications();
+      acceptedRegistration = null;
     }
     if (provider) {
       publishWidget({ kind: "loading" });
     }
     androidDeviceReplayedAt = null;
-    deviceRegistrationGeneration++;
+    endRegistrationsOfAccount();
     activeDeviceRegistration = null;
     pendingDeviceRegistration = null;
     registeredActivityPushTokens.clear();
@@ -222,7 +242,14 @@ export function setAgentAwarenessRelayTokenProvider(
   relayTokenProvider = provider;
   relayTokenProviderIdentity = provider ? (identity ?? null) : null;
   if (!provider) {
+    acceptedRegistration = null;
     clearAndroidAgentNotifications();
+    if (Platform.OS === "ios") {
+      lastNativePushToken = null;
+      void turnNativePushesOff().catch((error: unknown) => {
+        logRegistrationError("turning pushes off on sign-out failed", error);
+      });
+    }
     pushTokenSubscription?.remove();
     pushTokenSubscription = null;
     appStateSubscription?.remove();
@@ -259,7 +286,7 @@ export function setAgentAwarenessRelayTokenProvider(
 export function releaseAgentAwarenessRelayTokenProvider(): void {
   relayTokenProvider = null;
   relayTokenProviderIdentity = null;
-  deviceRegistrationGeneration++;
+  endRegistrationsOfAccount();
   activeDeviceRegistration = null;
   pendingDeviceRegistration = null;
   androidDeviceReplayedAt = null;
@@ -283,7 +310,7 @@ function iosMajorVersion(): number {
 }
 
 const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushTokenRegistration")(
-  function* (observedPushToken?: string) {
+  function* (generation: number, observedPushToken?: string) {
     if (!canRegisterPushNotifications() || !supportsAgentAwarenessPush()) {
       return { notificationsEnabled: false, pushToken: null, notificationPermissionGranted: false };
     }
@@ -314,6 +341,8 @@ const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushToke
             Effect.orElseSucceed(() => false),
           )
         : true);
+    // The checks above may have waited past a sign-out, and a lookup turns pushes on.
+    if (!isCurrentRegistration(generation)) return null;
     if (observedPushToken) {
       lastNativePushToken = observedPushToken;
       nativePushTokenRotations++;
@@ -324,8 +353,10 @@ const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushToke
       };
     }
     const rotationsBeforeLookup = nativePushTokenRotations;
+    const { promise: left } = accountLeft;
     const token = yield* Effect.tryPromise({
-      try: () => Notifications.getDevicePushTokenAsync(),
+      // Apple answers a lookup only online, and never once pushes are off.
+      try: () => Promise.race([lookUpNativePushToken(), left]),
       catch: (cause) =>
         new AgentAwarenessOperationError({
           operation: "read-native-push-token",
@@ -343,6 +374,7 @@ const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushToke
       token?.type === Platform.OS && typeof token.data === "string" && token.data.trim().length > 0
         ? token.data.trim()
         : null;
+    if (!isCurrentRegistration(generation)) return null;
     // A rotation observed while this lookup ran is newer than what the lookup returned.
     if (lookedUpPushToken && rotationsBeforeLookup === nativePushTokenRotations) {
       lastNativePushToken = lookedUpPushToken;
@@ -364,8 +396,10 @@ const relayToken = Effect.fn("remoteRegistration.relayToken")(function* (
   if (!provider) {
     return null;
   }
+  const { promise: left } = accountLeft;
   return yield* Effect.tryPromise({
-    try: provider,
+    // A sign-in that no longer answers must not hold back the next account.
+    try: () => Promise.race([provider(), left]),
     catch: (cause) => new AgentAwarenessOperationError({ operation, cause }),
   });
 });
@@ -413,16 +447,6 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
   }
 
   const identity = relayTokenProviderIdentity ?? "";
-  const storage = yield* MobileStorage.MobileStorage;
-  // undefined: the record could not be read, so it may still hold an older signature.
-  const persisted = yield* storage.loadAgentAwarenessRegistrationRecord.pipe(
-    Effect.orElseSucceed(() => undefined),
-  );
-  if (expectedGeneration !== deviceRegistrationGeneration) {
-    // Signed out while the record loaded — do not resurrect the cleared
-    // record or report the previous account's registration as current.
-    return;
-  }
   const payload = body;
   const signature = `${relayConfig.url}|${registrationSignature(payload)}`;
   // Android registration also silently replays the current card. Collapse
@@ -435,29 +459,16 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
       now - androidDeviceReplayedAt >= ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS);
   if (
     !force &&
-    persisted &&
-    persisted.identity === identity &&
-    persisted.signature === signature &&
+    acceptedRegistration?.identity === identity &&
+    acceptedRegistration.signature === signature &&
     !needsAndroidReplay
   ) {
     setRegistrationStatus("registered", Boolean(payload.pushToken));
     return;
   }
 
-  if (persisted === undefined || (persisted && persisted.signature !== signature)) {
-    // The relay can commit a send whose response is lost, so the saved record may no longer be
-    // what it holds. Sending without clearing it could later skip a needed send.
-    yield* storage.clearAgentAwarenessRegistrationRecord.pipe(
-      Effect.catch((cause) =>
-        expectedGeneration === deviceRegistrationGeneration
-          ? Effect.fail(
-              new AgentAwarenessOperationError({ operation: "clear-registration-record", cause }),
-            )
-          : Effect.void,
-      ),
-    );
-    if (expectedGeneration !== deviceRegistrationGeneration) return;
-  }
+  // The relay can commit a send whose response is lost, so until it answers it may hold either.
+  acceptedRegistration = null;
   const client = yield* ManagedRelay.ManagedRelayClient;
   yield* client.registerDevice({
     clerkToken: token,
@@ -469,9 +480,13 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     // stale success must not overwrite either.
     return;
   }
+  const accepted = { identity, signature };
+  acceptedRegistration = accepted;
   if (body.platform === "android") androidDeviceReplayedAt = yield* Clock.currentTimeMillis;
   setRegistrationStatus("registered", Boolean(payload.pushToken));
-  yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature }).pipe(
+  // Older builds read this record. Here only the relay's own answer counts.
+  const storage = yield* MobileStorage.MobileStorage;
+  yield* storage.saveAgentAwarenessRegistrationRecord(accepted).pipe(
     Effect.catch((error) =>
       Effect.sync(() => {
         logRegistrationError("persist registration record failed", error);
@@ -731,8 +746,11 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
         }),
     ),
   );
-  if (expectedGeneration !== deviceRegistrationGeneration) return;
-  const pushTokenRegistration = yield* nativePushTokenRegistration(input?.observedPushToken);
+  const pushTokenRegistration = yield* nativePushTokenRegistration(
+    expectedGeneration,
+    input.observedPushToken,
+  );
+  if (pushTokenRegistration === null) return;
   const bundleId =
     Platform.OS === "android"
       ? Constants.expoConfig?.android?.package?.trim()
@@ -919,6 +937,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   registeredWithPushToken = false;
   androidDeviceReplayedAt = null;
   lastNativePushToken = null;
+  acceptedRegistration = null;
   nativePushTokenRotations = 0;
   registrationStatusListeners.clear();
   registeredActivityPushTokens.clear();
@@ -947,6 +966,9 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
     }
     yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
   },
+  // Waits for its turn at once: it follows a send already on its way, which would put the device
+  // back, and comes before one of a later sign-in, which it would undo.
+  (effect) => Effect.suspend(() => deviceRegistrationSendLock.withPermit(effect)),
   Effect.catch((error) =>
     Effect.sync(() => {
       logRegistrationError("device unregistration failed", error);

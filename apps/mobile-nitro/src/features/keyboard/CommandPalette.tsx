@@ -154,7 +154,7 @@ type PaletteListRow = {
     readonly selected: boolean;
     readonly detail: string | null;
   };
-  /** `footer` is the note under results that more may still arrive. */
+  /** `footer` is the note under results that more may still arrive, or are missing. */
   status: { readonly text: string; readonly footer: boolean };
 };
 
@@ -818,7 +818,9 @@ function OpenCommandPaletteContent() {
             ? m(msg("Searching…"))
             : search.failed
               ? m(msg("Couldn't search messages"))
-              : m(msg("No results")),
+              : search.incomplete
+                ? m(msg("Couldn't search some environments"))
+                : m(msg("No results")),
           footer: false,
         },
       });
@@ -847,16 +849,32 @@ function OpenCommandPaletteContent() {
           },
         });
       });
-      if (search.isPending && !query.startsWith(">")) {
+      if (!query.startsWith(">") && (search.isPending || search.failed || search.incomplete)) {
         rows.push({
           type: "status",
           key: "searching-messages",
-          data: { text: m(msg("Searching messages…")), footer: true },
+          data: {
+            text: search.isPending
+              ? m(msg("Searching messages…"))
+              : search.failed
+                ? m(msg("Couldn't search messages"))
+                : m(msg("Couldn't search some environments")),
+            footer: true,
+          },
         });
       }
     }
     return rows;
-  }, [contentMatchByKey, m, query, results, search.failed, search.isPending, selectedIndex]);
+  }, [
+    contentMatchByKey,
+    m,
+    query,
+    results,
+    search.failed,
+    search.incomplete,
+    search.isPending,
+    selectedIndex,
+  ]);
 
   useEffect(() => {
     dataSource.replaceData(listItems);

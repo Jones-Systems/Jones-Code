@@ -9,6 +9,11 @@ import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import {
+  appLauncherVersion,
+  launcherRefreshSteps,
+  unsafeLauncher,
+} from "../jones/cloud/qualifiedRollback.ts";
+import {
   decodeServicePreflightResult,
   type ServicePreflightResult,
 } from "../jones/cloud/servicePreflightResult.ts";
@@ -72,6 +77,8 @@ export interface ServicePreflightTrial {
   readonly platform?: NodeJS.Platform | undefined;
   /** The Task Scheduler name of this account's service on Windows. */
   readonly windowsTask?: string | undefined;
+  /** Jones: the unit or plist file of the service that runs this server. */
+  readonly serviceUnit?: string | undefined;
   /** The launcher process that would run the trial: null when it cannot be identified, undefined
       when no server asked, as for a local update from a shell with a server's context. */
   readonly runningLauncherVersion?: string | null | undefined;
@@ -123,6 +130,15 @@ export function runServicePreflight(input: {
 
   const { trial } = input;
   const running = trial?.runningLauncherVersion;
+  const jonesSteps = launcherRefreshSteps(version, trial?.serviceUnit);
+  if (
+    jonesSteps !== undefined &&
+    running !== undefined &&
+    (running === null || !rollsBackSafely(running))
+  ) {
+    const reason = [unsafeLauncher(running), ...jonesSteps].join(" ");
+    return { status: "blocked", version, reason };
+  }
   if (
     trial !== undefined &&
     running !== undefined &&
@@ -176,7 +192,7 @@ export function runServicePreflight(input: {
 
   if (trial !== undefined && latest < BUILD_MIGRATION_HEAD) {
     const { launcherVersion, lastUpdate, liveBytes } = trial;
-    const runLocally = [
+    const runLocally = jonesSteps ?? [
       "Nothing was stopped or changed.",
       `On the server machine, in a terminal outside T3 Code, stop the service, copy ${input.databasePath} and any -wal and -shm files beside it (this way makes no backup), then run \`${trial.updateCommand}\`.`,
       "It has no time limit, and the server is down until the upgrade ends.",
@@ -305,12 +321,21 @@ export const runningLauncherVersion = Effect.gen(function* () {
     args: ["-a", "-p", pid, "-d", "txt", "-Fin"],
     timeout: Duration.seconds(5),
   });
+  // Jones: a Mac server's launcher is the Jones app, which maps no `t3`.
+  const app = appLauncherVersion(
+    launchedAs,
+    images.stdout.split("\n").flatMap((line) => (line.startsWith("n") ? [line.slice(1)] : [])),
+  );
+  if (app !== undefined) return app;
   const image = images.stdout
     .split(/^f/m)
     .map((file) => ({ ino: /^i(\d+)$/m.exec(file)?.[1], name: /^n(.*)$/m.exec(file)?.[1] }))
-    .find(({ name }) => name && /\/runtime\/(?:versions\/[^/]+|launcher)\/t3$/.test(name));
+    .find(
+      ({ name }) => name && /\/runtime\/(?:versions\/[^/]+|(?:service-)?launcher)\/t3$/.test(name),
+    );
   const program = image?.name ?? launchedAs;
-  if (!program.endsWith("/runtime/launcher/t3")) return versionOf(program);
+  // Jones: upstream's copy is in runtime/service-launcher here.
+  if (!/\/runtime\/(?:service-)?launcher\/t3$/.test(program)) return versionOf(program);
 
   const probe = yield* runner.run({
     command: program,
@@ -328,7 +353,7 @@ export const runningLauncherVersion = Effect.gen(function* () {
   // but refusing here would also refuse the next remote update of a normal service.
   const launched = yield* ps("-E", "-ww", "-o", "command=", "-p", pid);
   const path = / PATH=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/.exec(launched)?.[1]?.split(":") ?? [];
-  const versions = yield* fs.realPath(program.replace(/launcher\/t3$/, "versions"));
+  const versions = yield* fs.realPath(program.replace(/(?:service-)?launcher\/t3$/, "versions"));
   const installed = new Set<string>();
   for (const directory of path) {
     const [, parent, version] = /^(.*\/versions)\/([^/]+)\/?$/.exec(directory) ?? [];

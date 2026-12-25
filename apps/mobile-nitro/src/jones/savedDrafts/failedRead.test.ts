@@ -8,6 +8,7 @@ const disk = vi.hoisted(() => ({ files: new Map<string, string>(), locked: false
 vi.mock("../../connection/environmentOwnedData.ts", () => ({
   clearWhenEnvironmentRemoved: () => {},
 }));
+vi.mock("../../connection/storage.ts", () => ({ readSavedComputers: () => null }));
 vi.mock("../../platform/native.ts", () => ({
   randomUUID: () => `00000000-0000-4000-8000-${String(++disk.uuid).padStart(12, "0")}`,
   t3Platform: () => ({
@@ -25,6 +26,9 @@ vi.mock("../../state/registry.ts", async () => {
   const AtomRegistry = await import("effect/reactivity/AtomRegistry");
   return { appAtomRegistry: AtomRegistry.make() };
 });
+
+// The first import compiles everything, which would count against the first test's time limit.
+await import("../../state/composerDrafts.ts");
 
 beforeEach(() => {
   vi.resetModules();

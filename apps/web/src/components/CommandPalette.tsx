@@ -1202,6 +1202,7 @@ function OpenCommandPaletteDialog(props: {
     now: searchNow,
     isSearchPending: isThreadSearchPending,
     isSearchFailed: isThreadSearchFailed,
+    isSearchIncomplete: isThreadSearchIncomplete,
   } = useCommandPaletteThreadItems({
     activeThread: activeThread ?? null,
     threadSearchQuery,
@@ -3720,14 +3721,20 @@ function OpenCommandPaletteDialog(props: {
     >
       {gt`Open in ${{ app: fileManagerName }}`}
     </CommandFooterAction>
-  ) : isThreadSearchPending &&
+  ) : (isThreadSearchPending || isThreadSearchFailed || isThreadSearchIncomplete) &&
     !isLinkedThreadSearch &&
     !isBrowsing &&
     resultRows.rows.length > 0 ? (
     // In the footer, so the list keeps its height while message results may
     // still arrive below it.
     <span className="text-muted-foreground text-xs">
-      <T>Searching messages…</T>
+      {isThreadSearchPending ? (
+        <T>Searching messages…</T>
+      ) : isThreadSearchFailed ? (
+        gt`Couldn't search thread messages.`
+      ) : (
+        gt`Couldn't search some environments.`
+      )}
     </span>
   ) : null;
 
@@ -3862,7 +3869,9 @@ function OpenCommandPaletteDialog(props: {
                     ? { emptyStateMessage: gt`Searching thread messages…` }
                     : isThreadSearchFailed
                       ? { emptyStateMessage: gt`Couldn't search thread messages.` }
-                      : {})}
+                      : isThreadSearchIncomplete
+                        ? { emptyStateMessage: gt`Couldn't search some environments.` }
+                        : {})}
         />
       </CommandPaletteThreadQueryContext>
     </CommandPaletteContent>

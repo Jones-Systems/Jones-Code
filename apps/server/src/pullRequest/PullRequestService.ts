@@ -162,6 +162,8 @@ const DIFF_STALE_WINDOW = Duration.minutes(10);
 const DIFF_SWEEP_INTERVAL = Duration.minutes(1);
 const VIEWER_CACHE_TTL = Duration.minutes(10);
 const STALE_DETAIL_WINDOW = Duration.minutes(10);
+/** As often as background syncing reads a quiet pull request. */
+const SUMMARY_REUSE_WINDOW = Duration.minutes(5);
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const LIST_CACHE_CAPACITY = 64;
 const LIST_STATS_CACHE_CAPACITY = 32;
@@ -3699,7 +3701,22 @@ export const make = Effect.gen(function* () {
       if (snapshot === undefined) return read(key, effect);
       return revalidate(read(key, effect)).pipe(Effect.as(snapshot.value));
     };
-    return { peek: (key: string) => held.get(key)?.value, read, record, serveHeld };
+    const refreshWhenOlder = Effect.fnUntraced(function* (
+      key: string,
+      age: Duration.Duration,
+      effect: Effect.Effect<A, PullRequestError>,
+    ) {
+      const at = held.get(key)?.at;
+      const now = yield* Clock.currentTimeMillis;
+      if (at !== undefined && now - at >= Duration.toMillis(age)) yield* revalidate(effect);
+    });
+    return {
+      peek: (key: string) => held.get(key)?.value,
+      read,
+      record,
+      serveHeld,
+      refreshWhenOlder,
+    };
   };
   const lastGoodSummary = makeLastGoodRead<PullRequestSummary>(DETAIL_CACHE_CAPACITY);
   const lastGoodDetail = makeLastGoodRead<PullRequestDetail>(DETAIL_CACHE_CAPACITY);
@@ -3972,17 +3989,23 @@ export const make = Effect.gen(function* () {
       options?.bypassCache === true
         ? summaryUncached(input)
         : persistedRead(input, "summary", summaryCodec, summaryUncached(input));
+    const recorded = read.pipe(
+      Effect.tap((value) =>
+        shouldReplaceHeldSummary(key, value) ? lastGoodSummary.record(key, value) : Effect.void,
+      ),
+    );
     const held = lastGoodSummary.peek(key);
     return options?.bypassCache !== true &&
       held !== undefined &&
       input.allowStale !== false &&
       (options?.recoverTransientFailure !== false || held.state === "merged")
-      ? Effect.succeed(held)
-      : read.pipe(
-          Effect.tap((value) =>
-            shouldReplaceHeldSummary(key, value) ? lastGoodSummary.record(key, value) : Effect.void,
-          ),
-        );
+      ? held.state === "merged"
+        ? Effect.succeed(held)
+        : // Background syncing reads thread links only; others shown refresh from here.
+          lastGoodSummary
+            .refreshWhenOlder(key, SUMMARY_REUSE_WINDOW, recorded)
+            .pipe(Effect.as(held))
+      : recorded;
   };
 
   const batchesReads: PullRequestService["Service"]["batchesReads"] = Effect.fn(
