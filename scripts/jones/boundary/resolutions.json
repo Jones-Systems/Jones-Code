@@ -188,7 +188,7 @@
         },
         {
           "path": "apps/server/src/binCli.ts",
-          "sha256": "ca2aad86a5eb046c6f950311514deed0eb7597db7742616745e97df571b0f96c"
+          "sha256": "008709a831495ed9140a5ec970700bcdb400c373c8e94d84c63a0e472810c1d2"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
