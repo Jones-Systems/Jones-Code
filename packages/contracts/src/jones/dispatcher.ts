@@ -2,8 +2,10 @@ import * as Schema from "effect/Schema";
 
 import {
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   ProjectId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
@@ -47,6 +49,13 @@ export const DispatcherDegradation = Schema.Struct({
       reason: Schema.Literal("checkout_unavailable"),
     }),
   ]),
+  /**
+   * The failed run behind this alert. `issue` is a closed union that older relays decode, so a run
+   * failure keeps the `thread_unavailable` issue and older relays drop this key. `state` is
+   * `waiting` or `stopped` for a Dispatcher that cannot take work, and `held` for a request that
+   * its replacement did not receive. Treat any other value as `waiting`.
+   */
+  failedRun: Schema.optionalKey(Schema.Struct({ runId: RunId, state: Schema.String })),
 });
 export type DispatcherDegradation = typeof DispatcherDegradation.Type;
 
@@ -72,6 +81,27 @@ export const DispatcherModelSummary = Schema.Struct({
 });
 export type DispatcherModelSummary = typeof DispatcherModelSummary.Type;
 
+export const DispatcherHeldRequest = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  failedAt: IsoDateTime,
+  /**
+   * `may_have_acted`, `expired`, `unsupported` or `delivery_failed`. Open to later values, which
+   * clients show without an explanation.
+   */
+  reason: Schema.String,
+});
+export type DispatcherHeldRequest = typeof DispatcherHeldRequest.Type;
+
+/** Lets a client that sent the original message follow it to the replacement. */
+export const DispatcherRecoveredRequest = Schema.Struct({
+  fromThreadId: ThreadId,
+  fromMessageId: MessageId,
+  threadId: ThreadId,
+  messageId: MessageId,
+});
+export type DispatcherRecoveredRequest = typeof DispatcherRecoveredRequest.Type;
+
 export const DispatcherSlotState = Schema.Struct({
   slot: DispatcherSlotId,
   revision: NonNegativeInt,
@@ -90,6 +120,15 @@ export const DispatcherSlotState = Schema.Struct({
     Schema.Literals(["thread_unavailable", "checkout_unavailable", "run_failed"]),
   ),
   modelSummary: Schema.NullOr(DispatcherModelSummary),
+  /**
+   * How a failed Dispatcher is being replaced: `recovering` ends within moments, `waiting` needs
+   * time or a usable account, and `stopped` needs the owner. Open to later values.
+   */
+  recovery: Schema.optionalKey(Schema.Struct({ runId: RunId, state: Schema.String })),
+  /** Failed requests on replaced Dispatchers that were not sent again, newest first. */
+  heldRequests: Schema.optionalKey(Schema.Array(DispatcherHeldRequest)),
+  /** Failed requests that a replacement received, newest first. */
+  recoveredRequests: Schema.optionalKey(Schema.Array(DispatcherRecoveredRequest)),
 });
 export type DispatcherSlotState = typeof DispatcherSlotState.Type;
 

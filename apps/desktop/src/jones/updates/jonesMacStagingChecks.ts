@@ -80,6 +80,10 @@ export async function writeJonesNativeFile(
   try {
     await handle.writeFile(content, "utf8");
     await handle.sync();
+  } catch (cause) {
+    // A full disk leaves part of the file, and "wx" would then refuse this name for good.
+    await NodeFSP.unlink(file).catch(() => undefined);
+    throw cause;
   } finally {
     await handle.close();
   }

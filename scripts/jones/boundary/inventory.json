@@ -2513,6 +2513,7 @@
     "infra/relay/src/agentActivity/ApnsDeliveries.ts": "accepted-shared",
     "infra/relay/src/agentActivity/ApnsDeliveryQueue.ts": "accepted-shared",
     "infra/relay/src/agentActivity/FcmDeliveries.ts": "accepted-shared",
+    "infra/relay/src/agentActivity/FcmDeliveryQueueConsumer.ts": "accepted-shared",
     "infra/relay/src/agentActivity/apnsDeliveryJobs.ts": "accepted-shared",
     "infra/relay/src/agentActivity/dispatcherDegradation.ts": "jones-owned",
     "infra/relay/src/environments/EnvironmentPublishSignatures.ts": "accepted-shared",

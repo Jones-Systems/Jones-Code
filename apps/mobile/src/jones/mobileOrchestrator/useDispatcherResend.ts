@@ -25,6 +25,14 @@ import { deriveMobileDispatcherFailure, type DispatcherRecoveryTarget } from "./
 import { readObservedDispatcherSlot } from "./dispatcherSync";
 import { orchestratorOptionsKey } from "./draft";
 
+/** The server already sent this request to the Dispatcher that replaced its thread. */
+function wasMoved(target: DispatcherRecoveryTarget, recovery: DispatcherFailureRecovery | null) {
+  return readObservedDispatcherSlot(target.environmentId)?.recoveredRequests?.some(
+    ({ fromThreadId, fromMessageId }) =>
+      fromThreadId === target.threadId && fromMessageId === recovery?.message?.id,
+  );
+}
+
 function currentResendId(target: DispatcherRecoveryTarget) {
   const slot = target.slot && readObservedDispatcherSlot(target.environmentId);
   if (
@@ -34,13 +42,12 @@ function currentResendId(target: DispatcherRecoveryTarget) {
     return null;
   }
   const current = appAtomRegistry.get(environmentThreadDetails.stateAtom(target));
-  return dispatcherResendId(
-    deriveMobileDispatcherFailure(
-      target,
-      Option.getOrUndefined(current.data),
-      current.status === "live",
-    ),
+  const recovery = deriveMobileDispatcherFailure(
+    target,
+    Option.getOrUndefined(current.data),
+    current.status === "live",
   );
+  return wasMoved(target, recovery) ? null : dispatcherResendId(recovery);
 }
 
 type Prepared = Parameters<typeof readPreparedThreadTurnDeliveryEvidence>[1];
@@ -84,7 +91,8 @@ export function useDispatcherResend(
   const dispatch = useAtomCommand(threadEnvironment.dispatchPreparedTurn, { reportFailure: false });
   const started = useRef(false);
   const resendId = dispatcherResendId(recovery);
-  const canResend = resendId !== null && !!shell && target.canOperate;
+  const canResend =
+    resendId !== null && !!shell && target.canOperate && !wasMoved(target, recovery);
   const stillSafe = () =>
     currentResendId(target) === resendId &&
     readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);

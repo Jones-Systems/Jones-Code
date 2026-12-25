@@ -134,27 +134,45 @@ export function buildAgentAwarenessDeepLink(input: {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
 }
 
-export function dispatcherDegradationFromSlot(
+/**
+ * Everything about a slot that its owner should hear about. A failure whose recovery should end
+ * within moments stays quiet; a request that was not sent again never does.
+ */
+export function dispatcherDegradationsFromSlot(
   state: DispatcherSlotState,
-): Omit<DispatcherDegradation, "observedAt"> | null {
-  if (state.status !== "needs_reset" || state.binding === null) return null;
-  const base = { slot: state.slot, slotRevision: state.revision, threadId: state.binding.threadId };
-  switch (state.issueReason) {
-    case "thread_unavailable":
-      return { ...base, issue: { status: "needs_reset", reason: state.issueReason } };
-    case "checkout_unavailable":
-      return { ...base, issue: { status: "needs_checkout", reason: state.issueReason } };
-    default:
-      return null;
-  }
+): ReadonlyArray<Omit<DispatcherDegradation, "observedAt">> {
+  const { binding, heldRequests = [], issueReason, recovery } = state;
+  const slot = { slot: state.slot, slotRevision: state.revision };
+  // `issue` is closed on older relays. See `DispatcherDegradation.failedRun`.
+  const issue = { status: "needs_reset", reason: "thread_unavailable" } as const;
+  const degradations: Array<Omit<DispatcherDegradation, "observedAt">> = heldRequests.map(
+    ({ threadId, runId }) => ({ ...slot, threadId, issue, failedRun: { runId, state: "held" } }),
+  );
+  if (state.status !== "needs_reset" || binding === null) return degradations;
+  const { threadId } = binding;
+  if (issueReason === "thread_unavailable") degradations.push({ ...slot, threadId, issue });
+  else if (issueReason === "checkout_unavailable")
+    degradations.push({
+      ...slot,
+      threadId,
+      issue: { status: "needs_checkout", reason: issueReason },
+    });
+  else if (recovery && recovery.state !== "recovering")
+    degradations.push({ ...slot, threadId, issue, failedRun: recovery });
+  return degradations;
 }
 
 export function dispatcherDegradationAlertId(
   environmentId: string,
-  degradation: Pick<DispatcherDegradation, "slotRevision" | "issue">,
+  degradation: Pick<DispatcherDegradation, "slotRevision" | "issue" | "failedRun">,
 ): string {
-  const { slotRevision, issue } = degradation;
-  return JSON.stringify(["dispatcher", environmentId, slotRevision, issue.status, issue.reason]);
+  const { slotRevision, issue, failedRun } = degradation;
+  // A failed run is one alert however often the slot is replaced around it.
+  return JSON.stringify(
+    failedRun
+      ? ["dispatcher", environmentId, "run_failed", failedRun.runId, failedRun.state]
+      : ["dispatcher", environmentId, slotRevision, issue.status, issue.reason],
+  );
 }
 
 export interface ProjectThreadAwarenessV2Input {
