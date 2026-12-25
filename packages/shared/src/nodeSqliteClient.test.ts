@@ -16,8 +16,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
-import * as Scope from "effect/Scope";
 import * as Queue from "effect/Queue";
+import * as Scheduler from "effect/Scheduler";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
@@ -3166,5 +3167,229 @@ it.effect(
           }),
         { checkpointWorker: true },
       ),
+    ),
+);
+
+it.effect(
+  "preserves accurate WAL state without spurious uncertainty under concurrent reserved writer writes",
+  () =>
+    withFileClient(
+      (sql) =>
+        Effect.gen(function* () {
+          yield* sql`PRAGMA journal_mode = WAL`;
+          yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+          yield* sql`PRAGMA journal_size_limit = 16777216`;
+          yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+
+          const writer = startedWorkers
+            .filter((worker) => !checkpointWorkers.includes(worker))
+            .at(-1)!;
+          const checkpoint = checkpointWorkers.at(-1)!;
+          const hasUrgentCheck = (
+            queued: ReadonlyArray<Parameters<typeof checkpoint.postMessage>>,
+          ) =>
+            queued.some(
+              ([msg]) =>
+                typeof msg === "object" &&
+                msg !== null &&
+                msg.type === "check" &&
+                msg.force === true,
+            );
+
+          // 1. Overlapping non-transactional writes via withAtomicBatches keep uncertain=false.
+          {
+            const hold = holdCheckpointMessages(checkpoint);
+            yield* Effect.gen(function* () {
+              yield* SqliteClient.withAtomicBatches(sql, (batch) =>
+                Effect.all(
+                  [
+                    batch([sql`INSERT INTO entries VALUES ('atomic-a1')`]),
+                    batch([sql`INSERT INTO entries VALUES ('atomic-b1')`]),
+                    batch([sql`INSERT INTO entries VALUES ('atomic-c1')`]),
+                    batch([sql`INSERT INTO entries VALUES ('atomic-d1')`]),
+                  ],
+                  { concurrency: "unbounded" },
+                ),
+              );
+              assert.isFalse(
+                hasUrgentCheck(hold.queued),
+                "concurrent atomic batches must not trigger spurious uncertainty",
+              );
+              // Admission stays open for both writers and readers while checkpoint traffic is held.
+              yield* sql`INSERT INTO entries VALUES ('after-atomic')`;
+              assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 5);
+            }).pipe(Effect.ensuring(Effect.sync(() => hold.release())));
+          }
+
+          // 2. Overlapping non-transactional writes on sql.reserve keep uncertain=false.
+          {
+            const hold = holdCheckpointMessages(checkpoint);
+            yield* Effect.gen(function* () {
+              yield* Effect.scoped(
+                Effect.flatMap(sql.reserve, (connection) =>
+                  Effect.all(
+                    [
+                      connection.execute("INSERT INTO entries VALUES (?)", ["res-1"], undefined),
+                      connection.execute("INSERT INTO entries VALUES (?)", ["res-2"], undefined),
+                      connection.execute("INSERT INTO entries VALUES (?)", ["res-3"], undefined),
+                      connection.execute("INSERT INTO entries VALUES (?)", ["res-4"], undefined),
+                    ],
+                    { concurrency: "unbounded" },
+                  ),
+                ),
+              );
+              assert.isFalse(
+                hasUrgentCheck(hold.queued),
+                "concurrent reserved writes must not trigger spurious uncertainty",
+              );
+              yield* sql`INSERT INTO entries VALUES ('after-reserve')`;
+              assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 10);
+            }).pipe(Effect.ensuring(Effect.sync(() => hold.release())));
+          }
+
+          // 3. Monotonic reply sequence prevents an older fiber's late observe from overwriting
+          // a newer journal_size_limit / oversized WAL observation.
+          {
+            const hold = holdCheckpointMessages(checkpoint);
+            yield* Effect.gen(function* () {
+              yield* Effect.scoped(
+                Effect.flatMap(sql.reserve, (connection) =>
+                  Effect.gen(function* () {
+                    let resolveFirstPosted = () => {};
+                    const firstPosted = new Promise<void>((resolve) => {
+                      resolveFirstPosted = resolve;
+                    });
+                    const originalPost = writer.postMessage.bind(writer);
+                    using postSpy = vi
+                      .spyOn(writer, "postMessage")
+                      .mockImplementation((...args) => {
+                        postSpy.mockRestore();
+                        resolveFirstPosted();
+                        return originalPost(...args);
+                      });
+                    const older = yield* Effect.forkChild(
+                      connection
+                        .execute("INSERT INTO entries VALUES (?)", ["seq-older"], (rows) => rows)
+                        .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
+                      { startImmediately: true },
+                    );
+                    yield* Effect.promise(() => firstPosted);
+                    yield* Effect.all(
+                      [
+                        connection.executeRaw("PRAGMA journal_size_limit = 1024", []),
+                        connection.executeRaw("INSERT INTO entries VALUES (?)", ["y".repeat(8192)]),
+                      ],
+                      { concurrency: "unbounded" },
+                    );
+                    yield* Fiber.join(older);
+                  }),
+                ),
+              );
+              const checkRequest = hold.queued.find(
+                ([msg]) => typeof msg === "object" && msg !== null && msg.type === "check",
+              )?.[0] as { journalSizeLimit?: number; force?: boolean } | undefined;
+              assert.equal(checkRequest?.journalSizeLimit, 1024);
+              assert.equal(checkRequest?.force, true);
+
+              // The next write is gated by pressure until checkpoint traffic is released.
+              const gated = yield* Effect.forkChild(
+                sql`INSERT INTO entries VALUES ('after-seq-pressure')`,
+                { startImmediately: true },
+              );
+              yield* eventLoopTurn;
+              assert.isUndefined(gated.pollUnsafe());
+              hold.release();
+              yield* Fiber.join(gated);
+            }).pipe(Effect.ensuring(Effect.sync(() => hold.release())));
+          }
+
+          // Clear pressure from the 1024-byte limit while keeping journal_size_limit = 1024.
+          yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+
+          // 4. Reverse ordering: older oversized write cannot overwrite a newer raised size limit.
+          {
+            const hold = holdCheckpointMessages(checkpoint);
+            yield* Effect.gen(function* () {
+              yield* Effect.scoped(
+                Effect.flatMap(sql.reserve, (connection) =>
+                  Effect.gen(function* () {
+                    // Fork synchronously so both writes pass admission before either reply lands.
+                    const older = yield* Effect.forkChild(
+                      connection.execute(
+                        "INSERT INTO entries VALUES (?)",
+                        ["z".repeat(8192)],
+                        (rows) => rows,
+                      ),
+                      { startImmediately: true },
+                    );
+                    yield* connection.executeRaw("PRAGMA journal_size_limit = 16777216", []);
+                    yield* Fiber.join(older);
+                  }),
+                ),
+              );
+              assert.isFalse(
+                hasUrgentCheck(hold.queued),
+                "older oversized observation must not overwrite newer raised journal_size_limit",
+              );
+              yield* sql`INSERT INTO entries VALUES ('after-raised-limit')`;
+              assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 15);
+            }).pipe(Effect.ensuring(Effect.sync(() => hold.release())));
+          }
+
+          // 5. Multi-group executeBatch still fails closed if postMessage throws on group 2.
+          {
+            const hold = holdCheckpointMessages(checkpoint);
+            const originalPost = writer.postMessage.bind(writer);
+            let posts = 0;
+            let threwOnGroup2 = false;
+            using postSpy = vi.spyOn(writer, "postMessage").mockImplementation((...args) => {
+              posts++;
+              if (posts === 2) {
+                threwOnGroup2 = true;
+                throw new Error("synthetic postMessage failure on group 2");
+              }
+              return originalPost(...args);
+            });
+            yield* Effect.gen(function* () {
+              const large = "L".repeat(70_000);
+              const exit = yield* Effect.scoped(
+                Effect.flatMap(sql.reserve, (connection) =>
+                  connection.executeBatch!([
+                    ["INSERT INTO entries VALUES (?)", [large]],
+                    ["INSERT INTO entries VALUES (?)", [large]],
+                  ]),
+                ),
+              ).pipe(Effect.exit);
+              assert.isTrue(Exit.isFailure(exit));
+              assert.isTrue(threwOnGroup2);
+              assert.isTrue(
+                hasUrgentCheck(hold.queued),
+                "failed group 2 must clear group 1 WAL observation and fail closed",
+              );
+              postSpy.mockRestore();
+              const blockedWrite = yield* Effect.forkChild(
+                sql`INSERT INTO entries VALUES ('after-group2-fail')`,
+                { startImmediately: true },
+              );
+              const blockedRead = yield* Effect.forkChild(
+                countEntries(sql).pipe(SqliteClient.readOnly),
+                { startImmediately: true },
+              );
+              yield* eventLoopTurn;
+              assert.isUndefined(blockedWrite.pollUnsafe());
+              assert.isUndefined(blockedRead.pollUnsafe());
+              hold.release();
+              yield* Fiber.join(blockedWrite);
+              yield* Fiber.join(blockedRead);
+              assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 17);
+            }).pipe(Effect.ensuring(Effect.sync(() => hold.release())));
+          }
+        }),
+      {
+        writerWorker: true,
+        checkpointWorker: true,
+        readerPool: readerPoolOptions(2),
+        readerFailureMode: "fail",
+      },
     ),
 );
