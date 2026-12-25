@@ -10,6 +10,7 @@ import {
   blockingReset,
   admitsPaidSafety,
   paidSafety,
+  reconciledBilling,
   type AccountAllowance,
   type FamilyRoutingTraits,
   type ObservedPaidSafety,
@@ -190,6 +191,8 @@ export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
   readonly billingSafety: ReturnType<typeof billingSnapshot>;
+  /** Saved reports that no newer live check contradicts. */
+  readonly reportedBilling: ReportedBillingByAccount;
   readonly billingDrops: ReadonlyMap<
     ProviderInstanceId,
     "billingSafetyUnverified" | "paidUsageEnabled"
@@ -236,23 +239,25 @@ export interface BillingObservation {
   readonly observe: RoutingCandidate["billingSafety"];
 }
 
-const UNOBSERVED = { status: "unknown", attestationAllowed: false } as const;
+export const UNOBSERVED = { status: "unknown", attestationAllowed: false } as const;
 
 export function billingSnapshot(
   observations: readonly BillingObservation[],
   now: number,
-  reported?: ReportedBillingByAccount,
+  saved: ReportedBillingByAccount = new Map(),
 ) {
-  const aliases = observations.map(({ instanceId, accountKey, observe }) => {
-    const evidence = observe?.(now) ?? UNOBSERVED;
-    return {
-      instanceId,
-      accountKey,
-      status: evidence.status,
-      attestationAllowed: evidence.status === "unknown" && evidence.attestationAllowed,
-      decision: paidSafety(evidence, reported?.get(accountKey)),
-    };
-  });
+  const observed = observations.map((alias) => ({
+    ...alias,
+    safety: alias.observe?.(now) ?? UNOBSERVED,
+  }));
+  const reported = reconciledBilling(saved, observed);
+  const aliases = observed.map(({ instanceId, accountKey, safety }) => ({
+    instanceId,
+    accountKey,
+    status: safety.status,
+    attestationAllowed: safety.status === "unknown" && safety.attestationAllowed,
+    decision: paidSafety(safety, reported.get(accountKey)?.state),
+  }));
   const veto = new Set(aliases.filter((row) => row.decision === "on").map((row) => row.accountKey));
   return aliases.map((row) =>
     veto.has(row.accountKey)
@@ -277,27 +282,33 @@ export function evaluateRoutingPolicy(input: {
   const policy = input.policy?.family === family ? input.policy : undefined;
   const excluded = new Set(policy?.exclude);
   const traits = input.traits ?? {};
-  const observed = input.candidates.map((candidate) => {
-    const key = candidate.accountIdentityDigest;
-    const billing = key === undefined ? undefined : candidate.billingSafety?.(now);
-    return {
-      candidate,
-      safety: paidSafety(
-        billing ?? UNOBSERVED,
-        key === undefined ? undefined : input.reportedBilling?.get(key),
-      ),
-    };
+  const checked = input.candidates.map((candidate) => {
+    const accountKey = candidate.accountIdentityDigest;
+    const safety = accountKey === undefined ? undefined : candidate.billingSafety?.(now);
+    return { candidate, accountKey, safety: safety ?? UNOBSERVED };
   });
+  const reportedBilling = reconciledBilling(input.reportedBilling ?? new Map(), [
+    ...(input.billingObservations ?? []).map(({ accountKey, observe }) => ({
+      accountKey,
+      safety: observe?.(now) ?? UNOBSERVED,
+    })),
+    ...checked.flatMap(({ accountKey, safety }) =>
+      accountKey === undefined ? [] : [{ accountKey, safety }],
+    ),
+  ]);
+  const observed = checked.map(({ candidate, accountKey, safety }) => ({
+    candidate,
+    safety: paidSafety(
+      safety,
+      accountKey === undefined ? undefined : reportedBilling.get(accountKey)?.state,
+    ),
+  }));
   const paidAccounts = new Set(
     observed.flatMap(({ candidate, safety }) =>
       safety === "on" ? [candidate.accountIdentityDigest] : [],
     ),
   );
-  const billingSafety = billingSnapshot(
-    input.billingObservations ?? [],
-    now,
-    input.reportedBilling,
-  );
+  const billingSafety = billingSnapshot(input.billingObservations ?? [], now, reportedBilling);
   for (const alias of billingSafety) if (alias.paidOnVeto) paidAccounts.add(alias.accountKey);
   const billingDrops = new Map<
     ProviderInstanceId,
@@ -348,6 +359,7 @@ export function evaluateRoutingPolicy(input: {
   const base = {
     candidates,
     billingSafety,
+    reportedBilling,
     billingDrops,
     ruleId: rule?.id ?? null,
     preferenceSource: "rule" as const,

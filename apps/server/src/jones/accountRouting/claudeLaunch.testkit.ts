@@ -29,7 +29,9 @@ export const claudeLaunchFixture = (
   model: string,
   allowance: () => AccountAllowance = () => ({ status: "eligible", weekly: [] }),
   identities: readonly string[] = ["fixture"],
-  billingSafety: () => ObservedPaidSafety = () => ({ status: "verified_off" }),
+  billingSafety: (index: number) => ObservedPaidSafety | "probeError" = () => ({
+    status: "verified_off",
+  }),
 ) => {
   const instanceId = ProviderInstanceId.make("claudeAgent");
   const driver = ProviderDriverKind.make("claudeAgent");
@@ -86,11 +88,15 @@ export const claudeLaunchFixture = (
       driverKind: driver,
       requiresPaidSafety: true,
       observe: () =>
-        Effect.succeed({
-          accountIdentity,
-          models: provider.models,
-          allowance,
-          billingSafety,
+        Effect.sync(() => {
+          const safety = billingSafety(index);
+          if (safety === "probeError") return safety;
+          return {
+            accountIdentity,
+            models: provider.models,
+            allowance,
+            billingSafety: () => safety,
+          };
         }),
     });
     return instance;

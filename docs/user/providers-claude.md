@@ -28,7 +28,7 @@ Add a second Claude instance with **Add provider** in **Settings → Providers**
 
 ## Check extra usage for automatic routing
 
-Claude Auto never starts an account while Claude reports paid extra usage on. You do not need to confirm anything: Claude reports the setting as it works, and the server remembers the latest report for each account. A report that extra usage is off stands until a newer one replaces it. A report that it is on stops applying after 24 hours. An account that cannot report the setting before its first message can still start.
+Claude Auto never starts an account while Claude reports paid extra usage on. You do not need to confirm anything: Claude reports the setting as it works, and the server remembers the latest report for each account. A report that extra usage is off stands until a newer one replaces it. A report that it is on stops applying after 24 hours, or as soon as a newer check of that account finds it off. An account that cannot report the setting before its first message can still start.
 
 To see what the server knows, open **Settings → Providers → Automatic account routing**, select a project and Claude model and choose **Run preview**. If one alias reports paid extra usage on, Auto skips every alias of that account. You can still select a specific account yourself.
 
