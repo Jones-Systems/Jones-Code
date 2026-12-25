@@ -28,6 +28,8 @@ import type { StoredPreferencesJson } from "../../persistence/mobile-database";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { makeRawThreadShell } from "../../test-fixtures";
 import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
+import type { DispatcherRecovery } from "./dispatcherFailure";
+import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { orchestratorRequest } from "./draft";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
@@ -43,6 +45,9 @@ const mocks = vi.hoisted(() => ({
   swipeClosed: vi.fn(),
   reply: vi.fn(),
   dismissSheet: undefined as (() => void) | undefined,
+  loadHistory: vi.fn(),
+  hasMoreHistory: false,
+  storageFails: false,
 }));
 
 function Host({ children }: { children?: ReactNode }) {
@@ -145,6 +150,7 @@ vi.mock("../../lib/runtime", async () => {
       loadPreferencesJson: Effect.sync(() => Option.fromNullOr(mocks.persisted)),
       savePreferencesJson: (payload, updatedAt) =>
         Effect.sync(() => {
+          if (mocks.storageFails) throw new Error("Disk full");
           mocks.persisted = { payload, updatedAt };
         }),
     }),
@@ -240,7 +246,10 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
 vi.mock("../../features/threads/useOpenThreadLink", () => ({
   useOpenThreadLink: () => mocks.openThread,
 }));
-vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
+vi.mock("../../components/ui/Notice", () => ({
+  Notice: ({ message }: { message: string }) => <p>{message}</p>,
+}));
+vi.mock("../../lib/commandMetadata", () => ({ makeQueuedMessageMetadata: vi.fn() }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: mocks.openWeb }));
 vi.mock("../../native/SelectableMarkdownText", () => ({
@@ -259,14 +268,47 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
     </div>
   ),
 }));
-vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: vi.fn() } }));
+vi.mock("../../state/atom-registry", () => ({
+  get appAtomRegistry() {
+    return registry;
+  },
+}));
 vi.mock("../../state/entities", () => ({
   resolveThreadLink: mocks.resolveThreadLink,
   useThreadShell: () => null,
 }));
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
-vi.mock("../../state/threads", () => ({
-  useEnvironmentThread: () => ({ data: Option.some(projection) }),
+vi.mock("../../state/threads", async () => {
+  const Effect = await import("effect/Effect");
+  const command = (label: string, run: (input: unknown) => unknown = () => undefined) => ({
+    label,
+    run: (_registry: unknown, input: unknown) => Effect.sync(() => run(input)),
+  });
+  return {
+    environmentThreadDetails: { stateAtom: vi.fn() },
+    threadEnvironment: {
+      prepareTurn: command("prepare"),
+      dispatchPreparedTurn: command("dispatch"),
+      loadEarlierHistory: command("history", mocks.loadHistory),
+    },
+    useEnvironmentThread: () => ({
+      data: Option.some(projection),
+      status: "live",
+      error: Option.none(),
+      history: {
+        hasMoreHistory: mocks.hasMoreHistory,
+        historyCursor: mocks.hasMoreHistory ? "older" : null,
+        loading: false,
+        error: null,
+      },
+    }),
+  };
+});
+vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
+vi.mock("../../state/use-thread-outbox", () => ({ useThreadOutboxMessages: () => ({}) }));
+vi.mock("./dispatcherPreamble", () => ({ nextDispatcherPreamble: vi.fn() }));
+vi.mock("./useDispatcherResend", () => ({
+  useDispatcherResend: () => ({ canResend: false, resend: vi.fn() }),
 }));
 
 const dispatcher = {
@@ -350,6 +392,7 @@ const completed = {
   ],
   messages: [request, response],
   turnItems: [] as ReadonlyArray<RoutingItem>,
+  visibleTurnItems: [],
   runtimeRequests: [],
   nodes: [],
 };
@@ -435,10 +478,14 @@ async function renderStatus(latestSubmitted = request.id, canReadOriginal = true
   );
 }
 
-async function restart() {
+async function remount() {
   await act(async () => root.unmount());
   registry.dispose();
   mount();
+}
+
+async function restart() {
+  await remount();
   await renderStatus();
 }
 
@@ -924,5 +971,114 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(mocks.reply).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ ...dispatcher, requestId: "request-id" }),
     );
+  });
+
+  describe("finished requests kept on this device", () => {
+    const later = {
+      ...completed.runs[0]!,
+      id: RunId.make("later-run"),
+      userMessageId: MessageId.make("clarification-reply"),
+    };
+    const finished: DispatcherRecovery = {
+      ...dispatcher,
+      messageId: request.id,
+      routingRequestId: "request-id",
+      text: sentMessage,
+      attachmentNames: [],
+      attachments: [],
+      attachmentIds: [],
+      runId,
+      terminalStatus: "completed",
+    };
+    const outOfView = { ...completed, runs: [later], messages: [] };
+    const showRecovery = () =>
+      act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <DispatcherFailureRecovery
+              receipt={{ thread, latestSubmitted: null, onStartOnFallback: vi.fn() }}
+              retryDispatcher={() => null}
+              onChangeModel={vi.fn()}
+              onChangeDispatcher={vi.fn()}
+              onOpenDispatcher={vi.fn()}
+            />
+          </RegistryContext.Provider>,
+        ),
+      );
+    const open = async (...records: readonly DispatcherRecovery[]) => {
+      await remount();
+      mocks.persisted = {
+        payload: JSON.stringify({ mobileDispatcherRecoveries: records }),
+        updatedAt: 1,
+      };
+      await showRecovery();
+    };
+
+    beforeEach(() => {
+      projection = outOfView;
+      mocks.loadHistory.mockReset().mockReturnValue({ _tag: "loaded" });
+      mocks.hasMoreHistory = true;
+      mocks.storageFails = false;
+    });
+
+    it("loads no history for finished requests out of view", async () => {
+      const older = [1, 2, 3].map((index) => ({
+        ...finished,
+        messageId: MessageId.make(`old-${index}`),
+        routingRequestId: `old-request-${index}`,
+        destinations: [destination],
+      }));
+      await open(...older);
+      await click("Routing receipts");
+      expect(container.textContent?.match(/Hide receipts|Routing receipt/g)).toHaveLength(4);
+      expect(mocks.loadHistory).not.toHaveBeenCalled();
+      const { runId: _runId, terminalStatus: _status, ...accepted } = finished;
+      await open(...older, accepted);
+      expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({
+        environmentId: dispatcher.environmentId,
+        input: { threadId: dispatcher.threadId, throughEntryId: request.id },
+      });
+    });
+
+    it.each([
+      [{ deliveryDisposition: "destination_unreachable" }, "Start on vps instead"],
+      [{ code: "remote_admission_pending" }, "holding this request for review"],
+    ])("still shows that a later run could not send %j", async (refusal, offered) => {
+      await open(finished);
+      expect(container.textContent).toBe("");
+      const output = { structuredContent: refusal, isError: true };
+      const turnItems = [{ ...routedItem, runId: later.id, output: output as never }];
+      projection = { ...outOfView, turnItems };
+      await showRecovery();
+      expect(container.textContent).toContain("Dispatcher routing blocked");
+      expect(container.textContent).toContain(offered);
+      // The original run is loaded to save the notice, which then outlives the refusal in view.
+      expect(mocks.loadHistory).toHaveBeenCalledOnce();
+      projection = { ...completed, runs: [...completed.runs, later], turnItems };
+      await showRecovery();
+      projection = outOfView;
+      await showRecovery();
+      expect(container.textContent).toContain("Dispatcher routing blocked");
+    });
+
+    it("keeps a card with an unconfirmed retry or an unsaved result", async () => {
+      const retry = {
+        ...dispatcher,
+        messageId: MessageId.make("retry"),
+        routingRequestId: "request-id",
+      };
+      await open({ ...finished, retry });
+      expect(container.textContent).toContain("Retry delivery is unconfirmed");
+
+      projection = { ...outOfView, turnItems: [{ ...routedItem, runId: later.id }] };
+      mocks.storageFails = true;
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await open(finished);
+      expect(container.textContent).toContain("Could not save dispatcher recovery.");
+      projection = outOfView;
+      await showRecovery();
+      expect(container.textContent).toContain("Could not save dispatcher recovery.");
+    });
   });
 });

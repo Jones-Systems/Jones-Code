@@ -283,6 +283,17 @@ export function DispatcherFailureRecovery(
   );
 }
 
+/** Its run completed and its saved record holds nothing left to show or retry. */
+function isFinishedRecovery(record: DispatcherRecovery) {
+  return (
+    record.terminalStatus === "completed" &&
+    !record.attention &&
+    !record.retry &&
+    !record.failure &&
+    record.runId !== undefined
+  );
+}
+
 function DispatcherScopeRequests({
   candidates,
   projection,
@@ -308,6 +319,11 @@ function DispatcherScopeRequests({
 }) {
   const environmentId = receipt?.thread.environmentId;
   const threadId = receipt?.thread.id;
+  const [cardsWithErrors, setCardsWithErrors] = useState<ReadonlySet<string>>(() => new Set());
+  const keepCard = useCallback(
+    (key: string) => setCardsWithErrors((keys) => (keys.has(key) ? keys : new Set(keys).add(key))),
+    [],
+  );
   const groups = new Map<string, ReactNode[]>();
   for (const answer of answers) {
     groups.set(answerNoticeKey(answer), [
@@ -334,12 +350,23 @@ function DispatcherScopeRequests({
   for (const record of records) {
     const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
     claimed.add(key);
-    if (!record.dismissed) {
+    const recoveryKey = dispatcherRecoveryKey(record);
+    // A finished request draws nothing until loaded work concerns it, such as a later run routing it.
+    const idle =
+      isFinishedRecovery(record) &&
+      !cardsWithErrors.has(recoveryKey) &&
+      projection !== undefined &&
+      projection.thread.id === record.threadId &&
+      !receiptVisibility(key).showReceipts &&
+      observeDispatcherRequest(record, projection) === null &&
+      dispatcherRoutingCalls(record, projection).length === 0;
+    if (!record.dismissed && !idle) {
       addDispatcher(
         key,
         <DispatcherFailureCard
-          key={dispatcherRecoveryKey(record)}
+          key={recoveryKey}
           record={record}
+          onError={keepCard}
           {...actions}
           {...receiptVisibility(key)}
           receipt={receipt}
@@ -383,9 +410,11 @@ function DispatcherFailureCard({
   suppressPresentation,
   answered,
   showReceipts,
+  onError,
   ...actions
 }: RecoveryActions & {
   readonly record: DispatcherRecovery;
+  readonly onError: (key: string) => void;
   readonly receipt: DispatcherReceiptProps | undefined;
   readonly suppressPresentation: boolean;
   readonly answered: boolean;
@@ -541,11 +570,13 @@ function DispatcherFailureCard({
 
   // An accepted request can outlive the bounded snapshot window while mobile is away.
   const checkedHistory = useRef(false);
+  const settled = isFinishedRecovery(record) && attention === undefined;
   const restoreEarlier = useEffectEvent(checkRouting);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the original accepted message and run after a bounded snapshot
   useEffect(() => {
     if (
       runId ||
+      settled ||
       state.status !== "live" ||
       !state.history.hasMoreHistory ||
       state.history.loading ||
@@ -554,7 +585,13 @@ function DispatcherFailureCard({
       return;
     checkedHistory.current = true;
     void restoreEarlier();
-  }, [runId, state.status, state.history.hasMoreHistory, state.history.loading]);
+  }, [runId, settled, state.status, state.history.hasMoreHistory, state.history.loading]);
+
+  const hasError = storageError || historyError || retryError !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the list keeps a card that shows an error of its own
+  useEffect(() => {
+    if (hasError) onError(key);
+  }, [hasError, key, onError]);
 
   const failureMessage = failure?.message;
   const failed = failure !== undefined;
