@@ -1073,9 +1073,10 @@ function createEngine(adapters = {}) {
     const going = restorable
       ? differences(p, verifyBackup(p).records, seen).filter(({ aside }) => aside)
       : [...new Set(unlisted.map(Native.databaseOf))].map((database) => ({ database }));
+    const before = inFolders(p, "replaced");
     F.insist(
       going.length > 0,
-      `Nothing was moved, because ${restorable ? "nothing here stands in the way of the backup" : "there is no complete backup, and the plan lists every database here"}`,
+      `Nothing was moved, because ${restorable ? "nothing here stands in the way of the backup" : "there is no complete backup, and the plan lists every database here"}${before.length > 0 ? `. Set aside earlier: ${before.join(", ")}` : ""}`,
     );
     const folder = newFolder(p);
     if (restorable) chooseOutgoing(p, state, seen);

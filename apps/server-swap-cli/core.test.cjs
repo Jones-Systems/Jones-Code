@@ -1385,6 +1385,22 @@ for (const journal of ["kept", "lost"])
     }
   });
 
+// The earlier run may have moved everything before it was interrupted. Then this one moves nothing,
+// says so, and still names where everything went.
+async function setAsideAgain(f) {
+  const files = () => fs.readdirSync(f.home, { recursive: true }).toSorted();
+  const before = files();
+  try {
+    const { status, replaced } = await f.engine["set-aside"](f.planPath);
+    assert.equal(status, "set-aside");
+    return replaced.join(", ");
+  } catch ({ message }) {
+    assert.match(message, /^Nothing was moved, because .*Set aside earlier: /);
+    assert.deepEqual(files(), before);
+    return message;
+  }
+}
+
 test("a restore whose journal is lost partway still has to be finished", async (t) => {
   const steps = await stepsOf(t, LAYOUTS.launcher, "restore");
   let unfinished = 0;
@@ -1408,9 +1424,10 @@ test("a restore whose journal is lost partway still has to be finished", async (
       f.goDown();
     }
     f.broken = { version: TARGET };
-    const { replaced } = await f.engine["set-aside"](f.planPath);
+    const named = await setAsideAgain(f);
     // Every folder is still named, and no spare name stays on the database.
-    assert.equal(replaced.length, fs.globSync(path.join(f.home, ".*-restore-*/replaced")).length);
+    for (const folder of fs.globSync(path.join(f.home, ".*-restore-*/replaced")))
+      assert.ok(named.includes(folder), `${folder} in ${named}`);
     await followAdvice(f, (await f.engine.status(f.planPath)).next);
     assert.equal(f.running, SOURCE);
     assertNothingLost(f);
@@ -2052,7 +2069,9 @@ test("a database the plan does not list is set aside whole, whatever interrupts 
     const steps = count();
     assert.equal(result.status, operation === "restore" ? "restored" : "set-aside");
     assert.ok(fs.existsSync(path.join(result.replaced[0], "userdata/feature.sqlite")));
-    await whole.engine[operation](whole.planPath);
+    const again =
+      operation === "restore" ? whole.engine.restore(whole.planPath) : setAsideAgain(whole);
+    assert.ok(JSON.stringify(await again).includes(result.replaced[0]));
     assert.equal((await whole.engine.rollback(whole.planPath)).status, "rolled-back");
     assert.equal(keptUnlisted(whole).length, 3);
     for (let step = 1; step <= steps; step++) {
@@ -2061,7 +2080,7 @@ test("a database the plan does not list is set aside whole, whatever interrupts 
       const recover = atStep(t, f, step, "killed");
       await assert.rejects(f.engine[operation](f.planPath), /killed/);
       recover();
-      await f.engine[operation](f.planPath);
+      await (operation === "restore" ? f.engine.restore(f.planPath) : setAsideAgain(f));
       assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
       const kept = keptUnlisted(f).map((each) => fs.readFileSync(path.join(f.root, each), "utf8"));
       for (const each of UNLISTED) assert.ok(kept.includes(`made later: ${each}`), each);
