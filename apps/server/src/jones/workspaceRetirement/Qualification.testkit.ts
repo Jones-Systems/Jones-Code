@@ -330,6 +330,51 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
       NodeAssert.deepEqual([...proposal.preservationTips!].sort(), [orphan, head].sort());
       await retireAndVerify(repo, worktree, input, [orphan, head]);
     }),
+  "commits only a turn checkpoint still names receive recovery refs": () =>
+    fixture(async ({ repo, worktree, input }) => {
+      const heads: string[] = [];
+      // A checkpoint is a commit whose first parent is HEAD. Its ref goes with the thread.
+      const checkpoint = async (turn: number) => {
+        const commit = await command(worktree, [
+          "commit-tree",
+          "HEAD^{tree}",
+          "-p",
+          "HEAD",
+          "-m",
+          "checkpoint",
+        ]);
+        await command(worktree, [
+          "update-ref",
+          `refs/t3/orchestration-v2/checkpoints/c2NvcGU/${turn}`,
+          commit,
+        ]);
+        heads.push(await command(worktree, ["rev-parse", "HEAD"]));
+      };
+      await command(worktree, ["commit", "--allow-empty", "-m", "rewritten away"]);
+      await checkpoint(1);
+      await command(worktree, ["reset", "--hard", "HEAD~1"]);
+      await command(worktree, ["checkout", "--detach"]);
+      await command(worktree, ["commit", "--allow-empty", "-m", "detached work"]);
+      await checkpoint(2);
+      const proposal = await qualify(input);
+      NodeAssert.equal(proposal.level, "branch-retained");
+      await retireAndVerify(repo, worktree, input, heads);
+    }),
+  "a repository inside a tracked folder holds the checkout": () =>
+    fixture(async ({ worktree, input }) => {
+      const nested = NodePath.join(worktree, "src");
+      await NodeFSP.mkdir(nested);
+      await NodeFSP.writeFile(NodePath.join(nested, "file"), "tracked\n");
+      await command(worktree, ["add", "."]);
+      await command(worktree, ["commit", "-m", "tracked folder"]);
+      await command(nested, ["init", "-b", "inner"]);
+      await command(nested, ["commit", "--allow-empty", "-m", "only copy"]);
+      // Git status of the checkout names nothing here.
+      NodeAssert.equal(await command(worktree, ["status", "--porcelain", "-uall"]), "");
+      const held = await qualify(input);
+      NodeAssert.equal(held.outcome, "hold", JSON.stringify(held));
+      NodeAssert.ok(held.reasons.includes("nested_repository"));
+    }),
   "candidate reflog injected read failures retain bounded sanitized diagnostics": () =>
     fixture(async ({ input }) => {
       const fs = NodeModule.createRequire(import.meta.url)(
@@ -487,6 +532,17 @@ export const recoverabilityCases: Record<string, () => Promise<void>> = {
       NodeAssert.deepEqual(renamed.preservePlan?.selected, ["renamed"]);
       NodeAssert.deepEqual(renamed.preservePlan?.deletions, ["tracked"]);
       NodeAssert.equal(renamed.recoverability?.verdict, "retirable_after_preserve");
+    }),
+  "a staged version that the working file no longer holds is not preservable": () =>
+    fixture(async ({ worktree, input }) => {
+      const path = NodePath.join(worktree, "tracked");
+      await NodeFSP.writeFile(path, "staged only\n");
+      await command(worktree, ["add", "tracked"]);
+      await NodeFSP.writeFile(path, "later edit\n");
+      const edited = await qualify(input);
+      NodeAssert.equal(edited.recoverability?.verdict, "held", JSON.stringify(edited));
+      await NodeFSP.unlink(path);
+      NodeAssert.equal((await qualify(input)).recoverability?.verdict, "held");
     }),
   "untracked files are preservable, and an unreadable sensitive file is excluded without being opened":
     () =>
