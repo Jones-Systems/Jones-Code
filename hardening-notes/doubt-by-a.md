@@ -42,3 +42,4 @@ xhigh
 - The toast says "Could not add checklist item" although the outcome is unknown. Same text as for a dropped socket today, and the list corrects itself after the reconnect. Fine; "Could not confirm ..." would need new strings, not worth it.
 - No open PR touches `apps/web/src/jones/threadChecklist/`.
 - Remove the then unused import. Test: the saved browser test; also assert the delete case (no "Removed" toast).
+- Run in Chromium on main and with the one-line fix (a/web4-main.txt, a/web4-trial.txt, reverted): main empties the text field and shows the box checked; with the fix the text stays and the box goes back to unchecked. **The saved test always fails as written**: it compares `cause` with `""` only to print it. Drop that key. It also renders no toast viewport, so `toast` is null either way; assert the toast through `toastManager` or render the viewport.

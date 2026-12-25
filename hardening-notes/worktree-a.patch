@@ -1,8 +1,8 @@
 From 7619b80a1f7c5d59608bbf9b5b40aa75d4276623 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:51:50 +0000
-Subject: [PATCH] fix(client-runtime): opening the app retries a long outage at
- once
+Subject: [PATCH 1/5] fix(client-runtime): opening the app retries a long
+ outage at once
 
 After a few minutes without a server, the pause between connection attempts
 grows to as much as five minutes. Opening the app, or waking the computer, did
@@ -153,6 +153,927 @@ index be528a2ee7..6585fe56db 100644
    it.effect.each(["silent", "failed"] as const)(
      "limits replacement across repeated wakes with a %s probe",
      (kind) =>
+-- 
+2.43.0
+
+
+From 882d70729b2112e4ee9330b8eb64b9a3993777f0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:57:14 +0000
+Subject: [PATCH 2/5] fix(client-runtime): keep asking for permissions while a
+ host is failing
+
+A computer whose permission check failed four times in a row, over about 22
+seconds, was never asked again while its connection stayed up. Its permissions
+then stayed unknown, so controls that need one stayed off until the window was
+hidden and shown, the network changed or the connection was replaced.
+
+After the three quick retries the check now goes on at 16, 32 and then every 60
+seconds, using the existing upstream delay. Only transient failures are asked
+again; a refusal still ends the retries.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../client-runtime/src/state/session.test.ts  | 19 +++++++++++++++++++
+ packages/client-runtime/src/state/session.ts  |  6 ++++--
+ 2 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/packages/client-runtime/src/state/session.test.ts b/packages/client-runtime/src/state/session.test.ts
+index 95b6b60df6..a352b2a97e 100644
+--- a/packages/client-runtime/src/state/session.test.ts
++++ b/packages/client-runtime/src/state/session.test.ts
+@@ -140,6 +140,25 @@ describe("environment session state", () => {
+     }),
+   );
+ 
++  it.effect("keeps asking for permissions while the host is failing", () =>
++    Effect.gen(function* () {
++      const harness = yield* makeHarness((requestNumber) =>
++        Promise.resolve(
++          requestNumber <= 7 ? new Response(null, { status: 503 }) : Response.json(SESSION),
++        ),
++      );
++      expect((yield* harness.nextSettled())._tag).toBe("Failure");
++
++      for (const seconds of [2, 5, 15, 16, 32, 60]) {
++        yield* TestClock.adjust(`${seconds} seconds`);
++        expect((yield* harness.nextSettled())._tag).toBe("Failure");
++      }
++
++      yield* TestClock.adjust("1 minute");
++      expect(yield* harness.nextSettled()).toMatchObject({ _tag: "Success", value: SESSION });
++    }),
++  );
++
+   // "Cannot control" must reflect the host's answer, not a lookup still pending or lost on the network.
+   it.effect("denies a scope only once the host has answered without it", () =>
+     Effect.gen(function* () {
+diff --git a/packages/client-runtime/src/state/session.ts b/packages/client-runtime/src/state/session.ts
+index d8adf9388c..0498132c70 100644
+--- a/packages/client-runtime/src/state/session.ts
++++ b/packages/client-runtime/src/state/session.ts
+@@ -234,8 +234,10 @@ function makeEnvironmentSessionAtoms<R, E>(
+             }),
+           ),
+           Effect.tapError((error) => {
+-            const delayMs = SESSION_RETRY_DELAYS_MS[consecutiveFailures];
+-            if (delayMs === undefined || !isTransientSessionFailure(error)) return Effect.void;
++            if (!isTransientSessionFailure(error)) return Effect.void;
++            const delayMs =
++              SESSION_RETRY_DELAYS_MS[consecutiveFailures] ??
++              sessionStateRetryDelayMs(consecutiveFailures);
+             consecutiveFailures += 1;
+             return Effect.sleep(delayMs).pipe(
+               Effect.andThen(Effect.sync(() => get.refreshSelf())),
+-- 
+2.43.0
+
+
+From 5e0998abe5044fa14117b366316c8d21dbdad2dc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:58:17 +0000
+Subject: [PATCH 3/5] fix(client-runtime): correct a host's clock again on
+ every connection check
+
+The server still sends its time with each connection check, but the client threw
+the answer away. The difference between the two clocks was read once per
+connection, so after either clock was corrected, for example when a virtual
+machine catches up after sleep, running timers and expiry countdowns for that
+computer stayed wrong until the next reconnect.
+
+The check records the server's time again, as upstream does. A server that
+sends no time changes nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../jones/rpc/sessionStreamIsolation.test.ts  | 30 +++++++++++++++++++
+ packages/client-runtime/src/rpc/session.ts    | 20 +++++++++----
+ 2 files changed, 45 insertions(+), 5 deletions(-)
+
+diff --git a/packages/client-runtime/src/jones/rpc/sessionStreamIsolation.test.ts b/packages/client-runtime/src/jones/rpc/sessionStreamIsolation.test.ts
+index 399d897434..b301fe568c 100644
+--- a/packages/client-runtime/src/jones/rpc/sessionStreamIsolation.test.ts
++++ b/packages/client-runtime/src/jones/rpc/sessionStreamIsolation.test.ts
+@@ -24,6 +24,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
+ import * as RpcMessage from "effect/rpc/RpcMessage";
+ import * as RpcSerialization from "effect/rpc/RpcSerialization";
+ 
++import { toServerClock } from "../../clock.ts";
+ import { PrimaryConnectionTarget, type PreparedConnection } from "../../connection/model.ts";
+ import * as RpcSession from "../../rpc/session.ts";
+ 
+@@ -743,3 +744,32 @@ it.effect.each([
+       expect(Array.from(span.attributes.values())).not.toContain(PREPARED.socketUrl);
+     }).pipe(Effect.scoped),
+ );
++
++it.effect("a probe reads the host's clock again", () =>
++  Effect.gen(function* () {
++    const { factory, sockets } = yield* makeFactory();
++    const session = yield* factory.connect(PREPARED);
++    const readyFiber = yield* Effect.forkChild(session.ready);
++    const socket = yield* awaitSocket(sockets);
++    socket.open();
++    yield* completeInitialConfig(socket, {
++      ...ENCODED_SERVER_CONFIG,
++      serverTime: "1970-01-01T00:10:00.000Z",
++    });
++    yield* Fiber.join(readyFiber);
++    expect(toServerClock(PREPARED.environmentId, 0)).toBe(600_000);
++
++    // The host's clock is corrected while the connection stays open.
++    const probeFiber = yield* Effect.forkChild(session.probe);
++    const probeRequest = yield* awaitRequest(socket, 1);
++    socket.serverMessage(
++      encodeJson({
++        _tag: "Exit",
++        requestId: probeRequest.id,
++        exit: { _tag: "Success", value: { serverTime: "1970-01-01T00:00:00.000Z" } },
++      }),
++    );
++    yield* Fiber.join(probeFiber);
++    expect(toServerClock(PREPARED.environmentId, 0)).toBe(0);
++  }).pipe(Effect.scoped),
++);
+diff --git a/packages/client-runtime/src/rpc/session.ts b/packages/client-runtime/src/rpc/session.ts
+index 5b70b5659c..bef1effc80 100644
+--- a/packages/client-runtime/src/rpc/session.ts
++++ b/packages/client-runtime/src/rpc/session.ts
+@@ -1091,12 +1091,22 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
+     };
+     const probe = initialConfig.pipe(
+       Effect.flatMap((config) =>
+-        (config.environment.capabilities.connectionProbe === true
+-          ? protocolClient[WS_METHODS.serverProbe]({})
+-          : protocolClient[WS_METHODS.serverGetConfig]({})
+-        ).pipe(Effect.mapError(mapRpcError)),
++        Effect.gen(function* () {
++          const requestedAtMs = yield* Clock.currentTimeMillis;
++          const { serverTime } = yield* (
++            config.environment.capabilities.connectionProbe === true
++              ? protocolClient[WS_METHODS.serverProbe]({})
++              : protocolClient[WS_METHODS.serverGetConfig]({})
++          ).pipe(Effect.mapError(mapRpcError));
++          if (serverTime !== undefined) {
++            recordServerClock(connection.environmentId, {
++              serverTimeMs: Date.parse(serverTime),
++              requestedAtMs,
++              receivedAtMs: yield* Clock.currentTimeMillis,
++            });
++          }
++        }),
+       ),
+-      Effect.asVoid,
+       Effect.withSpan("clientRuntime.connection.rpcSession.probe", {
+         attributes: { "connection.environment.id": connection.environmentId },
+       }),
+-- 
+2.43.0
+
+
+From 7ebb74745e297084ebd5693e041b7e584081a2a9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:05:07 +0000
+Subject: [PATCH 4/5] fix(client-runtime): Workstreams and profiles recover
+ from a failed read
+
+Workstreams and sidebar profiles each follow the server over one subscription.
+When it ended while the connection stayed up, for example after one failed
+database read on the server, nothing opened it again. Workstreams then showed
+"Couldn't sync" and both stopped updating until the next reconnect. A
+subscription the server closed normally was not noticed at all.
+
+An ended subscription is now opened again after 1 second, then 2, 4 and so on
+up to 30, and from 1 second again once one has stayed open for 30 seconds. A
+refused permission is not asked for again, and a replaced or closed connection
+stops the retry. Changes the user makes are still sent once only.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../jones/sidebarProfiles/controller.test.ts  | 50 +++++++++-
+ .../src/jones/sidebarProfiles/transport.ts    | 30 +++---
+ .../src/jones/sync/sessionResubscribe.test.ts | 74 ++++++++++++++-
+ .../src/jones/sync/sessionResubscribe.ts      | 49 ++++++++++
+ .../workstreams/personal/controller.test.ts   | 62 +++++++++++-
+ .../jones/workstreams/personal/controller.ts  | 95 ++++++++++---------
+ .../jones/workstreams/personal/transport.ts   | 13 ++-
+ 7 files changed, 307 insertions(+), 66 deletions(-)
+
+diff --git a/packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts b/packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts
+index e7f31d3acd..e2839a7738 100644
+--- a/packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts
++++ b/packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts
+@@ -2,15 +2,23 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import {
+   compareSidebarProfileMemberships,
+   compareSidebarProfiles,
++  SidebarProfilesError,
+   type SidebarProfile,
+   type SidebarProfileMembership,
+   type SidebarProfilesSnapshot,
+ } from "@t3tools/contracts/jones/sidebarProfiles";
+ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+-import { describe, expect, it } from "vite-plus/test";
++import * as Stream from "effect/Stream";
++import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
+ import { personalThreadKey } from "../workstreams/personal/controller.ts";
+ import { createSidebarProfilesController, type SidebarProfilesConnection } from "./controller.ts";
+ import { threadProfileId } from "./resolve.ts";
++import { createSidebarProfilesRpcTransport } from "./transport.ts";
++
++afterEach(() => {
++  vi.useRealTimers();
++});
+ 
+ const env = (id: string) => id as EnvironmentId;
+ const thread = (environmentId: string, id: string) => ({
+@@ -251,4 +259,44 @@ describe("sidebar profiles", () => {
+     release();
+     expect(threadProfileId(registry.get(controller.state), noWorkstreams, one)).toBeNull();
+   });
++
++  it.each(["fails", "ends"])("follows the server again after its stream %s", async (first) => {
++    vi.useFakeTimers();
++    let opened = 0;
++    const registry = AtomRegistry.make();
++    const controller = createSidebarProfilesController({
++      registry,
++      origin: "a",
++      randomUUID: () => "id",
++      transport: createSidebarProfilesRpcTransport(
++        () =>
++          ({
++            "sidebarProfiles.subscribe": () => {
++              opened += 1;
++              if (opened > 1)
++                return Stream.concat(
++                  Stream.make({
++                    environmentId: env("laptop"),
++                    sequence: 1,
++                    profiles: [],
++                    memberships: [],
++                  }),
++                  Stream.never,
++                );
++              return first === "ends"
++                ? Stream.empty
++                : Stream.fail(new SidebarProfilesError({ code: "storage_unavailable" }));
++            },
++          }) as unknown as WsRpcProtocolClient,
++      ),
++    });
++    registry.mount(controller.state);
++    controller.setEnvironments([connect("laptop")]);
++    await vi.advanceTimersByTimeAsync(0);
++    expect(registry.get(controller.state).canEdit).toBe(false);
++    await vi.advanceTimersByTimeAsync(2_000);
++    expect(registry.get(controller.state).canEdit).toBe(true);
++    expect(opened).toBe(2);
++    controller.setEnvironments([]);
++  });
+ });
+diff --git a/packages/client-runtime/src/jones/sidebarProfiles/transport.ts b/packages/client-runtime/src/jones/sidebarProfiles/transport.ts
+index 08a479dc39..3c37524254 100644
+--- a/packages/client-runtime/src/jones/sidebarProfiles/transport.ts
++++ b/packages/client-runtime/src/jones/sidebarProfiles/transport.ts
+@@ -1,6 +1,7 @@
+ import * as Effect from "effect/Effect";
+ import * as Stream from "effect/Stream";
+ import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
++import { keepSubscribed } from "../sync/sessionResubscribe.ts";
+ import type { SidebarProfilesConnection, SidebarProfilesTransport } from "./controller.ts";
+ 
+ /** Uses only the captured session, so a reply is never credited to a replaced connection. */
+@@ -13,21 +14,22 @@ export function createSidebarProfilesRpcTransport(
+     return resolved;
+   };
+   return {
+-    subscribe: (connection, onSnapshot) => {
+-      const abort = new AbortController();
+-      void Promise.resolve()
+-        .then(() =>
+-          Effect.runPromise(
+-            Stream.runForEach(client(connection)["sidebarProfiles.subscribe"]({}), (snapshot) =>
+-              Effect.sync(() => onSnapshot(snapshot)),
++    subscribe: (connection, onSnapshot) =>
++      // A lost stream leaves the last snapshot in place until the next one arrives.
++      keepSubscribed((onEnd) => {
++        const abort = new AbortController();
++        void Promise.resolve()
++          .then(() =>
++            Effect.runPromise(
++              Stream.runForEach(client(connection)["sidebarProfiles.subscribe"]({}), (snapshot) =>
++                Effect.sync(() => onSnapshot(snapshot)),
++              ),
++              { signal: abort.signal },
+             ),
+-            { signal: abort.signal },
+-          ),
+-        )
+-        // A lost stream leaves the last snapshot in place; the next session subscribes again.
+-        .catch(() => undefined);
+-      return () => abort.abort();
+-    },
++          )
++          .then(() => onEnd(), onEnd);
++        return () => abort.abort();
++      }),
+     put: async (connection, input) =>
+       Effect.runPromise(client(connection)["sidebarProfiles.put"](input)),
+   };
+diff --git a/packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts b/packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts
+index 9bc6ee2623..b1431c6bab 100644
+--- a/packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts
++++ b/packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts
+@@ -1,6 +1,7 @@
++import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
+-import { describe, expect, it } from "@effect/vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
+ import * as Cause from "effect/Cause";
+ import * as Effect from "effect/Effect";
+ import * as Fiber from "effect/Fiber";
+@@ -18,10 +19,10 @@ import {
+   type SupervisorConnectionState,
+ } from "../../connection/model.ts";
+ import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
+-import { subscribe } from "../../rpc/client.ts";
++import { scopeRequiredError, subscribe } from "../../rpc/client.ts";
+ import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
+ import type * as RpcSession from "../../rpc/session.ts";
+-import { failedSessionStreamEnd } from "./sessionResubscribe.ts";
++import { failedSessionStreamEnd, keepSubscribed } from "./sessionResubscribe.ts";
+ 
+ const TARGET = new PrimaryConnectionTarget({
+   environmentId: EnvironmentId.make("environment-1"),
+@@ -285,3 +286,70 @@ describe("same-session resubscribe", () => {
+     }),
+   );
+ });
++
++describe("keepSubscribed", () => {
++  beforeEach(() => {
++    vi.useFakeTimers();
++  });
++  afterEach(() => {
++    vi.useRealTimers();
++  });
++
++  const track = () => {
++    const attempts: Array<{ end: (error?: unknown) => void; closed: boolean }> = [];
++    const stop = keepSubscribed((end) => {
++      const attempt = { end, closed: false };
++      attempts.push(attempt);
++      return () => {
++        attempt.closed = true;
++      };
++    });
++    return { attempts, stop };
++  };
++
++  it("opens an ended attempt again, more slowly each time until one stays healthy", () => {
++    const { attempts, stop } = track();
++    const endAndExpectNextAfter = (seconds: number) => {
++      const count = attempts.length;
++      attempts.at(-1)!.end(new Error("failed"));
++      attempts.at(-1)!.end();
++      vi.advanceTimersByTime(seconds * 1_000 - 1);
++      expect(attempts).toHaveLength(count);
++      vi.advanceTimersByTime(1);
++      expect(attempts.map((attempt) => attempt.closed)).toEqual([
++        ...Array.from({ length: count }, () => true),
++        false,
++      ]);
++    };
++    for (const seconds of [1, 2, 4, 8, 16, 30, 30]) endAndExpectNextAfter(seconds);
++    vi.advanceTimersByTime(30_000);
++    endAndExpectNextAfter(1);
++    stop();
++    expect(attempts.every((attempt) => attempt.closed)).toBe(true);
++  });
++
++  it("opens an attempt that could not start again", () => {
++    let calls = 0;
++    const stop = keepSubscribed(() => {
++      calls += 1;
++      throw new Error("no session");
++    });
++    vi.advanceTimersByTime(3_000);
++    stop();
++    vi.advanceTimersByTime(60_000);
++    expect(calls).toBe(3);
++  });
++
++  it("does not ask again after a refused permission or once it was stopped", () => {
++    const refused = track();
++    refused.attempts[0]!.end(scopeRequiredError(AuthOrchestrationReadScope));
++    const waiting = track();
++    waiting.attempts[0]!.end();
++    waiting.stop();
++    const late = track();
++    late.stop();
++    late.attempts[0]!.end();
++    vi.advanceTimersByTime(10 * 60_000);
++    expect([refused, waiting, late].map(({ attempts }) => attempts.length)).toEqual([1, 1, 1]);
++  });
++});
+diff --git a/packages/client-runtime/src/jones/sync/sessionResubscribe.ts b/packages/client-runtime/src/jones/sync/sessionResubscribe.ts
+index 9906d1a0f9..c76c018278 100644
+--- a/packages/client-runtime/src/jones/sync/sessionResubscribe.ts
++++ b/packages/client-runtime/src/jones/sync/sessionResubscribe.ts
+@@ -1,7 +1,10 @@
++import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+ import * as Cause from "effect/Cause";
+ import * as Clock from "effect/Clock";
++import * as DateTime from "effect/DateTime";
+ import * as Duration from "effect/Duration";
+ import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
+ import * as Stream from "effect/Stream";
+ 
+ /** How a durable subscription ended while its session may still be current. */
+@@ -94,3 +97,49 @@ export function makeSessionResubscriber(input: {
+       ),
+   };
+ }
++
++const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
++
++/**
++ * Keeps a callback subscription open for as long as its session stays current. `open` starts one
++ * attempt, reports its end through `onEnd` and returns how to close it. An attempt that ends or
++ * throws is opened again with the same backoff as above. A refused permission is not: a new grant
++ * arrives with a new session. Call the result when the session is replaced.
++ */
++export function keepSubscribed(open: (onEnd: (error?: unknown) => void) => () => void): () => void {
++  let stopped = false;
++  let attempts = 0;
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  let close: (() => void) | undefined;
++  const start = () => {
++    const openedAt = DateTime.nowUnsafe().epochMilliseconds;
++    let ended = false;
++    const onEnd = (error?: unknown) => {
++      if (stopped || ended) return;
++      ended = true;
++      if (isAuthorizationError(error)) return;
++      if (DateTime.nowUnsafe().epochMilliseconds - openedAt >= HEALTHY_STREAM_MS) attempts = 0;
++      // oxlint-disable-next-line effecttsgo/global-timers -- Promise controllers call this outside an Effect runtime.
++      timer = setTimeout(
++        () => {
++          close?.();
++          close = undefined;
++          start();
++        },
++        Math.min(1_000 * 2 ** attempts, MAX_RESUBSCRIBE_DELAY_MS),
++      );
++      attempts += 1;
++    };
++    try {
++      close = open(onEnd);
++    } catch (error) {
++      onEnd(error);
++    }
++  };
++  start();
++  return () => {
++    stopped = true;
++    clearTimeout(timer);
++    close?.();
++  };
++}
+diff --git a/packages/client-runtime/src/jones/workstreams/personal/controller.test.ts b/packages/client-runtime/src/jones/workstreams/personal/controller.test.ts
+index 46a147c557..ca8dc3e301 100644
+--- a/packages/client-runtime/src/jones/workstreams/personal/controller.test.ts
++++ b/packages/client-runtime/src/jones/workstreams/personal/controller.test.ts
+@@ -1,8 +1,10 @@
+-import { describe, expect, it, vi } from "vite-plus/test";
++import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++import * as Stream from "effect/Stream";
+ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import {
+   comparePersonalWorkstreams,
++  WorkstreamsPersonalError,
+   type AcknowledgeRoutedPersonalWorkstreamResult,
+   type PersonalWorkstream,
+   type PersonalWorkstreamOperationResult,
+@@ -24,6 +26,11 @@ import {
+   type PersonalPutResult,
+   type PersonalAssignResult,
+ } from "./controller.ts";
++import { createPersonalWorkstreamsRpcTransport } from "./transport.ts";
++import type { WsRpcProtocolClient } from "../../../rpc/protocol.ts";
++afterEach(() => {
++  vi.useRealTimers();
++});
+ const env = (s: string) => s as EnvironmentId;
+ const thread = { environmentId: env("a"), id: "thread" as ThreadId };
+ const definition = (patch: Partial<PersonalWorkstream> = {}): PersonalWorkstream => ({
+@@ -112,6 +119,7 @@ function harness(
+   });
+   return {
+     controller,
++    registry,
+     frames,
+     puts,
+     read: () => registry.get(controller.state),
+@@ -1278,6 +1286,58 @@ describe("bridged clients", () => {
+     h.close();
+   });
+ 
++  it("opens a failed subscription again until its environment is replaced", () => {
++    vi.useFakeTimers();
++    const h = harness();
++    h.registry.mount(h.controller.state);
++    const status = () => h.read().environments[0]?.status;
++    h.controller.setEnvironments([connection("a")]);
++    h.frames[0]!.emit(snapshot("a"));
++    h.frames[0]!.error(new Error("one read failed"));
++    expect(status()).toBe("sync_failed");
++    vi.advanceTimersByTime(1_000);
++    expect(h.frames).toHaveLength(2);
++    expect(status()).toBe("sync_failed");
++    h.frames[1]!.emit(snapshot("a", [definition()], 1));
++    expect(status()).toBe("ready");
++    expect(h.read().workstreams.map(({ id }) => id)).toEqual(["group"]);
++
++    h.frames[1]!.error(new Error("failed again"));
++    h.controller.setEnvironments([connection("a", { generation: 2 })]);
++    vi.advanceTimersByTime(60_000);
++    expect(h.frames.map(({ c }) => c.generation)).toEqual([1, 1, 2]);
++    h.frames[2]!.error(new Error("failed on the new session"));
++    h.close();
++    vi.advanceTimersByTime(60_000);
++    expect(h.frames).toHaveLength(3);
++  });
++
++  it.each(["fails", "ends"])("follows the server again after its stream %s", async (first) => {
++    vi.useFakeTimers();
++    let opened = 0;
++    const { subscribe } = createPersonalWorkstreamsRpcTransport(
++      () =>
++        ({
++          "workstreamsPersonal.subscribe": () => {
++            opened += 1;
++            if (opened > 1)
++              return Stream.concat(Stream.make(snapshot("a", [definition()], 1)), Stream.never);
++            return first === "ends"
++              ? Stream.empty
++              : Stream.fail(new WorkstreamsPersonalError({ code: "storage_unavailable" }));
++          },
++        }) as unknown as WsRpcProtocolClient,
++    );
++    const h = harness({ subscribe });
++    h.registry.mount(h.controller.state);
++    h.controller.setEnvironments([connection("a")]);
++    await vi.advanceTimersByTimeAsync(2_000);
++    expect(h.read().environments[0]?.status).toBe("ready");
++    expect(h.read().workstreams.map(({ id }) => id)).toEqual(["group"]);
++    expect(opened).toBe(2);
++    h.close();
++  });
++
+   it("two clients repair equal-tuple divergent servers to one unchanged canonical winner", async () => {
+     const a = definition({ name: "Alpha" });
+     const b = definition({ name: "Zulu" });
+diff --git a/packages/client-runtime/src/jones/workstreams/personal/controller.ts b/packages/client-runtime/src/jones/workstreams/personal/controller.ts
+index 857ab111d4..9e2e492bf3 100644
+--- a/packages/client-runtime/src/jones/workstreams/personal/controller.ts
++++ b/packages/client-runtime/src/jones/workstreams/personal/controller.ts
+@@ -32,6 +32,7 @@ import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
+ import * as DateTime from "effect/DateTime";
+ import * as Atom from "effect/reactivity/Atom";
+ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { keepSubscribed } from "../../sync/sessionResubscribe.ts";
+ import type {
+   PersonalEnvironmentRoutedArrival,
+   PersonalRoutedArrivalRef,
+@@ -1638,51 +1639,59 @@ export function createPersonalWorkstreamsController(options: {
+         };
+         entries.set(c.environmentId, e);
+         if (c.capable && c.connected) {
+-          try {
+-            e.stop = options.transport.subscribe(
+-              c,
+-              (snapshot) => {
+-                if (
+-                  !current(e) ||
+-                  snapshot.environmentId !== c.environmentId ||
+-                  snapshot.sequence < e.sequence
+-                )
+-                  return;
+-                e.snapshot = snapshot;
+-                e.sequence = snapshot.sequence;
+-                e.confirmed = true;
+-                if (e.repairFailures.size > 0) {
+-                  for (const observed of snapshot.workstreams) {
+-                    const failed = e.repairFailures.get(observed.id);
+-                    if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
+-                      e.repairFailures.delete(observed.id);
++          e.stop = keepSubscribed((onEnd) => {
++            let ended = false;
++            try {
++              return options.transport.subscribe(
++                c,
++                (snapshot) => {
++                  if (
++                    !current(e) ||
++                    snapshot.environmentId !== c.environmentId ||
++                    snapshot.sequence < e.sequence
++                  )
++                    return;
++                  e.snapshot = snapshot;
++                  e.sequence = snapshot.sequence;
++                  e.confirmed = true;
++                  // Only the attempt that replaced a failed one clears the failure.
++                  if (!ended) e.subscriptionFailed = false;
++                  if (e.repairFailures.size > 0) {
++                    for (const observed of snapshot.workstreams) {
++                      const failed = e.repairFailures.get(observed.id);
++                      if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
++                        e.repairFailures.delete(observed.id);
++                    }
++                  }
++                  reconcileRoutedAcknowledgments(e);
++                  observeFleet(e, snapshot);
++                  for (const [key, { reply }] of e.fleetReplies)
++                    if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
++                  for (const [key, observation] of e.observations) {
++                    if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
++                    else mergeReply(e, observation.reply);
++                  }
++                  for (const [threadId, observation] of e.alwaysShowObservations) {
++                    if (observation.sequence <= snapshot.sequence)
++                      e.alwaysShowObservations.delete(threadId);
+                   }
+-                }
+-                reconcileRoutedAcknowledgments(e);
+-                observeFleet(e, snapshot);
+-                for (const [key, { reply }] of e.fleetReplies)
+-                  if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
+-                for (const [key, observation] of e.observations) {
+-                  if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
+-                  else mergeReply(e, observation.reply);
+-                }
+-                for (const [threadId, observation] of e.alwaysShowObservations) {
+-                  if (observation.sequence <= snapshot.sequence)
+-                    e.alwaysShowObservations.delete(threadId);
+-                }
+-                publish();
+-                repair();
+-              },
+-              () => {
+-                if (current(e)) {
+-                  e.subscriptionFailed = true;
+                   publish();
+-                }
+-              },
+-            );
+-          } catch {
+-            e.subscriptionFailed = true;
+-          }
++                  repair();
++                },
++                (error) => {
++                  ended = true;
++                  if (current(e)) {
++                    e.subscriptionFailed = true;
++                    publish();
++                  }
++                  onEnd(error);
++                },
++              );
++            } catch (error) {
++              e.subscriptionFailed = true;
++              throw error;
++            }
++          });
+         }
+       }
+       publish();
+diff --git a/packages/client-runtime/src/jones/workstreams/personal/transport.ts b/packages/client-runtime/src/jones/workstreams/personal/transport.ts
+index 0cff8d6bc3..cdcca5cbb3 100644
+--- a/packages/client-runtime/src/jones/workstreams/personal/transport.ts
++++ b/packages/client-runtime/src/jones/workstreams/personal/transport.ts
+@@ -5,7 +5,8 @@ import type { PersonalConnection, PersonalWorkstreamsTransport } from "./control
+ 
+ /** Resolve only the captured generation. Returning a replacement session here would
+  * attribute a new server response to an old generation. The connection supervisor
+- * owns reconnects; this adapter makes one attempt and never replays mutations. */
++ * owns reconnects and the controller opens an ended subscription again; this adapter
++ * makes one attempt and never replays mutations. */
+ export function createPersonalWorkstreamsRpcTransport(
+   resolveClient: (connection: PersonalConnection) => WsRpcProtocolClient | undefined,
+ ): PersonalWorkstreamsTransport {
+@@ -33,9 +34,13 @@ export function createPersonalWorkstreamsRpcTransport(
+       void Effect.runPromise(
+         Stream.runForEach(stream, (snapshot) => Effect.sync(() => onSnapshot(snapshot))),
+         { signal: abort.signal },
+-      ).catch((error) => {
+-        if (!abort.signal.aborted) onError(error);
+-      });
++      )
++        .then(() => {
++          throw new Error("Personal Workstreams subscription ended");
++        })
++        .catch((error) => {
++          if (!abort.signal.aborted) onError(error);
++        });
+       return () => abort.abort();
+     },
+     members: (connection, workstreamId) =>
+-- 
+2.43.0
+
+
+From a661da17d25723a9e8ab7f8b5acc08eac13626aa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:08:16 +0000
+Subject: [PATCH 5/5] fix(client-runtime): publish requests stop waiting for a
+ silent computer
+
+Reading a linked computer's worktree publish requests had no time limit. When
+the network path died without an error, for example after sleep or a route
+change, the notices and the Requests page kept waiting on that read even after
+the connection itself had recovered, and showed nothing new.
+
+The list and the policy now give up after 15 seconds, on top of the time the
+server was asked to wait, and a worktree inspection after two minutes. The
+existing loops then ask again. Approving, denying, changing the policy and
+reclaiming a branch still have no limit on purpose: giving up closes the
+connection, and the server then loses track of a publish it has started.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../src/jones/remoteAdmission/index.test.ts   | 73 ++++++++++++++++++-
+ .../src/jones/worktreePublish/http.ts         | 29 +++++++-
+ 2 files changed, 98 insertions(+), 4 deletions(-)
+
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/index.test.ts b/packages/client-runtime/src/jones/remoteAdmission/index.test.ts
+index da2908b118..02697461a5 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/index.test.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/index.test.ts
+@@ -1,9 +1,22 @@
+-import { describe, expect, it } from "vite-plus/test";
++import { describe, expect, it } from "@effect/vitest";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as HttpClient from "effect/http/HttpClient";
++import * as TestClock from "effect/testing/TestClock";
++import { PrimaryConnectionTarget, type PreparedConnection } from "../../connection/model.ts";
+ import {
+   RemoteEnvironmentAuthFetchError,
+   RemoteEnvironmentAuthTimeoutError,
+   RemoteEnvironmentAuthUndeclaredStatusError,
+ } from "../../rpc/http.ts";
++import {
++  decideWorktreePublishRequest,
++  getWorktreePublishPolicy,
++  getWorktreePublishRequest,
++  listWorktreePublishRequests,
++  type WorktreePublishHttpError,
++} from "../worktreePublish/http.ts";
+ import { normalizeRemoteAdmissionError, RemoteAdmissionError } from "./index.ts";
+ 
+ const privateDetail = "synthetic-private-payload";
+@@ -69,3 +82,61 @@ describe("remote admission failure normalization", () => {
+     expect(normalizeRemoteAdmissionError(classified).message).not.toContain(privateDetail);
+   });
+ });
++
++describe("publish requests of a computer that stops answering", () => {
++  const target = new PrimaryConnectionTarget({
++    environmentId: EnvironmentId.make("environment-1"),
++    label: "Test environment",
++    httpBaseUrl: "https://environment.example.test",
++    wsBaseUrl: "wss://environment.example.test",
++  });
++  const prepared = {
++    environmentId: target.environmentId,
++    httpBaseUrl: target.httpBaseUrl,
++    httpAuthorization: { _tag: "Bearer", token: "synthetic" },
++    target,
++  } satisfies Pick<
++    PreparedConnection,
++    "environmentId" | "httpBaseUrl" | "httpAuthorization" | "target"
++  >;
++  const start = <A>(request: Effect.Effect<A, WorktreePublishHttpError, HttpClient.HttpClient>) =>
++    request.pipe(
++      Effect.provideService(
++        HttpClient.HttpClient,
++        HttpClient.make(() => Effect.never),
++      ),
++      Effect.asVoid,
++      Effect.flip,
++      Effect.forkChild,
++    );
++
++  it.effect.each([
++    ["the list", () => start(listWorktreePublishRequests(prepared)), 15],
++    [
++      "a wait for changes",
++      () => start(listWorktreePublishRequests(prepared, { waitMs: 20_000 })),
++      35,
++    ],
++    ["the policy", () => start(getWorktreePublishPolicy(prepared)), 15],
++    ["an inspection", () => start(getWorktreePublishRequest(prepared, "request")), 120],
++  ] as const)("gives up on %s", ([, request, seconds]) =>
++    Effect.gen(function* () {
++      const fiber = yield* request();
++      yield* TestClock.adjust(seconds * 1_000 - 1);
++      expect(fiber.pollUnsafe()).toBeUndefined();
++      yield* TestClock.adjust(1);
++      expect(yield* Fiber.join(fiber)).toMatchObject({ code: "network_error", status: 0 });
++    }),
++  );
++
++  // Giving up would cut off a publish the server may already be running.
++  it.effect("keeps waiting for the answer to a decision", () =>
++    Effect.gen(function* () {
++      const fiber = yield* start(
++        decideWorktreePublishRequest(prepared, "request", { decision: "deny" }),
++      );
++      yield* TestClock.adjust("1 hour");
++      expect(fiber.pollUnsafe()).toBeUndefined();
++    }),
++  );
++});
+diff --git a/packages/client-runtime/src/jones/worktreePublish/http.ts b/packages/client-runtime/src/jones/worktreePublish/http.ts
+index 23d12e8793..4830918697 100644
+--- a/packages/client-runtime/src/jones/worktreePublish/http.ts
++++ b/packages/client-runtime/src/jones/worktreePublish/http.ts
+@@ -43,6 +43,11 @@ const decodeError = Schema.decodeUnknownOption(
+   }),
+ );
+ 
++/** Reads answer from the server's own store, after `waitMs` when they wait for a change. */
++const READ_TIMEOUT_MS = 15_000;
++/** Inspecting a worktree fetches from its Git remote, which the server gives a minute per step. */
++const INSPECT_TIMEOUT_MS = 120_000;
++
+ function joinBaseUrl(baseUrl: string, path: string): string {
+   return baseUrl.replace(/\/+$/, "") + path;
+ }
+@@ -208,6 +213,24 @@ const executeOwnerJson = Effect.fn("WorktreePublishHttp.executeOwnerJson")(funct
+   });
+ });
+ 
++/**
++ * Gives a read a time limit, so a host that stops answering cannot hold up its caller for ever.
++ * Requests that change something get none: giving up closes the connection, and the server then
++ * stops following a publish it has already started.
++ */
++const withReadTimeout = (timeoutMs: number) =>
++  Effect.timeoutOrElse({
++    duration: timeoutMs,
++    orElse: () =>
++      Effect.fail(
++        new WorktreePublishHttpError({
++          status: 0,
++          code: "network_error",
++          message: "The computer did not answer in time.",
++        }),
++      ),
++  });
++
+ export const listWorktreePublishRequests = (
+   prepared: Pick<
+     PreparedConnection,
+@@ -231,7 +254,7 @@ export const listWorktreePublishRequests = (
+     path: `${WORKTREE_PUBLISH_OWNER_BASE}/requests${suffix}`,
+     signal: options?.signal,
+     decode: decodeList,
+-  });
++  }).pipe(withReadTimeout((options?.waitMs ?? 0) + READ_TIMEOUT_MS));
+ };
+ 
+ export const getWorktreePublishRequest = (
+@@ -248,7 +271,7 @@ export const getWorktreePublishRequest = (
+     path: `${WORKTREE_PUBLISH_OWNER_BASE}/requests/${encodeURIComponent(requestId)}${options?.refresh ? "?refresh=1" : ""}`,
+     signal: options?.signal,
+     decode: decodeItem,
+-  });
++  }).pipe(withReadTimeout(INSPECT_TIMEOUT_MS));
+ 
+ export const decideWorktreePublishRequest = (
+   prepared: Pick<
+@@ -279,7 +302,7 @@ export const getWorktreePublishPolicy = (
+     path: `${WORKTREE_PUBLISH_OWNER_BASE}/policy`,
+     signal: options?.signal,
+     decode: decodePolicy,
+-  });
++  }).pipe(withReadTimeout(READ_TIMEOUT_MS));
+ 
+ export const updateWorktreePublishPolicy = (
+   prepared: Pick<
 -- 
 2.43.0
 
