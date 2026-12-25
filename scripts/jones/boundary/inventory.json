@@ -651,6 +651,7 @@
     "apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts": "jones-owned",
     "apps/mobile-nitro/src/features/thread/git/threadGit.ts": "accepted-shared",
     "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts": "jones-owned",
@@ -5672,6 +5673,14 @@
     {
       "from": "apps/mobile-nitro/src/App.tsx",
       "to": "apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts"
     },
     {
       "from": "apps/mobile-nitro/src/state/composerAttachments.ts",

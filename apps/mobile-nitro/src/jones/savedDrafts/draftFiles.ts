@@ -28,6 +28,12 @@ export function readDraftFiles(key: string): Files {
   return appAtomRegistry.get(draftFilesAtom)[key]?.attachments ?? [];
 }
 
+/** Whether the draft still has these files, so it neither moved with its thread nor lost one. */
+export function holdsDraftFiles(key: string, files: Files): boolean {
+  const held = new Set(readDraftFiles(key).map((file) => file.id));
+  return files.every((file) => held.has(file.id));
+}
+
 /** Puts the saved files back in their drafts, ahead of any added before they were read. */
 export function restoreDraftFiles(saved: ReadonlyMap<string, Files>): void {
   const drafts = { ...appAtomRegistry.get(draftFilesAtom) };

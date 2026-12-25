@@ -129,8 +129,11 @@ import {
   setFreshSessionPending,
   setKeepFullHistory,
   setSentOverSuggestion,
+  type UnansweredSend,
   useComposerDraftsReady,
 } from "../../state/composerDrafts.ts";
+import { holdsDraftFiles } from "../../jones/savedDrafts/draftFiles.ts";
+import { sendKeptMessage } from "../../jones/savedDrafts/sendKeptMessage.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -799,9 +802,10 @@ export const Composer = memo(function Composer(props: {
     records: ReadonlyArray<ComposerContextRecord>,
     attachmentsToRestore: ReadonlyArray<DraftAttachment> = [],
     restoreReviewComments?: () => void,
+    unanswered?: UnansweredSend,
   ) => {
     Atom.batch(() => {
-      restoreComposerDraft(draftKey, text, records);
+      restoreComposerDraft(draftKey, text, records, unanswered);
       if (attachmentsToRestore.length > 0) {
         restoreDraftAttachments(draftKey, environmentId, attachmentsToRestore);
       }
@@ -1302,6 +1306,8 @@ export const Composer = memo(function Composer(props: {
       if (failure !== null) setError(failure);
       return;
     }
+    // Read before the upload, while the draft still is what is being sent.
+    let { unanswered } = readComposerDraft(draftKey);
     let references: ReadonlyArray<ChatAttachment> = [];
     if (sending.length > 0 && props.onSend === undefined) {
       setUploading(true);
@@ -1313,12 +1319,15 @@ export const Composer = memo(function Composer(props: {
       }
       references = uploaded.references;
     }
+    // During the upload the draft can move with its thread to another computer, or lose a file.
+    if (!holdsDraftFiles(draftKey, sending)) return;
     const releaseAttachments = takeDraftAttachments(draftKey, environmentId, sending);
-    // Only a message can wait. The outbox keeps a new chat, and a side chat fails at once.
-    let messageSent =
-      props.onSend || sideChat ? () => {} : keepUnsentMessage(draftKey, text, records, sending);
+    // The outbox keeps a new chat. Anything else stays in the saved drafts until it is answered.
+    let messageAnswered = props.onSend
+      ? () => {}
+      : keepUnsentMessage(draftKey, text, records, sending, unanswered);
     const release = () => {
-      messageSent();
+      messageAnswered();
       releaseAttachments();
     };
     const settle = (failure: string | null, restoreReviewComments?: () => void) => {
@@ -1331,7 +1340,7 @@ export const Composer = memo(function Composer(props: {
         return;
       }
       setError(failure);
-      restoreDraft(text, records, sending, restoreReviewComments);
+      restoreDraft(text, records, sending, restoreReviewComments, unanswered);
     };
     const context: OrchestrationMessageContext | undefined =
       records.length > 0 ? { version: 1, records } : undefined;
@@ -1367,6 +1376,13 @@ export const Composer = memo(function Composer(props: {
         records.length,
       );
       const sideRecords = [...records, ...(reviewComments.context?.records ?? [])];
+      if (reviewComments.context !== undefined) {
+        // The comments just left their own file, so the saved message carries them from here.
+        const sideText = `/side ${reviewComments.text}`;
+        messageAnswered();
+        messageAnswered = keepUnsentMessage(draftKey, sideText, sideRecords, sending);
+        void flushComposerDrafts();
+      }
       const started = await startSideChat({
         source: props.threadRef,
         prompt: restoreAttachmentOnlyBootstrapPrompt(reviewComments.text, references.length > 0),
@@ -1399,7 +1415,7 @@ export const Composer = memo(function Composer(props: {
       }
       if (!declined) {
         release();
-        restoreDraft(text, records, sending);
+        restoreDraft(text, records, sending, undefined, unanswered);
         return;
       }
     }
@@ -1411,10 +1427,6 @@ export const Composer = memo(function Composer(props: {
       records.length,
     );
     const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
-    // The comments just left their own file, so the saved message carries them from here.
-    messageSent();
-    messageSent = keepUnsentMessage(draftKey, reviewComments.text, mergedRecords, sending);
-    if (reviewComments.context !== undefined) void flushComposerDrafts();
     if (reviewComments.text.length === 0 && references.length === 0) {
       settle(null);
       return;
@@ -1429,18 +1441,33 @@ export const Composer = memo(function Composer(props: {
       followUp === undefined &&
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
-    const result = await sendMessage({
-      ...props.threadRef,
+    const message = {
       text: reviewComments.text,
       attachments: references,
-      ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
-      ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
-      ...(controls ? { canSteer: controls.canSteer } : {}),
-      ...(freshContext ? { freshContext: true } : {}),
-      ...(compactFirst ? { compactFirst: true } : {}),
-      modelSelection: picks.selection,
-      onSent: messageSent,
-    });
+      ...(mergedRecords.length > 0
+        ? { context: { version: 1 as const, records: mergedRecords } }
+        : {}),
+    };
+    // The comments just left their own file, so the saved message carries them from here.
+    messageAnswered();
+    const sent = await sendKeptMessage(
+      { ...message, draftKey, draftAttachments: sending },
+      unanswered,
+      (sendId) =>
+        sendMessage({
+          ...props.threadRef,
+          ...message,
+          ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
+          ...(controls ? { canSteer: controls.canSteer } : {}),
+          ...(freshContext ? { freshContext: true } : {}),
+          ...(compactFirst ? { compactFirst: true } : {}),
+          modelSelection: picks.selection,
+          sendId,
+        }),
+    );
+    messageAnswered = sent.answered;
+    unanswered = sent.unanswered;
+    const { result } = sent;
     const failure =
       result === null
         ? "This thread is still loading."

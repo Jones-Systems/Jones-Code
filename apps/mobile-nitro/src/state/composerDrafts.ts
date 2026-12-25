@@ -63,12 +63,18 @@ const NewChatPicks = Schema.Struct({
   attachments: Schema.Array(SavedDraftAttachment),
 });
 
+/** A send of the draft that no server has answered (`jones/savedDrafts/sendKeptMessage.ts`). */
+const UnansweredSend = Schema.Struct({ id: Schema.String, content: Schema.String });
+export type UnansweredSend = typeof UnansweredSend.Type;
+
 export interface ComposerDraft {
   readonly newChat?: typeof NewChat.Type;
   readonly newChatFromCache?: true;
   readonly newChatPicks?: typeof NewChatPicks.Type;
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  /** Kept until the draft changes, because an edited draft is another message. */
+  readonly unanswered?: UnansweredSend;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
@@ -98,6 +104,7 @@ const SavedDraft = Schema.Struct({
   newChatPicks: Schema.optionalKey(NewChatPicks),
   /** A thread draft's files. A new chat's are in its picks. */
   attachments: Schema.optionalKey(Schema.Array(SavedDraftAttachment)),
+  unanswered: Schema.optionalKey(UnansweredSend),
 });
 const draftsDocument = <Draft extends Schema.Top>(draft: Draft) =>
   Schema.fromJsonString(
@@ -110,9 +117,13 @@ const draftsDocument = <Draft extends Schema.Top>(draft: Draft) =>
 const decodeDocument = Schema.decodeUnknownOption(draftsDocument(Schema.Unknown));
 const decodeDraft = Schema.decodeUnknownOption(SavedDraft);
 const encodeDocument = Schema.encodeUnknownSync(draftsDocument(SavedDraft));
+const UnreadableFiles = Schema.Struct({
+  attachments: Schema.optionalKey(ForwardCompatibleArray(SavedDraftAttachment)),
+});
 const decodeUnreadableFiles = Schema.decodeUnknownOption(
   Schema.Struct({
-    newChatPicks: Schema.Struct({ attachments: ForwardCompatibleArray(SavedDraftAttachment) }),
+    ...UnreadableFiles.fields,
+    newChatPicks: Schema.optionalKey(UnreadableFiles),
   }),
 );
 
@@ -124,19 +135,32 @@ const state = Atom.make<{
 export const composerDraftsAtom = Atom.map(state, (value) => value.drafts);
 export const composerDraftsReadyAtom = Atom.map(state, (value) => value.ready);
 
-/** Messages that have not left yet. The file keeps them ahead of what was typed since. */
+type DraftFile = typeof SavedDraftAttachment.Type;
+
+/** Messages no server has answered yet. The file keeps them ahead of what was typed since. */
 const unsentMessages = new Set<{
   readonly key: string;
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
-  readonly attachments: ReadonlyArray<typeof SavedDraftAttachment.Type>;
+  readonly attachments: ReadonlyArray<DraftFile>;
+  readonly unanswered: UnansweredSend | undefined;
 }>();
+
+/** Files that left a draft, by path, until a save deletes them. */
+const discarded = new Map<string, DraftFile>();
+
+/** Environments removed since the launch. A first read after that must not bring their drafts back. */
+const removedEnvironments = new Set<EnvironmentId>();
+const isRemoved = (key: string) =>
+  [...removedEnvironments].some((environmentId) => key.startsWith(`${environmentId}:`));
 
 // Drafts no composer can show. They are written back as they were read.
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
 let loading: Promise<boolean> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** Whether the last save failed, so the next flush saves again without an edit. */
+let unsaved = false;
 
 function mergeNewChatPicks(
   existing: ComposerDraft["newChatPicks"],
@@ -150,6 +174,18 @@ function mergeNewChatPicks(
   };
 }
 
+/** Drops the unreadable drafts of removed environments and returns their files. */
+function dropUnreadableDrafts(): ReadonlyArray<DraftFile> {
+  const files: DraftFile[] = [];
+  unreadableDrafts = unreadableDrafts.filter(({ key, draft }) => {
+    if (!isRemoved(key)) return true;
+    const read = Option.getOrUndefined(decodeUnreadableFiles(draft));
+    files.push(...(read?.attachments ?? []), ...(read?.newChatPicks?.attachments ?? []));
+    return false;
+  });
+  return files;
+}
+
 /** Resolves false when the file could not be read; the next call reads it again. */
 function load(): Promise<boolean> {
   loading ??= t3Platform()
@@ -157,12 +193,20 @@ function load(): Promise<boolean> {
     .then((raw) => {
       const document = raw === undefined ? undefined : decodeDocument(raw);
       const saved: Record<string, ComposerDraft> = {};
-      const savedFiles = new Map<string, ReadonlyArray<typeof SavedDraftAttachment.Type>>();
-      const droppedFiles: Array<typeof SavedDraftAttachment.Type> = [];
+      const savedFiles = new Map<string, ReadonlyArray<DraftFile>>();
+      const droppedFiles: DraftFile[] = [];
       if (document?._tag === "Some") {
         const read = readSavedDrafts(document.value, decodeDraft);
         unreadableDrafts = read.unreadableDrafts;
+        droppedFiles.push(...dropUnreadableDrafts());
         for (const [key, draft] of read.drafts) {
+          if (isRemoved(key)) {
+            droppedFiles.push(
+              ...(draft.attachments ?? []),
+              ...(draft.newChatPicks?.attachments ?? []),
+            );
+            continue;
+          }
           const records = draft.context?.records ?? [];
           const existing = saved[key];
           const newChat = existing?.newChat ?? draft.newChat;
@@ -171,6 +215,7 @@ function load(): Promise<boolean> {
             ...(existing ? putAhead(existing, draft.text, records) : { text: draft.text, records }),
             ...(newChat ? { newChat, newChatFromCache: true } : {}),
             ...(newChatPicks ? { newChatPicks } : {}),
+            ...(draft.unanswered && !existing ? { unanswered: draft.unanswered } : {}),
           };
           if (draft.attachments?.length) {
             savedFiles.set(
@@ -219,10 +264,7 @@ function load(): Promise<boolean> {
         restoreDraftFiles(savedFiles);
         appAtomRegistry.set(state, { drafts, ready: true });
       });
-      if (droppedFiles.length > 0) {
-        scheduleSave();
-        discardDraftFiles(droppedFiles);
-      }
+      discardDraftFiles(droppedFiles);
       return true;
     })
     .catch(() => {
@@ -236,8 +278,8 @@ function save() {
   // After the read, so a save never drops drafts the file holds.
   writes = writes
     .then(load)
-    .then((read) => {
-      if (!read) return;
+    .then(async (read) => {
+      if (!read) throw new Error("The saved drafts could not be read.");
       const current = { ...appAtomRegistry.get(state).drafts };
       const files = new Map(
         Object.entries(appAtomRegistry.get(draftFilesAtom)).flatMap(([key, { attachments }]) =>
@@ -246,8 +288,8 @@ function save() {
         ),
       );
       // Newest first, because each goes on top of the one before.
-      for (const { key, text, records, attachments } of [...unsentMessages].reverse()) {
-        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records);
+      for (const { key, text, records, attachments, unanswered } of [...unsentMessages].reverse()) {
+        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records, unanswered);
         files.set(key, mergeSavedDraftAttachments(attachments, files.get(key) ?? []));
       }
       for (const key of files.keys()) current[key] ??= EMPTY_DRAFT;
@@ -265,6 +307,7 @@ function save() {
                     ...(draft.newChat ? { newChat: draft.newChat } : {}),
                     ...(draft.newChatPicks ? { newChatPicks: draft.newChatPicks } : {}),
                     ...(files.get(key)?.length ? { attachments: files.get(key) } : {}),
+                    ...(draft.unanswered ? { unanswered: draft.unanswered } : {}),
                     // One draft over the limit would stop the save of all of them.
                     ...(draft.records.length > 0
                       ? {
@@ -279,17 +322,41 @@ function save() {
               ],
         ),
       );
-      return t3Platform().writeCacheFile(
-        DRAFTS_FILE,
-        encodeDocument({
-          version: 1,
-          drafts,
-          ...(unreadableDrafts.length > 0 ? { unreadableDrafts } : {}),
-        }),
-      );
+      const document = encodeDocument({
+        version: 1,
+        drafts,
+        ...(unreadableDrafts.length > 0 ? { unreadableDrafts } : {}),
+      });
+      await t3Platform().writeCacheFile(DRAFTS_FILE, document);
+      unsaved = false;
+      deleteDiscardedFiles(document);
     })
-    // A failed write leaves the draft in memory; the next edit writes again.
-    .catch(() => undefined);
+    // The draft stays in memory; the next edit or flush writes again.
+    .catch(() => {
+      unsaved = true;
+    });
+}
+
+/**
+ * The only place that deletes a draft's files: after a save that worked, and only those that
+ * neither the saved drafts nor any draft in memory names, such as one the files moved to.
+ */
+function deleteDiscardedFiles(saved: string): void {
+  const inMemory = new Set(
+    [
+      ...Object.values(appAtomRegistry.get(draftFilesAtom)),
+      ...Object.values(appAtomRegistry.get(state).drafts).map((draft) => draft.newChatPicks),
+      ...unsentMessages,
+    ].flatMap((holder) => holder?.attachments.map((file) => file.path) ?? []),
+  );
+  for (const [path, file] of discarded) {
+    if (inMemory.has(path)) {
+      discarded.delete(path);
+    } else if (!saved.includes(JSON.stringify(path))) {
+      discarded.delete(path);
+      discardAttachmentFiles([file]);
+    }
+  }
 }
 
 export function scheduleSave() {
@@ -302,7 +369,7 @@ export function scheduleSave() {
 
 /** Writes a pending save now, before the OS can suspend the app ahead of its timer. */
 export function flushComposerDrafts(): Promise<void> {
-  if (timer !== undefined) {
+  if (timer !== undefined || unsaved) {
     clearTimeout(timer);
     timer = undefined;
     save();
@@ -310,17 +377,21 @@ export function flushComposerDrafts(): Promise<void> {
   return writes;
 }
 
-/** Deletes files that left their draft, once the saved drafts no longer name them. */
-export function discardDraftFiles(files: ReadonlyArray<typeof SavedDraftAttachment.Type>): void {
-  if (files.length > 0) void flushComposerDrafts().then(() => discardAttachmentFiles(files));
+/** Lets go of files that left their draft; {@linkcode deleteDiscardedFiles} deletes them. */
+export function discardDraftFiles(files: ReadonlyArray<DraftFile>): void {
+  if (files.length === 0) return;
+  for (const file of files) discarded.set(file.path, file);
+  scheduleSave();
+  void flushComposerDrafts();
 }
 
 function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft) {
   void load();
   const current = appAtomRegistry.get(state);
+  const { unanswered: _unanswered, ...draft } = current.drafts[key] ?? EMPTY_DRAFT;
   appAtomRegistry.set(state, {
     ...current,
-    drafts: { ...current.drafts, [key]: transform(current.drafts[key] ?? EMPTY_DRAFT) },
+    drafts: { ...current.drafts, [key]: transform(draft) },
   });
   scheduleSave();
 }
@@ -393,14 +464,18 @@ export function clearComposerDraft(key: string): void {
   update(key, ({ text: _text, records: _records, ...newChat }) => ({ ...EMPTY_DRAFT, ...newChat }));
 }
 
-/** Keeps a sent message in the file, though its composer is clear, until the returned call. */
+/**
+ * Keeps a sent message in the file, though its composer is clear, until the returned call. That
+ * comes with the server's answer: until then a restart puts the message back in the draft.
+ */
 export function keepUnsentMessage(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
-  attachments: ReadonlyArray<typeof SavedDraftAttachment.Type> = [],
+  attachments: ReadonlyArray<DraftFile> = [],
+  unanswered?: UnansweredSend,
 ): () => void {
-  const message = { key, text, records, attachments };
+  const message = { key, text, records, attachments, unanswered };
   unsentMessages.add(message);
   scheduleSave();
   return () => {
@@ -410,42 +485,43 @@ export function keepUnsentMessage(
 
 /** Moves `from`'s text and records over `to`'s, e.g. an edit whose queued message started. */
 export function moveComposerDraft(from: string, to: string): void {
-  const draft = readComposerDraft(from);
+  const { unanswered: _unanswered, ...draft } = readComposerDraft(from);
   update(to, () => draft);
   clearComposerDraft(from);
 }
 
 // A removed environment's drafts go with it, its threads' and their queued edits'.
 clearWhenEnvironmentRemoved(async (environmentId) => {
+  removedEnvironments.add(environmentId);
   await load();
   for (const message of unsentMessages) {
     if (message.key.startsWith(`${environmentId}:`)) unsentMessages.delete(message);
   }
   const current = appAtomRegistry.get(state);
   const drafts = { ...current.drafts };
+  const files = [...dropUnreadableDrafts()];
   for (const [key, draft] of Object.entries(drafts)) {
     if (!key.startsWith(`${environmentId}:`)) continue;
     // A failed outbox read can leave cached files outside the live attachment map.
-    if (draft.newChatPicks) discardAttachmentFiles(draft.newChatPicks.attachments);
+    files.push(...(draft.newChatPicks?.attachments ?? []));
     delete drafts[key];
   }
-  unreadableDrafts = unreadableDrafts.filter(({ key, draft }) => {
-    if (!key.startsWith(`${environmentId}:`)) return true;
-    const files = decodeUnreadableFiles(draft);
-    if (Option.isSome(files)) discardAttachmentFiles(files.value.newChatPicks.attachments);
-    return false;
-  });
   appAtomRegistry.set(state, { ...current, drafts });
   scheduleSave();
+  discardDraftFiles(files);
 });
 
 function putAhead(
   draft: ComposerDraft,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
+  unanswered?: UnansweredSend,
 ): ComposerDraft {
+  const { unanswered: _unanswered, ...rest } = draft;
   return {
-    ...draft,
+    ...rest,
+    // With other text behind it, it is no longer the message that was sent.
+    ...(unanswered && draft.text === "" ? { unanswered } : {}),
     text:
       text === "" || draft.text === text
         ? draft.text
@@ -466,8 +542,9 @@ export function restoreComposerDraft(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
+  unanswered?: UnansweredSend,
 ): void {
-  update(key, (draft) => putAhead(draft, text, records));
+  update(key, (draft) => putAhead(draft, text, records, unanswered));
 }
 
 const freshSessionFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));
