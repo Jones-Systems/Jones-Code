@@ -22,8 +22,13 @@ export interface AccountObservation {
 export type PaidUsageEvidence = Pick<AccountObservation, "earlierIdentity"> &
   Required<Pick<AccountObservation, "accountIdentity" | "billingSafety">>;
 
-/** Older clients refuse a reason they do not know, so `candidateDrop` never sends the last one. */
-export type AccountDropReason = AccountRoutingDropReason | "usageAccessOff";
+/** Older clients refuse a reason they do not know, so `candidateDrop` replaces these. */
+const DETAILED_REASONS = {
+  usageAccessOff: "identityUnverified",
+  recordUnreadable: "identityMissing",
+} as const satisfies Record<string, AccountRoutingDropReason>;
+
+export type AccountDropReason = AccountRoutingDropReason | keyof typeof DETAILED_REASONS;
 
 export interface AccountDrop {
   readonly instanceId: ProviderInstanceId;
@@ -35,8 +40,8 @@ export const candidateDrop = ({
   instanceId,
   reason,
 }: AccountDrop): NonNullable<(typeof AccountRoutingPreview.Type)["candidateDrops"]>[number] =>
-  reason === "usageAccessOff"
-    ? { instanceId, reason: "identityUnverified", detail: reason }
+  reason === "usageAccessOff" || reason === "recordUnreadable"
+    ? { instanceId, reason: DETAILED_REASONS[reason], detail: reason }
     : { instanceId, reason };
 
 export interface FamilyAdapter extends FamilyRoutingTraits {
@@ -52,6 +57,7 @@ export interface FamilyAdapter extends FamilyRoutingTraits {
 const DROPPED: Readonly<Record<AccountDropReason, string>> = {
   identityMissing: "no saved sign-in was found",
   identityUnverified: "its account could not be confirmed",
+  recordUnreadable: "its local account record could not be read",
   usageAccessOff: "Usage access is off",
   settingsOverride: "it is turned off for this project, or settings replace its sign-in",
   modelUnsupported: "it cannot run this model with these options",
@@ -69,7 +75,9 @@ export function noAccountMessage(drops: ReadonlyArray<AccountDrop>): string {
     drops.some(({ reason }) => reasons.includes(reason));
   const why = drops.map(({ instanceId, reason }) => `${instanceId}: ${DROPPED[reason]}`).join("; ");
   const next = [
-    ...(dropped("probeError", "probeTimeout", "identityUnverified") ? ["retry the launch"] : []),
+    ...(dropped("probeError", "probeTimeout", "identityUnverified", "recordUnreadable")
+      ? ["retry the launch"]
+      : []),
     ...(dropped("modelUnsupported") ? ["choose a model and options an account supports"] : []),
     ...(dropped("modeUnsupported") ? ["choose another access mode"] : []),
     "select a specific account",

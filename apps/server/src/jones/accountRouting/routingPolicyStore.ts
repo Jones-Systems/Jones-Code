@@ -13,19 +13,22 @@ import {
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
 import {
+  makeAccountLinkStore,
   namesAccount,
   NO_ACCOUNT_LINKS,
   relink,
   relinkPolicy,
+  spreadBlocks,
   type AccountLinks,
 } from "./accountLinks.ts";
-import { makeClaudeBillingStore } from "./claudeBilling.ts";
+import { billingAnswers, makeClaudeBillingStore } from "./claudeBilling.ts";
 import { makeReactiveLimitStore, reconciledLimits } from "./reactiveAccountLimits.ts";
 import type { FamilyRoutingTraits } from "./policy.ts";
 import {
   activeRoutingRule,
   evaluateRoutingPolicy,
   FamilyRoutingPolicy,
+  liveBilling,
   PhaseLatchReason,
   reroutesAgentPins,
   validateRoutingPolicy,
@@ -96,6 +99,7 @@ function samePhaseProgress(previous: AccountRoutingRule, next: AccountRoutingRul
 export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTablePresence) => {
   const limits = makeReactiveLimitStore(sql, tables);
   const billing = makeClaudeBillingStore(sql, tables);
+  const links = makeAccountLinkStore(sql, tables);
   const available = tables("jones_account_routing_policies");
 
   const readPolicy = Effect.fn("RoutingPolicyStore.readPolicy")(function* (
@@ -264,14 +268,15 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     const activeLimits = (rows: typeof stored) =>
       reconciledLimits(relink(links, rows), input.candidates, now);
     for (const row of stored) if (activeLimits([row]).length === 0) yield* limits.clear(row);
+    const answers = billingAnswers(links, liveBilling(input.billingObservations ?? [], now));
     const reportedBilling = input.traits?.requiresPaidSafety
-      ? yield* billing.read(now, links)
+      ? yield* billing.read(now, links, answers)
       : undefined;
     // Read and evaluate under the same transaction as the latch writes so concurrent
     // edits and admissions cannot commit results calculated for a different phase.
     const evaluation = evaluateRoutingPolicy({
       ...input,
-      limits: activeLimits(stored),
+      limits: spreadBlocks(links, activeLimits(stored)),
       ...(reportedBilling === undefined ? {} : { reportedBilling }),
       ...(saved
         ? {
@@ -282,8 +287,8 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
       now,
     });
     // The check before the prompt reads what is saved, and its launcher may not see this itself.
-    for (const [accountKey, reading] of reportedBilling ?? [])
-      if (!evaluation.reportedBilling.has(accountKey)) yield* billing.clear(reading, links);
+    for (const [accountKey, checkedOffAt] of answers)
+      yield* billing.clear(accountKey, checkedOffAt, links);
     if (!saved) return { ...evaluation, policyRevision: 0, familyEpoch: 0 };
     for (const {
       ruleId,
@@ -313,7 +318,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { ...evaluation, policyRevision: saved.policy.revision, familyEpoch: epoch };
   }, sql.withTransaction);
 
-  return { limits, billing, read, readEpoch, peek, save, rearm, evaluate };
+  return { limits, billing, links, read, readEpoch, peek, save, rearm, evaluate };
 };
 
 export class RoutingPolicyStore extends Context.Service<

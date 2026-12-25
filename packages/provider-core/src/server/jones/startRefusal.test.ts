@@ -187,6 +187,7 @@ describe("makeProviderFailure start refusals", () => {
       ["timeout", /too busy to confirm .* nobody needs to sign in\./],
       ["busy", /still finishing earlier work .* nobody needs to sign in\./],
       ["unanswered", /did not say which subscription .* if it keeps failing/],
+      ["record_unreadable", /account could not be read\. .* start a new thread on a specific/],
       [CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL, /process ended .* nobody needs to sign in\./],
     ] as const) {
       const { message, retryable, transient } = refusal(reason);
@@ -197,6 +198,10 @@ describe("makeProviderFailure start refusals", () => {
       assert.equal(transient, reason === "timeout");
     }
     assert.match(refusal("usage_access").message, /needs Usage access/);
+    // A new thread takes the account under the key it can prove now.
+    const lost = refusal("record_changed");
+    assert.match(lost.message, /not sent\. Start a new thread; nobody needs to sign in\.$/);
+    assert.isFalse(lost.retryable);
     const refused = refusal("private-account@example.invalid");
     assert.match(refused.message, /Check the selected login and try again\.$/);
     assert.isNull(refused.retryable);

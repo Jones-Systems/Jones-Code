@@ -7229,6 +7229,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         environment,
         account,
         digest,
+        links: routingPolicyStore?.links,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -7277,6 +7278,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         binaryPath: adapterOptions.settings.binaryPath,
         environment,
         account,
+        links: routingPolicyStore?.links,
       });
       return identity && accountIdentityDigest(CLAUDE_PROVIDER, identity);
     },

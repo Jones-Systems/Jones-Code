@@ -26,7 +26,14 @@ import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { normalizeLaunchOptions } from "../mcp/booleanOptionValues.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { currentKey, linkAccounts, namesAccount, relink, relinkPolicy } from "./accountLinks.ts";
+import {
+  blockedKeys,
+  currentKey,
+  linkAccounts,
+  relink,
+  relinkPolicy,
+  spreadBlocks,
+} from "./accountLinks.ts";
 import {
   familyAdapterFor,
   noAccountMessage,
@@ -35,9 +42,10 @@ import {
   type AccountObservation,
   type PaidUsageEvidence,
 } from "./accountObservation.ts";
+import { billingAnswers, withoutAnswer } from "./claudeBilling.ts";
 import { readRoutingEvidence } from "./policy.ts";
 import { reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
-import { evaluateRoutingPolicy } from "./routingPolicy.ts";
+import { evaluateRoutingPolicy, liveBilling } from "./routingPolicy.ts";
 import { RoutingPolicyStore, type makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 
 export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRoutingError>()(
@@ -124,7 +132,10 @@ export interface SelectAutoAccountInput {
   /** A pre-prompt replacement must exclude every alias, even after a fresh healthy probe. */
   readonly excludedAccountDigest?: string;
   readonly preferredInstanceId?: ModelSelection["instanceId"];
-  readonly routingPolicyStore?: Pick<ReturnType<typeof makeRoutingPolicyStore>, "evaluate">;
+  readonly routingPolicyStore?: Pick<
+    ReturnType<typeof makeRoutingPolicyStore>,
+    "evaluate" | "links"
+  >;
 }
 
 interface CandidateObservation {
@@ -325,12 +336,19 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
     }
   }
   const keyOf = (identity: string) => accountIdentityDigest(family.driverKind, identity);
-  const links = linkAccounts(
-    observations.map(({ observation: { accountIdentity, earlierIdentity } }) => ({
-      key: keyOf(accountIdentity),
-      earlierKey: earlierIdentity === undefined ? undefined : keyOf(earlierIdentity),
-    })),
+  const verified = observations.flatMap(({ observation: { accountIdentity, earlierIdentity } }) =>
+    earlierIdentity === undefined
+      ? []
+      : [{ key: keyOf(accountIdentity), earlierKey: keyOf(earlierIdentity) }],
   );
+  const service = yield* Effect.serviceOption(RoutingPolicyStore);
+  const linkStore =
+    input.routingPolicyStore ??
+    Option.getOrUndefined(service) ??
+    registry.accountRoutingPolicyStore;
+  const links = linkStore
+    ? yield* linkStore.links.learn(verified).pipe(Effect.mapError(verificationUnavailable))
+    : linkAccounts(verified);
   for (const { instance, snapshot, observation } of observations) {
     if (
       !projectEnabled(instance.instanceId, settings) ||
@@ -342,11 +360,17 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
     // Its launcher can prove only its own key, even when a sibling shows the account's current one.
     const bindingDigest = keyOf(observation.accountIdentity);
     const digest = currentKey(links, bindingDigest);
+    const { accountIdentity, earlierIdentity, billingSafety: observedBilling } = observation;
+    const billingSafety =
+      observedBilling !== undefined && accountIdentity === earlierIdentity
+        ? (at: number) => withoutAnswer(observedBilling(at))
+        : observedBilling;
     if (family.requiresPaidSafety) {
       billingObservations.push({
         instanceId: instance.instanceId,
         accountKey: digest,
-        observe: observation.billingSafety,
+        bindingDigest,
+        observe: billingSafety,
       });
     }
     if (!modeAdmitted.has(instance.instanceId) || !("models" in observation)) continue;
@@ -395,9 +419,7 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
         allowance,
         accountIdentityDigest: digest,
         bindingDigest,
-        ...(observation.billingSafety === undefined
-          ? {}
-          : { billingSafety: observation.billingSafety }),
+        ...(billingSafety === undefined ? {} : { billingSafety }),
         allowanceKey: selection.model,
         ...(evidence === undefined ? {} : { evidence }),
         selection,
@@ -447,7 +469,7 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
     candidates: observed.members.filter(
       (member) =>
         input.excludedAccountDigest === undefined ||
-        !namesAccount(links, input.excludedAccountDigest, member.accountIdentityDigest),
+        !blockedKeys(links, input.excludedAccountDigest).includes(member.accountIdentityDigest),
     ),
     links,
     ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
@@ -479,11 +501,17 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
           .read(observed.family, now)
           .pipe(Effect.mapError(verificationUnavailable))
       : transientLimits(observed.family, now);
-  const activeLimits = reconciledLimits(relink(links, limits), evaluationInput.candidates, now);
+  const activeLimits = spreadBlocks(
+    links,
+    reconciledLimits(relink(links, limits), evaluationInput.candidates, now),
+  );
+  const answers = billingAnswers(links, liveBilling(observed.billingObservations, now));
   const reportedBilling =
     live || !store || !observed.traits.requiresPaidSafety
       ? undefined
-      : yield* store.billing.read(now, links).pipe(Effect.mapError(verificationUnavailable));
+      : yield* store.billing
+          .read(now, links, answers)
+          .pipe(Effect.mapError(verificationUnavailable));
   const evaluation =
     live ??
     evaluateRoutingPolicy({

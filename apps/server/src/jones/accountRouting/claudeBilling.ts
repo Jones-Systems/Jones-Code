@@ -7,9 +7,14 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/claudeEvaluatorLaunch.ts";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import { NO_ACCOUNT_LINKS, relink, savedKeys } from "./accountLinks.ts";
+import {
+  earlierKeys,
+  mayBeSameAccount,
+  NO_ACCOUNT_LINKS,
+  type AccountLinks,
+} from "./accountLinks.ts";
 import { claudeFleetLauncherAlias } from "./claudeFleetIdentity.ts";
-import type { ReportedBilling } from "./policy.ts";
+import type { ObservedPaidSafety, ReportedBilling } from "./policy.ts";
 
 const ENABLED_READING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // Claude can take minutes to start and name its account.
@@ -60,40 +65,126 @@ export interface ClaudeBillingReading {
   readonly observedAt: number;
 }
 
+/** What counts for each account now, by the key that account can prove. */
 export type ReportedBillingByAccount = ReadonlyMap<AccountKey, ClaudeBillingReading>;
 
-/** Whether a reading saved under one of an account's keys replaces one saved under another. */
-function supersedes(row: ClaudeBillingReading, other: ClaudeBillingReading, now: number) {
+/** A live check, under the key its launcher can prove. */
+export interface LiveBilling {
+  readonly accountKey: AccountKey;
+  readonly safety: ObservedPaidSafety;
+}
+
+/**
+ * When a live check last found extra usage off for each account, unless a launcher that may be on
+ * the same account still finds it on. A live off can also mean out of credits, so it answers an
+ * "on" and never stands in for an "off".
+ */
+export function billingAnswers(
+  links: AccountLinks,
+  live: ReadonlyArray<LiveBilling>,
+): ReadonlyMap<AccountKey, number> {
+  const answers = new Map<AccountKey, number>();
+  for (const { accountKey, safety } of live) {
+    if (safety.offAt === undefined) continue;
+    if (
+      live.some(
+        (other) =>
+          other.safety.status === "on" && mayBeSameAccount(links, other.accountKey, accountKey),
+      )
+    )
+      continue;
+    answers.set(accountKey, Math.max(safety.offAt, answers.get(accountKey) ?? -Infinity));
+  }
+  return answers;
+}
+
+/**
+ * A live check without its time, for a launcher that only a fleet receipt names. The receipt
+ * cannot say which organization the check was about, so it must not answer anyone's "on".
+ */
+export function withoutAnswer({ offAt: _, ...safety }: ObservedPaidSafety): ObservedPaidSafety {
+  return safety;
+}
+
+const SEVERITY: Readonly<Record<ReportedBilling, number>> = { off: 0, limited: 1, on: 2 };
+
+/** Whether an account's own reading replaces one that a launcher with only a receipt saved. */
+function supersedes(own: ClaudeBillingReading, other: ClaudeBillingReading, now: number) {
   // A row dated after now predates a clock correction, so any other row replaces it.
-  if (row.observedAt > now !== other.observedAt > now) return other.observedAt > now;
-  return row.observedAt === other.observedAt
-    ? row.state !== "off"
-    : row.observedAt > other.observedAt;
+  if (own.observedAt > now !== other.observedAt > now) return other.observedAt > now;
+  return own.observedAt > other.observedAt;
+}
+
+/**
+ * The reading that counts for one account. An "off" speaks only for the key it was saved under.
+ * An "on" or "limited" also speaks for each account that key may name: a receipt's key names an
+ * email, which can belong to several organizations. Only an account that proves its own full key
+ * can answer what was saved under its receipt.
+ */
+function countedReading(
+  key: AccountKey,
+  rows: ReadonlyMap<AccountKey, ClaudeBillingReading>,
+  links: AccountLinks,
+  answers: ReadonlyMap<AccountKey, number>,
+  now: number,
+) {
+  const own = rows.get(key);
+  const answered = ({ state, observedAt }: ClaudeBillingReading, by: AccountKey) =>
+    state === "on" && (answers.get(by) ?? -Infinity) > observedAt;
+  const related = (keys: ReadonlyArray<AccountKey>) =>
+    keys.flatMap((other) => {
+      const row = other === key ? undefined : rows.get(other);
+      return row === undefined || row.state === "off" ? [] : [row];
+    });
+  const counted = [
+    ...(own === undefined || answered(own, key) ? [] : [own]),
+    // Only a receipt names this launcher, so it may be on any account the receipt leads to.
+    ...related(links.get(key) ?? []).filter((row) => !answered(row, row.accountKey)),
+    ...related(earlierKeys(links, key)).filter(
+      (row) => !answered(row, key) && !(own && supersedes(own, row, now)),
+    ),
+  ];
+  return counted.toSorted(
+    (a, b) => SEVERITY[b.state] - SEVERITY[a.state] || b.observedAt - a.observedAt,
+  )[0];
 }
 
 /** The latest reading for each account on this server. Without the Jones table nothing is saved. */
 export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTablePresence) {
   const available = tables("jones_claude_billing_readings");
+  const linksAvailable = tables("jones_claude_account_links");
 
   /** An off reading stands until a newer one. The others lapse, so a stale one cannot block. */
-  const read = Effect.fn("ClaudeBilling.read")(function* (now: number, links = NO_ACCOUNT_LINKS) {
-    if (!(yield* available)) return new Map() as ReportedBillingByAccount;
-    const rows = yield* sql<ClaudeBillingReading>`SELECT account_key AS accountKey, state,
+  const read = Effect.fn("ClaudeBilling.read")(function* (
+    now: number,
+    links = NO_ACCOUNT_LINKS,
+    answers: ReturnType<typeof billingAnswers> = new Map(),
+  ) {
+    const reported = new Map<AccountKey, ClaudeBillingReading>();
+    if (!(yield* available)) return reported as ReportedBillingByAccount;
+    const saved = yield* sql<ClaudeBillingReading>`SELECT account_key AS accountKey, state,
       observed_at AS observedAt FROM jones_claude_billing_readings`;
-    const latest = new Map<AccountKey, ClaudeBillingReading>();
-    for (const row of relink(links, rows)) {
-      const other = latest.get(row.accountKey);
-      if (other === undefined || supersedes(row, other, now)) latest.set(row.accountKey, row);
+    const rows = new Map(
+      saved.flatMap((row) =>
+        // Either side of now, so a clock set back cannot drop or extend a veto.
+        row.state === "off" || Math.abs(now - row.observedAt) < ENABLED_READING_MAX_AGE_MS
+          ? [[row.accountKey, row]]
+          : [],
+      ),
+    );
+    const known = new Map(answers);
+    if (links.size > 0 && (yield* linksAvailable)) {
+      const checks = yield* sql<{ accountKey: AccountKey; checkedOffAt: number }>`
+        SELECT account_key AS accountKey, checked_off_at AS checkedOffAt
+        FROM jones_claude_account_links WHERE checked_off_at IS NOT NULL`;
+      for (const { accountKey, checkedOffAt } of checks)
+        known.set(accountKey, Math.max(checkedOffAt, known.get(accountKey) ?? -Infinity));
     }
-    return new Map(
-      [...latest.values()]
-        .filter(
-          ({ state, observedAt }) =>
-            // Either side of now, so a clock set back cannot drop or extend a veto.
-            state === "off" || Math.abs(now - observedAt) < ENABLED_READING_MAX_AGE_MS,
-        )
-        .map((reading) => [reading.accountKey, reading]),
-    ) as ReportedBillingByAccount;
+    for (const key of new Set([...rows.keys(), ...links.keys(), ...[...links.values()].flat()])) {
+      const reading = countedReading(key, rows, links, known, now);
+      if (reading !== undefined) reported.set(key, reading);
+    }
+    return reported as ReportedBillingByAccount;
   });
 
   const record = Effect.fn("ClaudeBilling.record")(function* (reading: ClaudeBillingReading) {
@@ -108,16 +199,23 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
         OR (observed_at = excluded.observed_at AND excluded.state <> 'off')`;
   });
 
-  /** Forgets a report that a newer live check contradicts. A report saved since then stays. */
+  /** Keeps a live check's answer for the next launch. A report saved since the check stays. */
   const clear = Effect.fn("ClaudeBilling.clear")(function* (
-    { accountKey, state, observedAt }: ClaudeBillingReading,
+    accountKey: AccountKey,
+    checkedOffAt: number,
     links = NO_ACCOUNT_LINKS,
   ) {
     if (!(yield* available)) return;
-    // The account's earlier key can hold this report, or an older one that would resurface.
     yield* sql`DELETE FROM jones_claude_billing_readings
-      WHERE ${sql.in("account_key", savedKeys(links, accountKey))}
-        AND state = ${state} AND observed_at <= ${observedAt}`;
+      WHERE account_key = ${accountKey} AND state = 'on' AND observed_at < ${checkedOffAt}`;
+    const earlier = earlierKeys(links, accountKey);
+    if (earlier.length === 0 || !(yield* linksAvailable)) return;
+    // Another account can share the receipt, so its report stays. It no longer counts here.
+    yield* sql`INSERT INTO jones_claude_account_links (account_key, earlier_key, checked_off_at)
+      SELECT ${accountKey}, account_key, ${checkedOffAt} FROM jones_claude_billing_readings
+      WHERE ${sql.in("account_key", earlier)} AND state = 'on' AND observed_at < ${checkedOffAt}
+      ON CONFLICT(account_key) DO UPDATE SET checked_off_at = excluded.checked_off_at
+      WHERE checked_off_at IS NULL OR checked_off_at < excluded.checked_off_at`;
   });
 
   return { available, read, record, clear };

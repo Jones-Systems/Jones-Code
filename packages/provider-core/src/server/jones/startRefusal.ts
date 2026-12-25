@@ -114,6 +114,17 @@ export function claudeAccountCheckFailure(reason: unknown): {
       return retry("Claude's process ended while its subscription was being checked.");
     case "usage_access":
       return { message: claudeAutoAllowanceMessage(reason), retryable: null };
+    case "record_unreadable":
+      return retry(
+        "This computer's record of the Claude account could not be read.",
+        "Retry the turn; if it keeps failing, start a new thread on a specific Claude account.",
+      );
+    case "record_changed":
+      return {
+        message:
+          "This computer's record of the Claude account is gone, or no longer names this thread's subscription. The prompt was not sent. Start a new thread; nobody needs to sign in.",
+        retryable: false,
+      };
     default:
       return {
         message:

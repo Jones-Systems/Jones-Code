@@ -165,16 +165,17 @@ function claudeRegistry(workspaceRoot: string, instances: readonly ProviderInsta
   );
 }
 
-/** Selection, preview and advisory over these instances, with their own empty database. */
+/** Selection, preview and advisory over these instances, with their own empty database by default. */
 export const claudeRoutingLayer = <E>(
   registry: Layer.Layer<Layer.Success<ReturnType<typeof claudeRegistry>>, E>,
   providerInstances: Record<string, { driver: ProviderDriverKind; enabled: boolean }>,
+  filename = ":memory:",
 ) =>
   RoutingControl.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(registry, ServerSettings.layerTest({ providerInstances }), policyLayer),
     ),
-    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+    Layer.provideMerge(NodeSqliteClient.layer({ filename })),
   );
 
 /** Run the driver's registered observer through all three Auto lookup paths. */
@@ -338,13 +339,20 @@ export const claudeFleetHost = Effect.fn("claudeFleetHost")(function* (
     launcher: { tokenSource: "oauth_token", apiProvider: "firstParty" } as Record<string, string>,
     companionEmail: fleetOwner.email as string,
     companionPaid: false,
-    /** Whether the receiver hangs, as on a busy host. Each hung call offers to `stalls`. */
-    receiverStalls: false,
+    /** What hangs, as on a busy host. Each hung call offers to `stalls`. */
+    stalled: undefined as "receiver" | "initialize" | "settings" | "version" | undefined,
   };
   const stalls = yield* Queue.unbounded<void>();
+  const answer = async <A>(call: "initialize" | "settings", value: A): Promise<A> => {
+    if (state.stalled !== call) return value;
+    Queue.offerUnsafe(stalls, undefined);
+    return new Promise(() => {});
+  };
   const hostSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const spawner = ChildProcessSpawner.make((command) =>
-    state.receiverStalls && command._tag === "StandardCommand" && command.command === receiver
+    command._tag === "StandardCommand" &&
+    ((state.stalled === "receiver" && command.command === receiver) ||
+      (state.stalled === "version" && command.args.includes("--version")))
       ? Queue.offer(stalls, undefined).pipe(Effect.andThen(Effect.never))
       : hostSpawner.spawn(command),
   );
@@ -354,20 +362,21 @@ export const claudeFleetHost = Effect.fn("claudeFleetHost")(function* (
   const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
     const native = options?.pathToClaudeCodeExecutable === nativeBinary;
     return {
-      initializationResult: async () => ({
-        account: native
-          ? {
-              email: state.companionEmail,
-              organization: fleetOwner.organization,
-              subscriptionType: "pro",
-              tokenSource: "oauth",
-              apiProvider: "firstParty",
-            }
-          : state.launcher,
-        commands: [],
-        models: [{ value: fleetOwner.model, displayName: "Sonnet", description: "" }],
-      }),
-      getSettings: async () => ({ effective: {}, sources: [] }),
+      initializationResult: () =>
+        answer("initialize", {
+          account: native
+            ? {
+                email: state.companionEmail,
+                organization: fleetOwner.organization,
+                subscriptionType: "pro",
+                tokenSource: "oauth",
+                apiProvider: "firstParty",
+              }
+            : state.launcher,
+          commands: [],
+          models: [{ value: fleetOwner.model, displayName: "Sonnet", description: "" }],
+        }),
+      getSettings: () => answer("settings", { effective: {}, sources: [] }),
       usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () =>
         native
           ? {
@@ -440,8 +449,11 @@ export const claudeFleetHost = Effect.fn("claudeFleetHost")(function* (
         },
       }),
     ),
-    layer: claudeRoutingLayer(claudeRegistry(home, [instance]), {
-      [provider.instanceId]: { driver: provider.driver, enabled: true },
-    }),
+    /** Provide it again with `local` to restart the server on the same database. */
+    layer: claudeRoutingLayer(
+      claudeRegistry(home, [instance]),
+      { [provider.instanceId]: { driver: provider.driver, enabled: true } },
+      path.join(home, "state.sqlite"),
+    ),
   };
 });

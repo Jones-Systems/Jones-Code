@@ -13,6 +13,7 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
   checkClaudeProviderStatus,
+  CLAUDE_VERSION_CHECK_TIMED_OUT,
   parseClaudeEffortCapSources,
   probeClaudeCapabilities,
   type ClaudeCapabilitiesProbe,
@@ -36,14 +37,18 @@ import {
   isReportedUsagePercent,
   paidSafety,
   readRoutingEvidence,
-  reconciledBilling,
   withRoutingEvidence,
   type AllowanceWindow,
   type AccountAllowance,
   type ObservedPaidSafety,
 } from "./policy.ts";
 
-import type { ReportedBillingByAccount } from "./claudeBilling.ts";
+import {
+  billingAnswers,
+  withoutAnswer,
+  type LiveBilling,
+  type ReportedBillingByAccount,
+} from "./claudeBilling.ts";
 import { matchingLimit, reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
 import type { RoutingPolicyStore } from "./routingPolicyStore.ts";
 import { timestamp as routingTimestamp } from "./routingPolicy.ts";
@@ -51,10 +56,13 @@ import { accountIdentityDigest } from "./accountBinding.ts";
 import type { PaidUsageEvidence } from "./accountObservation.ts";
 import {
   currentKey,
+  earlierKeys,
   linkAccounts,
-  NO_ACCOUNT_LINKS,
   relink,
+  spreadBlocks,
+  type AccountLink,
   type AccountLinks,
+  type makeAccountLinkStore,
 } from "./accountLinks.ts";
 import {
   claudeEmailDigest,
@@ -292,6 +300,7 @@ const earlierClaudeIdentity = (email: string) => claudeReceiptIdentity(claudeEma
 
 /**
  * "timeout" means the fleet's receiver did not answer in time, so the account may still be fine.
+ * "unreadable" means the local record could not be read, so it says nothing either way.
  * An account with a complete local record keeps the identity that record gives. Only a fleet
  * launcher can do without one, and then its receipt names the account.
  */
@@ -304,13 +313,14 @@ const verifyClaudeAccount = Effect.fn("AccountRouting.verifyClaudeAccount")(func
   readonly usageAccess: Effect.Effect<boolean>;
   readonly discoverCompanion?: boolean;
 }): Effect.fn.Return<
-  VerifiedClaudeAccount | "timeout" | undefined,
+  VerifiedClaudeAccount | "timeout" | "unreadable" | undefined,
   never,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > {
   if (!input.usageAccess || !(yield* input.usageAccess)) return undefined;
   const record = yield* readClaudeAccountMetadata(input.accountConfigPath);
-  if (record.status === "unreadable" || !(yield* input.usageAccess)) return undefined;
+  if (!(yield* input.usageAccess)) return undefined;
+  if (record.status === "unreadable") return record.status;
 
   const account = input.account;
   if (record.status === "complete" && hasClaudeSubscription(account)) {
@@ -354,12 +364,33 @@ const verifyClaudeAccount = Effect.fn("AccountRouting.verifyClaudeAccount")(func
 
 export { verifyClaudeAccount };
 
-export const verifyClaudeAutoIdentity = (input: Parameters<typeof verifyClaudeAccount>[0]) =>
+const accountKey = (identity: string) => accountIdentityDigest("claudeAgent", identity);
+
+const accountLink = (account: Pick<VerifiedClaudeAccount, "identity" | "earlierIdentity">) => ({
+  key: accountKey(account.identity),
+  earlierKey: accountKey(account.earlierIdentity),
+});
+
+type VerifyInput = Parameters<typeof verifyClaudeAccount>[0] & {
+  /** Saves which full record this account had, in case the record is lost later. */
+  readonly links: ReturnType<typeof makeAccountLinkStore> | undefined;
+};
+
+const verifyAndLink = (input: VerifyInput) =>
   verifyClaudeAccount(input).pipe(
-    Effect.map((account) => (typeof account === "object" ? account.identity : undefined)),
+    Effect.tap((account) =>
+      typeof account === "object" && input.links
+        ? input.links
+            .learn([accountLink(account)])
+            .pipe(Effect.catch(() => Effect.logWarning("Could not save a Claude account link.")))
+        : Effect.void,
+    ),
   );
 
-const accountKey = (identity: string) => accountIdentityDigest("claudeAgent", identity);
+export const verifyClaudeAutoIdentity = (input: VerifyInput) =>
+  verifyAndLink(input).pipe(
+    Effect.map((account) => (typeof account === "object" ? account.identity : undefined)),
+  );
 
 /** A fleet thread keeps the key it was bound with after its account gains a full local record. */
 const answersTo = (account: VerifiedClaudeAccount, binaryPath: string, digest: string) =>
@@ -369,7 +400,7 @@ const answersTo = (account: VerifiedClaudeAccount, binaryPath: string, digest: s
 
 /** Whether the running Claude still uses the account a thread was bound to, or why it is unknown. */
 export const checkClaudeAutoAccount = Effect.fn("AccountRouting.checkClaudeAutoAccount")(function* (
-  input: Omit<Parameters<typeof verifyClaudeAccount>[0], "account"> & {
+  input: Omit<VerifyInput, "account"> & {
     readonly account: ClaudeSubscriptionAccount | undefined;
     readonly digest: string;
   },
@@ -377,25 +408,13 @@ export const checkClaudeAutoAccount = Effect.fn("AccountRouting.checkClaudeAutoA
   if (!(yield* input.usageAccess)) return "usage_access" as const;
   const { account } = input;
   if (account === undefined) return "unanswered" as const;
-  const verified = yield* verifyClaudeAccount({ ...input, account });
+  const verified = yield* verifyAndLink({ ...input, account });
   if (verified === "timeout") return verified;
   if (!(yield* input.usageAccess)) return "usage_access" as const;
-  return verified !== undefined && answersTo(verified, input.binaryPath, input.digest);
-});
-
-/** Leads from the key an account had before its full local record to the key it has now. */
-const claudeAccountLinks = Effect.fn("AccountRouting.claudeAccountLinks")(function* (
-  launch: { readonly accountConfigPath: string } | undefined,
-) {
-  if (launch === undefined) return NO_ACCOUNT_LINKS;
-  const record = yield* readClaudeAccountMetadata(launch.accountConfigPath);
-  if (record.status !== "complete") return NO_ACCOUNT_LINKS;
-  return linkAccounts([
-    {
-      key: accountKey(record.identity),
-      earlierKey: accountKey(earlierClaudeIdentity(record.email)),
-    },
-  ]);
+  if (verified === undefined) return false;
+  if (verified === "unreadable") return "record_unreadable" as const;
+  // Otherwise the sign-in works, but its local record no longer names this thread's account.
+  return answersTo(verified, input.binaryPath, input.digest) || ("record_changed" as const);
 });
 
 export function claudeAutoModels(
@@ -498,15 +517,20 @@ export const readClaudeCompanion = Effect.fn("AccountRouting.probeCompanion")(fu
     // Without a full local record, the email is all the receipt can confirm.
     (identity === account.earlierIdentity
       ? probe.email && earlierClaudeIdentity(probe.email)
-      : yield* verifyClaudeAutoIdentity({ ...input, usageAccess, binaryPath, account: probe })) ===
-      identity
+      : yield* verifyClaudeAutoIdentity({
+          ...input,
+          usageAccess,
+          binaryPath,
+          account: probe,
+          links: undefined,
+        })) === identity
   )
     return probe;
   return "unverified" as const;
 });
 
 export const hasCompanion = (
-  account: VerifiedClaudeAccount | "timeout" | undefined,
+  account: Effect.Success<ReturnType<typeof verifyClaudeAccount>>,
 ): account is VerifiedClaudeAccount & { readonly companionBinary: string } =>
   typeof account === "object" && account.companionBinary !== undefined;
 
@@ -561,14 +585,46 @@ interface ClaudeAutoGuard {
   readonly store: RoutingPolicyStore["Service"] | undefined;
 }
 
+/**
+ * The key a bound thread's launcher can prove now, and every link saved for its account. Undefined
+ * when a saved veto cannot be ruled out: the links cannot be read, or the local record cannot and
+ * no link says which account it held.
+ */
+const readBoundAccount = Effect.fn("AccountRouting.readBoundAccount")(
+  function* ({ launch, digest, store }: Pick<ClaudeAutoGuard, "launch" | "digest" | "store">) {
+    const record = launch && (yield* readClaudeAccountMetadata(launch.accountConfigPath));
+    const found =
+      record?.status === "complete"
+        ? accountLink({
+            identity: record.identity,
+            earlierIdentity: earlierClaudeIdentity(record.email),
+          })
+        : undefined;
+    // The record can also name an account that signed in here after this thread was bound.
+    const own = found?.key === digest || found?.earlierKey === digest ? found : undefined;
+    const verified: ReadonlyArray<AccountLink> = own ? [own] : [];
+    const links = store ? yield* store.links.learn(verified) : linkAccounts(verified);
+    if (
+      record?.status === "unreadable" &&
+      !links.has(digest) &&
+      earlierKeys(links, digest).length === 0
+    )
+      return undefined;
+    const proven = launch === undefined || own !== undefined;
+    return { key: own?.key ?? digest, links, proven };
+  },
+  Effect.orElseSucceed(() => undefined),
+);
+
 /** Undefined when saved readings exist but cannot be read, so a veto cannot be ruled out. */
 const readReportedBilling = Effect.fn("AccountRouting.readReportedBilling")(function* (
   store: ClaudeAutoGuard["store"],
   links: AccountLinks,
+  answers?: ReturnType<typeof billingAnswers>,
 ) {
   if (store === undefined) return new Map() as ReportedBillingByAccount;
   return yield* store.billing
-    .read(yield* Clock.currentTimeMillis, links)
+    .read(yield* Clock.currentTimeMillis, links, answers)
     .pipe(Effect.orElseSucceed(() => undefined));
 });
 
@@ -588,25 +644,27 @@ export const claudeAutoAllowanceRefusal = Effect.fn("AccountRouting.claudeAutoAl
       checkedAt,
     );
     if (!(yield* usageAccess)) return "usage_access" as const;
-    const links = yield* claudeAccountLinks(launch);
-    const key = currentKey(links, digest);
-    const saved = yield* readReportedBilling(store, links);
-    if (saved === undefined) return "billing" as const;
-    const reported = reconciledBilling(
-      saved,
-      [observed, ...(companion ? [companion.safety] : [])].map((safety) => ({
+    const bound = yield* readBoundAccount(input);
+    if (bound === undefined) return "billing" as const;
+    const { key, links, proven } = bound;
+    const answers = billingAnswers(
+      links,
+      [observed, ...(companion ? [companion.safety] : [])].map((safety): LiveBilling => ({
         accountKey: key,
-        safety,
+        safety: proven ? safety : withoutAnswer(safety),
       })),
     );
+    const reported = yield* readReportedBilling(store, links, answers);
+    if (reported === undefined) return "billing" as const;
     const safety = paidSafety(observed, reported.get(key)?.state);
     if (companion?.refusal === "paid_on" || safety === "on" || safety === "reported_limited")
       return "paid_on" as const;
     if (!admitsPaidSafety(safety)) return "billing" as const;
     if (companion?.refusal === "exhausted") return "exhausted" as const;
-    const contradicted = reported.has(key) ? undefined : saved.get(key);
     // If this fails, the report stays and the last check below refuses.
-    if (store && contradicted) yield* store.billing.clear(contradicted, links).pipe(Effect.ignore);
+    if (store)
+      for (const [accountKey, checkedOffAt] of answers)
+        yield* store.billing.clear(accountKey, checkedOffAt, links).pipe(Effect.ignore);
 
     return yield* claudeAutoOfferRefusal(input);
   },
@@ -624,16 +682,17 @@ export const claudeAutoOfferRefusal = Effect.fn("AccountRouting.claudeAutoOfferR
       : transientLimits(family, now);
     if (!(yield* usageAccess)) return "usage_access" as const;
     if (!limits) return "limits_unavailable" as const;
-    const links = yield* claudeAccountLinks(launch);
-    const key = currentKey(links, digest);
+    const bound = yield* readBoundAccount({ launch, digest, store });
+    if (bound === undefined) return "billing" as const;
+    const { key, links } = bound;
     // Another session can report paid usage on after this one's native check.
     const reported = yield* readReportedBilling(store, links);
     if (reported === undefined) return "billing" as const;
     if (!admitsPaidSafety(paidSafety({ status: "verified_off" }, reported.get(key)?.state)))
       return "paid_on" as const;
     if (
-      matchingLimit(reconciledLimits(relink(links, limits), [], now), {
-        accountIdentityDigest: key,
+      matchingLimit(spreadBlocks(links, reconciledLimits(relink(links, limits), [], now)), {
+        accountIdentityDigest: currentKey(links, key),
         allowanceKey: model,
       })
     )
@@ -667,10 +726,10 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     if (!routeSettings) return "settingsOverride" as const;
     if (!(yield* usageAccess)) return "usageAccessOff" as const;
     const prior = yield* readClaudeAccountMetadata(accountConfigPath);
+    if (prior.status === "unreadable") return "recordUnreadable" as const;
     if (
-      prior.status === "unreadable" ||
-      (prior.status !== "complete" &&
-        claudeFleetLauncherAlias(input.settings.binaryPath) === undefined)
+      prior.status !== "complete" &&
+      claudeFleetLauncherAlias(input.settings.binaryPath) === undefined
     )
       return "identityMissing" as const;
     if (!(yield* usageAccess)) return "usageAccessOff" as const;
@@ -688,7 +747,11 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
       input.cwd,
       true,
       usageAccess,
-    ).pipe(Effect.orElseSucceed(() => undefined));
+    ).pipe(
+      Effect.catchTags({ TimeoutError: () => Effect.succeed("timeout" as const) }),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (verified === "timeout") return "probeTimeout" as const;
     if (!verified) return "probeError" as const;
     if (!verified.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)))
       return "settingsOverride" as const;
@@ -700,6 +763,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     });
     if (!(yield* usageAccess)) return "usageAccessOff" as const;
     if (account === "timeout") return "probeTimeout" as const;
+    if (account === "unreadable") return "recordUnreadable" as const;
     if (
       account === undefined ||
       (prior.status === "complete" && account.identity !== prior.identity) ||
@@ -725,6 +789,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
       input.catalog,
     );
     if (!draft.installed) return "probeError" as const;
+    if (draft.message === CLAUDE_VERSION_CHECK_TIMED_OUT) return "probeTimeout" as const;
     if (draft.auth.endpoint) return "settingsOverride" as const;
     if (draft.auth.status !== "authenticated") return "identityUnverified" as const;
     const companion = hasCompanion(account)
