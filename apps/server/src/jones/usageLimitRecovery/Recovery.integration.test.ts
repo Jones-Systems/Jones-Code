@@ -844,3 +844,30 @@ it.effect("startup closes a recovery an earlier build left behind a completed ru
     }),
   ),
 );
+
+it.effect.each([
+  "orchestration_v2_projection_threads",
+  "orchestration_v2_projection_runs",
+] as const)("startup restores other limits past a damaged row in %s", (broken) =>
+  withLimitedThread(false, () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      for (const [table, id] of [
+        ["orchestration_v2_projection_threads", "thread_id"],
+        ["orchestration_v2_projection_runs", "run_id"],
+        ["orchestration_v2_projection_turn_items", "turn_item_id"],
+      ] as const) {
+        yield* sql`CREATE TEMP TABLE damaged AS SELECT * FROM ${sql(table)}`;
+        yield* sql`UPDATE damaged SET ${sql(id)} = 'damaged:' || ${sql(id)}`;
+        if (table === broken) yield* sql`UPDATE damaged SET payload_json = '{broken'`;
+        yield* sql`UPDATE damaged SET thread_id = 'thread:damaged'`;
+        yield* sql`INSERT INTO ${sql(table)} SELECT * FROM damaged`;
+        yield* sql`DROP TABLE damaged`;
+      }
+      yield* sql`DELETE FROM jones_usage_limit_recoveries`;
+      yield* orchestrator.recoverUsageLimitObligations;
+      assert.lengthOf(yield* openRecoveries, 1);
+    }),
+  ),
+);

@@ -1,7 +1,8 @@
 import type { assessRecording } from "./metaParser.ts";
 
-// Superwhisper creates the folder when recording starts and writes its first files about 16 s later.
-const EMPTY_FOLDER_MS = 30_000;
+// Superwhisper creates the folder when recording starts and writes its first files about 16 s later,
+// never later than 17.7 s in 22,064 recordings. An older empty folder is left behind, or paused.
+export const EMPTY_FOLDER_MS = 20_000;
 // While it records it writes at least every 18 s. After that only transcription is left; the longest
 // one measured took 57 s, for a recording of up to 10 minutes.
 const QUIET_MS = 120_000;

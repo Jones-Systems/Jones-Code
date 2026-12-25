@@ -36,6 +36,13 @@ export interface CliproxyHub {
   readonly managementKey: string;
 }
 
+/** Jones: a reset as it was saved. It is sent with the same ID each time, and to no other login. */
+export interface SavedHubReset {
+  readonly requestId: string;
+  readonly email: string;
+  readonly workspaceId: string;
+}
+
 const AuthFile = Schema.Struct({
   id: Schema.String,
   auth_index: Schema.String,
@@ -209,6 +216,12 @@ const describeManagementFailure = (error: unknown) => {
   }
   return "The hub management request failed.";
 };
+const UNEXPECTED_CONSUME_RESPONSE = "The hub returned an unexpected reset-credit response.";
+/** Jones: the reset was asked for, so only a clear refusal means that it wasn't used. */
+const asUnconfirmed = (error: UsageLimitSourceError | Schema.SchemaError) =>
+  isUsageLimitSourceError(error)
+    ? new UsageLimitSourceError({ detail: error.detail, unconfirmed: error.unconfirmed ?? true })
+    : new UsageLimitSourceError({ detail: UNEXPECTED_CONSUME_RESPONSE, unconfirmed: true });
 const decodeConsumeResponse = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -225,7 +238,7 @@ const CREDIT_REDEEM_NAMESPACE = new Uint8Array([
 ]);
 
 // UUIDv5 per account and credit also deduplicates retries across T3 environments.
-const creditRedeemRequestId = Effect.fn("CliproxyApi.creditRedeemRequestId")(function* (
+export const creditRedeemRequestId = Effect.fn("CliproxyApi.creditRedeemRequestId")(function* (
   accountId: string,
   creditId: string,
 ) {
@@ -492,7 +505,10 @@ export const makeCliproxyApi = Effect.gen(function* () {
     });
     const response = yield* decodeApiResponse(raw);
     if (response.status_code < 200 || response.status_code >= 300) {
+      const { status_code: status } = response;
       return yield* new UsageLimitSourceError({
+        // Jones: with these, the provider carried out nothing. A 408 or 5xx doesn't say.
+        ...(status >= 400 && status < 500 && status !== 408 ? { unconfirmed: false } : {}),
         detail:
           response.status_code === 429
             ? rateLimitDetail
@@ -596,12 +612,20 @@ export const makeCliproxyApi = Effect.gen(function* () {
     hub: CliproxyHub,
     accountId: string,
     creditId: string,
+    saved?: SavedHubReset,
   ): Effect.fn.Return<ProviderConsumeResetCreditResult, UsageLimitSourceError> {
     const operation = Effect.gen(function* () {
       const account = (yield* authFiles(hub)).find((account) => account.id === accountId);
       if (!account || account.disabled || account.provider !== "codex") {
         return yield* new UsageLimitSourceError({
           detail: "The Codex hub account is missing or disabled.",
+        });
+      }
+      const { email, workspaceId } = listedIdentity(account);
+      if (saved && (email !== saved.email || workspaceId !== saved.workspaceId)) {
+        return yield* new UsageLimitSourceError({
+          detail:
+            "The hub is signed in to another account now, so nothing was used now. Look at your limits again before you use a reset.",
         });
       }
       const body = yield* apiCall(
@@ -611,14 +635,16 @@ export const makeCliproxyApi = Effect.gen(function* () {
         `${CREDIT_URL}/consume`,
         "The provider is rate-limiting reset-credit redemptions for this account. Try again later.",
         {
-          redeem_request_id: yield* creditRedeemRequestId(
-            account.id_token?.chatgpt_account_id ?? account.id,
-            creditId,
-          ).pipe(Effect.provideService(Digest.Digest, digest)),
+          redeem_request_id:
+            saved?.requestId ??
+            (yield* creditRedeemRequestId(
+              account.id_token?.chatgpt_account_id ?? account.id,
+              creditId,
+            ).pipe(Effect.provideService(Digest.Digest, digest))),
           credit_id: creditId,
         },
-      );
-      const response = yield* decodeConsumeResponse(body);
+      ).pipe(Effect.mapError(asUnconfirmed));
+      const response = yield* decodeConsumeResponse(body).pipe(Effect.mapError(asUnconfirmed));
       const outcome = (
         {
           reset: "reset",
@@ -645,9 +671,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       Effect.mapError((error) =>
         isUsageLimitSourceError(error)
           ? error
-          : new UsageLimitSourceError({
-              detail: "The hub returned an unexpected reset-credit response.",
-            }),
+          : new UsageLimitSourceError({ detail: UNEXPECTED_CONSUME_RESPONSE }),
       ),
     );
   });

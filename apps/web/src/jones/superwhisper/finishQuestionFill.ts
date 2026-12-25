@@ -4,6 +4,7 @@ import {
   derivePendingThreadRequests,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -20,6 +21,7 @@ import {
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { derivePendingUserInputs, type PendingUserInput } from "../../session-logic";
 import { readEnvironment } from "../../state/environments";
+import { readThreadShell } from "../../state/entities";
 import { environmentThreadDetails } from "../../state/threads";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { markAnsweredLocally } from "../attentionNotifications/attentionStores";
@@ -64,6 +66,53 @@ export function trackTyping(): () => void {
   return () => document.removeEventListener("input", typed, true);
 }
 
+/** Why a thread takes no more messages. */
+export type RemovedThread = "archived" | "deleted";
+
+async function withLoadedThread<A>(
+  ref: ScopedThreadRef,
+  use: (state: {
+    readonly projection: ThreadStructure | null;
+    readonly live: boolean;
+    readonly removed: RemovedThread | null;
+  }) => Promise<A> | A,
+): Promise<A> {
+  const statusAtom = environmentThreadDetails.statusAtom(ref);
+  const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
+  const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
+  try {
+    // "deleted" can also mean that the thread is not created yet. The server sends a thread that
+    // really was deleted, with the date.
+    await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: statusAtom,
+      predicate: (status) => status === "live",
+      timeoutMs: THREAD_LOAD_TIMEOUT_MS,
+    });
+    const status = appAtomRegistry.get(statusAtom);
+    const projection = appAtomRegistry.get(threadAtom)?.projection ?? null;
+    const thread = projection?.thread;
+    return await use({
+      projection,
+      live: status === "live",
+      removed:
+        thread && thread.deletedAt !== null
+          ? "deleted"
+          : thread && thread.archivedAt !== null
+            ? "archived"
+            : null,
+    });
+  } finally {
+    for (const unmount of unmounts) unmount();
+  }
+}
+
+/** The lists leave such a thread out, as they do one that has not loaded, so its detail decides. */
+export async function readRemovedThread(ref: ScopedThreadRef): Promise<RemovedThread | null> {
+  if (readThreadShell(ref) !== null) return null;
+  return withLoadedThread(ref, ({ removed }) => removed);
+}
+
 /** Loads a thread that may not be open, and keeps it loaded while `use` runs. */
 export async function withPendingQuestionRequest<A>(
   { environmentId, threadId, requestId }: QuestionRequestRef,
@@ -74,36 +123,26 @@ export async function withPendingQuestionRequest<A>(
     readonly modelSelection: ModelSelection | undefined;
     readonly live: boolean;
     readonly loaded: boolean;
+    readonly removed: RemovedThread | null;
   }) => Promise<A> | A,
 ): Promise<A> {
   const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
-  const statusAtom = environmentThreadDetails.statusAtom(ref);
-  const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
-  const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
-  try {
-    await waitForAtomValue({
-      registry: appAtomRegistry,
-      atom: statusAtom,
-      predicate: (status) => status === "live" || status === "deleted",
-      timeoutMs: THREAD_LOAD_TIMEOUT_MS,
-    });
-    const projection = appAtomRegistry.get(threadAtom)?.projection ?? null;
+  return withLoadedThread(ref, ({ projection, live, removed }) => {
     const request =
       projection === null
         ? undefined
         : derivePendingUserInputs(derivePendingThreadRequests(projection).userInputs).find(
             (input) => input.requestId === requestId,
           );
-    return await use({
+    return use({
       ref,
       request: request ?? null,
       modelSelection: projection?.thread.modelSelection,
-      live: appAtomRegistry.get(statusAtom) === "live",
-      loaded: projection !== null || appAtomRegistry.get(statusAtom) === "deleted",
+      live,
+      loaded: projection !== null,
+      removed,
     });
-  } finally {
-    for (const unmount of unmounts) unmount();
-  }
+  });
 }
 
 export function readQuestionAnswers(ref: ScopedThreadRef, request: PendingUserInput) {

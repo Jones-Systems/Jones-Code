@@ -52,6 +52,7 @@ const OriginIntentRecord = Schema.Struct({
   registered: Schema.Boolean,
   acknowledged: Schema.Boolean,
   legacyWire: Schema.optionalKey(Schema.Boolean),
+  notifyOnCompletion: Schema.optionalKey(Schema.Boolean),
   inlineReply: Schema.optionalKey(InlineReply),
   lastObserved: Schema.optionalKey(AdmissionObservation),
   // Missing limits are retained for pre-existing observations; present limits
@@ -219,7 +220,7 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     if (row.state !== "intent" && row.state !== "pending") return;
     const updated = yield* intentWithAdmission(row, admission);
     yield* sql`UPDATE jones_remote_origin_observations
-      SET state = 'pending', intent_json = ${encodeIntent({ ...updated, phase })}, updated_at = ${now},
+      SET state = 'pending', intent_json = ${encodeIntent({ ...updated, phase: updated.phase === "held" ? "held" : phase })}, updated_at = ${now},
         admission_id = COALESCE(admission_id, ${admission?.id ?? null})
       WHERE observation_key = ${key} AND state IN ('intent','pending')`;
   });
@@ -234,7 +235,7 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     if (row.admission_id === admission.id && intent(row).lastObserved?.status === admission.status)
       return;
     yield* sql`UPDATE jones_remote_origin_observations
-      SET intent_json = ${encodeIntent(updated)}, updated_at = ${now},
+      SET intent_json = ${encodeIntent(admission.status === "held" ? { ...updated, phase: "held" } : updated)}, updated_at = ${now},
         admission_id = COALESCE(admission_id, ${admission.id})
       WHERE observation_key = ${key}`;
   });

@@ -16,6 +16,7 @@ import {
   requireJonesCandidateStartupGate,
   requireStableMacAppPath,
 } from "./jonesMacStaging.ts";
+import { writeJonesNativeFile } from "./jonesMacStagingChecks.ts";
 
 async function withBundle(run: (root: string) => Promise<void>): Promise<void> {
   const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
@@ -118,6 +119,47 @@ it("removes only its own partial file when the disk takes no more", () =>
     expect([write("new"), write("earlier")]).toEqual(["EFBIG", "EEXIST"]);
     expect(await NodeFSP.readdir(root)).toEqual(["earlier"]);
     expect(await NodeFSP.readFile(NodePath.join(root, "earlier"), "utf8")).toBe("earlier");
+  }));
+
+it("never deletes a file that already has the name it wanted to write under", () =>
+  withBundle(async (root) => {
+    const module = new URL("./jonesMacStagingChecks.ts", import.meta.url).href;
+    const scratch = NodePath.join(root, "new." + "ab".repeat(16));
+    await NodeFSP.writeFile(scratch, "someone's file");
+    const script = `
+      import NodeCrypto from "node:crypto";
+      import { syncBuiltinESMExports } from "node:module";
+      NodeCrypto.randomBytes = (size) => Buffer.alloc(size, 0xab);
+      syncBuiltinESMExports();
+      const m = await import(${JSON.stringify(module)});
+      const file = ${JSON.stringify(NodePath.join(root, "new"))};
+      await m.writeJonesNativeFile(file, "x", 0o600).catch((error) => console.log(error.code));`;
+    const args = ["--input-type=module", "-e", script];
+    expect(NodeChildProcess.execFileSync(process.execPath, args, { encoding: "utf8" })).toBe(
+      "EEXIST\n",
+    );
+    expect(await NodeFSP.readdir(root)).toEqual([NodePath.basename(scratch)]);
+    expect(await NodeFSP.readFile(scratch, "utf8")).toBe("someone's file");
+  }));
+
+it("drops the name a finished file was written under when it is written again", () =>
+  withBundle(async (root) => {
+    const file = NodePath.join(root, "selection.json");
+    const own = `${file}.${"a".repeat(32)}`;
+    await writeJonesNativeFile(file, "finished", 0o600);
+    await NodeFSP.link(file, own);
+    await expect(writeJonesNativeFile(file, "again", 0o600)).rejects.toThrow("EEXIST");
+    expect(await NodeFSP.readdir(root)).toEqual(["selection.json"]);
+    expect(await NodeFSP.readFile(file, "utf8")).toBe("finished");
+    // Any other second name, and such a name on another file, are not ours to drop.
+    await NodeFSP.link(file, NodePath.join(root, "other"));
+    await NodeFSP.writeFile(own, "another file");
+    await expect(writeJonesNativeFile(file, "again", 0o600)).rejects.toThrow("EEXIST");
+    expect((await NodeFSP.readdir(root)).sort()).toEqual([
+      "other",
+      "selection.json",
+      NodePath.basename(own),
+    ]);
   }));
 
 describe("native bundle integrity filesystem", () => {

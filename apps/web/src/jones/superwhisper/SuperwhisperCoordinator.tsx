@@ -11,10 +11,14 @@ import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { cancelSuperwhisperArm, receiveSuperwhisperArm } from "./armSuperwhisperTarget";
+import { readCaptureRecords } from "./captureRecords";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { trackTyping } from "./finishQuestionFill";
 import { startQuestionCaptureLeader } from "./questionCaptureRelay";
-import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
+import {
+  notifyLostSuperwhisperCaptures,
+  notifySuperwhisperArmEnded,
+} from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
 const DELIVERING_RECONCILE_INTERVAL_MS = 3_000;
@@ -64,6 +68,8 @@ export function SuperwhisperCoordinator() {
     if (bridge === null) return;
 
     let active = true;
+    // What an earlier run left unfinished, until the desktop says which of it is still going on.
+    let earlier = Object.keys(readCaptureRecords());
     const readsFailed = (error: unknown) => {
       if (active) console.warn("Could not read Superwhisper status or recordings.", error);
     };
@@ -108,7 +114,14 @@ export function SuperwhisperCoordinator() {
       }
     });
     const reconcile = () => {
-      void store.refreshStatus(bridge, () => active).catch(readsFailed);
+      void store
+        .refreshStatus(bridge, () => active)
+        .then((applied) => {
+          if (!applied) return;
+          notifyLostSuperwhisperCaptures(earlier, router);
+          earlier = [];
+        })
+        .catch(readsFailed);
       void bridge
         .listPendingDeliveries()
         .then((deliveries) => {

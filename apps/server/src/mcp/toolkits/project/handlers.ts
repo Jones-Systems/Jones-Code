@@ -23,7 +23,10 @@ import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
+import {
+  NOTICE_WAIT_MS,
+  waitForRemoteLaunchCompletion,
+} from "../../../jones/remoteAdmissionOrigin/OriginDelivery.ts";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
@@ -315,8 +318,6 @@ const linkedWorkflowRun = (
     : undefined;
 };
 
-const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
-
 /**
  * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
  * work it delegated end. Best effort and detached from the tool call: a restart, a lost link or
@@ -353,25 +354,13 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
             )
         : Option.isNone(forwarding)
           ? undefined
-          : yield* forwarding.value
-              .waitForThread(scope, environmentId, {
+          : yield* waitForRemoteLaunchCompletion(
+              forwarding.value.waitForThread(scope, environmentId, {
                 ...wait,
                 timeoutMs: 45_000,
                 untilDelegatedWorkSettled: true,
-              })
-              .pipe(
-                Effect.repeat({
-                  while: (result) => result.timedOut,
-                  schedule: Schedule.spaced("1 second"),
-                }),
-                Effect.timeoutOption(NOTICE_WAIT_MS),
-                Effect.map(
-                  Option.match({
-                    onNone: () => undefined,
-                    onSome: (result) => result.resultRun?.status ?? result.status,
-                  }),
-                ),
-              );
+              }),
+            ).pipe(Effect.map((result) => result?.resultRun?.status ?? result?.status));
     // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
     const { caller } = yield* loadCaller();
     if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
@@ -891,6 +880,8 @@ const handlers = (
             },
             environmentId,
           );
+        // A held launch never reaches this inline callback. Its origin observer
+        // follows completion without asking the receiving owner to approve grouping.
         // A task or a workflow step there belongs to its run here, not to a group.
         if (
           caller === undefined ||

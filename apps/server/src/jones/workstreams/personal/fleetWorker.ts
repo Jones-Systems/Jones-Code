@@ -44,16 +44,24 @@ const peerFailure = (error: OrchestratorMcpFailure) =>
       : "peer_unavailable";
 
 const activeMs = 5_000;
+const ownerWaitMs = 30_000;
 const maxDelayMs = 120_000;
 const monotonicMs = Clock.monotonicTimeNanos.pipe(Effect.map((ns) => Number(ns / 1_000_000n)));
 const peerKey = ({ environmentId, linkGeneration }: WorkstreamFleetMember) =>
   JSON.stringify([environmentId, linkGeneration]);
 type Retry = {
+  readonly kind: "unavailable" | "owner";
+  readonly environmentId: EnvironmentId;
   readonly delay: number;
   readonly due: number;
   readonly revision: number;
   readonly ordinal: number;
 };
+const waitsForOwner = (reason: string | null) =>
+  reason === "peer_access_required" ||
+  reason === "peer_update_required" ||
+  reason === "approval_required" ||
+  reason === "different_authority";
 
 // Only enrollment needs a descriptor gate before dispatch. Give its immediately
 // following call that same result, never a cached answer for a later call.
@@ -164,6 +172,7 @@ export const make = Effect.gen(function* () {
     leg: WorkstreamDeliveryRow,
     blockedBy: string | null | undefined,
     failed: Set<string>,
+    waiting: Set<string>,
   ) {
     if (operation.kind !== "close" && leg.state === "delivered")
       return { kind: "delivered" } as const;
@@ -188,6 +197,7 @@ export const make = Effect.gen(function* () {
     if (response._tag === "Failure") {
       const reason = peerFailure(response.failure);
       if (reason === "peer_unavailable") failed.add(peerKey(leg));
+      if (waitsForOwner(reason)) waiting.add(peerKey(leg));
       yield* workstreams.recordDelivery(leg, "blocked", reason);
       return { kind: "blocked" } as const;
     }
@@ -198,6 +208,7 @@ export const make = Effect.gen(function* () {
       !supportsDescriptions &&
       (operation.candidate.description !== undefined || operation.base?.description !== undefined)
     ) {
+      waiting.add(peerKey(leg));
       yield* workstreams.recordDelivery(leg, "blocked", "peer_update_required");
       return { kind: "blocked" } as const;
     }
@@ -228,6 +239,7 @@ export const make = Effect.gen(function* () {
       return { kind: "delivered" } as const;
     }
     if (!(yield* workstreams.knownPeerBase(operation, leg, workstream))) {
+      waiting.add(peerKey(leg));
       yield* workstreams.recordDelivery(leg, "conflict", "different_definition", workstream);
       return { kind: "blocked" } as const;
     }
@@ -246,6 +258,7 @@ export const make = Effect.gen(function* () {
       candidate: P.PersonalWorkstream | null;
     },
     failed: Set<string>,
+    waiting: Set<string>,
   ) {
     if (!(yield* workstreams.beginDelivery(leg))) return false;
     const result = yield* peers
@@ -269,9 +282,12 @@ export const make = Effect.gen(function* () {
     if (result._tag === "Failure") {
       const reason = peerFailure(result.failure);
       if (reason === "peer_unavailable") failed.add(peerKey(leg));
+      if (waitsForOwner(reason)) waiting.add(peerKey(leg));
       yield* workstreams.recordDelivery(leg, "unknown", reason);
       return false;
     }
+    if (result.success.state === "conflict" || waitsForOwner(result.success.reason))
+      waiting.add(peerKey(leg));
     yield* workstreams.recordDelivery(
       leg,
       result.success.state,
@@ -313,6 +329,7 @@ export const make = Effect.gen(function* () {
     if (!targets.size && !operations.length) return null;
     const now = yield* monotonicMs;
     const failed = new Set<string>();
+    const waiting = new Set<string>();
     const checked = new Map(
       yield* Effect.forEach(
         [...targets].filter(([key]) => (retries.get(key)?.due ?? 0) <= now),
@@ -325,6 +342,7 @@ export const make = Effect.gen(function* () {
             ),
             Effect.map((block) => {
               if (block === "peer_unavailable") failed.add(key);
+              if (waitsForOwner(block)) waiting.add(key);
               return [key, block] as const;
             }),
           ),
@@ -353,7 +371,11 @@ export const make = Effect.gen(function* () {
               fleet.revision,
               response.success.workstreams,
             );
-          else if (peerFailure(response.failure) === "peer_unavailable") failed.add(key);
+          else {
+            const reason = peerFailure(response.failure);
+            if (reason === "peer_unavailable") failed.add(key);
+            if (waitsForOwner(reason)) waiting.add(key);
+          }
         }),
       { concurrency: 4, discard: true },
     );
@@ -363,14 +385,22 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const legs = yield* Effect.forEach(
             operation.peers,
-            (leg) => readLeg(fleet.authorityId, operation, leg, checked.get(peerKey(leg)), failed),
+            (leg) =>
+              readLeg(
+                fleet.authorityId,
+                operation,
+                leg,
+                checked.get(peerKey(leg)),
+                failed,
+                waiting,
+              ),
             { concurrency: 4 },
           );
           if (operation.kind === "close" && legs.some((leg) => leg.kind === "blocked")) return;
           // Serialize writes within one close so a known rejection stops later writes.
           for (const leg of legs) {
             if (leg.kind !== "ready") continue;
-            const delivered = yield* deliver(fleet.authorityId, operation, leg, failed);
+            const delivered = yield* deliver(fleet.authorityId, operation, leg, failed, waiting);
             if (!delivered && operation.kind === "close") return;
           }
           yield* workstreams.finalizeOperation(operation.requestId);
@@ -379,9 +409,16 @@ export const make = Effect.gen(function* () {
     );
     const finished = yield* monotonicMs;
     for (const key of checked.keys()) {
-      if (failed.has(key)) {
-        const delay = Math.min(maxDelayMs, (retries.get(key)?.delay ?? activeMs / 2) * 2);
+      if (failed.has(key) || waiting.has(key)) {
+        const previous = retries.get(key);
+        const kind = failed.has(key) ? "unavailable" : "owner";
+        const delay =
+          kind === "owner"
+            ? ownerWaitMs
+            : Math.min(maxDelayMs, previous?.kind === kind ? previous.delay * 2 : activeMs);
         retries.set(key, {
+          kind,
+          environmentId: targets.get(key)!.environmentId,
           delay,
           due: finished + delay,
           revision: fleet.revision,
@@ -398,6 +435,7 @@ export const make = Effect.gen(function* () {
 
   const run = Effect.gen(function* () {
     const wake = yield* workstreams.subscribeFleetWork;
+    const linkChanged = yield* links.subscribeChanges ?? Effect.succeed(Effect.never);
     const retries = new Map<string, Retry>();
     let idleMs = activeMs;
     while (true) {
@@ -408,7 +446,17 @@ export const make = Effect.gen(function* () {
           ),
         ),
       );
-      const signal = yield* wake.pipe(Effect.timeoutOption(delay ?? idleMs));
+      const signal = yield* Effect.race(wake.pipe(Effect.as(null)), linkChanged).pipe(
+        Effect.timeoutOption(delay ?? idleMs),
+      );
+      if (Option.isSome(signal)) {
+        for (const [key, retry] of retries)
+          if (
+            signal.value === retry.environmentId ||
+            (signal.value === null && retry.kind === "owner")
+          )
+            retries.delete(key);
+      }
       idleMs =
         delay === null && Option.isNone(signal) ? Math.min(maxDelayMs, idleMs * 2) : activeMs;
     }
