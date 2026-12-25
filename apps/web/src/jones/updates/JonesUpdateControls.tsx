@@ -23,6 +23,7 @@ import {
   pendingJonesOperationIds,
   reconcileJonesExecution,
   stopWebJonesDownload,
+  stoppedJonesDownloadMessage,
   unconfirmedJonesStopMessage,
 } from "../installStatus/execution";
 import { useJonesExecutionJournal } from "../installStatus/executionJournal";
@@ -93,6 +94,18 @@ const installedSourceAncestryAtom = Atom.family((key: string): AncestryAtom => {
       Atom.withLabel(`jones-installed-source-ancestry:${pair.base}:${pair.head}`),
     );
 });
+
+const unreadOutcomeMessage = "The exact outcome is unavailable. Nothing will be resent.";
+
+/** Phases of an accepted request that the host's own status describes. */
+const HOST_REPORTED_PHASES: ReadonlySet<string> = new Set([
+  "accepted",
+  "running",
+  "stop-requested",
+  "adopting",
+  "handed-off",
+  "completed",
+]);
 
 /** Jones main-build status for one host. Download and Install stay separate host actions. */
 export function JonesUpdateControls({
@@ -196,17 +209,21 @@ export function JonesUpdateControls({
   });
   const inFlight = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [unconfirmedStop, setUnconfirmedStop] = useState<string | null>(null);
   const showOperationFeedback = (message: string | null, operationId?: string) => {
     const unconfirmed = message === unconfirmedJonesStopMessage && operationId !== undefined;
+    const stopped = message === stoppedJonesDownloadMessage;
     setUnconfirmedStop(unconfirmed ? operationId : null);
-    setActionError(unconfirmed ? null : message);
+    setActionNotice(stopped ? message : null);
+    setActionError(unconfirmed || stopped ? null : message);
   };
   const run = async (input: JonesBuildRequest) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setPending(true);
     setActionError(null);
+    setActionNotice(null);
     setUnconfirmedStop(null);
     await (async () => {
       if (input.action === "install" || input.action === "download") {
@@ -256,7 +273,8 @@ export function JonesUpdateControls({
               })
             : resolveDownloadAction({ environmentId, targetSource, ...host.readLatest() });
         if (proposed.kind !== "ready") {
-          setActionError(proposed.message);
+          if (proposed.code === "cancelled") setActionNotice(proposed.message);
+          else setActionError(proposed.message);
           return;
         }
         const result = await executeWebJonesAction({
@@ -267,7 +285,14 @@ export function JonesUpdateControls({
           host,
           ...(proposed.review === undefined ? {} : { review: proposed.review }),
         });
-        showOperationFeedback(result.message, result.receipt?.operationId);
+        const handedToPlan = result.receipt === undefined && result.state === undefined;
+        if (result.kind === "accepted" && handedToPlan) setActionNotice(result.message);
+        else if (
+          result.kind !== "accepted" ||
+          result.message === unconfirmedJonesStopMessage ||
+          (result.receipt !== undefined && !HOST_REPORTED_PHASES.has(result.receipt.phase))
+        )
+          showOperationFeedback(result.message, result.receipt?.operationId);
         return;
       }
       if (input.action === "check") {
@@ -330,6 +355,7 @@ export function JonesUpdateControls({
             ? unconfirmedJonesStopMessage
             : null)
         }
+        actionNotice={actionNotice}
         layout={layout}
         check={jonesCheckOutcome(observation.state)}
         operation={
@@ -424,9 +450,17 @@ export function JonesUpdateControls({
             size="xs"
             variant="outline"
             onClick={() => {
-              void readUnresolvedJonesExecution(environmentId).catch(() =>
-                setActionError("The exact outcome is unavailable. Nothing will be resent."),
-              );
+              void readUnresolvedJonesExecution(environmentId)
+                .catch(() => false)
+                .then((answered) =>
+                  setActionError((shown) =>
+                    answered
+                      ? shown === unreadOutcomeMessage
+                        ? null
+                        : shown
+                      : unreadOutcomeMessage,
+                  ),
+                );
             }}
           >
             Read operation status

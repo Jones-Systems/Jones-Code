@@ -1918,6 +1918,25 @@ setInterval(() => {}, 1_000);
         Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })),
         () => Effect.sync(() => vi.useRealTimers()),
       );
+      // The child's reply can arrive before the launcher handles "migrating", so wait for the deadline itself.
+      const fakeSetTimeout = globalThis.setTimeout;
+      let armed = Promise.withResolvers<void>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+            ...args: Parameters<typeof setTimeout>
+          ) => {
+            if (args[1] === PREPARED_TIMEOUT_MS) armed.resolve();
+            // oxlint-disable-next-line effecttsgo/global-timers -- hands the launcher's own call to the fake clock.
+            return fakeSetTimeout(...args);
+          }) as typeof setTimeout),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      );
+      const deadlineArmed = async () => {
+        await armed.promise;
+        armed = Promise.withResolvers<void>();
+      };
       let trial: { send: (message: string) => boolean } | undefined;
       let next = Promise.withResolvers<string>();
       const launcher = new Launcher(
@@ -1947,10 +1966,12 @@ setInterval(() => {}, 1_000);
         return message;
       };
       assert.equal(yield* Effect.promise(receive), "trial");
+      yield* Effect.promise(deadlineArmed);
       for (let round = 0; round < 3; round += 1) {
         yield* Effect.promise(() => vi.advanceTimersByTimeAsync(20 * 60_000));
         trial!.send("tick");
         assert.equal(yield* Effect.promise(receive), "ticked");
+        yield* Effect.promise(deadlineArmed);
       }
       trial!.send("finish");
       assert.equal(yield* Effect.promise(receive), "ready");

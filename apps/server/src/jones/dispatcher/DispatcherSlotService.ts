@@ -3,6 +3,7 @@ import {
   DispatcherSlotError,
   type DispatcherDegradation,
   type DispatcherFailoverOrder,
+  type DispatcherRunRecord,
   type DispatcherBindInput,
   type DispatcherRotateInput,
   DispatcherSlotState,
@@ -26,7 +27,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { dispatcherDegradationFromSlot } from "@t3tools/shared/agentAwareness";
+import { dispatcherDegradationsFromSlot } from "@t3tools/shared/agentAwareness";
 
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
@@ -37,8 +38,10 @@ import { OrchestrationEventStore } from "../../persistence/OrchestrationEventSto
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { maintainRuns, readRuns, saveRun } from "./runRecords.ts";
 import {
   makeDispatcherRunTelemetry,
+  type ObservedDispatcherRun,
   type ToolObservationResult,
 } from "./DispatcherRunTelemetry.ts";
 import { ROTATION_COOLDOWN_MS } from "./rotationPolicy.ts";
@@ -46,14 +49,20 @@ import { readRotationTarget, type RotationTarget } from "./rotationSafety.ts";
 import { catalogModels, chooseDispatcherModel, providerReady } from "./dispatcherModel.ts";
 import { dispatcherModelSummary } from "./modelSummary.ts";
 import { readFailoverOrder, writeFailoverOrder } from "./failoverOrderStore.ts";
+import { describeRecovery, makeFailureRecovery } from "./failureRecovery.ts";
+import * as RecoveryAccounts from "./RecoveryAccounts.ts";
+import { readHeldRequests, readRecoveredRequests } from "./recoveryStore.ts";
+import { makeRetiredThreads } from "./retiredThreads.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
 import {
   dispatcherDigest,
+  type GuardedReplacement,
   nextSlot,
   readSlot,
   replaySlotRequest,
   ROTATION_COMMAND_PREFIX,
   RotationCommit,
+  storageError,
   writeSlot,
 } from "./slotStore.ts";
 
@@ -72,11 +81,19 @@ export class DispatcherSlotService extends Context.Service<
   {
     readonly get: Effect.Effect<DispatcherSlotState, DispatcherSlotError>;
     readonly subscribe: Stream.Stream<DispatcherSlotState, DispatcherSlotError>;
+    /** The newest finished runs first. */
+    readonly readRuns: (
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<DispatcherRunRecord>, DispatcherSlotError>;
     readonly observeDegradation: (
       environmentId: EnvironmentId,
       publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
     readonly observeRuns: Effect.Effect<void>;
+    /**
+     * One upkeep pass: replaces a failed Dispatcher, sends the requests it carried, rotates a
+     * healthy Dispatcher that is due, closes replaced ones to other threads, and keeps run records.
+     */
     readonly autoRotateIfDue: Effect.Effect<void>;
     readonly observeEvent: (event: OrchestrationV2StoredEvent) => Effect.Effect<void>;
     readonly beginTool: (
@@ -97,13 +114,11 @@ export class DispatcherSlotService extends Context.Service<
   }
 >()("t3/jones/dispatcher/DispatcherSlotService") {}
 
-const isDispatcherSlotError = Schema.is(DispatcherSlotError);
 const sameState = Schema.toEquivalence(DispatcherSlotState);
-const storageError = (cause: unknown) =>
-  isDispatcherSlotError(cause) ? cause : new DispatcherSlotError({ code: "storage_unavailable" });
 
 /** Catches checkout loss and restoration that no event reports, such as a removed directory. */
 const CHECK_INTERVAL = "30 seconds";
+const RUN_RECORDS_INTERVAL_MS = 10 * 60_000;
 /** A transient read failure retries for about 15 seconds before the subscription fails. */
 const READ_RETRY = { schedule: Schedule.exponential("500 millis"), times: 5 } as const;
 /** A lost event feed resubscribes forever, backing off to one attempt per check interval. */
@@ -154,6 +169,7 @@ const make = Effect.gen(function* () {
   const folders = yield* ManagedProjectFolders;
   const providers = yield* ProviderRegistry;
   const settings = yield* ServerSettingsService;
+  const accounts = yield* RecoveryAccounts.RecoveryAccounts;
   const bindings = yield* PubSub.sliding<void>(1);
   const telemetry = makeDispatcherRunTelemetry();
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
@@ -220,8 +236,28 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** What failure recovery adds to the slot: its progress, and the requests it has handled. */
+  const describeRequests = Effect.fn("DispatcherSlotService.describeRequests")(function* (
+    state: DispatcherSlotState,
+  ) {
+    const shell =
+      state.issueReason === "run_failed" && state.binding
+        ? yield* projections.getThreadShell(state.binding.threadId)
+        : null;
+    const progress = shell ? yield* describeRecovery(shell) : undefined;
+    const heldRequests = yield* readHeldRequests();
+    const recoveredRequests = yield* readRecoveredRequests();
+    return {
+      ...state,
+      ...(progress && { recovery: progress }),
+      ...(heldRequests.length > 0 && { heldRequests }),
+      ...(recoveredRequests.length > 0 && { recoveredRequests }),
+    } satisfies DispatcherSlotState;
+  });
+
   const get = Effect.gen(function* () {
-    const { state, worktreePath } = yield* describe(yield* readSlot());
+    const { state: described, worktreePath } = yield* describe(yield* readSlot());
+    const state = yield* describeRequests(described);
     if (!state.binding || state.issueReason === "thread_unavailable")
       return { state, workspace: undefined };
     const project = yield* projects.get(state.binding.projectId);
@@ -248,6 +284,29 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
+  const closeRetired = makeRetiredThreads({ sql, projections, orchestrator });
+  const recovery = makeFailureRecovery({
+    sql,
+    projections,
+    projects,
+    orchestrator,
+    settings,
+    accounts,
+    directoryAvailable,
+    replace: (input, guard) => rotateInternal(input, guard),
+  });
+
+  const step = <E>(name: string, effect: Effect.Effect<void, E>) =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(`Dispatcher upkeep could not ${name}`, { cause }),
+      ),
+    );
+  /** Follows every slot change. The periodic pass repeats whatever this does not finish. */
+  const settleReplacement = step("send a carried request", recovery.deliverPending()).pipe(
+    Effect.andThen(step("close replaced Dispatchers to other threads", closeRetired())),
+  );
+
   const bind = Effect.fn("DispatcherSlotService.bind")(
     function* (input: DispatcherBindInput) {
       const request = {
@@ -264,6 +323,8 @@ const make = Effect.gen(function* () {
           const thread = yield* projections.findThread(input.threadId);
           if (!eligible(thread))
             return yield* new DispatcherSlotError({ code: "thread_ineligible" });
+          const failed =
+            slot.binding?.threadId === thread.id ? null : yield* recovery.readFailedToCarry;
           const { state: next } = yield* describe(
             nextSlot(
               slot,
@@ -276,6 +337,12 @@ const make = Effect.gen(function* () {
             ),
           );
           yield* writeSlot(request, next);
+          if (failed)
+            yield* recovery.carryRequested(failed, {
+              threadId: thread.id,
+              slotRevision: next.revision,
+              selection: thread.modelSelection,
+            });
           return next;
         }),
       );
@@ -283,6 +350,7 @@ const make = Effect.gen(function* () {
       return result;
     },
     Effect.uninterruptible,
+    Effect.tap(() => settleReplacement),
     withSql,
     Effect.mapError(storageError),
   );
@@ -318,7 +386,7 @@ const make = Effect.gen(function* () {
   });
 
   const rotateInternal = Effect.fn("DispatcherSlotService.rotate")(
-    function* (input: DispatcherRotateInput, automatic?: AutomaticTarget) {
+    function* (input: DispatcherRotateInput, guard: GuardedReplacement) {
       const request = {
         clientRequestId: input.clientRequestId,
         digest: dispatcherDigest({ operation: "rotate", input }),
@@ -412,21 +480,7 @@ const make = Effect.gen(function* () {
             commandId,
             request,
             expectedRevision: slot.revision,
-            ...(automatic && {
-              automaticPrecondition: Effect.fn("DispatcherSlotService.revalidateRotation")(
-                function* (created) {
-                  if (created.projectId !== automatic.projectId) return false;
-                  // EventSink runs this on its accepting writer, after thread creation and before binding.
-                  const current = yield* readAutomaticTarget(automatic).pipe(withSql);
-                  return (
-                    current !== null &&
-                    dispatcherDigest(created.modelSelection) ===
-                      dispatcherDigest(current.replacementModel)
-                  );
-                },
-                Effect.mapError(storageError),
-              ),
-            }),
+            ...guard,
           }),
           Effect.result,
         );
@@ -446,7 +500,25 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
-  const rotate = (input: DispatcherRotateInput) => rotateInternal(input);
+  const rotate = (input: DispatcherRotateInput) =>
+    recovery.requestedReplacement.pipe(
+      Effect.flatMap((guard) => rotateInternal(input, guard)),
+      Effect.tap(() => settleReplacement),
+    );
+  /** An automatic rotation commits only if the source thread is still due and unchanged. */
+  const rotationGuard = (automatic: AutomaticTarget): GuardedReplacement => ({
+    automaticPrecondition: Effect.fn("DispatcherSlotService.revalidateRotation")(function* (
+      created,
+    ) {
+      if (created.projectId !== automatic.projectId) return false;
+      const current = yield* readAutomaticTarget(automatic).pipe(withSql);
+      return (
+        current !== null &&
+        dispatcherDigest(created.modelSelection) === dispatcherDigest(current.replacementModel)
+      );
+    }, Effect.mapError(storageError)),
+    onCommit: () => Effect.void,
+  });
   let evaluating = false;
   let lastAttempt: { readonly revision: number; readonly at: number } | undefined;
   const evaluateRotation = Effect.fn("DispatcherSlotService.autoRotateIfDue")(
@@ -470,16 +542,31 @@ const make = Effect.gen(function* () {
           projectId,
           modelSelection: replacementModel,
         },
-        target,
+        rotationGuard(target),
       );
     },
     withSql,
     Effect.catchCause(() => Effect.logWarning("Dispatcher automatic rotation evaluation failed")),
   );
+  let maintainedAt: number | undefined;
+  const keepRunRecords = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (maintainedAt !== undefined && now - maintainedAt < RUN_RECORDS_INTERVAL_MS) return;
+    maintainedAt = now;
+    yield* step("maintain its run records", maintainRuns(projections).pipe(withSql));
+  });
   const autoRotateIfDue = Effect.suspend(() => {
     if (evaluating) return Effect.void;
     evaluating = true;
-    return evaluateRotation().pipe(
+    return Effect.all(
+      [
+        step("replace the failed Dispatcher", recovery.recoverIfFailed()),
+        evaluateRotation(),
+        settleReplacement,
+        keepRunRecords,
+      ],
+      { discard: true },
+    ).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           evaluating = false;
@@ -488,18 +575,19 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const logRun = (record: ReturnType<typeof telemetry.observeEvent>) =>
-    record ? Effect.logInfo("jones.dispatcher.run", record) : Effect.void;
+  /** Routing never waits on, or fails with, a record that cannot be saved. */
+  const recordRun = (observed: ObservedDispatcherRun | undefined) =>
+    observed ? step("save a run record", saveRun(observed).pipe(withSql)) : Effect.void;
   // Per-event and tool callbacks share the observer or MCP tool span.
   const observeEvent = Effect.fnUntraced(
     function* (event: OrchestrationV2StoredEvent) {
-      yield* logRun(telemetry.observeEvent(event));
+      yield* recordRun(telemetry.observeEvent(event));
     },
     (effect) => Effect.ignoreCause(effect),
   );
   const finishTool = Effect.fnUntraced(
     function* (ticket: ToolTicket, result: ToolObservationResult) {
-      yield* logRun(ticket(result));
+      yield* recordRun(ticket(result));
     },
     (effect) => Effect.ignoreCause(effect),
   );
@@ -733,11 +821,10 @@ const make = Effect.gen(function* () {
     ).pipe(
       Stream.runForEach((state) =>
         Effect.gen(function* () {
-          const event = dispatcherDegradationFromSlot(state);
-          if (!event || !(yield* isDegradationPending(environmentId, event).pipe(readOnly))) return;
-          const observed = { ...event, observedAt: DateTime.formatIso(yield* DateTime.now) };
-          if (yield* publish(observed)) {
-            yield* markDegradationPublished(environmentId, observed);
+          for (const event of dispatcherDegradationsFromSlot(state)) {
+            if (!(yield* isDegradationPending(environmentId, event).pipe(readOnly))) continue;
+            const observed = { ...event, observedAt: DateTime.formatIso(yield* DateTime.now) };
+            if (yield* publish(observed)) yield* markDegradationPublished(environmentId, observed);
           }
         }).pipe(withSql),
       ),
@@ -754,6 +841,10 @@ const make = Effect.gen(function* () {
     bind,
     rotate,
     subscribe,
+    readRuns: Effect.fn("DispatcherSlotService.readRuns")(
+      (limit) => readRuns(limit),
+      (effect) => effect.pipe(readOnly, withSql, Effect.mapError(storageError)),
+    ),
     observeDegradation,
     observeRuns: observeRuns(),
     autoRotateIfDue,
@@ -774,4 +865,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(DispatcherSlotService, make);
+export const layerWithRecoveryAccounts = Layer.effect(DispatcherSlotService, make);
+
+export const layer = layerWithRecoveryAccounts.pipe(Layer.provide(RecoveryAccounts.layer));

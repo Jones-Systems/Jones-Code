@@ -299,6 +299,10 @@
     "./pull-request-selection": "./src/pullRequestSelection.ts",
     "./provider-clients": "./src/providerClients.ts",
     "./provider-instance-ids": "./src/providerInstanceIds.ts",
+    "./jones/mains": {
+      "types": "./src/jones/mains/index.ts",
+      "default": "./src/jones/mains/index.ts"
+    },
     "./jones/live-subscription": {
       "types": "./src/jones/liveSubscription.ts",
       "default": "./src/jones/liveSubscription.ts"

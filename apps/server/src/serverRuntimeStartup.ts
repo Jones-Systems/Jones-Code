@@ -540,6 +540,19 @@ const startEffectWorkerWithRelay = Effect.fn("ServerRuntimeStartup.startEffectWo
   },
 );
 
+/**
+ * Jones: a question notice its thread refused stays refused, because every later attempt replays
+ * the stored receipt. The saved row stays, but it must not stop this start and every one after it.
+ */
+export const recoverTaskQuestions = <E, R>(recovery: Effect.Effect<void, E, R>) =>
+  runStartupPhase("orchestration-v2.remote-task-questions.recover", recovery).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("A linked task's saved question could not be delivered. It stays saved.", {
+        cause,
+      }),
+    ),
+  );
+
 export const runOrderedV2StartupPhases = Effect.fn(
   "serverRuntimeStartup.runOrderedV2StartupPhases",
 )(function* <
@@ -789,10 +802,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         "orchestration-v2.planned-update-queues.recover",
         orchestrator.recoverPlannedUpdateQueues,
       ),
-      recoverRemoteTaskQuestions: runStartupPhase(
-        "orchestration-v2.remote-task-questions.recover",
-        orchestrator.recoverRemoteTaskQuestions,
-      ),
+      recoverRemoteTaskQuestions: recoverTaskQuestions(orchestrator.recoverRemoteTaskQuestions),
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorkerWithRelay({

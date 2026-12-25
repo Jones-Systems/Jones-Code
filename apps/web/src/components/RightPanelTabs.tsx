@@ -1,4 +1,5 @@
 import { remoteFileName } from "../jones/remoteFileLinks/remoteFileLink";
+import { isPrivateSignInShown } from "../jones/previewPrivacy/privateSignInTyping";
 import {
   preloadPullRequestDetailPanel,
   preloadRightPanelSurface,
@@ -323,9 +324,10 @@ type SurfaceShortcutEvent = Pick<
 
 export function surfaceShortcutActionForKey<
   const Action extends { available: boolean; shortcut: string },
->(actions: readonly Action[], event: SurfaceShortcutEvent): Action | null {
+>(actions: readonly Action[], event: SurfaceShortcutEvent, doc?: Document): Action | null {
   if (event.defaultPrevented || event.isComposing) return null;
   if (event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (doc && isPrivateSignInShown(doc)) return null;
   const key = surfaceShortcutKey(event);
   return (
     actions.find((action) => action.available && action.shortcut.toLowerCase() === key) ?? null
@@ -532,7 +534,7 @@ function RightPanelEmptyState(props: {
       !ownsPanelShortcut(launcherRef.current, event.target)
     )
       return;
-    const action = surfaceShortcutActionForKey(availableActions, event);
+    const action = surfaceShortcutActionForKey(availableActions, event, view.document);
     if (!action) return;
     if (view.document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
     const target = event.composedPath()[0] ?? event.target;
@@ -1580,7 +1582,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   }, [props.open, canAddSurface, view]);
 
   const handleAddSurfaceMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent);
+    const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent, view.document);
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();
@@ -1611,13 +1613,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       items.push({ id: "copy-path", label: gt`Copy path` });
     }
     const menuPreviewTabId = previewTabIdOf(surface, props.previewSessions);
+    const canDuplicate =
+      props.browserAvailable &&
+      menuPreviewTabId !== null &&
+      props.previewSessions[menuPreviewTabId]?.privateSignIn !== true &&
+      props.onDuplicateBrowser !== undefined;
     const menuOverlay = menuPreviewTabId ? (props.desktopByTabId[menuPreviewTabId] ?? null) : null;
     const menuMuted = menuOverlay?.audioMuted ?? false;
     if (surface.kind === "preview") {
       items.push({
         id: "duplicate",
         label: gt`Duplicate`,
-        disabled: !props.browserAvailable || !menuPreviewTabId || !props.onDuplicateBrowser,
+        disabled: !canDuplicate,
       });
       items.push({
         id: "toggle-mute",
@@ -1676,7 +1683,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         }
         break;
       case "duplicate":
-        props.onDuplicateBrowser?.(surface);
+        if (canDuplicate) props.onDuplicateBrowser?.(surface);
         break;
       case "toggle-mute": {
         const runtimeTabId =

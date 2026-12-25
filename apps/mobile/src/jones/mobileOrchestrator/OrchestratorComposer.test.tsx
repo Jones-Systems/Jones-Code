@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import type { MainRow, Mains } from "@t3tools/client-runtime/jones/mains";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommonActions,
@@ -79,6 +80,7 @@ import type { DispatcherRecovery } from "./dispatcherFailure";
 import type { DispatcherNoticeDismissal } from "./dispatcherNoticePresentation";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
+import { OrchestratorMainsSheet } from "./OrchestratorMainsSheet";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
   OrchestratorDirectThreadScreen,
@@ -153,6 +155,7 @@ const mocks = vi.hoisted(() => ({
   recoveries: [] as readonly DispatcherRecovery[],
   noticeDismissals: [] as readonly DispatcherNoticeDismissal[],
   statusSwipeEnabled: true,
+  mains: null as Mains | null,
   dismissAnswer: vi.fn(),
   dispatcherSlot: undefined as DispatcherSlotState | undefined,
   answers: [] as readonly AnswerNotice[],
@@ -962,6 +965,8 @@ vi.mock("./clarificationReplyStore", () => ({
   dismissClarificationReply: async () => {},
 }));
 vi.mock("./dispatcherRecoveryStore", () => ({
+  // The dispatcherFailure tests cover how saved requests follow a replacement.
+  useFollowRecoveredRequests: () => {},
   updateDispatcherRecoveries: async (
     update: (records: readonly DispatcherRecovery[]) => readonly DispatcherRecovery[],
   ) => {
@@ -996,6 +1001,18 @@ vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnIt
 vi.mock("../../features/threads/useOpenLinkedThread", () => ({
   useOpenLinkedThread: () => vi.fn(),
   useOpenLinkedThreadRead: () => vi.fn(),
+}));
+vi.mock("./useMains", () => ({ useMains: () => mocks.mains }));
+vi.mock("../../components/ui/FitSheet", () => ({
+  FitSheet: ({ header, children }: { header: ReactNode; children: ReactNode }) => (
+    <section role="dialog">
+      {header}
+      {children}
+    </section>
+  ),
+}));
+vi.mock("../../components/ui/SheetHeader", () => ({
+  SheetHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
 }));
 vi.mock("./NewDispatcherProjectPicker", () => ({
   NewDispatcherProjectPicker: ({
@@ -1063,6 +1080,7 @@ beforeEach(() => {
   mocks.keyboardTranslation = 0;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
+  mocks.mains = null;
   mocks.completedThread = null;
   mocks.linkedReader = false;
   mocks.blocked = false;
@@ -1232,9 +1250,7 @@ describe("dispatcher preamble in the composer", () => {
     drafts[draftKey] = { text: nested, attachments: [] };
     mocks.dispatcherSlot = readySlot;
     mocks.origin = {
-      messages: [
-        ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, undefined, "short")),
-      ],
+      messages: [ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, "short"))],
       runs: [],
       turnItems: [],
     };
@@ -1856,6 +1872,59 @@ function mountNavigationScreen() {
     },
   };
 }
+
+describe("watched mains", () => {
+  it("shows one icon beside the Dispatcher and replaces its list with the chosen thread", () => {
+    const row = (name: string, fields: Partial<MainRow>): MainRow => ({
+      key: name,
+      name,
+      state: "green",
+      doubt: null,
+      lastSeenRed: false,
+      action: null,
+      threadRef: routedTarget,
+      runUrl: null,
+      failure: null,
+      redSince: null,
+      asOf: "2026-12-01T00:00:00Z",
+      checkedAt: "2026-12-01T00:00:00Z",
+      ...fields,
+    });
+    {
+      using screen = mountScreen();
+      expect(screen.container.querySelector('[aria-label^="Mains"]')).toBeNull();
+    }
+    mocks.mains = {
+      tone: "red",
+      red: [row("atlas", { state: "red", action: "needs_you", failure: "Server tests" })],
+      unknown: [row("comet", { state: "unknown", doubt: "stale", threadRef: null })],
+      green: [],
+      oldestAsOf: null,
+      lastCheckedAt: "2026-12-01T00:00:00Z",
+    };
+    using screen = mountScreen();
+    screen.click("Mains: 1 broken, 1 can't be checked");
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("OrchestratorMains");
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => root.render(<OrchestratorMainsSheet />));
+    expect(container.querySelector("h2")?.textContent).toBe("1 broken");
+    const [atlas, comet] = Array.from(container.querySelectorAll("button"));
+    expect(atlas!.getAttribute("aria-label")).toMatch(
+      /^atlas, Server tests · red · .*, Needs you$/,
+    );
+    expect(comet!.getAttribute("aria-label")).toMatch(/^comet, Can't check · checks stopped/);
+    expect(comet!.disabled).toBe(true);
+    act(() => atlas!.click());
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      StackActions.replace(ORCHESTRATOR_DIRECT_THREAD_ROUTE, routedTarget),
+    );
+    act(() => root.unmount());
+    container.remove();
+  });
+});
 
 describe("direct Orchestrator thread navigation", () => {
   it.each([
@@ -3635,7 +3704,6 @@ describe("Dispatcher failure and selection", () => {
       const originalEnvelope = orchestratorRequest(
         orchestratorRequest(recovered.text, "inner-id"),
         recovered.routingRequestId,
-        undefined,
         binding,
         original,
       );
@@ -3717,7 +3785,6 @@ describe("Dispatcher failure and selection", () => {
             text: orchestratorRequest(
               recovered.text,
               recovered.routingRequestId,
-              undefined,
               binding,
               expected,
             ),
@@ -3741,6 +3808,201 @@ describe("Dispatcher failure and selection", () => {
       expect(mocks.recoveries[1]?.failure).toBeUndefined();
     },
   );
+
+  describe("sending a started request again", () => {
+    const sendAgainId = "dispatcher-retry:started-run";
+    const runId = RunId.make("started-run");
+    const nodeId = NodeId.make("started-root");
+    const now = DateTime.makeUnsafe("2026-12-02T09:00:00Z");
+    const slot = {
+      slot: "primary",
+      revision: 2,
+      binding: {
+        threadId: target.threadId,
+        projectId: thread.projectId,
+        threadCreatedAt: thread.createdAt,
+        updatedAt: thread.updatedAt,
+      },
+      status: "needs_reset",
+      issueReason: "run_failed",
+      previousThreadId: null,
+      modelSummary: null,
+    } satisfies DispatcherSlotState;
+    const envelope = orchestratorRequest(
+      originalFailure.text,
+      originalFailure.routingRequestId,
+      undefined,
+      "short",
+    );
+    const item = {
+      threadId: target.threadId,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    const startedRun = {
+      id: runId,
+      threadId: target.threadId,
+      userMessageId: originalFailure.messageId,
+      ordinal: 1,
+      rootNodeId: nodeId,
+      status: "failed",
+      providerInstanceId: thread.providerInstanceId,
+      modelSelection: thread.modelSelection,
+      providerThreadId: null,
+      activeAttemptId: null,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    } satisfies OrchestrationV2Run;
+
+    function failAfterStart(routed = false) {
+      mocks.dispatcherSlot = slot;
+      mocks.origin = {
+        messages: [{ ...ownerMessage(1, envelope), id: originalFailure.messageId, runId }],
+        runtimeRequests: [],
+        runs: [startedRun],
+        turnItems: [
+          {
+            ...item,
+            id: TurnItemId.make("sign-in-expired"),
+            type: "error",
+            status: "failed",
+            failure: {
+              code: null,
+              class: "permission_error",
+              message: "Claude could not authenticate.",
+              retryable: false,
+            },
+          },
+          ...(routed
+            ? [
+                {
+                  ...item,
+                  id: TurnItemId.make("routed"),
+                  ordinal: 2,
+                  type: "dynamic_tool" as const,
+                  status: "failed" as const,
+                  toolName: "t3-code.t3_thread_send",
+                  input: {},
+                },
+              ]
+            : []),
+        ],
+      };
+    }
+
+    it.each([true, false])(
+      "sends once under the fixed identity and keeps the failed receipt (on this phone: %s)",
+      async (local) => {
+        failAfterStart();
+        if (local) mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        const prepared = { fixture: "prepared-turn" };
+        mocks.prepare.mockResolvedValue(AsyncResult.success(prepared));
+        mocks.dispatchPrepared.mockResolvedValue(AsyncResult.success(undefined));
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("The first attempt reached the agent");
+        expect(button(screen.container, "Retry")).toBeUndefined();
+        expect(button(screen.container, "Retry prompt")).toBeUndefined();
+        expect(mocks.prepare).not.toHaveBeenCalled();
+
+        const send = button(screen.container, "Send again")!;
+        await act(async () => {
+          send.click();
+          send.click();
+        });
+        expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith({
+          environmentId: target.environmentId,
+          input: expect.objectContaining({
+            threadId: target.threadId,
+            commandId: sendAgainId,
+            message: expect.objectContaining({ messageId: sendAgainId, text: envelope }),
+          }),
+        });
+        expect(mocks.dispatchPrepared).toHaveBeenCalledExactlyOnceWith({
+          environmentId: target.environmentId,
+          input: prepared,
+        });
+        screen.render();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(screen.container.textContent).toContain("Sent again.");
+        if (!local) return;
+        expect(button(screen.container, "Send again")).toBeUndefined();
+        expect(mocks.recoveries).toMatchObject([
+          { messageId: originalFailure.messageId, sentAgain: true, text: originalFailure.text },
+          { messageId: sendAgainId, text: originalFailure.text },
+        ]);
+        expect(mocks.recoveries[0]?.dismissed).toBeUndefined();
+        expect(mocks.recoveries[0]?.retry).toBeUndefined();
+      },
+    );
+
+    it.each([true, false])(
+      "never offers it once a routing call was made (on this phone: %s)",
+      (local) => {
+        failAfterStart(true);
+        if (local) mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(button(screen.container, "Send again")).toBeUndefined();
+      },
+    );
+
+    it.each([false, true])(
+      "offers it on a replaced Dispatcher unless the server moved the request (moved: %s)",
+      (moved) => {
+        failAfterStart();
+        mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        const threadId = ThreadId.make("replacement-dispatcher");
+        const { issueReason: _issueReason, ...settled } = slot;
+        mocks.dispatcherSlot = {
+          ...settled,
+          revision: 3,
+          status: "ready",
+          binding: { ...slot.binding, threadId },
+          previousThreadId: target.threadId,
+          ...(moved
+            ? {
+                recoveredRequests: [
+                  {
+                    fromThreadId: target.threadId,
+                    fromMessageId: originalFailure.messageId,
+                    threadId,
+                    messageId: MessageId.make("dispatcher-recovered:started-run"),
+                  },
+                ],
+              }
+            : {}),
+        };
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(button(screen.container, "Send again") !== undefined).toBe(!moved);
+      },
+    );
+
+    it("holds an attempt whose delivery is unknown instead of offering a third", async () => {
+      failAfterStart();
+      mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+      mocks.prepare.mockResolvedValue(AsyncResult.success({ fixture: "prepared-turn" }));
+      mocks.dispatchPrepared.mockRejectedValue(new Error("socket closed"));
+      using screen = mountScreen();
+      await act(async () => button(screen.container, "Send again")!.click());
+      screen.render();
+      expect(button(screen.container, "Send again")).toBeUndefined();
+      expect(screen.container.textContent).toContain("Retry delivery is unconfirmed.");
+      expect(mocks.recoveries).toMatchObject([{ retry: { messageId: sendAgainId } }]);
+    });
+  });
 
   it("keeps the existing dispatcher and retries selection of the confirmed new thread", async () => {
     mocks.recoveries = [originalFailure];

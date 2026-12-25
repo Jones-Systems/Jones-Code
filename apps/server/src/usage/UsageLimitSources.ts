@@ -37,7 +37,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
-import { makeCliproxyApi } from "./cliproxyApi.ts";
+import { makeCliproxyApi, type SavedHubReset } from "./cliproxyApi.ts";
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -74,6 +74,8 @@ export class UsageLimitSources extends Context.Service<
     readonly refresh: Effect.Effect<void>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
+      /** Jones: the request as it was saved before it is sent. */
+      saved?: SavedHubReset,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
   }
 >()("t3/usage/UsageLimitSources") {}
@@ -312,6 +314,7 @@ export const make = Effect.gen(function* () {
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
   const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
     input: UsageLimitSourceConsumeResetCreditInput,
+    saved?: SavedHubReset,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
@@ -331,6 +334,7 @@ export const make = Effect.gen(function* () {
       { url: config.url, managementKey },
       input.accountId,
       input.creditId,
+      saved,
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     const snapshot = yield* readSource(input.sourceId, config);

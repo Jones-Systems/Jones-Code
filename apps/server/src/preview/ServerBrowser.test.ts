@@ -49,6 +49,7 @@ import {
   UnfinishedDownloads,
 } from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
+import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
@@ -2245,8 +2246,110 @@ it.effect("sends a resized page's size again to a browser that draws its window 
       yield* viewer.input({ type: "takeControl" });
       yield* viewer.input({ type: "resize", width: 342, height: 715 });
       const last = sent().at(-1)!;
-      expect(last.input).toMatchObject({ width: 342, height: 715 });
+      expect(last.input).toMatchObject({
+        width: 342,
+        height: 715,
+        screenWidth: 342,
+        screenHeight: 715,
+      });
       expect(last.order).toBeGreaterThan(page.setViewportSize.mock.invocationCallOrder.at(-1)!);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("restores the layout and screen size when built-in browser zoom returns to 100%", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.promise(() =>
+        chromiumBrowser.newContext({ deviceScaleFactor: 2 }),
+      );
+      realContextOverride = context;
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "resize", width: 800, height: 600 });
+      const page = context.pages()[0]!;
+      const metrics = () =>
+        page.evaluate(`({
+          layout: [innerWidth, innerHeight],
+          screen: [screen.width, screen.height],
+          scale: devicePixelRatio,
+        })`);
+      const adjust = (zoomFactor: 1 | 2) => manager.adjust({ threadId, tabId, zoomFactor });
+      yield* adjust(2);
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          expect(await metrics()).toMatchObject({ layout: [400, 300], scale: 4 });
+        }),
+      );
+      yield* adjust(1);
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          expect(await metrics()).toEqual({ layout: [800, 600], screen: [800, 600], scale: 2 });
+        }),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("opens and closes tabs while another tab of the same profile applies a setting", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.promise(() => chromiumBrowser.newContext());
+      realContextOverride = context;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const profileId = "default";
+      const open = { reuseExistingTab: false, show: false, profileId };
+      const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", open);
+      const tabId = PreviewTabId.make(opened.tabId!);
+      const first = context.pages()[0]!;
+      const other = yield* invokeAs(asSession("agent-b"))<PreviewAutomationStatus>("open", open);
+      const second = context.pages()[1]!;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      using _emulateMedia = vi.spyOn(first, "emulateMedia").mockImplementationOnce(async () => {
+        entered.resolve();
+        await resume.promise;
+      });
+      try {
+        yield* manager.adjust({ threadId, tabId, colorScheme: "dark" });
+        yield* Effect.promise(() => entered.promise);
+        yield* manager.adjust({ threadId, tabId, colorScheme: "light" });
+        yield* manager.adjust({
+          threadId,
+          tabId: PreviewTabId.make(other.tabId!),
+          colorScheme: "dark",
+        });
+        yield* Effect.promise(() =>
+          vi.waitFor(async () => {
+            expect(
+              await second.evaluate('matchMedia("(prefers-color-scheme: dark)").matches'),
+            ).toBe(true);
+          }),
+        );
+        yield* manager.close({ threadId, tabId });
+        yield* manager.open({ threadId, runtime: "server", profileId });
+        yield* Effect.promise(() =>
+          vi.waitFor(() => {
+            expect(first.isClosed()).toBe(true);
+            expect(context.pages()).toHaveLength(2);
+            expect(second.isClosed()).toBe(false);
+          }),
+        );
+      } finally {
+        resume.resolve();
+      }
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -4756,6 +4859,36 @@ it.effect("a popup stays hidden when the agent tab that opened it is hidden", ()
 );
 
 // Jones: private sign-in. These cases need this file's fake browser too.
+it("shares the end of private sign-in and preserves a newer start", async () => {
+  const drained = Promise.withResolvers<void>();
+  const publish = vi.fn(async () => {});
+  const releaseViewer = vi.fn(() => drained.promise);
+  const privacy = makePrivateSignIn({
+    tabs: new Map([["tab", { control: new SessionControl(null) }]]),
+    publish,
+    releaseViewer,
+    discardRecording: async () => {},
+    changed: () => {},
+  });
+  await privacy.start("tab");
+  const first = privacy.end("tab");
+  const second = privacy.end("tab");
+  await Promise.resolve();
+  expect(releaseViewer).toHaveBeenCalledOnce();
+  expect(privacy.isPrivate("tab")).toBe(true);
+
+  await privacy.start("tab");
+  drained.resolve();
+  await Promise.all([first, second]);
+  expect(privacy.isPrivate("tab")).toBe(true);
+  expect(publish.mock.calls).toEqual([
+    ["tab", true],
+    ["tab", true],
+  ]);
+  await privacy.end("tab");
+  expect(privacy.isPrivate("tab")).toBe(false);
+});
+
 const threadId = scope.thread.threadId;
 const sessionOf = (tabId: string) =>
   Effect.gen(function* () {
@@ -4960,6 +5093,35 @@ it.effect("work an agent had running or queued gives nothing away once a tab is 
       expect(yield* Fiber.join(running)).toMatchObject({ reason: "privateSignIn" });
       expect(yield* Fiber.join(queued)).toMatchObject({ reason: "privateSignIn" });
       expect(page.goto).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps action status without retaining error text across private sign-in", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/form");
+      const agent = invokeAs(scope, tabId);
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      contexts[0]!.page.goto.mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        throw new Error("Fixture navigation failed");
+      });
+      const running = yield* agent("navigate", { url: "http://localhost:5173/next" }).pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => started.promise);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      finish.resolve();
+      yield* Fiber.join(running);
+      const snapshot = yield* agent<PreviewAutomationSnapshot>("snapshot");
+      const last = snapshot.actionTimeline.at(-1);
+      expect(last).toMatchObject({ action: "navigate", status: "failed" });
+      expect(last).not.toHaveProperty("error");
     }),
   ).pipe(Effect.provide(layer)),
 );

@@ -139,10 +139,11 @@ export const preserveTree = Effect.fn("WorkspaceRetirement.preserve.tree")(funct
       env,
     });
     // An empty pathspec list means the whole tree to `git add -A`, so it runs only with a selection.
+    // The qualified paths can include files matched by the writer's personal ignore rules.
     if (input.plan.selected.length)
       yield* run(driver, "preserve_commit_failed", {
         cwd: target,
-        args: ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        args: ["add", "-f", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
         env,
         stdin: input.plan.selected.join("\0"),
         timeoutMs: LONG_MS,
@@ -215,22 +216,61 @@ const refNames = (listing: string, field: number) =>
     .filter(Boolean)
     .map((line) => line.split(/\s+/)[field] ?? "");
 
-/** Exact remote value of one branch, or null when the remote lists no such branch. */
+/**
+ * Where a push to `remote` arrives. Git reads from the remote's own address but pushes to its push
+ * addresses when it has any, so a listing by name can describe another repository.
+ */
+const pushAddresses = Effect.fn("WorkspaceRetirement.preserve.pushAddresses")(function* (
+  driver: NativeGitDriver,
+  input: { readonly cwd: string; readonly remote: string },
+) {
+  const addresses = Effect.fnUntraced(function* (...options: readonly string[]) {
+    const listed = yield* run(driver, "preserve_remote_unavailable", {
+      cwd: input.cwd,
+      args: ["remote", "get-url", ...options, input.remote],
+      allowNonZeroExit: true,
+    });
+    return listed.exitCode === 0 ? listed.stdout.split(/\r?\n/).filter(Boolean) : [];
+  });
+  const pushed = yield* addresses("--push", "--all");
+  const [read] = yield* addresses();
+  // An upstream recorded as a URL has no entry, and a push to it arrives where it is read.
+  return pushed.length === 0 || (pushed.length === 1 && pushed[0] === read)
+    ? [input.remote]
+    : pushed;
+});
+
+/** What `ls-remote` lists for `refs` at each address where a push to `remote` arrives. */
+const listPushed = Effect.fn("WorkspaceRetirement.preserve.listPushed")(function* (
+  driver: NativeGitDriver,
+  input: { readonly cwd: string; readonly remote: string },
+  refs: readonly string[],
+) {
+  const listings: string[] = [];
+  for (const address of yield* pushAddresses(driver, input)) {
+    const listed = yield* run(driver, "preserve_remote_unavailable", {
+      cwd: input.cwd,
+      args: ["ls-remote", "--refs", address, ...refs],
+      timeoutMs: SHORT_MS,
+    });
+    listings.push(listed.stdout);
+  }
+  return listings;
+});
+
+/** Exact value of one branch wherever a push to `remote` arrives, or null when one lacks it. */
 export const remoteBranch = Effect.fn("WorkspaceRetirement.preserve.remoteBranch")(function* (
   driver: NativeGitDriver,
   input: { readonly cwd: string; readonly remote: string; readonly branch: string },
 ) {
   const ref = `refs/heads/${input.branch}`;
-  const listing = (yield* run(driver, "preserve_remote_unavailable", {
-    cwd: input.cwd,
-    args: ["ls-remote", "--refs", input.remote, ref],
-    timeoutMs: SHORT_MS,
-  })).stdout;
-  for (const line of listing.split(/\r?\n/)) {
-    const [sha, name] = line.split(/\s+/);
-    if (name === ref) return sha ?? null;
+  const found = new Set<string | null>();
+  for (const listing of yield* listPushed(driver, input, [ref])) {
+    const line = listing.split(/\r?\n/).find((line) => line.split(/\s+/)[1] === ref);
+    found.add(line?.split(/\s+/)[0] ?? null);
   }
-  return null;
+  const [sha = null] = found;
+  return found.size === 1 ? sha : null;
 });
 
 /**
@@ -252,12 +292,10 @@ export const preserveBranchName = Effect.fn("WorkspaceRetirement.preserve.branch
   );
   let remoteListed = input.remote !== null;
   if (input.remote !== null) {
-    const listed = yield* run(driver, "preserve_remote_unavailable", {
-      cwd: input.cwd,
-      args: ["ls-remote", "--refs", input.remote, ...patterns],
-      timeoutMs: SHORT_MS,
-    }).pipe(Effect.result);
-    if (listed._tag === "Success") taken.push(...refNames(listed.success.stdout, 1));
+    const { cwd, remote } = input;
+    const listed = yield* listPushed(driver, { cwd, remote }, patterns).pipe(Effect.result);
+    if (listed._tag === "Success")
+      taken.push(...listed.success.flatMap((listing) => refNames(listing, 1)));
     else remoteListed = false;
   }
   const free = (name: string) =>

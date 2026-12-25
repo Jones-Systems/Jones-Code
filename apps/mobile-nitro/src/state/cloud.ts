@@ -24,6 +24,7 @@ import { T3Clerk } from "app-t3clerk";
 import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { msg } from "gt-i18n";
 import type { ViewController } from "nitro-ui-renderer";
 
 import {
@@ -35,6 +36,8 @@ import { connectionAtomRuntime, relayAtomRuntime } from "../connection/runtime.t
 import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { markStartupPhase } from "../platform/startupTrace.ts";
 import { environmentCatalog } from "./environments.ts";
+import { m } from "../i18n/messages.ts";
+import { showAlert } from "../ui/uikit.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { forgetRelayAccount, rememberRelayAccount } from "./relaySessionRestore.ts";
 
@@ -129,14 +132,38 @@ function ensureRetryOnActive(): void {
   });
 }
 
-const readRelayClerkToken = async () => {
-  markStartupPhase("Clerk relay token started");
-  try {
-    return (await nativeClerk().getToken(CLERK_RELAY_JWT_TEMPLATE)) ?? null;
-  } finally {
-    markStartupPhase("Clerk relay token finished");
-  }
-};
+/**
+ * The signed-in account with the last token Clerk gave for it. The account sheet reports a sign-out
+ * once the session is gone, when Clerk gives no more tokens.
+ */
+interface ActiveAccount {
+  readonly accountId: string;
+  token: string | null;
+  readonly readToken: () => Promise<string | null>;
+}
+let activeAccount: ActiveAccount | null = null;
+
+function makeActiveAccount(accountId: string): ActiveAccount {
+  // Clerk answers for whoever is signed in by then, which may be the next account.
+  const isSignedIn = () => nativeClerk().getUser()?.id === accountId;
+  const account: ActiveAccount = {
+    accountId,
+    token: null,
+    readToken: async () => {
+      markStartupPhase("Clerk relay token started");
+      try {
+        if (!isSignedIn()) return null;
+        const token = (await nativeClerk().getToken(CLERK_RELAY_JWT_TEMPLATE)) ?? null;
+        if (!isSignedIn()) return null;
+        account.token = token ?? account.token;
+        return token;
+      } finally {
+        markStartupPhase("Clerk relay token finished");
+      }
+    },
+  };
+  return account;
+}
 
 function activate(): void {
   const user = nativeClerk().getUser();
@@ -144,12 +171,13 @@ function activate(): void {
     deactivate();
     return;
   }
+  activeAccount = activeAccount?.accountId === user.id ? activeAccount : makeActiveAccount(user.id);
   // The same account keeps the session restored at launch, so its connects stay authorized.
   setManagedRelaySession(appAtomRegistry, {
     accountId: user.id,
-    readClerkToken: readRelayClerkToken,
+    readClerkToken: activeAccount.readToken,
   });
-  rememberRelayAccount(user.id, readRelayClerkToken);
+  rememberRelayAccount(user.id, activeAccount.readToken);
   const managedSession = appAtomRegistry.get(managedRelaySessionAtom);
   setPushRegistrationSession(
     managedSession && {
@@ -161,6 +189,7 @@ function activate(): void {
 }
 
 function deactivate(): void {
+  activeAccount = null;
   forgetRelayAccount();
   setPushRegistrationSession(null);
   setManagedRelaySession(appAtomRegistry, null);
@@ -204,7 +233,17 @@ export async function presentCloudAccount(
   nativeClerk().presentAccount(
     connectPage,
     activate,
-    () => void signOutOfConnect().catch(() => undefined),
+    () =>
+      void signOutOfConnect().catch(() =>
+        showAlert(
+          m(msg("Sign-out did not finish")),
+          m(
+            msg(
+              "Some of this account's servers may still be on this phone. Remove them in Settings.",
+            ),
+          ),
+        ),
+      ),
     () => {
       onDismiss?.();
       const after = appAtomRegistry.get(cloudAccountAtom)?.userId ?? null;
@@ -219,16 +258,25 @@ const resetRelayTokenCache = createRuntimeCommand(connectionAtomRuntime, {
     ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
 });
 
-/** Drops relay environments and relay tokens locally, then ends the Clerk session. */
+/** Relay work for the account that left. It has its own time limits, and nothing waits for it. */
+async function leaveRelay(clerkToken: string | null): Promise<void> {
+  // Before the relay tokens go: the Clerk token may be too old to get another one.
+  if (clerkToken !== null) await unregisterPushDevice(clerkToken).catch(() => undefined);
+  await runAtomCommand(appAtomRegistry, resetRelayTokenCache, undefined);
+}
+
+/** Forgets the account that signed out on the account sheet; waits only for this phone's own data. */
 export async function signOutOfConnect(): Promise<void> {
-  // Before the session ends, so the relay stops pushing to this device.
-  await unregisterPushDevice(readRelayClerkToken).catch(() => undefined);
+  const leaving = activeAccount;
   deactivate();
-  for (const command of [environmentCatalog.removeRelayEnvironments, resetRelayTokenCache]) {
-    const result = await runAtomCommand(appAtomRegistry, command, undefined);
-    if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-  }
-  await nativeClerk().signOut();
+  // Clerk has ended the session by now. Asking it again could end the next account's instead.
+  void leaveRelay(leaving?.token ?? null);
+  const removed = await runAtomCommand(
+    appAtomRegistry,
+    environmentCatalog.removeRelayEnvironments,
+    undefined,
+  );
+  if (removed._tag !== "Success") throw squashAtomCommandFailure(removed);
 }
 
 /** Adds a discovered relay environment to this device's catalog. */

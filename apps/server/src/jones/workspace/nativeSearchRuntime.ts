@@ -123,8 +123,13 @@ import {
   canPrefilterWholeWord,
   codePointAt,
   codePointBefore,
+  escapeRegExp,
+  foldCaseForLiteralSearch,
+  foldsCase,
+  GIT_GREP_CRLF_REGEX_PREFIX,
+  gitGrepQuery,
   isGrepFilterWord,
-  isGrepGlob,
+  isPlainGrepFilterWord,
   WORD_CHARACTER,
 } from "./contentSearchWords.ts";
 
@@ -246,15 +251,6 @@ function insertRegexFlags(query: string, flags: string): string {
   return `${query.slice(0, searchWord.index)}${flag}${query.slice(searchWord.index)}`;
 }
 
-// fff's Rust regex sees the `\r` of a CRLF line too; its `R` flag makes `^`, `$` and `.` treat
-// CRLF as one line ending. Git's PCRE2 similarly needs `(*ANYCRLF)` before the pattern.
-const GIT_GREP_CRLF_REGEX_PREFIX = "(*ANYCRLF)(?m)";
-
-function withGitGrepCrlfRegex(query: string): string {
-  // PCRE2 only accepts start-of-pattern options at the start. A query that sets its own keeps it.
-  return query.startsWith("(*") ? query : `${GIT_GREP_CRLF_REGEX_PREFIX}${query}`;
-}
-
 // Keep internal CRLF flags out of the regex error shown to the user.
 function stripInternalRegexFlags(error: string): string {
   return error.replaceAll("(?Ri)", "(?i)").replaceAll("(?R)", "");
@@ -322,13 +318,6 @@ function preserveRegexWhitespace(query: string): string {
 // fff greps a lone `src/` or `/src` folder word as text.
 function isLonePathSearchWord(word: string, wordCount: number): boolean {
   return wordCount === 1 && /^\/.*[^/]|^[^*!].*\/$/s.test(word);
-}
-
-// Filter words as fff's plain mode reads them. Its regex mode also reads a brace glob without a `/`
-// (`{a,b}`, `x{a,b}y`) as a filter, but plain mode searches it as text.
-function isPlainGrepFilterWord(word: string, wordCount: number): boolean {
-  if (wordCount === 1 || !isGrepFilterWord(word)) return false;
-  return !isGrepGlob(word) || word.includes("/") || /^(?:!|\*\.)/.test(word);
 }
 
 function foldCaseForFffLiteralQuery(query: string): string {
@@ -412,39 +401,6 @@ function buildContentSearchQuery(input: Omit<ProjectSearchContentsInput, "cwd">)
     searchQuery: input.caseSensitive ? input.query : input.query.toLowerCase(),
     regexMode: false,
   };
-}
-
-// fff's plain search only folds ASCII, so accented letters need an explicit regex pattern.
-// Only search words are checked; filter words (`src/`, `*.rs`, `type:rust`) are left to fff.
-function foldsCase(query: string): boolean {
-  const words = [...query.matchAll(/\P{White_Space}+/gu)].map(([word]) => word);
-  for (const word of words) {
-    if (isPlainGrepFilterWord(word, words.length)) continue;
-    for (const letter of word) {
-      if (letter > "\x7f" && caseForms(letter).length > 1) return true;
-    }
-  }
-  return false;
-}
-
-function caseForms(letter: string): ReadonlyArray<string> {
-  const lower = letter.toLowerCase();
-  const upper = letter.toUpperCase();
-  if (upper === "Σ") return ["Σ", "σ", "ς"];
-  if (lower === "ß") return ["ß", "ẞ"];
-  const forms = [letter];
-  if (lower !== letter) forms.push(lower);
-  // Don't turn a literal letter into a different word (for example, ß into SS).
-  if (upper !== letter && upper !== lower && upper.toLowerCase() === lower) forms.push(upper);
-  return forms;
-}
-
-function foldCaseForLiteralSearch(query: string): string {
-  return Array.from(query, (letter) => {
-    if (/[a-z]/i.test(letter)) return `[${letter.toLowerCase()}${letter.toUpperCase()}]`;
-    const forms = caseForms(letter);
-    return forms.length === 1 ? escapeRegExp(letter) : `(?:${forms.map(escapeRegExp).join("|")})`;
-  }).join("");
 }
 
 const BARE_WORD = /^[\p{Letter}\p{Mark}\p{Number}_]+$/u;
@@ -666,10 +622,6 @@ const readRawLinesForMatches = Effect.fn("WorkspaceSearchIndex.readRawLinesForMa
     return rawLines;
   });
 });
-
-function escapeRegExp(input: string): string {
-  return input.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-}
 
 // Git before 2.55 reports wrong `--column` values for every match after a line's first, so
 // later matches are found by their text, searching on from the end of the previous one.
@@ -1477,33 +1429,24 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // fff. A lone word only filters in regex mode.
     const words = input.query.trim().split(/\s+/);
     if (words.length > 1 && words.some(isGrepFilterWord)) return Option.none();
-    // Git's -i follows the host locale. Use the ready index's explicit folds for accented literals.
-    const foldedLiteral =
-      !input.useRegex && !input.caseSensitive && foldsCase(input.query)
-        ? foldCaseForLiteralSearch(input.query)
-        : undefined;
+    let gitQuery = gitGrepQuery(input);
     const options = {
-      ignoreCase: !input.caseSensitive && foldedLiteral === undefined,
       // One past the cap, so a file with more hits than it is reported as truncated.
       maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE + 1,
       onlyMatching: false,
       pageSize: input.limit,
     };
-    // Git hands a CRLF line to PCRE2 with its trailing `\r`, so `$` needs CRLF line endings.
-    const gitRegexPattern = input.useRegex ? withGitGrepCrlfRegex(input.query) : input.query;
     let regexMode = input.useRegex;
     let regexFallbackError: string | undefined;
-    let result = yield* runGitGrep(foldedLiteral ?? gitRegexPattern, {
-      ...options,
-      regexMode: regexMode || foldedLiteral !== undefined,
-    });
+    let result = yield* runGitGrep(gitQuery.pattern, { ...options, ...gitQuery });
     if (regexMode && Option.isSome(result) && result.value.exitCode === 128) {
       if (/USE_LIBPCRE|Perl-compatible/i.test(result.value.stderr)) return Option.none();
       // fff searches an invalid pattern as a literal and reports why.
       const firstErrorLine = result.value.stderr.trim().split("\n")[0] || "Invalid regex";
       regexFallbackError = firstErrorLine.replace(GIT_GREP_CRLF_REGEX_PREFIX, "");
       regexMode = false;
-      result = yield* runGitGrep(input.query, { ...options, regexMode });
+      gitQuery = gitGrepQuery({ ...input, useRegex: false });
+      result = yield* runGitGrep(gitQuery.pattern, { ...options, ...gitQuery });
     }
     if (Option.isNone(result) || result.value.exitCode > 1) return Option.none();
 
@@ -1512,9 +1455,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     let rangesTruncated = false;
     if (regexMode) {
       // Ranges come from git too: running the user's pattern in JS could backtrack without bound.
-      const ranges = yield* runGitGrep(gitRegexPattern, {
+      const ranges = yield* runGitGrep(gitQuery.pattern, {
         ...options,
-        regexMode,
+        ...gitQuery,
         onlyMatching: true,
       });
       // Without ranges, whole-word filtering would drop every hit and report no matches.
@@ -1539,6 +1482,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         }
       }
     }
+    const foldedLiteral = !regexMode && gitQuery.regexMode ? gitQuery.pattern : undefined;
     const literal = regexMode
       ? undefined
       : new RegExp(

@@ -375,6 +375,7 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
       FROM jones_remote_task_observations ORDER BY parent_thread_id, task_id`;
     // One read per parent, however many of its tasks have rows.
     const tasksOf = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+    let firstFailure: OrchestratorMcpFailure | undefined;
     for (const row of rows) {
       if (row.signal_pending !== 1 && row.owed !== 1) {
         if (!tasksOf.has(row.parent_thread_id))
@@ -405,8 +406,15 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
           continue;
         }
       }
-      yield* reconcileRemoteTaskQuestions(row.parent_thread_id, row.task_id);
+      yield* reconcileRemoteTaskQuestions(row.parent_thread_id, row.task_id).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            firstFailure ??= error;
+          }),
+        ),
+      );
     }
+    if (firstFailure !== undefined) return yield* firstFailure;
   }).pipe(Effect.mapError(failed));
   return {
     observeRemoteTask,

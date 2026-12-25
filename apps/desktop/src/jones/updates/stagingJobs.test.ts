@@ -1607,6 +1607,31 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(old.appAttempt)).toBe(true);
   });
 
+  it("removes a finished download beside ones that were cut off, and keeps the cut ones", async () => {
+    const root = await updatesRoot();
+    const cut = [];
+    // The same download can be cut off and then finished by a later attempt.
+    for (const handle of [replaced, current]) {
+      const attempt = await createJonesStageAttempt(NodePath.join(root, "artifacts"), handle);
+      await NodeFSP.writeFile(NodePath.join(attempt.directory, "github-artifact.zip"), "part");
+      cut.push(attempt.directory);
+    }
+    const old = await completedStage(root, replaced);
+    expect(await reclaimJonesStagePayload(root, replaced)).toMatchObject({ status: "reclaimed" });
+    await expectStageState(root, replaced, old, false);
+    await expect(reclaimJonesStagePayload(root, current)).rejects.toThrow("completion.json");
+    for (const directory of cut)
+      expect(await NodeFSP.readdir(directory)).toEqual(["github-artifact.zip"]);
+  });
+
+  it("keeps the artifact that an unfinished app copy may still read", async () => {
+    const root = await updatesRoot();
+    const old = await completedStage(root, replaced);
+    await NodeFSP.unlink(NodePath.join(old.appAttempt, "completion.json"));
+    await expect(reclaimJonesStagePayload(root, replaced)).rejects.toThrow("completion.json");
+    await expectStageState(root, replaced, old, true);
+  });
+
   it("unblocks the real Mac staging gate after replay of index-unlink EIO", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);

@@ -42,6 +42,12 @@ describe("dispatcher notice presentation", () => {
     ).toEqual([retry, adjacent, otherEnvironment, otherThread]);
   });
 
+  it("keeps the first attempt's receipt when a request was sent again", () => {
+    const failed = { ...first, sentAgain: true as const };
+    const again = { ...first, messageId: MessageId.make("dispatcher-retry:run") };
+    expect(latestDispatcherRecoveries([failed, again])).toEqual([failed, again]);
+  });
+
   it("clears working on normal completion", () => {
     expect(dispatcherNoticePresentation({ ...defaults, status: "running" })).toEqual({
       tile: "working",

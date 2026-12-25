@@ -14,7 +14,7 @@ import { useActiveNewTask } from "../../state/active-new-task";
 import { useMobileWorkstreams } from "../workstreams/useWorkstreams";
 import {
   projectMobileWorkstreamList,
-  mobileWorkstreamMoveDestination,
+  useMobileWorkstreamMove,
 } from "../workstreams/listProjection";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -606,15 +606,11 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
-  const moveWithinWorkstream = (
-    thread: EnvironmentThreadShell,
-    direction: ThreadMoveDestination,
-  ) => {
-    const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
-      : direction;
-    if (target !== null) handleMoveThread(thread, target);
-  };
+  const moveWithinWorkstream = useMobileWorkstreamMove(
+    workstreams.enabled,
+    threadListItems,
+    handleMoveThread,
+  );
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
   );
@@ -1022,12 +1018,15 @@ export function HomeScreen(props: HomeScreenProps) {
         {workstreams.sheet}
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
-            <View
-              className={cn(
-                "flex-1 items-center justify-center px-8",
-                Platform.OS !== "android" && contentBackground,
-              )}
-              style={{
+            {/* Scrolls when large text makes the notice taller than the screen. */}
+            <ScrollView
+              className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+              contentInsetAdjustmentBehavior="never"
+              alwaysBounceVertical={false}
+              contentContainerStyle={{
+                flexGrow: 1,
+                alignItems: "center",
+                justifyContent: "center",
                 paddingBottom:
                   Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
                 paddingTop: emptyTopInset,
@@ -1061,7 +1060,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   </View>
                 ) : null}
               </View>
-            </View>
+            </ScrollView>
             {recentSearchesOverlay}
           </View>
         </ScreenContent>

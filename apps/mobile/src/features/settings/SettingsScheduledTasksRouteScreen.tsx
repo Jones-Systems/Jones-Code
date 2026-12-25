@@ -1724,9 +1724,14 @@ function EnvironmentTasks({
               ) : null}
               {task.lastRunError ? (
                 <Text className="text-sm text-danger-foreground" numberOfLines={2}>
-                  <T>
-                    Last run failed: <Var>{task.lastRunError}</Var>
-                  </T>
+                  {/* A skipped run leaves its reason here and the last run's status as it was. */}
+                  {task.lastRunStatus === "failed" ? (
+                    <T>
+                      Last run failed: <Var>{task.lastRunError}</Var>
+                    </T>
+                  ) : (
+                    task.lastRunError
+                  )}
                 </Text>
               ) : null}
             </Pressable>

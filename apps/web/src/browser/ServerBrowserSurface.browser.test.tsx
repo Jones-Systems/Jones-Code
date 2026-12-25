@@ -605,6 +605,16 @@ describe("ServerBrowserSurface taking control", () => {
     expect(actions()).toEqual(["takeControl", "move", "down", "up"]);
   });
 
+  it("captures the pointer while control changes so the canvas receives its release", async () => {
+    const { screen, canvas, control } = await watch("unclaimed");
+    await using _screen = screen;
+    using capture = vi.spyOn(canvas, "setPointerCapture");
+    await userEvent.click(canvas);
+    await control("you");
+    expect(capture).toHaveBeenCalledOnce();
+    expect(actions()).toEqual(["takeControl", "move", "down", "up"]);
+  });
+
   it("a press that will resize the page only takes control", async () => {
     const { screen, canvas, control } = await watch("unclaimed", 200);
     await using _screen = screen;

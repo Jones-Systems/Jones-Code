@@ -15,6 +15,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { WorktreePublishNotifications } from "./WorktreePublishNotifications";
 import { WorktreePublishSection } from "./WorktreePublishSection";
 import { WorktreePublishSettings } from "./WorktreePublishSettings";
 
@@ -33,6 +34,26 @@ const mockState = vi.hoisted(() => ({
   }>,
   policyUpdates: [] as WorktreePublishPolicyUpdateInput[],
   reclaims: [] as Array<{ readonly fenceId: string; readonly fastForward: boolean | undefined }>,
+  canWrite: true,
+  toasts: new Map<string, { readonly title: string; readonly onClose?: () => void }>(),
+  shownToasts: 0,
+  reads: 0,
+}));
+
+vi.mock(import("~/components/ui/toast"), async (original) => ({
+  ...(await original()),
+  toastManager: {
+    add: (toast: { readonly title: string; readonly onClose?: () => void }) => {
+      const id = `toast-${(mockState.shownToasts += 1)}`;
+      mockState.toasts.set(id, toast);
+      return id;
+    },
+    close: (id: string) => {
+      const toast = mockState.toasts.get(id);
+      mockState.toasts.delete(id);
+      toast?.onClose?.();
+    },
+  } as never,
 }));
 
 vi.mock(import("~/state/environments"), async (original) => ({
@@ -46,11 +67,14 @@ vi.mock(import("~/state/environments"), async (original) => ({
       },
     },
   })) as never,
+  useEnvironments: (() => ({
+    environments: [{ environmentId: laptop, displayLabel: "Laptop" }],
+  })) as never,
 }));
 
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentScope: () => true,
+  useEnvironmentScope: () => mockState.canWrite,
 }));
 
 vi.mock(import("~/state/entities"), async (original) => ({
@@ -91,6 +115,7 @@ vi.mock(import("./api"), () => ({
         readonly signal?: AbortSignal;
       },
     ) => {
+      mockState.reads += 1;
       if (options?.afterRevision !== undefined) {
         // Hold long-poll until abort in browser test
         await new Promise((_resolve, reject) => {
@@ -248,6 +273,42 @@ const pendingItem: WorktreePublishOwnerItem = {
   expiresAt: "2026-12-07T00:00:00.000Z",
   terminalAt: null,
 };
+
+describe("WorktreePublish alert", () => {
+  const openAlerts = () => [...mockState.toasts.values()].map((toast) => toast.title);
+  const alert = "Worktree publish request on Laptop";
+
+  async function reconnect(screen: Awaited<ReturnType<typeof render>>) {
+    mockState.canWrite = false;
+    await screen.rerender(<WorktreePublishNotifications key="alerts" />);
+    await expect.poll(openAlerts).toEqual([]);
+    mockState.canWrite = true;
+    await screen.rerender(<WorktreePublishNotifications key="alerts" />);
+  }
+
+  it.each([
+    { shown: "comes back after a lost connection", dismissed: false, after: [alert] },
+    { shown: "stays away when it was dismissed", dismissed: true, after: [] },
+  ])("$shown", async ({ dismissed, after }) => {
+    mockState.listResult = { revision: 1, pendingCount: 1, items: [], activeFences: [] };
+    mockState.canWrite = true;
+    mockState.toasts.clear();
+    await using screen = await render(<WorktreePublishNotifications key="alerts" />);
+    await expect.poll(openAlerts).toEqual([alert]);
+    if (dismissed) {
+      const [id, toast] = [...mockState.toasts][0]!;
+      mockState.toasts.delete(id);
+      toast.onClose?.();
+    }
+
+    const reads = mockState.reads;
+    await reconnect(screen);
+
+    // The second read of a connection waits for the next change, so the first one is handled.
+    await expect.poll(() => mockState.reads).toBe(reads + 2);
+    expect(openAlerts()).toEqual(after);
+  });
+});
 
 describe("WorktreePublish UI", () => {
   it("lets the owner end a request whose outcome is not known, and shows it as unknown", async () => {

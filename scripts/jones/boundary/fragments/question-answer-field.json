@@ -26,6 +26,7 @@
     "apps/web/src/jones/questionAnswer/threadReferenceAnswer.test.ts",
     "apps/web/src/jones/questionAnswer/QuestionProgress.tsx",
     "apps/web/src/jones/questionAnswer/realAnswers.ts",
+    "apps/web/src/jones/questionAnswer/savedAnswers.ts",
     "apps/web/src/jones/questionAnswer/submitUserInputResponse.ts",
     "apps/mobile/src/jones/questionAnswer/QuestionProgress.tsx",
     "apps/mobile/src/jones/questionAnswer/sequentialQuestions.ts",
@@ -174,6 +175,14 @@
     {
       "from": "apps/web/src/pendingUserInput.ts",
       "to": "apps/web/src/jones/questionAnswer/pendingAnswers.ts"
+    },
+    {
+      "from": "apps/web/src/connection/platform.ts",
+      "to": "apps/web/src/jones/questionAnswer/savedAnswers.ts"
+    },
+    {
+      "from": "apps/web/src/questionAttachments.ts",
+      "to": "apps/web/src/jones/questionAnswer/savedAnswers.ts"
     },
     {
       "from": "apps/web/src/components/chat/QueuedRunsControl.tsx",

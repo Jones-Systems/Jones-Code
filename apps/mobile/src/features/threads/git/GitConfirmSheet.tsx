@@ -100,11 +100,15 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   };
 
   const movePendingActionToFeatureBranch = useCallback(async () => {
-    if (!canCreateFeatureBranch || !confirmAction || !copy) return;
+    if (!canCreateFeatureBranch || !confirmAction || !copy || !branchName) return;
     returnToThread({ environmentId, threadId });
 
     if (includesCommit) {
-      await gitActions.onRunSelectedThreadGitAction({ action: confirmAction, featureBranch: true });
+      await gitActions.onRunSelectedThreadGitAction({
+        action: confirmAction,
+        featureBranch: true,
+        expectedBranch: branchName,
+      });
       return;
     }
 
@@ -113,8 +117,13 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
     const newBranchName = resolveAutoFeatureBranchName(branches.map((branch) => branch.name));
     const created = await gitActions.onCreateSelectedThreadBranch(newBranchName);
     if (created === null) return;
-    await gitActions.onRunSelectedThreadGitAction({ action: confirmAction });
+    // The server refuses when the checkout moved on from the branch created for this.
+    await gitActions.onRunSelectedThreadGitAction({
+      action: confirmAction,
+      expectedBranch: created.refName,
+    });
   }, [
+    branchName,
     canCreateFeatureBranch,
     confirmAction,
     copy,

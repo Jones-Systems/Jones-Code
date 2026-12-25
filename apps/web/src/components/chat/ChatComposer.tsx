@@ -237,6 +237,10 @@ import {
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
 import { ComposerSuperwhisperButton } from "../../jones/superwhisper/ComposerSuperwhisperButton";
+import {
+  SuperwhisperEnterShortcut,
+  type ComposerEnterState,
+} from "../../jones/superwhisper/SuperwhisperEnterShortcut";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -4093,22 +4097,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
-  // Jones: whether plain Enter may capture a running Superwhisper recording for this thread, or
-  // for the question card above its composer, which leaves the composer's own draft alone.
-  const canCaptureSuperwhisperOnEnter = useStableCallback(
-    (target: "thread" | "question") =>
-      !voiceInputActive &&
-      !composerMenuOpen &&
-      !isStashMenuOpen &&
-      incomingPendingApproval === null &&
-      (target === "question" ||
-        (!composerSendHeld &&
-          incomingPendingUserInputs.length === 0 &&
-          promptRef.current.trim().length === 0 &&
-          !composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) &&
-          countPreparingComposerImages(attachmentTargetKey) === 0 &&
-          !pendingDraftWork.has(attachmentTargetKey))),
-  );
+  // Jones: what plain Enter needs to know before it attaches a running Superwhisper recording.
+  const readComposerEnterState = useStableCallback((): ComposerEnterState => ({
+    ownsEnter: voiceInputActive || composerMenuOpen || isStashMenuOpen,
+    awaitsApproval: incomingPendingApproval !== null,
+    hasDraft:
+      composerSendHeld ||
+      promptRef.current.trim().length > 0 ||
+      composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) ||
+      countPreparingComposerImages(attachmentTargetKey) > 0 ||
+      pendingDraftWork.has(attachmentTargetKey),
+  }));
+  const superwhisperTarget =
+    typeof composerDraftTarget === "string"
+      ? ({ kind: "draft", draftId: composerDraftTarget, environmentId } as const)
+      : ({ kind: "thread", ...composerDraftTarget } as const);
+  const superwhisperDisabled = !canOperateThread || isEditingQueuedMessage;
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
   );
@@ -5460,6 +5464,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
+                <ComposerSuperwhisperButton
+                  target={superwhisperTarget}
+                  compact
+                  disabled={superwhisperDisabled}
+                  onlyDuringCapture
+                />
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -5824,14 +5834,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {speechControls}
                     <ComposerSuperwhisperButton
-                      target={
-                        typeof composerDraftTarget === "string"
-                          ? { kind: "draft", draftId: composerDraftTarget, environmentId }
-                          : { kind: "thread", ...composerDraftTarget }
-                      }
+                      target={superwhisperTarget}
                       compact={isComposerPrimaryActionsCompact}
-                      disabled={!canOperateThread || isEditingQueuedMessage}
-                      canCaptureOnEnter={canCaptureSuperwhisperOnEnter}
+                      disabled={superwhisperDisabled}
                     />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
@@ -5876,6 +5881,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           </div>
         </div>
       </div>
+      <SuperwhisperEnterShortcut
+        target={superwhisperTarget}
+        formRef={composerFormRef}
+        disabled={superwhisperDisabled}
+        readComposer={readComposerEnterState}
+      />
     </form>
   );
   return (

@@ -75,7 +75,7 @@ describe("durable Orchestrator request identity", () => {
       messages: [
         {
           ...request,
-          text: orchestratorRequest(legacy, scope.requestId, undefined, undefined, "short"),
+          text: orchestratorRequest(legacy, scope.requestId, undefined, "short"),
         },
       ],
     });

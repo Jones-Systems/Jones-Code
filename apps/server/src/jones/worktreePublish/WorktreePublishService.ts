@@ -24,8 +24,11 @@ import type {
 } from "@t3tools/contracts/jones/worktreePublish";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -214,11 +217,24 @@ export class WorktreePublish extends Context.Service<
   }
 >()("t3/jones/worktreePublish/WorktreePublishService/WorktreePublish") {}
 
+// Longer than a push can run, so one whose caller went away has ended before it is judged.
+const RECOVERY_DELAY = Duration.minutes(5);
+// Hourly for about a week: a checkout that is gone for good never settles.
+const RECOVERY_RETRY = {
+  schedule: Schedule.exponential(RECOVERY_DELAY).pipe(
+    Schedule.modifyDelay(({ duration }) =>
+      Effect.succeed(Duration.min(duration, Duration.hours(1))),
+    ),
+  ),
+  times: 7 * 24,
+};
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const store = makeWorktreePublishStore(sql);
   const executeGate = yield* Semaphore.make(1);
+  const recovery = yield* FiberHandle.make();
   // Serializes the fence generation transitions that race each other: a holder's
   // release and an owner reclaim's validate-and-reserve step. The generation
   // compare-and-swap in the store remains the guard across processes.
@@ -760,7 +776,7 @@ const make = Effect.gen(function* () {
           if (pushAttempt._tag === "Failure") {
             const gitErr = pushAttempt.failure;
             // A branch push that may have reached the remote stays executing with its fence,
-            // so restart recovery can read the remote and settle it. A WIP transfer ref has no
+            // so recovery can read the remote and settle it. A WIP transfer ref has no
             // such recovery; its failure is settled now.
             if (publishesBranch && gitErr.remoteOutcome === "unknown") {
               yield* Effect.logWarning("WorktreePublish push outcome is unknown", {
@@ -815,7 +831,7 @@ const make = Effect.gen(function* () {
           let result = pushAttempt.success;
           if (fence !== null) {
             // A promotion error leaves the request executing with its preparing fence, so
-            // restart recovery can still promote and verify it.
+            // recovery can still promote and verify it.
             const promoted = yield* store
               .markFenceHeld(fence.fenceId, result.sha)
               .pipe(Effect.mapError(mapSqlError));
@@ -847,6 +863,8 @@ const make = Effect.gen(function* () {
         }),
       );
     },
+    // A failure or a caller that went away can leave the request executing.
+    Effect.onError(() => recoverLater),
   );
 
   const submitPeerRequest: WorktreePublish["Service"]["submitPeerRequest"] = Effect.fn(
@@ -1361,10 +1379,10 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Settles one request that a restart found executing. Fence evidence is read before
-   * anything is published. A storage failure, or a branch push whose remote cannot be
-   * read, is returned so the request stays executing with its fence for the next attempt
-   * instead of being reported failed or with guessed ownership.
+   * Settles one request left executing. Fence evidence is read before anything is published.
+   * A storage failure, or a branch push whose remote cannot be read, is returned so the
+   * request stays executing with its fence for the next attempt instead of being reported
+   * failed or with guessed ownership.
    */
   const reconcileExecutingRequest = Effect.fn("WorktreePublish.reconcileExecutingRequest")(
     function* (stored: StoredWorktreePublishRequest) {
@@ -1486,11 +1504,9 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const reconcileInterrupted: WorktreePublish["Service"]["reconcileInterrupted"] = Effect.fn(
-    "WorktreePublish.reconcileInterrupted",
-  )(function* () {
-    // Holding the execute gate keeps an execution started by this process from being
-    // mistaken for one a restart interrupted.
+  const settleExecuting = Effect.fn("WorktreePublish.settleExecuting")(function* () {
+    // Holding the execute gate keeps an execution still running in this process from being
+    // mistaken for an interrupted one.
     return yield* executeGate.withPermits(1)(
       Effect.gen(function* () {
         const executing = yield* store.listExecutingRequests().pipe(Effect.mapError(mapSqlError));
@@ -1514,6 +1530,22 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  /** Settles requests left executing without waiting for a restart. A new call starts the wait again. */
+  const recoverLater = Effect.suspend(() =>
+    FiberHandle.run(
+      recovery,
+      settleExecuting().pipe(
+        Effect.retry(RECOVERY_RETRY),
+        Effect.delay(RECOVERY_DELAY),
+        Effect.ignore,
+      ),
+    ),
+  );
+
+  const reconcileInterrupted: WorktreePublish["Service"]["reconcileInterrupted"] = Effect.fn(
+    "WorktreePublish.reconcileInterrupted",
+  )(() => settleExecuting().pipe(Effect.onError(() => recoverLater)));
 
   return WorktreePublish.of({
     submitPeerRequest,

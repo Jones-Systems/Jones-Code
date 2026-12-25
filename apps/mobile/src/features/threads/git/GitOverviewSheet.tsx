@@ -281,7 +281,10 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     // Close a sheet so the thread shows the action's progress.
     if (!isInspector) navigation.goBack();
     else closeInspectorSheet?.();
-    await gitActions.onRunSelectedThreadGitAction(input);
+    // The server refuses when the checkout moved on from the branch shown here.
+    await gitActions.onRunSelectedThreadGitAction(
+      branchName ? { expectedBranch: branchName, ...input } : input,
+    );
   };
 
   const onPressMenuItem = async (item: (typeof menuItems)[number]) => {
