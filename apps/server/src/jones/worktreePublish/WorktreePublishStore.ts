@@ -766,13 +766,13 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return rows.map((row) => rowToStored(row).item);
   });
 
-  const listExecutingRequests = Effect.fn("WorktreePublishStore.listExecutingRequests")(
+  const listExecutingRequestIds = Effect.fn("WorktreePublishStore.listExecutingRequestIds")(
     function* () {
       if (!(yield* tableExists(REQUESTS_TABLE))) return [];
-      const rows = yield* sql<RequestRow>`
-      SELECT * FROM jones_worktree_publish_requests WHERE status = 'executing'
+      const rows = yield* sql<Pick<RequestRow, "request_id">>`
+      SELECT request_id FROM jones_worktree_publish_requests WHERE status = 'executing'
     `;
-      return rows.map(rowToStored);
+      return rows.map((row) => row.request_id);
     },
   );
 
@@ -920,7 +920,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     markDenied,
     markCancelled,
     listOwnerRequests,
-    listExecutingRequests,
+    listExecutingRequestIds,
     findActiveFenceForBranch,
     findFenceByRequestId,
     findFenceById,

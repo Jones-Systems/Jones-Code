@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
+import * as TestClock from "effect/testing/TestClock";
 import { aroundEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
@@ -2341,6 +2342,72 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
       expect(recovered.status).toBe("failed");
       expect(recovered.failureCode).toBe("interrupted_during_publish");
       expect((yield* readFenceRow(fence.fenceId))?.state).toBe("aborted");
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("settles a push whose outcome was unknown, whatever else fails meanwhile", () => {
+    const branch = "feat/unknown-outcome";
+    const fx = setupRepoFixture(branch);
+    const mainSha = runGit(fx.remoteDir, ["rev-parse", "refs/heads/main"]);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const localSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const removeHook = moveRemoteBranchAfterPush(fx, branch, mainSha);
+      const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-unknown-outcome");
+      expect(attempt.failure?.code).toBe("git_failed");
+      expect(attempt.status).toBe("executing");
+
+      removeHook();
+      runGit(fx.worktreeDir, ["push", "origin", `${localSha}:refs/heads/${branch}`]);
+      const other = yield* reviewSnapshot(fx, "req-unrelated");
+      const failOther = Effect.gen(function* () {
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(other.requestId, {
+            decision: "push_wip_snapshot",
+            expectedBindingDigest: (yield* svc.getOwnerRequest(other.requestId, { refresh: true }))
+              .preflight!.bindingDigest,
+            approvedUntrackedPaths: ["missing.txt"],
+          }),
+        );
+        expect(decided._tag === "Failure" && decided.failure.code).toBe("precondition_failed");
+      });
+      yield* TestClock.adjust("2 minutes");
+      yield* failOther;
+      yield* TestClock.adjust("2 minutes");
+      yield* failOther;
+      yield* TestClock.adjust("1 minute");
+      // The test clock stands still here, so only a settled request ends the wait.
+      const settled = yield* svc.getPeerStatus(fx.peer, attempt.requestId, 25_000);
+      expect(settled.status).toBe("published");
+      expect(settled.result?.sha).toBe(localSha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("settles a request although another one cannot be read", () => {
+    const branch = "feat/unreadable-neighbour";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const unreadable = yield* reviewSnapshot(fx, "req-unreadable");
+      yield* sql`
+        UPDATE jones_worktree_publish_requests
+        SET status = 'executing', checkout_id = 'another checkout', preflight_json = '{'
+        WHERE request_id = ${unreadable.requestId}
+      `;
+      const readable = yield* reviewSnapshot(fx, "req-readable");
+      yield* sql`
+        UPDATE jones_worktree_publish_requests SET status = 'executing'
+        WHERE request_id = ${readable.requestId}
+      `;
+
+      const recovery = yield* Effect.result(svc.reconcileInterrupted());
+      expect(recovery._tag === "Failure" && recovery.failure.code).toBe("unavailable");
+      expect((yield* svc.getOwnerRequest(readable.requestId)).status).toBe("failed");
     }).pipe(Effect.provide(fx.layer));
   });
 
