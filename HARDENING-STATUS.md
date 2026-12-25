@@ -66,7 +66,14 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   never cleared, the next checklist item wiped while one is added. 120 tests in 7 files and the web typecheck pass.
 - Agent B is finished (sweep done, nothing more to fix; not read: most markup of `InstallStatusPanel.tsx` 1300-2895).
 - Combined local branch: format, lint, strict boundary and test caps pass too.
-- MOB-1: agent A applies `doubt-MOB1-variant.diff` after checking it against "Send again" from #2087.
+- MOB-1 is done (agent A, reviewed by the lead): the reviewed variant hid a storage error and did not save a later refusal,
+  both corrected and tested. Per streamed update with 300 / 1,000 kept records: 24 / 87 ms before, about 3 / 8 to 11 ms after.
+- NEXT STEP: the six new commits, merged with `main`, are saved on `cloud/harden-20261225-jace-jones-code-clients-web-next`
+  (`35c233d818`, no pull request). When #2124 is merged (it fixes the mobile typecheck that fails on `main` since #2087):
+  merge `main` again, run the mobile typecheck, push the result to `cloud/harden-20261225-jace-jones-code-clients-web`
+  (fast forward) and set the description of #2123 from `hardening-notes/pr-2123-new-description.md`. If #2124 is still
+  open at about 10:40 UTC, push anyway and say in the description that `main` causes the typecheck failure.
+- All other checks pass on that branch: 209 web and 277 mobile tests, web typecheck, lint, format, boundary, test caps.
 - New, report only: R-2 `packages/client-runtime/src/jones/remoteAdmission/controller.ts:867` (`denyOlderThan` says nothing
   when a page read fails, #2092). K-2 `apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx:133` (next item wiped
   on the phone) and K-3, same file (a checklist deleted elsewhere leaves its sheet open and Add goes to the first
