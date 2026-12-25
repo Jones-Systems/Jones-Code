@@ -115,14 +115,24 @@ function fixture(t, options = {}) {
   }
   let p = writePlan();
   let active = true;
+  // Like a real manager, the service runs the config loaded last, not the one on disk.
+  const installed = () => F.hashFile(p.service.configPath);
+  let loaded = installed();
+  const running = () => (active ? (loaded === p.target.config.sha256 ? p.target : p.source) : null);
   const calls = [];
   let stopError = false,
     startError = false,
     targetProofError = false,
+    proofReadyError = false,
     stopHook;
   const service = {
     async observe() {
-      return { active, stopped: !active, pid: active ? 12345 : 0, reloadNeeded: false };
+      return {
+        active,
+        stopped: !active,
+        pid: active ? 12345 : 0,
+        reloadNeeded: loaded !== installed(),
+      };
     },
     async detached() {},
     async stop() {
@@ -133,6 +143,7 @@ function fixture(t, options = {}) {
     },
     async reload() {
       calls.push("reload");
+      loaded = installed();
     },
     async start() {
       calls.push("start");
@@ -161,12 +172,18 @@ function fixture(t, options = {}) {
         return { stdout: `${plan.uid}\n`, code: 0 };
       });
     },
+    async writerProofReady() {
+      if (proofReadyError) throw new Error("open files are hidden");
+    },
     async quiescence(plan) {
       assert.equal(active, false);
       return Native.inventory(plan);
     },
     async runtimeIdentity(plan, selected) {
-      if (!active || (selected.version === plan.target.version && targetProofError))
+      if (
+        running()?.version !== selected.version ||
+        (selected.version === plan.target.version && targetProofError)
+      )
         throw new Error("runtime identity not proved");
       return { runtimePid: 12345, version: selected.version, environmentId: plan.environmentId };
     },
@@ -185,9 +202,20 @@ function fixture(t, options = {}) {
     service,
     writePlan() {
       p = writePlan();
+      loaded = installed();
       return p;
     },
     artifact,
+    get running() {
+      return running()?.version ?? null;
+    },
+    restartHost() {
+      loaded = installed();
+      active = true;
+    },
+    set proofReadyError(value) {
+      proofReadyError = value;
+    },
     set stopError(value) {
       stopError = value;
     },
@@ -537,7 +565,9 @@ for (const [sourceDistribution, targetDistribution] of [
 test("known before-start failure can resume the same plan after restoring its exact inputs", async (t) => {
   const f = fixture(t);
   const settings = path.join(f.userdata, "settings.json");
+  const reload = f.service.reload;
   f.service.reload = async () => {
+    await reload();
     fs.appendFileSync(settings, "changed");
   };
   await assert.rejects(f.engine.apply(f.planPath), /digest mismatch/);
@@ -546,6 +576,310 @@ test("known before-start failure can resume the same plan after restoring its ex
   assert.equal((await f.engine.resume(f.planPath)).status, "committed");
   assert.equal(f.calls.filter((call) => call === "stop").length, 1);
   assert.equal(f.calls.filter((call) => call === "start").length, 1);
+});
+
+const SOURCE = "1.2.3";
+const TARGET = "4.5.6";
+// Fails one durable write and every later one. That is what the disk holds after a kill at that
+// point, and also after the disk fills there. The returned function is the next, healthy process.
+function dieAtWrite(t, matches, recorded) {
+  const write = F.writeJson;
+  const recover = () => {
+    F.writeJson = write;
+  };
+  t.after(recover);
+  let dead = false;
+  F.writeJson = (file, value) => {
+    if (!dead && matches(value, file)) {
+      dead = true;
+      if (recorded) write(file, value);
+    }
+    if (dead) throw new Error("ENOSPC or killed");
+    write(file, value);
+  };
+  return recover;
+}
+const EFFECTS = [
+  ["stop", "stopped"],
+  ["backup", "backed-up"],
+  ["install-runtime-state", "runtime-configured"],
+  ["install-config", "configured"],
+  ["reload", "loaded"],
+  ["start", "target-started"],
+];
+const INTERRUPTIONS = EFFECTS.flatMap(([pending, phase]) => [
+  { name: `before ${pending} ran`, matches: (v) => v.pending === pending, recorded: true },
+  { name: `after ${pending} ran`, matches: (v) => v.phase === phase, recorded: false },
+]);
+async function interrupted(t, interruption, options = { launcher: true }) {
+  const f = fixture(t, options);
+  const recover = dieAtWrite(t, interruption.matches, interruption.recorded);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC or killed/);
+  recover();
+  return f;
+}
+const starts = (f) => f.calls.filter((call) => call === "start").length;
+const databaseHash = (f) => F.hashFile(path.join(f.userdata, "statev2.sqlite"));
+const setAside = (f) =>
+  fs.readdirSync(f.plan.transactionDir).filter((name) => name.startsWith("backup.incomplete-"));
+
+for (const interruption of INTERRUPTIONS) {
+  test(`interrupted ${interruption.name}: rollback alone brings the previous server back`, async (t) => {
+    const f = await interrupted(t, interruption);
+    const before = databaseHash(f);
+    assert.match((await f.engine.status(f.planPath)).next, /server-swap rollback '/);
+    if (interruption.name === "after start ran") {
+      await assert.rejects(f.engine.rollback(f.planPath), /never stops a server/);
+      assert.equal(f.running, TARGET);
+      assert.equal((await f.engine.reconcile(f.planPath)).status, "committed");
+      return;
+    }
+    const result = await f.engine.rollback(f.planPath);
+    assert.equal(result.status, "rolled-back");
+    assert.equal(f.running, SOURCE);
+    assert.equal(starts(f), interruption.name === "before stop ran" ? 0 : 1);
+    assert.equal(databaseHash(f), before);
+    assert.equal(F.hashFile(f.plan.service.configPath), f.plan.source.config.sha256);
+    assert.equal(
+      F.hashFile(path.join(f.home, "runtime/service-state.json")),
+      f.plan.runtimeState.source.sha256,
+    );
+    f.raw.id = "next-swap";
+    f.writePlan();
+    assert.equal((await f.engine.apply(f.planPath)).status, "committed");
+  });
+
+  test(`interrupted ${interruption.name}: reconcile then resume continues the swap`, async (t) => {
+    const f = await interrupted(t, interruption);
+    const reconciled = await f.engine.reconcile(f.planPath);
+    if (interruption.name === "before start ran") {
+      // Whether that start ran is not knowable from here, so it is never repeated.
+      assert.equal(reconciled.status, "recovery-required");
+      assert.match(reconciled.next, /server-swap rollback '/);
+      assert.equal(starts(f), 0);
+      return;
+    }
+    assert.equal((await f.engine.resume(f.planPath)).status, "committed");
+    assert.equal(f.running, TARGET);
+    assert.equal(starts(f), 1);
+    assert.equal(f.calls.filter((call) => call === "stop").length, 1);
+    verifyBackup(f.plan);
+  });
+}
+
+for (const [name, matches, recorded] of [
+  ["before restoring", (v) => v.pending === "rollback", true],
+  ["after restoring", (v) => v.phase === "source-restored", false],
+  ["before starting", (v) => v.pending === "start-source", true],
+  ["after starting", (v) => v.phase === "rolled-back", false],
+]) {
+  test(`rollback interrupted ${name} is finished by running it again`, async (t) => {
+    const f = await interrupted(
+      t,
+      INTERRUPTIONS.find((i) => i.name === "before start ran"),
+    );
+    const recover = dieAtWrite(t, matches, recorded);
+    await assert.rejects(f.engine.rollback(f.planPath), /ENOSPC or killed/);
+    recover();
+    await assert.rejects(f.engine.resume(f.planPath), /server-swap rollback '/);
+    await assert.rejects(f.engine.reconcile(f.planPath), /already being rolled back/);
+    assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+    assert.equal(f.running, SOURCE);
+    assert.equal(starts(f), 1);
+  });
+}
+
+function fillDiskDuringBackup(t) {
+  const copy = fs.copyFileSync;
+  const recover = () => {
+    fs.copyFileSync = copy;
+  };
+  t.after(recover);
+  let copied = 0;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes("/backup/") && ++copied > 1)
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    return copy(from, to, mode);
+  };
+  return recover;
+}
+
+test("a full disk during the backup names the way back and never trusts the partial copy", async (t) => {
+  const f = fixture(t);
+  const recover = fillDiskDuringBackup(t);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC.*server-swap rollback '/s);
+  await assert.rejects(f.engine.resume(f.planPath), /server-swap rollback '/);
+  assert.equal(f.running, null);
+  assert.throws(() => verifyBackup(f.plan), /ENOENT/);
+  // The disk is still full for large copies; going back needs none.
+  assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+  assert.equal(f.running, SOURCE);
+  assert.equal(setAside(f).length, 1);
+  assert.equal(fs.existsSync(path.join(f.plan.transactionDir, "backup")), false);
+  recover();
+});
+
+test("a new plan is refused by name until the interrupted one is rolled back", async (t) => {
+  const f = fixture(t);
+  const recover = fillDiskDuringBackup(t);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC/);
+  recover();
+  const first = path.join(f.plan.transactionDir, "plan.json");
+  f.raw.id = "second-swap";
+  f.writePlan();
+  await assert.rejects(f.engine.apply(f.planPath), (error) =>
+    error.message.includes(`server-swap rollback '${first}'`),
+  );
+  assert.equal((await f.engine.rollback(first)).status, "rolled-back");
+  f.stopError = true;
+  await assert.rejects(f.engine.apply(f.planPath), /lost stop response/);
+  // The finished plan must not start a server under the newer one.
+  await assert.rejects(f.engine.rollback(first), /unresolved prior transaction: second-swap/);
+  assert.equal(f.running, null);
+});
+
+test("continuing after a partial backup keeps it aside and makes a complete one", async (t) => {
+  const f = fixture(t);
+  const recover = fillDiskDuringBackup(t);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC/);
+  assert.equal((await f.engine.reconcile(f.planPath)).phase, "stopped");
+  recover();
+  assert.equal((await f.engine.resume(f.planPath)).status, "committed");
+  assert.equal(setAside(f).length, 1);
+  verifyBackup(f.plan);
+});
+
+test("a complete backup is kept in place through reconcile and rollback", async (t) => {
+  const f = await interrupted(
+    t,
+    INTERRUPTIONS.find((i) => i.name === "after backup ran"),
+  );
+  const receipt = path.join(f.plan.transactionDir, "backup/receipt.json");
+  const inode = fs.statSync(receipt).ino;
+  assert.equal((await f.engine.reconcile(f.planPath)).phase, "backed-up");
+  assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+  assert.equal(fs.statSync(receipt).ino, inode);
+  assert.deepEqual(setAside(f), []);
+});
+
+test("data written after the stop blocks both ways forward and starts nothing", async (t) => {
+  for (const name of ["before backup ran", "after backup ran", "before start ran"]) {
+    const f = await interrupted(
+      t,
+      INTERRUPTIONS.find((i) => i.name === name),
+    );
+    const settings = path.join(f.userdata, "settings.json");
+    fs.writeFileSync(settings, fs.readFileSync(settings, "utf8").replace("dark", "lite"));
+    await assert.rejects(f.engine.rollback(f.planPath), /untouched, so nothing was started/);
+    if (name !== "before start ran") await assert.rejects(f.engine.reconcile(f.planPath));
+    assert.equal(f.running, null);
+    assert.equal(starts(f), 0);
+  }
+});
+
+test("rollback needs an intact previous release but not an intact new one", async (t) => {
+  const f = await interrupted(
+    t,
+    INTERRUPTIONS.find((i) => i.name === "before backup ran"),
+  );
+  const bytes = fs.readFileSync(f.plan.source.executable.path);
+  fs.appendFileSync(f.plan.target.executable.path, "damaged");
+  fs.appendFileSync(f.plan.source.executable.path, "damaged");
+  await assert.rejects(f.engine.rollback(f.planPath), /digest mismatch/);
+  assert.equal(starts(f), 0);
+  fs.writeFileSync(f.plan.source.executable.path, bytes);
+  assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+});
+
+test("rollback restores a selected drop-in and leaves the other unit files alone", async (t) => {
+  const f = fixture(t);
+  const files = selectDropIn(f);
+  const recover = dieAtWrite(t, (value) => value.phase === "loaded", false);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC or killed/);
+  recover();
+  assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+  assert.equal(F.hashFile(files.selected.path), f.plan.source.config.sha256);
+  assert.equal(F.hashFile(files.policy.path), files.policy.sha256);
+  assert.doesNotThrow(() => Native.verifyLiveConfigIdentity(f.plan));
+});
+
+test("a host restart mid-swap is closed by whichever server it brought up", async (t) => {
+  const early = await interrupted(
+    t,
+    INTERRUPTIONS.find((i) => i.name === "before backup ran"),
+  );
+  early.restartHost();
+  assert.equal(early.running, SOURCE);
+  assert.equal((await early.engine.rollback(early.planPath)).status, "rolled-back");
+  assert.equal(starts(early), 0);
+  for (const name of ["after install-config ran", "before reload ran", "after reload ran"]) {
+    const late = await interrupted(
+      t,
+      INTERRUPTIONS.find((i) => i.name === name),
+    );
+    late.restartHost();
+    assert.equal(late.running, TARGET);
+    await assert.rejects(late.engine.rollback(late.planPath), /never stops a server/);
+    assert.equal((await late.engine.reconcile(late.planPath)).status, "committed");
+    assert.equal(starts(late), 0);
+  }
+});
+
+test("a preflight refusal leaves the server running and no transaction behind", async (t) => {
+  const f = fixture(t);
+  const statfs = fs.statfsSync;
+  t.after(() => {
+    fs.statfsSync = statfs;
+  });
+  fs.statfsSync = () => ({ bavail: 1024n, bsize: 4096n });
+  await assert.rejects(f.engine.plan(f.planPath), /Insufficient backup capacity/);
+  await assert.rejects(f.engine.apply(f.planPath), /Insufficient backup capacity/);
+  fs.statfsSync = statfs;
+  f.proofReadyError = true;
+  await assert.rejects(f.engine.plan(f.planPath), /open files are hidden/);
+  await assert.rejects(f.engine.apply(f.planPath), /open files are hidden/);
+  f.proofReadyError = false;
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.engine.status(f.planPath)).status, "not-started");
+  f.raw.id = "replacement-swap";
+  f.writePlan();
+  assert.equal((await f.engine.apply(f.planPath)).status, "committed");
+});
+
+test("room is checked again before copying from a stopped server", async (t) => {
+  const f = await interrupted(
+    t,
+    INTERRUPTIONS.find((i) => i.name === "after stop ran"),
+  );
+  await f.engine.reconcile(f.planPath);
+  const statfs = fs.statfsSync;
+  t.after(() => {
+    fs.statfsSync = statfs;
+  });
+  fs.statfsSync = () => ({ bavail: 1024n, bsize: 4096n });
+  await assert.rejects(f.engine.resume(f.planPath), /Insufficient.*server-swap rollback '/);
+  assert.equal(fs.existsSync(path.join(f.plan.transactionDir, "backup")), false);
+  assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+});
+
+test("a claim interrupted between its ownership files can be finished", async (t) => {
+  const f = fixture(t);
+  const owners = [
+    path.join(f.home, ".fixture-owner.json"),
+    path.join(f.root, "fixture-service-owner.json"),
+  ];
+  for (const file of owners)
+    F.writeJson(file, {
+      schema: "server-swap-owner/1",
+      id: "earlier",
+      transactionDir: "/earlier",
+      status: "committed",
+    });
+  const recover = dieAtWrite(t, (_value, file) => file === owners[1], false);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC or killed/);
+  recover();
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.engine.resume(f.planPath)).status, "committed");
 });
 
 module.exports = { fixture };

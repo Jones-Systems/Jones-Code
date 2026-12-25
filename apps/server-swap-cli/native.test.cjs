@@ -2,8 +2,15 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const F = require("./files.cjs");
 const {
   serviceAdapter,
+  writerProof,
+  writerProofReady,
   validateSystemdConfig,
   systemdWords,
   resolveServiceUser,
@@ -84,6 +91,84 @@ test("native manager mutation uses fixed commands and explicit elevation only", 
     ["-n", "/usr/bin/systemctl", "stop", "t3code.service"],
   ]);
 });
+
+test("an interrupted elevated config install can be repeated", async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "server-swap-elevated-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = (name, value) => {
+    fs.writeFileSync(path.join(root, name), value);
+    return { path: path.join(root, name), sha256: F.hashFile(path.join(root, name)) };
+  };
+  const live = file("live.service", "old");
+  const next = file("next.service", "new");
+  // What sudo would own, without sudo.
+  const lstat = fs.lstatSync;
+  t.after(() => {
+    fs.lstatSync = lstat;
+  });
+  fs.lstatSync = (name) => {
+    const stat = lstat(name);
+    if (String(name).startsWith(live.path)) stat.uid = 0;
+    return stat;
+  };
+  const service = serviceAdapter(
+    {
+      ...p,
+      id: "fixture",
+      service: {
+        ...p.service,
+        manager: "systemd-system",
+        elevation: "sudo-noninteractive",
+        configPath: live.path,
+      },
+    },
+    async (_file, args) => {
+      if (args[1] === "/usr/bin/install") fs.copyFileSync(args.at(-2), args.at(-1));
+      else fs.renameSync(args.at(-2), args.at(-1));
+    },
+  );
+  file("live.service.server-swap-fixture", "ne");
+  await service.installConfig(next);
+  assert.equal(fs.readFileSync(live.path, "utf8"), "new");
+});
+
+test("a writer proof repeats only when a process came or went during the scan", async () => {
+  let scans = 0;
+  await writerProof(p, [], async () => {
+    scans++;
+    if (scans === 1) throw Object.assign(new Error("born"), { raced: true });
+    if (scans === 2) throw Object.assign(new Error("exited"), { code: "ESRCH" });
+  });
+  assert.equal(scans, 3);
+  await assert.rejects(
+    writerProof(p, [], async () => {
+      scans++;
+      throw new Error("State writer is active");
+    }),
+    /writer is active/,
+  );
+  assert.equal(scans, 4);
+});
+
+test(
+  "a process whose open files are hidden is named before the service would stop",
+  { skip: !fs.existsSync("/proc/self/fd") || process.getuid() === 0 },
+  async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "server-swap-hidden-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    // The kernel hides the descriptors of a program its own user cannot read.
+    const program = path.join(root, "hidden-sleep");
+    fs.copyFileSync("/usr/bin/sleep", program);
+    fs.chmodSync(program, 0o111);
+    const child = spawn(program, ["30"], { stdio: "ignore" });
+    t.after(() => child.kill("SIGKILL"));
+    await new Promise((resolve) => child.once("spawn", resolve));
+    await assert.rejects(
+      writerProofReady({ platform: "linux", uid: process.getuid() }),
+      /hides the open files of process \d+ \(.+\)/,
+    );
+  },
+);
 
 test("launchd bootout readback distinguishes absent service from manager failure", async () => {
   const plan = {

@@ -160,6 +160,23 @@ test("failure after launch intent cannot blindly spawn again", async (t) => {
   assert.equal(starts, 1);
 });
 
+test("a refused preflight leaves the plan launchable instead of unknown", async (t) => {
+  const f = workerFixture(t);
+  const ready = f.core.plan;
+  f.core.plan = async () => {
+    throw new Error("Insufficient backup capacity");
+  };
+  await assert.rejects(workerMain(["launch", f.plan], { core: f.core }), /capacity/);
+  assert.equal((await workerMain(["status", f.plan], { core: f.core })).status, "not-launched");
+  f.core.plan = ready;
+  const spawn = () => {
+    const child = Object.assign(new EventEmitter(), { pid: 12345, unref() {} });
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  };
+  assert.equal((await workerMain(["launch", f.plan], { core: f.core, spawn })).status, "launched");
+});
+
 test("fleet-pinned digest is enforced on the host before launch side effects", async (t) => {
   const f = workerFixture(t);
   let starts = 0;

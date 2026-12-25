@@ -89,6 +89,7 @@ test("CLI prepares, finalizes, and runs a synthetic two-host fleet through the e
   const finalized = run(["finalize", preparedPath, qualificationPath, planPath]);
   assert.equal(finalized.digest, F.hashFile(planPath));
   assert.equal(run(["finalize", preparedPath, qualificationPath, planPath], 1).status, "error");
+  assert.match(run(["rollback", planPath], 1).error, /exact host/);
   env.SWAP_DIGEST = finalized.digest;
   file(
     "bin/ssh",

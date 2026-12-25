@@ -192,7 +192,7 @@ function verifyLiveConfigIdentity(p) {
       journal.id === p.id && journal.planDigest === p.digest,
       "Config observation journal belongs to another plan",
     );
-    if (journal.pending === "install-config")
+    if (["install-config", "rollback"].includes(journal.pending))
       expected = [p.source.config.sha256, p.target.config.sha256];
     else if (["configured", "loaded", "target-started", "committed"].includes(journal.phase))
       expected = [p.target.config.sha256];
@@ -251,19 +251,18 @@ function serviceAdapter(p, run = command) {
       : run("/usr/bin/systemctl", [...args, ...rest]);
   const target = `${s.domain}/${s.name}`;
   return {
-    async installConfig() {
+    async installConfig(artifact) {
       insist(
         s.elevation === "sudo-noninteractive",
         "Elevated config installation was not selected",
       );
       const st = regular(s.configPath);
       insist(st.uid === 0 && st.nlink === 1, "Elevated config must be a single root-owned file");
-      checked(p.target.config);
+      checked(artifact);
+      // An interrupted attempt of this transaction can leave its staging file; install replaces it.
       const temporary = `${s.configPath}.server-swap-${p.id}`;
-      insist(
-        !fs.existsSync(temporary),
-        "Config staging effect already exists; reconcile before any retry",
-      );
+      if (fs.existsSync(temporary))
+        insist(regular(temporary).uid === 0, "Config staging path is not owned by root");
       await run("/usr/bin/sudo", [
         "-n",
         "/usr/bin/install",
@@ -271,10 +270,10 @@ function serviceAdapter(p, run = command) {
         `--owner=${st.uid}`,
         `--group=${st.gid}`,
         "--",
-        p.target.config.path,
+        artifact.path,
         temporary,
       ]);
-      verifyArtifact({ path: temporary, sha256: p.target.config.sha256 });
+      verifyArtifact({ path: temporary, sha256: artifact.sha256 });
       const fd = fs.openSync(temporary, "r");
       try {
         fs.fsyncSync(fd);
@@ -427,6 +426,17 @@ function deviceText(value) {
   const dev = BigInt(value);
   return `${(((dev >> 8n) & 0xfffn) | ((dev >> 32n) & 0xfffff000n)).toString(16)}:${((dev & 0xffn) | ((dev >> 12n) & 0xffffff00n)).toString(16)}`;
 }
+// An exited process awaiting its parent holds no files, but hides its descriptor list like a
+// protected one. A leader whose other threads still run does hold them.
+function exited(directory) {
+  const stat = fs.readFileSync(`${directory}/stat`, "utf8");
+  return (
+    stat[stat.lastIndexOf(")") + 2] === "Z" && fs.readdirSync(`${directory}/task`).length === 1
+  );
+}
+function raced(message) {
+  return Object.assign(new Error(message), { raced: true });
+}
 async function writerScan(p, files) {
   const existing = files.filter((file) => !file.absent);
   if (p.platform === "darwin") {
@@ -473,7 +483,7 @@ async function writerScan(p, files) {
     bound();
     const directory = `/proc/${name}`;
     try {
-      if (fs.statSync(directory).uid !== p.uid) continue;
+      if (fs.statSync(directory).uid !== p.uid || exited(directory)) continue;
       const birth = processBirth(fs.readFileSync(`${directory}/stat`, "utf8"));
       for (const fd of fs.readdirSync(`${directory}/fd`)) {
         bound();
@@ -510,11 +520,14 @@ async function writerScan(p, files) {
             "Writable shared state mapping is active",
           );
       }
-      insist(
-        processBirth(fs.readFileSync(`${directory}/stat`, "utf8")) === birth,
-        "Process identity changed during writer scan",
-      );
+      if (processBirth(fs.readFileSync(`${directory}/stat`, "utf8")) !== birth)
+        throw raced("Process identity changed during writer scan");
     } catch (error) {
+      if (["EACCES", "EPERM"].includes(error.code))
+        throw new Error(
+          `The system hides the open files of process ${name} (${fs.readFileSync(`${directory}/comm`, "utf8").trim()}), so the state cannot be proved unused`,
+          { cause: error },
+        );
       if (error.code !== "ENOENT" || fs.existsSync(directory)) throw error;
     }
   }
@@ -522,20 +535,34 @@ async function writerScan(p, files) {
     .readdirSync("/proc")
     .filter((name) => /^\d+$/.test(name) && !names.includes(name))) {
     try {
-      insist(
-        fs.statSync(`/proc/${name}`).uid !== p.uid,
-        "A process was born during writer proof; retry only before effects",
-      );
+      if (fs.statSync(`/proc/${name}`).uid === p.uid)
+        throw raced("A process was born during writer proof");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   }
   bound();
 }
+// Each attempt is a complete read-only proof. Only a process that came or went during the scan
+// earns another attempt; a found writer or an unreadable process never does.
+async function writerProof(p, files, scan = writerScan) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await scan(p, files);
+    } catch (error) {
+      if (attempt === 20 || !(error.raced || ["ENOENT", "ESRCH"].includes(error.code))) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+// Before the service stops: could the proof required after the stop complete on this host at all?
+async function writerProofReady(p) {
+  if (p.platform === "linux") await writerProof(p, []);
+}
 async function quiescence(p, service) {
   insist((await service.observe()).stopped, "Service is not proved stopped");
   const before = inventory(p);
-  await writerScan(p, before);
+  await writerProof(p, before);
   insist(
     canonical(inventory(p)) === canonical(before),
     "State identity changed during writer proof",
@@ -675,6 +702,8 @@ module.exports = {
   serviceAdapter,
   inventory,
   writerScan,
+  writerProof,
+  writerProofReady,
   quiescence,
   proveDarwinImage,
   runtimeIdentity,

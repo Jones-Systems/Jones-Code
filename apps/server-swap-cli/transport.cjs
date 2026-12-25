@@ -133,10 +133,14 @@ async function workerMain(argv, dependencies = {}) {
       status: receipt ? "launched" : "unknown",
       planDigest: digest,
       receipt,
-      reason: "Launch already recorded; observe or reconcile the transaction, do not launch again",
+      reason: receipt
+        ? "Launch already recorded; observe or reconcile the transaction, do not launch again"
+        : `Launch was claimed but not confirmed. Check server-swap status ${quote(planPath)}; if it is not-started and no worker is running, use server-swap apply ${quote(planPath)} on this host`,
     };
   }
   if (operation === "status") return { status: "not-launched", planDigest: digest };
+  // A refused preflight must leave no claim: nothing happened, so the plan stays launchable.
+  await core.plan(planPath);
   fs.mkdirSync(path.dirname(root), { recursive: true, mode: 0o700 });
   if (fs.realpathSync(path.dirname(root)) !== path.dirname(root))
     throw new Error("Worker state path contains a symlink");
@@ -162,7 +166,6 @@ async function workerMain(argv, dependencies = {}) {
     fs.closeSync(snapshotFd);
   }
   durableWrite(path.join(root, "intent.json"), { planDigest: digest, planPath, action: "apply" });
-  await core.plan(snapshotPath);
   let isSea = false;
   try {
     isSea = require("node:sea").isSea();

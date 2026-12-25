@@ -27,7 +27,16 @@ node apps/server-swap-cli/cli.cjs apply /absolute/host-plan.json
 node apps/server-swap-cli/cli.cjs status /absolute/host-plan.json
 node apps/server-swap-cli/cli.cjs reconcile /absolute/host-plan.json
 node apps/server-swap-cli/cli.cjs resume /absolute/host-plan.json
+node apps/server-swap-cli/cli.cjs rollback /absolute/host-plan.json
 ```
+
+`plan` and `apply` refuse while the server is still running when the disk lacks
+room for the backup, or when Linux hides the open files of one of the operator's
+processes. The swap must prove after the stop that nothing else has the database
+open, and it cannot prove that about a process it cannot inspect. The message
+names the process. `ssh-agent` and the `(sd-pam)` process of a systemd user
+session are hidden this way, so a host with such a session is refused. A refusal
+leaves no transaction behind.
 
 Use an independent terminal or SSH session, outside the server being stopped.
 The CLI rejects running inside that service's process ownership. Pause active
@@ -206,7 +215,9 @@ background fleet scheduler.
 The detached host worker continues independently of SSH. Its launch is claimed
 once before spawning, so a lost response does not cause a second swap. A crash
 between the durable launch claim and a proved spawn remains unknown and needs
-operator reconciliation; the CLI does not delete that claim and guess.
+operator reconciliation; the CLI does not delete that claim and guess. If the
+host's `status` is still `not-started` and no worker is running, run `apply` for
+that plan on the host. A refused preflight makes no claim.
 
 When every remote target is committed, the CLI gives the manual laptop handoff.
 Quit the current laptop application, launch the selected matching application,
@@ -222,6 +233,29 @@ Persistent service/home ownership prevents another plan ID or state directory
 from bypassing that rule after a process exits. Local status marks a saved commit
 as `committed-unverified`; reconciliation establishes current runtime identity.
 Fleet status revalidates that identity before offering the laptop handoff.
+
+`rollback` is the way back from an interrupted or failed swap. Run it directly;
+it needs no `reconcile` first and can be repeated if it is interrupted itself.
+Errors and `status` (field `next`) name the exact command for the current state:
+
+| Interrupted                               | Go back                                   | Continue instead                                |
+| ----------------------------------------- | ----------------------------------------- | ----------------------------------------------- |
+| Before or during the stop                 | `rollback`                                | `reconcile`, then `resume`                      |
+| During the backup, or with a full disk    | `rollback`                                | Free the space, then `reconcile`, then `resume` |
+| While installing configuration, or reload | `rollback`                                | `reconcile`, then `resume`                      |
+| At the start; the new server is running   | Not offered                               | `reconcile`                                     |
+| At the start; stopped, data unchanged     | `rollback`                                | Not offered; roll back and make a new plan      |
+| At the start; the new server changed data | Not offered                               | `reconcile` once the new server is healthy      |
+| By a host restart                         | `rollback` if the previous server came up | `reconcile` if the new one did                  |
+
+Rollback never stops a server, never copies data back and never deletes a backup.
+It restores the previous configuration and starts the previous release only when
+the service is stopped, no process can write the state, the release matches its
+inventory, and every state file is exactly as that release left it. If any of
+these cannot be proved, it starts nothing and says why. An unfinished backup has
+no receipt; it is renamed to `backup.incomplete-*` and never used. A completely
+full disk needs a few kilobytes freed first, because each step is recorded before
+it runs. After `rolled-back`, use a new plan ID for the next attempt.
 
 After target startup may have written data, the CLI does not automatically put
 back an old database or start an old binary against advanced state. It preserves
