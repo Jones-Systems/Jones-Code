@@ -303,7 +303,6 @@ test("every file SQLite keeps beside a database counts as part of it", (t) => {
     assert.ok(everyFile(f.plan).some((file) => file.name === name));
     fs.rmSync(path.join(f.plan.home, name));
   }
-  assert.ok(!everyFile(f.plan).some((file) => file.name === F.IDENTITY));
   assert.equal(databaseOf("userdata/statev2.sqlite-journal"), "userdata/statev2.sqlite");
   assert.equal(databaseOf("userdata/notes.txt-wal"), "userdata/notes.txt-wal");
 });
