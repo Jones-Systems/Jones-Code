@@ -1207,7 +1207,7 @@ const pushReport = ({ exit }: WorktreePublishGitError, fullRef: string) =>
 
 /** Git ends with these before it knows the remote's branches, so before it sends anything. */
 const NEVER_CONNECTED =
-  /^fatal: (?:unable to access |Could not read from remote|the remote end hung up upon initial)/m;
+  /^fatal: (?:unable to access |Could not read from remote|the remote end hung up upon initial|the receiving end does not support (?:push options|--signed push)$)/m;
 
 /**
  * Whether a failed push certainly left the branch alone: Git's report names the refusal, or Git

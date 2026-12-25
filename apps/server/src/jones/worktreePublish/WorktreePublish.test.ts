@@ -1919,6 +1919,22 @@ echo "words from the hook"
     },
   );
 
+  it.effect("fails and unlocks a handover when the remote does not support a push setting", () => {
+    const branch = "feat/push-option";
+    const fx = setupRepoFixture(branch);
+    runGit(fx.repoDir, ["config", "push.pushOption", "ci.skip"]);
+    runGit(fx.remoteDir, ["config", "receive.advertisePushOptions", "false"]);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const attempt = yield* attemptBranchPublish(fx, "hand_over", "req-push-option");
+      expect(attempt.failure?.message).toContain("does not support push options");
+      expect(attempt.status).toBe("failed");
+      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* countActiveFenceRows()).toBe(0);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
   it.effect("lets the hook read a snapshot, and keeps the address out of a silent refusal", () => {
     const fx = setupRepoFixture("feat/hook-snapshot");
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
