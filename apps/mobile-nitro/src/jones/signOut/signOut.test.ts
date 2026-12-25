@@ -12,6 +12,10 @@ const phone = vi.hoisted(() => ({
   signIn: () => {},
   alerts: [] as string[],
   pushesOn: false,
+  permission: Promise.resolve(),
+  permissionAsks: 0,
+  /** When the native sign-out gets to run; it ends the session of whoever is signed in by then. */
+  nativeSignOut: Promise.resolve(),
   /** Clerk's answers for a relay token, by account; one that is missing answers at once. */
   tokenAnswers: new Map<string, Promise<void>>(),
   tokenAsks: 0,
@@ -51,6 +55,7 @@ vi.mock("app-t3clerk", () => ({
       return phone.user === null ? undefined : `token-of-${phone.user.id}`;
     };
     signOut = async () => {
+      await phone.nativeSignOut;
       phone.user = null;
     };
     presentAccount = (_page: unknown, onSignedIn: () => void, onSignedOut: () => void) => {
@@ -91,7 +96,11 @@ vi.mock("../../platform/native.ts", () => ({
       bundleId: "app",
       version: "1",
     }),
-    getNotificationPermission: async () => "granted",
+    getNotificationPermission: async () => {
+      phone.permissionAsks++;
+      await phone.permission;
+      return "granted";
+    },
     registerForPushNotifications: async () => {
       phone.pushesOn = true;
       return "push-token";
@@ -133,7 +142,7 @@ vi.mock("../../state/environments.ts", () => ({
 }));
 
 const { cloudAccountAtom, presentCloudAccount } = await import("../../state/cloud.ts");
-const { refreshPushRegistration } =
+const { pushRegistrationAtom, refreshPushRegistration, updateLiveActivityRegistrationPreference } =
   await import("../../features/notifications/pushRegistration.ts");
 const { appAtomRegistry } = await import("../../state/registry.ts");
 
@@ -151,6 +160,8 @@ beforeEach(async () => {
   relay.beforeUnregister = Promise.resolve();
   phone.alerts.length = 0;
   phone.tokenAnswers.clear();
+  phone.permission = Promise.resolve();
+  phone.nativeSignOut = Promise.resolve();
   await presentCloudAccount({} as never);
   signIn("ada");
   await refreshPushRegistration();
@@ -248,4 +259,61 @@ it("turns pushes off on the phone when the relay does not answer", async () => {
   expect(account()).toBeNull();
   answer.resolve();
   await vi.waitFor(() => expect([...relay.devices]).toEqual([]));
+});
+
+it("keeps pushes off when a permission check answers after the sign-out", async () => {
+  const permission = Promise.withResolvers<void>();
+  phone.permission = permission.promise;
+  phone.permissionAsks = 0;
+  const refreshing = refreshPushRegistration();
+  await vi.waitFor(() => expect(phone.permissionAsks).toBe(1));
+
+  phone.signOutFromSheet();
+  expect(phone.pushesOn).toBe(false);
+  permission.resolve();
+  await refreshing;
+  await vi.waitFor(() => expect([...relay.devices]).toEqual([]));
+
+  expect(phone.pushesOn).toBe(false);
+});
+
+it("removes the device of a sign-out while a permission check does not answer", async () => {
+  phone.permission = new Promise(() => {});
+  phone.permissionAsks = 0;
+  void refreshPushRegistration();
+  await vi.waitFor(() => expect(phone.permissionAsks).toBe(1));
+
+  phone.signOutFromSheet();
+
+  await vi.waitFor(() => expect([...relay.devices]).toEqual([]));
+});
+
+it("keeps an account registered that signs out and in while its changes still wait", async () => {
+  const answer = Promise.withResolvers<void>();
+  relay.beforeRegister = answer.promise;
+  relay.registering = false;
+  const changes = [updateLiveActivityRegistrationPreference(false)];
+  await vi.waitFor(() => expect(relay.registering).toBe(true));
+  changes.push(updateLiveActivityRegistrationPreference(true));
+
+  phone.signOutFromSheet();
+  signIn("ada");
+  const registering = refreshPushRegistration();
+  answer.resolve();
+  await Promise.all([...changes, registering]);
+
+  expect(appAtomRegistry.get(pushRegistrationAtom).status).toBe("registered");
+  expect([...relay.devices]).toEqual(["token-of-ada"]);
+});
+
+it("does not sign the next account out when the phone gets to an old sign-out late", async () => {
+  const late = Promise.withResolvers<void>();
+  phone.nativeSignOut = late.promise;
+  phone.signOutFromSheet();
+
+  signIn("bob");
+  late.resolve();
+  await refreshPushRegistration();
+
+  expect(phone.user).toEqual({ id: "bob" });
 });

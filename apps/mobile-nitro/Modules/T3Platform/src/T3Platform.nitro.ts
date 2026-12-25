@@ -196,8 +196,9 @@ export declare class T3Platform extends HybridObject {
   registerForPushNotifications(): Promise<string>;
 
   /**
-   * Stops APNs from delivering to this app until it registers again; needs no connection. Does
-   * nothing on Android, whose message service drops pushes of an account that is not configured.
+   * Stops APNs from delivering to this app until it registers again, and removes the notifications
+   * already shown; needs no connection. Does nothing on Android, whose message service drops pushes
+   * of an account that is not configured.
    */
   unregisterForPushNotifications(): void;
 

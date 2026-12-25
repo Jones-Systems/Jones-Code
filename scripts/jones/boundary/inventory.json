@@ -587,6 +587,7 @@
     "apps/mobile/src/jones/settlementNotifications/navigation.test.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/navigation.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/resolveOrigins.ts": "jones-owned",
+    "apps/mobile/src/jones/signOut/nativePushes.ts": "jones-owned",
     "apps/mobile/src/lib/composerContextClipboard.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.test.ts": "jones-owned",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.ts": "jones-owned",
@@ -4732,6 +4733,10 @@
     {
       "from": "apps/mobile/src/features/home/HomeScreen.tsx",
       "to": "apps/mobile/src/features/workstreams/listProjection.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/agent-awareness/remoteRegistration.ts",
+      "to": "apps/mobile/src/jones/signOut/nativePushes.ts"
     },
     {
       "from": "apps/mobile/src/features/home/HomeScreen.tsx",

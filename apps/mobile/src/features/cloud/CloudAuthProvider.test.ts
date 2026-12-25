@@ -5,6 +5,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Notifications from "expo-notifications";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { runtime } from "../../lib/runtime";
 import type { AgentAwarenessRegistrationRecord } from "../../persistence/mobile-storage";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -14,6 +15,8 @@ import {
 } from "./cloudAccountService";
 import {
   __resetAgentAwarenessRemoteRegistrationForTest,
+  agentAwarenessNotificationsReady,
+  refreshAgentAwarenessRegistration,
   setAgentAwarenessRelayTokenProvider,
 } from "../agent-awareness/remoteRegistration";
 import { requestConnectOnboarding } from "./connectOnboarding";
@@ -27,6 +30,24 @@ const relay = vi.hoisted(() => ({
   registered: Promise.resolve(),
   removed: Promise.resolve(),
 }));
+/** What iOS and Expo's native module keep. Once pushes are off, a token asked for never comes. */
+const phone = vi.hoisted(() => ({
+  pushesOn: false,
+  online: true,
+  alerts: [] as string[],
+  permission: Promise.resolve(),
+  tokenAsk: null as PromiseWithResolvers<string> | null,
+  recordClearsThatFail: 0,
+  askForToken: async (): Promise<string> => {
+    phone.tokenAsk?.reject(new Error("E_PROMISE_REPLACED"));
+    phone.pushesOn = true;
+    const ask = (phone.tokenAsk = Promise.withResolvers<string>());
+    if (phone.online) ask.resolve("apns-token");
+    return ask.promise.finally(() => {
+      if (phone.tokenAsk === ask) phone.tokenAsk = null;
+    });
+  },
+}));
 
 vi.mock("@clerk/expo", () => ({
   ClerkProvider: vi.fn(),
@@ -38,12 +59,25 @@ vi.mock("@clerk/expo/token-cache", () => ({
 }));
 
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0", extra: {} } } }));
-vi.mock("expo-notifications", () => ({
-  addPushTokenListener: () => ({ remove: () => {} }),
-  getDevicePushTokenAsync: vi.fn(async () => ({ type: "ios", data: "apns-token" })),
-  getPermissionsAsync: async () => ({ granted: true }),
-  unregisterForNotificationsAsync: vi.fn(async () => {}),
+vi.mock("expo", () => ({
+  requireNativeModule: () => ({ getDevicePushTokenAsync: phone.askForToken }),
 }));
+vi.mock("expo-notifications", () => {
+  let shared: Promise<string> | null = null;
+  return {
+    addPushTokenListener: () => ({ remove: () => {} }),
+    getDevicePushTokenAsync: vi.fn(async () => {
+      shared ??= phone.askForToken().finally(() => (shared = null));
+      return { type: "ios", data: await shared };
+    }),
+    getPermissionsAsync: vi.fn(async () => {
+      await phone.permission;
+      return { granted: true };
+    }),
+    unregisterForNotificationsAsync: async () => void (phone.pushesOn = false),
+    dismissAllNotificationsAsync: async () => void (phone.alerts.length = 0),
+  };
+});
 vi.mock("expo-crypto", () => ({}));
 vi.mock("expo-secure-store", () => ({}));
 vi.mock("expo-widgets", () => ({ addPushToStartTokenListener: () => ({ remove: () => {} }) }));
@@ -98,7 +132,11 @@ vi.mock("../../lib/runtime", async () => {
           loadAgentAwarenessRegistrationRecord: Effect.sync(() => record),
           saveAgentAwarenessRegistrationRecord: (next: AgentAwarenessRegistrationRecord) =>
             Effect.sync(() => void (record = next)),
-          clearAgentAwarenessRegistrationRecord: Effect.sync(() => void (record = null)),
+          clearAgentAwarenessRegistrationRecord: Effect.suspend(() => {
+            if (phone.recordClearsThatFail-- > 0) return Effect.fail("The disk is full.");
+            record = null;
+            return Effect.void;
+          }),
         } as unknown as (typeof MobileStorage)["Service"]),
         Layer.succeed(MobilePreferencesStore, {
           load: Effect.succeed({ liveActivitiesEnabled: false }),
@@ -231,6 +269,7 @@ describe("leaving an account", () => {
     vi.waitFor(() => expect([...relay.devices]).toEqual(accounts));
   const active = (accountId: string) =>
     vi.waitFor(() => expect(cloudAccountService.getState()).toEqual({ _tag: "Active", accountId }));
+  const refresh = () => runtime.runPromise(refreshAgentAwarenessRegistration());
   /** Released also when the test fails, so the account service is free for the next one. */
   const pause = () => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -243,6 +282,7 @@ describe("leaving an account", () => {
     relay.devices.clear();
     relay.registered = Promise.resolve();
     relay.removed = Promise.resolve();
+    Object.assign(phone, { online: true, permission: Promise.resolve(), recordClearsThatFail: 0 });
   });
 
   it("removes this phone from it, while its relay tokens still work", async () => {
@@ -325,36 +365,78 @@ describe("leaving an account", () => {
     await listedBy("bob");
   });
 
-  it("turns pushes off on the phone itself, which needs no connection", async () => {
+  it("turns pushes off on the phone at once and removes its alerts, without a connection", async () => {
     using clerk = attach();
     clerk.emit("ada");
     await listedBy("ada");
-    vi.mocked(Notifications.unregisterForNotificationsAsync).mockClear();
+    phone.alerts.push("Ada's thread needs you");
+    phone.online = false;
     relay.removed = new Promise(() => {});
+    void refresh();
+    await vi.waitFor(() => expect(phone.tokenAsk).not.toBeNull());
 
     clerk.emit(null);
 
-    await vi.waitFor(() =>
-      expect(Notifications.unregisterForNotificationsAsync).toHaveBeenCalledOnce(),
-    );
+    await vi.waitFor(() => expect(phone.pushesOn).toBe(false));
+    expect(phone.alerts).toEqual([]);
   });
 
-  it("keeps pushes on for an account that signs in while a push token is looked up", async () => {
+  it("gets the next account a token of its own when the last one's never came", async () => {
     using clerk = attach();
-    using lookup = pause();
-    vi.mocked(Notifications.getDevicePushTokenAsync).mockImplementationOnce(() =>
-      lookup.promise.then(() => ({ type: "ios", data: "apns-token" }) as const),
-    );
+    phone.online = false;
     clerk.emit("ada");
-    await vi.waitFor(() => expect(Notifications.getDevicePushTokenAsync).toHaveBeenCalled());
-    vi.mocked(Notifications.unregisterForNotificationsAsync).mockClear();
-
+    await vi.waitFor(() => expect(phone.tokenAsk).not.toBeNull());
     clerk.emit(null);
+    await vi.waitFor(() => expect(phone.pushesOn).toBe(false));
+
+    phone.online = true;
     clerk.emit("bob");
-    await active("bob");
-    lookup.resolve();
 
     await listedBy("bob");
-    expect(Notifications.unregisterForNotificationsAsync).not.toHaveBeenCalled();
+    expect(phone.pushesOn).toBe(true);
+    expect(agentAwarenessNotificationsReady()).toBe(true);
+  });
+
+  it("keeps pushes off when a permission check answers after the sign-out", async () => {
+    using clerk = attach();
+    clerk.emit("ada");
+    await listedBy("ada");
+    using permission = pause();
+    phone.permission = permission.promise;
+    vi.mocked(Notifications.getPermissionsAsync).mockClear();
+    const refreshing = refresh();
+    await vi.waitFor(() => expect(Notifications.getPermissionsAsync).toHaveBeenCalled());
+
+    clerk.emit(null);
+    await vi.waitFor(() => expect(phone.pushesOn).toBe(false));
+    permission.resolve();
+    await refreshing;
+
+    expect(phone.pushesOn).toBe(false);
+  });
+
+  it("keeps pushes off when a setting is changed after the sign-out", async () => {
+    using clerk = attach();
+    clerk.emit("ada");
+    await listedBy("ada");
+    clerk.emit(null);
+    await vi.waitFor(() => expect(phone.pushesOn).toBe(false));
+
+    await refresh();
+
+    expect(phone.pushesOn).toBe(false);
+  });
+
+  it("registers the same account again although its old record could not be cleared", async () => {
+    using clerk = attach();
+    clerk.emit("ada");
+    await listedBy("ada");
+    phone.recordClearsThatFail = 1;
+    clerk.emit(null);
+    await listedBy();
+
+    clerk.emit("ada");
+
+    await listedBy("ada");
   });
 });

@@ -326,6 +326,7 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
   func unregisterForPushNotifications() throws {
     DispatchQueue.main.async { UIApplication.shared.unregisterForRemoteNotifications() }
+    UNUserNotificationCenter.current().removeAllDeliveredNotifications()
   }
 
   func setNotificationResponseListener(listener: (any Callback<(String), Void>)?) throws {

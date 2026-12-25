@@ -96,7 +96,7 @@ let running: Promise<boolean> | null = null;
 let rerun = false;
 let registrationQueue: Promise<unknown> = Promise.resolve();
 let endSession = () => {};
-/** Resolves when the session's account leaves, so nothing of the next account waits for it. */
+/** Resolves when the session's account leaves, so nothing waits for that account any longer. */
 let sessionEnded = nextSessionEnd();
 let liveActivitiesOverride: boolean | undefined;
 let stopForegroundListener: (() => void) | null = null;
@@ -119,13 +119,14 @@ function setState(next: PushRegistrationState): void {
 }
 
 function readPushToken(): Promise<string | null> {
+  const expected = generation;
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(lastPushToken), PUSH_TOKEN_WAIT_MS);
     t3Platform()
       .registerForPushNotifications()
       .then(
         (token) => {
-          lastPushToken = token;
+          if (expected === generation) lastPushToken = token;
           resolve(token);
         },
         // A failed lookup must not drop a token the relay already holds.
@@ -170,7 +171,9 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
     }
   }
 
-  const permission = await t3Platform().getNotificationPermission();
+  const permission = await Promise.race([t3Platform().getNotificationPermission(), ended]);
+  // Reading a push token turns pushes on, which must not happen after a sign-out.
+  if (expected !== generation) return true;
   // Android FCM data delivery is independent of notification permission; iOS requires permission.
   const pushToken =
     permission === "granted" || isAndroid ? await Promise.race([readPushToken(), ended]) : null;
@@ -245,9 +248,13 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
 }
 
 // Settings refreshes and the Live Activity switch both read preferences, then send. One at a time
-// keeps an older read from reaching the relay after a newer one.
+// keeps an older read from reaching the relay after a newer one. What an account left waiting is
+// dropped: it would register the next session ahead of the removal that follows it.
 function registerInOrder(overrideLiveActivities?: boolean): Promise<boolean> {
-  const next = registrationQueue.then(() => registerOnce(overrideLiveActivities));
+  const expected = generation;
+  const next = registrationQueue.then(
+    () => expected !== generation || registerOnce(overrideLiveActivities),
+  );
   registrationQueue = next.catch(() => undefined);
   return next;
 }
@@ -474,8 +481,12 @@ export function refreshPushRegistration(): Promise<boolean> {
     let accepted: boolean;
     do {
       rerun = false;
+      const expected = generation;
       accepted = await registerInOrder().catch(() => {
-        if (appAtomRegistry.get(pushRegistrationAtom).status !== "registered") {
+        if (
+          expected === generation &&
+          appAtomRegistry.get(pushRegistrationAtom).status !== "registered"
+        ) {
           setState({ status: "failed", withPushToken: false });
         }
         return false;
@@ -543,8 +554,8 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
       void t3Platform()
         .endAllAgentLiveActivities()
         .catch(() => undefined);
-      // Works offline and without a sign-in. The relay drops the old token once Apple reports it
-      // unregistered, and the next registration asks for a new one.
+      // Also removes the alerts already shown. Works offline and without a sign-in: the relay drops
+      // the old token once Apple reports it unregistered, and the next registration asks for a new one.
       lastPushToken = null;
       try {
         t3Platform().unregisterForPushNotifications();

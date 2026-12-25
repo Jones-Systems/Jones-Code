@@ -269,12 +269,8 @@ async function leaveRelay(clerkToken: string | null): Promise<void> {
 export async function signOutOfConnect(): Promise<void> {
   const leaving = activeAccount;
   deactivate();
+  // Clerk has ended the session by now. Asking it again could end the next account's instead.
   void leaveRelay(leaving?.token ?? null);
-  // Clears what Clerk still keeps of the ended session, before another account can sign in.
-  if (!nativeClerk().getUser())
-    void nativeClerk()
-      .signOut()
-      .catch(() => undefined);
   const removed = await runAtomCommand(
     appAtomRegistry,
     environmentCatalog.removeRelayEnvironments,
