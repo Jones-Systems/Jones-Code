@@ -38,6 +38,10 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 
+import {
+  incompleteLinkedProjects,
+  scanLinkedProjects,
+} from "../../jones/remoteDelegation/shared.ts";
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
@@ -375,27 +379,21 @@ const make = Effect.gen(function* () {
         reason: "Choose the destination project for this thread.",
       } as const;
     }
-    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: {
-        readonly projects: ReadonlyArray<
-          ThreadHandoffProjectChoice & {
-            readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-          }
-        >;
-        readonly nextCursor: number | null;
-      } = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
-        .pipe(Effect.mapError(fromRemote));
-      for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (repositoryIdentity?.canonicalKey === key) {
-          matchesById.set(id, { id, title, workspaceRoot });
-        }
-      }
-      cursor = page.nextCursor;
-    }
-    const matches = [...matchesById.values()];
+    const matched = yield* scanLinkedProjects(
+      (cursor) =>
+        forwarding
+          .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
+          .pipe(Effect.mapError(fromRemote)),
+      ({ id, title, workspaceRoot, repositoryIdentity }): ThreadHandoffProjectChoice | undefined =>
+        repositoryIdentity?.canonicalKey === key ? { id, title, workspaceRoot } : undefined,
+    );
+    if (matched === undefined)
+      return {
+        projectId: null,
+        projectSelectionRequired: true,
+        reason: incompleteLinkedProjects,
+      } as const;
+    const matches = [...new Map(matched.map((project) => [project.id, project])).values()];
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
     return {
       projectId: null,
