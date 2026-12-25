@@ -8,8 +8,10 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { beforeAll, it } from "@effect/vitest";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -2623,6 +2625,82 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
       expect(fence).toMatchObject({ requestId, state: "preparing" });
     }).pipe(Effect.provide(fx.layer));
   });
+
+  it.effect.each(["ends the request and takes the branch back", "takes the branch back"])(
+    "lets another server's decision stand while recovery reads the remote: it %s",
+    (decision) => {
+      const branch = "feat/two-servers";
+      const fx = setupRepoFixture(branch);
+      const pause = NodePath.join(fx.tmpDir, "pause");
+      connectThroughScript(
+        fx,
+        `[ -d '${pause}' ] && touch '${pause}/reading'\nwhile [ -d '${pause}' ]; do sleep 0.05; done`,
+      );
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const recovering = yield* WorktreePublish.WorktreePublish;
+        const other = Context.get(
+          yield* Layer.build(Layer.fresh(WorktreePublish.layer)),
+          WorktreePublish.WorktreePublish,
+        );
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-two-servers");
+        const claim = yield* makeWorktreePublishStore(sql).claimExecution({
+          requestId,
+          decision: "hand_over",
+          decidedBy: "owner",
+          policyRevision: 0,
+          approvedUntrackedPaths: [],
+          preflight,
+          destinationFingerprint: pushUrlFingerprint(
+            runGit(fx.repoDir, ["remote", "get-url", "--push", "origin"]),
+          ),
+          fence: {
+            commonDirDigest: "two-servers",
+            projectId: fx.projectId,
+            projectTitle: "Demo Repo",
+            branchRef: `refs/heads/${branch}`,
+            branch,
+            checkoutId: preflight.checkoutId,
+            holderSessionId: fx.sessionId,
+            holderLabel: "Mac Mini",
+            residualLocalChanges: false,
+          },
+        });
+        if (claim.status !== "claimed") throw new Error("The request was not claimed.");
+        const { fenceId } = claim.fence!;
+        // The server pushed and held the branch for the peer, and stopped before it could say so.
+        runGit(fx.worktreeDir, ["push", fx.remoteDir, branch]);
+        yield* sql`
+          UPDATE jones_worktree_takeover_fences
+          SET state = 'held', handoff_sha = ${preflight.headSha} WHERE fence_id = ${fenceId}
+        `;
+
+        NodeFS.mkdirSync(pause);
+        const recovery = yield* Effect.forkChild(Effect.result(recovering.reconcileInterrupted()));
+        yield* Effect.promise(() =>
+          vi.waitFor(() => NodeFS.accessSync(NodePath.join(pause, "reading")), 10_000),
+        );
+        const ends = decision.startsWith("ends");
+        if (ends) yield* other.decideOwnerRequest(requestId, { decision: "deny" });
+        yield* other.reclaimOwnerTakeover(fenceId, { expectedGeneration: 1 });
+        NodeFS.rmSync(pause, { recursive: true });
+
+        expect((yield* Fiber.join(recovery))._tag).toBe(ends ? "Success" : "Failure");
+        expect((yield* recovering.getOwnerRequest(requestId)).status).toBe(
+          ends ? "failed" : "executing",
+        );
+        yield* recovering.reconcileInterrupted();
+        expect(yield* recovering.getPeerStatus(fx.peer, requestId)).toMatchObject({
+          status: "failed",
+          failureCode: ends ? "publish_outcome_unknown" : "takeover_fence_not_held",
+          result: null,
+        });
+        expect(yield* readFenceRow(fenceId)).toMatchObject({ state: "reclaimed", generation: 2 });
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
 
   it.effect("gives a push that outlived the server time to arrive before it judges it", () => {
     const branch = "feat/restart-mid-push";

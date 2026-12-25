@@ -634,29 +634,59 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
   );
 
   /**
-   * Records a publication that the remote confirmed. That outweighs a failure which another server
-   * on this database, or the owner, recorded while the push was still on its way.
+   * Records how an execution ended, together with the handover fence it rests on. Writes nothing
+   * and returns false when either is no longer as the caller saw it: another server on this
+   * database may have ended the request or reclaimed the branch.
    */
-  const markPublished = Effect.fn("WorktreePublishStore.markPublished")(function* (input: {
+  const settleExecution = Effect.fn("WorktreePublishStore.settleExecution")(function* (input: {
     readonly requestId: string;
-    readonly result: WorktreePublishResult;
+    /**
+     * The revision the caller read. Null for the server that ran the push: what the remote
+     * confirmed to it outweighs a failure recorded while the push was still on its way.
+     */
+    readonly revision: number | null;
+    readonly fence: WorktreeTakeoverFence | null;
+    readonly outcome: { readonly result: WorktreePublishResult } | { readonly failureCode: string };
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
-    const encoded = encodeResult(input.result);
-    yield* sql`
+    const { requestId, revision, fence, outcome } = input;
+    const result = "result" in outcome ? outcome.result : null;
+    const rows = yield* sql`
       UPDATE jones_worktree_publish_requests
-      SET status = 'published',
-          result_json = ${encoded},
-          failure_code = NULL,
+      SET status = ${result === null ? "failed" : "published"},
+          result_json = ${result === null ? null : encodeResult(result)},
+          failure_code = ${"failureCode" in outcome ? outcome.failureCode : null},
           scratch_path = NULL,
           revision = revision + 1,
           updated_at = ${now},
           terminal_at = ${now}
-      WHERE request_id = ${input.requestId} AND status IN ('executing', 'failed')
+      WHERE request_id = ${requestId}
+        AND (
+          (${revision} IS NULL AND status IN ('executing', 'failed'))
+          OR (revision = ${revision} AND status = 'executing')
+        )
+        AND (
+          ${fence?.fenceId ?? null} IS NULL
+          OR EXISTS (
+            SELECT 1 FROM jones_worktree_takeover_fences
+            WHERE fence_id = ${fence?.fenceId ?? null}
+              AND state = ${fence?.state ?? null}
+              AND generation = ${fence?.generation ?? null}
+          )
+        )
+      RETURNING request_id
     `;
+    if (rows.length === 0) return false;
+    if (fence !== null && result !== null) {
+      yield* sql`
+        UPDATE jones_worktree_takeover_fences
+        SET state = 'held', handoff_sha = ${result.sha}, updated_at = ${now}
+        WHERE fence_id = ${fence.fenceId}
+      `;
+    }
     bumpChange();
-    return yield* findById(input.requestId);
-  });
+    return true;
+  }, sql.withTransaction);
 
   const markFailed = Effect.fn("WorktreePublishStore.markFailed")(function* (input: {
     readonly requestId: string;
@@ -843,20 +873,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return rows.map(rowToFence);
   });
 
-  const markFenceHeld = Effect.fn("WorktreePublishStore.markFenceHeld")(function* (
-    fenceId: string,
-    handoffSha: string,
-  ) {
-    const now = DateTime.formatIso(yield* DateTime.now);
-    yield* sql`
-      UPDATE jones_worktree_takeover_fences
-      SET state = 'held', handoff_sha = ${handoffSha}, updated_at = ${now}
-      WHERE fence_id = ${fenceId} AND state = 'preparing'
-    `;
-    bumpChange();
-    return yield* findFenceById(fenceId);
-  });
-
   const requestFenceRelease = Effect.fn("WorktreePublishStore.requestFenceRelease")(
     function* (input: {
       readonly requestId: string;
@@ -937,7 +953,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     savePreflight,
     claimExecution,
     recordSentSnapshot,
-    markPublished,
+    settleExecution,
     markFailed,
     finalizeFailedExecution,
     returnToPending,
@@ -949,7 +965,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     findFenceByRequestId,
     findFenceById,
     listActiveFences,
-    markFenceHeld,
     requestFenceRelease,
     reclaimFence,
   };
