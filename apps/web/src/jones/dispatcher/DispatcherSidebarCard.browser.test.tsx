@@ -668,7 +668,8 @@ const brokenMains = (count: number): Mains => ({
 
 it("lists every watched main and opens the thread watching it", async () => {
   using _fixture = useFixture();
-  using _clock = fakeTimers({ toFake: ["Date"], now });
+  using _clock = { [Symbol.dispose]: () => void vi.useRealTimers() };
+  vi.setSystemTime(now);
   await using screen = await render(card());
   await expect.element(screen.getByRole("button", { name: /^Mains/ })).not.toBeInTheDocument();
 
