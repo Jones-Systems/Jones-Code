@@ -284,30 +284,18 @@ describe("Superwhisper recording metadata", () => {
 
   // The waits are those of Jarvis's `superwhisper_activity.py`.
   const said = { rawResult: "a", result: "a", modeName: "Voice" };
+  const nothing = { rawResult: "", duration: 20_000, processingTime: 500 };
+  const toFormat = { ...said, languageModelKey: "model" };
+  const formatted = { ...said, llmResult: "A.", languageModelName: "Model" };
   it.effect.each([
     { name: "no audio", audio: null, meta: null, phase: "empty", seconds: 190 },
     { name: "unreadable audio", audio: Buffer.from("wave"), phase: "unfinished", seconds: 120 },
     { name: "an open header", audio: wav(20, true), phase: "unfinished", seconds: 120 },
     { name: "running audio", audio: wav(20), phase: "unfinished", seconds: 120 },
     { name: "a transcript", meta: said, phase: "finished", seconds: 0 },
-    {
-      name: "an empty transcript",
-      meta: { rawResult: "", duration: 20_000, processingTime: 500 },
-      phase: "finished",
-      seconds: 120,
-    },
-    {
-      name: "text still to be formatted",
-      meta: { ...said, languageModelKey: "model" },
-      phase: "finished",
-      seconds: 120,
-    },
-    {
-      name: "formatted text",
-      meta: { ...said, llmResult: "A.", languageModelName: "Model" },
-      phase: "finished",
-      seconds: 0,
-    },
+    { name: "an empty transcript", meta: nothing, phase: "finished", seconds: 120 },
+    { name: "text still to be formatted", meta: toFormat, phase: "finished", seconds: 120 },
+    { name: "formatted text", meta: formatted, phase: "finished", seconds: 0 },
   ])(
     "finds a recording with $name $phase and holds back Jarvis for $seconds s",
     ({ audio = wav(20), meta = EARLY_META, phase, seconds }) =>

@@ -155,16 +155,8 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     folder.wavMtimeMs = wall();
   };
   /** Writes the transcript, then its formatted text. Jarvis and the owner need the last of them. */
-  const finishAt = (
-    when: number,
-    {
-      id,
-      text,
-      seconds,
-      formatted,
-    }: { id: string; text: string; seconds: number; formatted?: boolean | undefined },
-    onDone?: () => void,
-  ) => {
+  const finishAt = (when: number, recording: Dictation, text: string, onDone?: () => void) => {
+    const { id, seconds, formatted } = recording;
     const said = { rawResult: text, result: text, duration: seconds * 1_000, processingTime: 900 };
     const write = (more: Record<string, unknown>) =>
       put(id, "meta.json", JSON.stringify({ ...EARLY_META, ...said, ...more }));
@@ -185,17 +177,12 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
   const busy = ({ wavMtimeMs, mtimeMs, finished }: SimulatedFolder) =>
     wavMtimeMs === null ? wall() - mtimeMs < 240_000 : !finished && wall() - wavMtimeMs < 120_000;
   const startImport = async (source: Dictation) => {
-    const { seconds } = source;
-    const id = `import-of-${source.id}`;
-    await create(id);
-    importing = id;
+    const copy = { ...source, id: `import-of-${source.id}`, formatted: false };
+    await create(copy.id);
+    importing = copy.id;
     const writtenMs = time + (source.importEmptyMs ?? 700);
-    at(writtenMs, () => writeAudio(id, seconds));
-    finishAt(writtenMs + (source.transcribeMs ?? 2_000), {
-      id,
-      text: `${source.id}, in full`,
-      seconds,
-    });
+    at(writtenMs, () => writeAudio(copy.id, source.seconds));
+    finishAt(writtenMs + (source.transcribeMs ?? 2_000), copy, `${source.id}, in full`);
   };
   let idleSinceMs = 0;
   const runJarvis = async () => {
@@ -253,7 +240,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
       const { importAtMs } = dictation;
       if (importAtMs !== undefined) at(importAtMs, () => startImport(dictation));
       at(end, () => writeAudio(id, seconds));
-      finishAt(end + (dictation.transcribeMs ?? 2_000), { ...dictation, text: id }, () => {
+      finishAt(end + (dictation.transcribeMs ?? 2_000), dictation, id, () => {
         if (seconds > 270 && importAtMs === undefined) toImport.push(dictation);
       });
     },
@@ -337,17 +324,12 @@ const playSession = Effect.fnUntraced(function* (seed: number) {
     session.at(disturbedAt, () => session.sleep(between(5, 50) * 60_000));
   }
 
-  const arm = Effect.fnUntraced(function* (
-    threadId: string,
-    from: number,
-    to: number,
-    own: Dictation,
-  ) {
+  const arm = Effect.fnUntraced(function* (id: string, from: number, to: number, own: Dictation) {
     yield* session.runUntil(between(from, Math.max(from + 1, to)));
     // After a sleep, a recording only counts again once Superwhisper has written to it.
     if (session.now() > own.startMs && disturbance !== "sleep")
       assert.isTrue(yield* session.detects);
-    yield* session.arm(threadId);
+    yield* session.arm(id);
   });
   // With an earlier dictation still unfinished, only a recording that has begun is certainly meant.
   yield* arm("a", before || chance(0.5) ? one.startMs + 500 : 1_000, latestForA, one);
@@ -373,31 +355,47 @@ const playSession = Effect.fnUntraced(function* (seed: number) {
     const isWarned = session.warned.includes(threadId);
     return got.length === 1 && (isFull || isFirst) && isWarned === (isLong && isFirst);
   };
-  if (right("a", one) && right("b", two)) return [];
-  return [
-    { seed, disturbance, all, sent: session.sent, failed: session.failed, warned: session.warned },
-  ];
+  const { sent, failed, warned } = session;
+  return right("a", one) && right("b", two) ? [] : [{ disturbance, all, sent, failed, warned }];
 });
 
 const simulated = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
 
-type Session = Effect.Success<ReturnType<typeof makeSession>>;
-const inSession = <A, E>(
-  play: (session: Session) => Generator<Effect.Effect<unknown, E>, A>,
-  jarvisStartsMs?: number,
+interface Outcome {
+  readonly sent: ReadonlyArray<readonly [threadId: string, words: string]>;
+  readonly failed?: ReadonlyArray<string>;
+  readonly warned?: ReadonlyArray<string>;
+}
+/** Arms each thread at its time, and checks what every thread got and was told in the end. */
+const play = (
+  dictations: ReadonlyArray<Dictation>,
+  arms: ReadonlyArray<readonly [atMs: number, threadId: string]>,
+  { sent, failed = [], warned = [] }: Outcome,
+  { cancelAtMs = 0, sleepMs = 0, jarvisStartsMs = 0, endMs = 1_400_000 } = {},
 ) =>
-  Effect.flatMap(makeSession(jarvisStartsMs), (session) => Effect.gen(() => play(session))).pipe(
-    simulated,
-  );
+  Effect.gen(function* () {
+    const session = yield* makeSession(jarvisStartsMs);
+    for (const dictation of dictations) session.dictate(dictation);
+    session.at(400_000, () => session.sleep(sleepMs));
+    for (const [atMs, threadId] of arms) {
+      yield* session.runUntil(atMs);
+      if (dictations[0]?.cancelled === "failed") assert.isFalse(yield* session.detects);
+      const { armId } = yield* session.arm(threadId);
+      if (cancelAtMs <= atMs) continue;
+      yield* session.runUntil(cancelAtMs);
+      yield* session.cancel(armId);
+    }
+    yield* session.runUntil(endMs);
+    assert.deepEqual(session.sent, [...sent]);
+    assert.deepEqual(session.failed, [...failed]);
+    assert.deepEqual(session.warned, [...warned]);
+  }).pipe(simulated);
 
 describe("a simulated Superwhisper session", () => {
   it.effect.each(Array.from({ length: 25 }, (_, seed) => seed))(
     "sends every recording once, to its own thread (seed %s)",
-    (seed) =>
-      Effect.gen(function* () {
-        assert.deepEqual(yield* playSession(seed), []);
-      }).pipe(simulated),
+    (seed) => Effect.map(playSession(seed), (wrong) => assert.deepEqual(wrong, [])).pipe(simulated),
   );
 
   it.effect.each([
@@ -407,20 +405,14 @@ describe("a simulated Superwhisper session", () => {
     { cancelled: "deleted", seconds: 40 },
   ] as const)(
     "gives nothing to a thread whose recording was cancelled after $seconds s ($cancelled)",
-    ({ cancelled, seconds }) =>
-      inSession(function* (session) {
-        session.dictate({ id: "one", startMs: 2_000, seconds, cancelled });
-        yield* session.runUntil(4_000);
-        yield* session.arm("a");
-        const startMs = (seconds + 10) * 1_000;
-        session.dictate({ id: "elsewhere", startMs, seconds: 20, stray: true });
-        session.dictate({ id: "two", startMs: startMs + 40_000, seconds: 20, stray: true });
-        yield* session.runUntil(startMs + 42_000);
-        yield* session.arm("b");
-        yield* session.runUntil(300_000);
-        assert.deepEqual(session.sent, [["b", "two"]]);
-        assert.deepEqual(session.failed, ["a"]);
-      }),
+    ({ cancelled, seconds }) => {
+      const startMs = (seconds + 10) * 1_000;
+      const one = { id: "one", startMs: 2_000, seconds, cancelled };
+      const elsewhere = { id: "elsewhere", startMs, seconds: 20, stray: true };
+      const two = { ...elsewhere, id: "two", startMs: startMs + 40_000 };
+      const arms = [[4_000, "a"] as const, [startMs + 42_000, "b"] as const];
+      return play([one, elsewhere, two], arms, { sent: [["b", "two"]], failed: ["a"] });
+    },
   );
 
   it.effect.each([
@@ -430,40 +422,29 @@ describe("a simulated Superwhisper session", () => {
     { before: "never gets a transcript", armedAfterMs: 22_000, cancelled: "left" },
   ] as const)(
     "takes the recording that runs $armedAfterMs ms in while the one before it $before",
-    ({ armedAfterMs, cancelled }) =>
-      inSession(function* (session) {
-        session.dictate({ id: "before", startMs: 0, seconds: 40, transcribeMs: 57_000, cancelled });
-        session.dictate({ id: "mine", startMs: 43_000, seconds: 30, stray: true });
-        session.dictate({ id: "next", startMs: 90_000, seconds: 20, stray: true });
-        yield* session.runUntil(43_000 + armedAfterMs);
-        yield* session.arm("a");
-        yield* session.arm("b");
-        yield* session.runUntil(300_000);
-        assert.deepEqual(session.sent, [
-          ["a", "mine"],
-          ["b", "next"],
-        ]);
-      }),
+    ({ armedAfterMs, cancelled }) => {
+      const before = { id: "before", startMs: 0, seconds: 40, transcribeMs: 57_000, cancelled };
+      const mine = { id: "mine", startMs: 43_000, seconds: 30, stray: true };
+      const next = { id: "next", startMs: 90_000, seconds: 20, stray: true };
+      const arms = ["a", "b"].map((threadId) => [43_000 + armedAfterMs, threadId] as const);
+      const sent = [["a", "mine"] as const, ["b", "next"] as const];
+      return play([before, mine, next], arms, { sent });
+    },
   );
 
   it.effect.each([
-    { pauseMs: 0, sleepMs: 3_600_000, sent: [["a", "mine, in full"]] as const, failed: [] },
-    { pauseMs: 90_000, sleepMs: 0, sent: [["a", "mine, in full"]] as const, failed: [] },
-    { pauseMs: 400_000, sleepMs: 0, sent: [], failed: ["a"] },
-  ])(
+    { pauseMs: 0, sleepMs: 3_600_000, outcome: { sent: [["a", "mine, in full"]] } },
+    { pauseMs: 90_000, sleepMs: 0, outcome: { sent: [["a", "mine, in full"]] } },
+    { pauseMs: 400_000, sleepMs: 0, outcome: { sent: [], failed: ["a"] } },
+  ] as const)(
     "follows an 11 minute recording through a pause of $pauseMs ms and $sleepMs ms of sleep",
-    ({ pauseMs, sleepMs, sent, failed }) =>
-      inSession(function* (session) {
-        session.dictate({ id: "earlier", startMs: 0, seconds: 300 });
-        const pause = { atSeconds: 32, ms: pauseMs };
-        session.dictate({ id: "mine", startMs: 310_000, seconds: 660, pause });
-        session.at(400_000, () => session.sleep(sleepMs));
-        yield* session.runUntil(315_000);
-        yield* session.arm("a");
-        yield* session.runUntil(1_800_000);
-        assert.deepEqual(session.sent, [...sent]);
-        assert.deepEqual(session.failed, failed);
-      }, 350_000),
+    ({ pauseMs, sleepMs, outcome }) => {
+      const earlier = { id: "earlier", startMs: 0, seconds: 300 };
+      const pause = { atSeconds: 32, ms: pauseMs };
+      const mine = { id: "mine", startMs: 310_000, seconds: 660, pause };
+      const options = { sleepMs, jarvisStartsMs: 350_000, endMs: 1_800_000 };
+      return play([earlier, mine], [[315_000, "a"]], outcome, options);
+    },
   );
 
   it.effect.each([
@@ -471,101 +452,67 @@ describe("a simulated Superwhisper session", () => {
     { name: "being written", importAtMs: 340_000 },
   ])(
     "gives B the recording that is $name when A's import is still an empty folder",
-    ({ importAtMs }) =>
-      inSession(function* (session) {
-        const one = { id: "one", startMs: 0, seconds: 300, importAtMs, importEmptyMs: 3_000 };
-        session.dictate(one);
-        yield* session.runUntil(1_000);
-        yield* session.arm("a");
-        session.dictate({ id: "two", startMs: 310_000, seconds: 60 });
-        session.dictate({ id: "elsewhere", startMs: 380_000, seconds: 20 });
-        yield* session.runUntil(importAtMs + 1_000);
-        yield* session.arm("b");
-        yield* session.runUntil(600_000);
-        assert.sameDeepMembers(session.sent, [
-          ["a", "one, in full"],
-          ["b", "two"],
-        ]);
-      }),
+    ({ importAtMs }) => {
+      const one = { id: "one", startMs: 0, seconds: 300, importAtMs, importEmptyMs: 3_000 };
+      const two = { id: "two", startMs: 310_000, seconds: 60 };
+      const elsewhere = { id: "elsewhere", startMs: 380_000, seconds: 20 };
+      const arms = [[1_000, "a"] as const, [importAtMs + 1_000, "b"] as const];
+      const sent = [["a", "one, in full"] as const, ["b", "two"] as const];
+      return play([one, two, elsewhere], arms, { sent });
+    },
   );
 
   it.effect.each([
     { name: "14 s shorter", seconds: 286, ending: ", in full", warned: [] },
     { name: "of the same size", seconds: 300, ending: "", warned: ["a", "b"] },
-  ])("tells the import of a long recording from one $name", ({ seconds, ending, warned }) =>
-    inSession(function* (session) {
-      session.dictate({ id: "one", startMs: 2_000, seconds: 300 });
-      session.dictate({ id: "two", startMs: 306_000, seconds });
-      yield* session.arm("a");
-      yield* session.runUntil(200_000);
-      yield* session.arm("b");
-      yield* session.runUntil(1_200_000);
-      assert.sameDeepMembers(session.sent, [
-        ["a", `one${ending}`],
-        ["b", `two${ending}`],
-      ]);
-      assert.sameMembers(session.warned, warned);
-    }),
-  );
+  ])("tells the import of a long recording from one $name", ({ seconds, ending, warned }) => {
+    const one = { id: "one", startMs: 2_000, seconds: 300 };
+    const arms = [[0, "a"] as const, [200_000, "b"] as const];
+    const sent = [["a", `one${ending}`] as const, ["b", `two${ending}`] as const];
+    return play([one, { id: "two", startMs: 306_000, seconds }], arms, { sent, warned });
+  });
 
   it.effect.each([
     { importDelayMs: 85_000, sent: "one, in full", warned: [] },
     { importDelayMs: 600_000, sent: "one", warned: ["a"] },
   ])(
     "sends $sent once, with a warning only for the first, when the import starts $importDelayMs ms late",
-    ({ importDelayMs, sent, warned }) =>
-      inSession(function* (session) {
-        session.dictate({ id: "one", startMs: 2_000, seconds: 300, importDelayMs });
-        yield* session.arm("a");
-        yield* session.runUntil(420_000);
-        yield* session.runUntil(1_200_000);
-        assert.deepEqual(session.sent, [["a", sent]]);
-        assert.deepEqual(session.warned, warned);
-      }),
+    ({ importDelayMs, sent, warned }) => {
+      const one = { id: "one", startMs: 2_000, seconds: 300, importDelayMs };
+      return play([one], [[0, "a"]], { sent: [["a", sent]], warned });
+    },
   );
 
   it.effect.each([
-    { name: "cancelled", seconds: 40 },
-    { name: "expired in a pause", seconds: 40, pause: { atSeconds: 20, ms: 200_000 } },
-  ])("takes the same recording again after its capture was $name", ({ pause, ...options }) =>
-    inSession(function* (session) {
-      session.dictate({ id: "one", startMs: 0, ...options, ...(pause && { pause }) });
-      session.dictate({ id: "next", startMs: 300_000, seconds: 20 });
-      yield* session.runUntil(18_000);
-      const { armId } = yield* session.arm("a");
-      yield* session.runUntil(19_000);
-      if (pause) yield* session.runUntil(200_000);
-      else yield* session.cancel(armId);
-      assert.deepEqual(session.failed, ["a"]);
-      yield* session.arm("a");
-      yield* session.runUntil(500_000);
-      assert.deepEqual(session.sent, [["a", "one"]]);
-    }),
+    { name: "cancelled", againMs: 19_000, options: { cancelAtMs: 19_000 } },
+    { name: "expired in a pause", againMs: 200_000, pause: { atSeconds: 20, ms: 200_000 } },
+  ])(
+    "takes the same recording again after its capture was $name",
+    ({ againMs, pause, options }) => {
+      const one = { id: "one", startMs: 0, seconds: 40, ...(pause && { pause }) };
+      const next = { id: "next", startMs: 300_000, seconds: 20 };
+      const arms = [[18_000, "a"] as const, [againMs, "a"] as const];
+      return play([one, next], arms, { sent: [["a", "one"]], failed: ["a"] }, options);
+    },
   );
 
   it.effect("passes over a recording that failed at once", () =>
-    inSession(function* (session) {
-      session.dictate({ id: "broken", startMs: 0, seconds: 1, cancelled: "failed" });
-      session.dictate({ id: "mine", startMs: 20_000, seconds: 30 });
-      yield* session.runUntil(10_000);
-      assert.isFalse(yield* session.detects);
-      yield* session.arm("a");
-      yield* session.runUntil(200_000);
-      assert.deepEqual(session.sent, [["a", "mine"]]);
-    }),
+    play(
+      [
+        { id: "broken", startMs: 0, seconds: 1, cancelled: "failed" },
+        { id: "mine", startMs: 20_000, seconds: 30 },
+      ],
+      [[10_000, "a"]],
+      { sent: [["a", "mine"]] },
+    ),
   );
 
-  it.effect("does not take the import of a recording made 2 h 5 min earlier for its own", () =>
-    inSession(function* (session) {
-      session.dictate({ id: "earlier", startMs: 0, seconds: 300, importAtMs: 7_800_000 });
-      session.dictate({ id: "mine", startMs: 7_490_000, seconds: 300 });
-      yield* session.runUntil(7_500_000);
-      yield* session.arm("a");
-      yield* session.runUntil(8_300_000);
-      assert.deepEqual(session.sent, [["a", "mine"]]);
-      assert.deepEqual(session.warned, ["a"]);
-    }),
-  );
+  it.effect("does not take the import of a recording made 2 h 5 min earlier for its own", () => {
+    const earlier = { id: "earlier", startMs: 0, seconds: 300, importAtMs: 7_800_000 };
+    const mine = { id: "mine", startMs: 7_490_000, seconds: 300 };
+    const outcome = { sent: [["a", "mine"] as const], warned: ["a"] };
+    return play([earlier, mine], [[7_500_000, "a"]], outcome, { endMs: 8_300_000 });
+  });
 });
 
 describe("isImportedRecording", () => {
@@ -593,20 +540,15 @@ describe("isImportedRecording", () => {
 });
 
 describe("findRetry", () => {
-  const folder = (
-    id: string,
-    audioBytes: number,
-    at: number,
-    imported = false,
-  ): RetryCandidate => ({
-    id,
-    imported,
-    audioBytes,
-    createdAtMs: at,
-    finishedAtMs: at + 1,
-  });
-  const again = (bytes: number, at = 10, id = "again") => folder(id, bytes, at, true);
+  const folder = (id: string, audioBytes: number, createdAtMs: number): RetryCandidate => {
+    return { id, imported: false, audioBytes, createdAtMs, finishedAtMs: createdAtMs + 1 };
+  };
+  const again = (audioBytes: number, at = 10, id = "again") => {
+    return { ...folder(id, audioBytes, at), imported: true };
+  };
   const two = folder("two", 300, 5);
+  const running = { ...two, finishedAtMs: null };
+  const later = folder("two", 300, 20);
 
   it.each([
     { name: "is a copy", others: [again(300)], match: "again" },
@@ -614,16 +556,8 @@ describe("findRetry", () => {
     { name: "is older than itself", others: [again(300, 0)], match: null },
     { name: "is as long as another one", others: [two, again(300)], match: "ambiguous" },
     { name: "comes twice", others: [again(300), again(300, 20, "b")], match: "ambiguous" },
-    {
-      name: "is as long as a running one",
-      others: [{ ...two, finishedAtMs: null }, again(300)],
-      match: "again",
-    },
-    {
-      name: "is older than another one",
-      others: [again(300), folder("two", 300, 20)],
-      match: "again",
-    },
+    { name: "is as long as a running one", others: [running, again(300)], match: "again" },
+    { name: "is older than another one", others: [again(300), later], match: "again" },
   ])("matches a recording to an import that $name", ({ others, match }) => {
     const one = folder("one", 300, 0);
     const found = findRetry({ id: "one", audioBytes: 300, finishedAtMs: 1 }, [one, ...others]);
