@@ -23,6 +23,7 @@ import {
   waitForShowcaseMetro,
   warmShowcaseMetroBundle,
 } from "./jones/mobile/showcase-metro.ts";
+import { bootSimulator } from "./jones/mobile/boot-simulator.ts";
 import showcaseConfig, {
   type ShowcaseAppearance,
   type ShowcaseAndroidDevice,
@@ -973,8 +974,7 @@ async function ensureIosFullScreenAppsMode(udid: string): Promise<void> {
   }
   // New simulators require a reboot, not just SpringBoard restart, before windowing settings take effect.
   await runCommand("xcrun", ["simctl", "shutdown", udid]);
-  await runCommand("xcrun", ["simctl", "boot", udid]);
-  await runCommand("xcrun", ["simctl", "bootstatus", udid, "-b"]);
+  await bootSimulator(udid, runCommand);
   const applied = await commandOutput("xcrun", [
     "simctl",
     "spawn",
@@ -1143,8 +1143,7 @@ async function captureIos(
     await runCommand("xcrun", ["simctl", "shutdown", simulator.udid]);
   }
   await suppressIosSystemFollowUps(simulator.udid);
-  await runCommand("xcrun", ["simctl", "boot", simulator.udid]);
-  await runCommand("xcrun", ["simctl", "bootstatus", simulator.udid, "-b"]);
+  await bootSimulator(simulator.udid, runCommand);
   if (capture.device.orientation === "landscape") {
     await ensureIosFullScreenAppsMode(simulator.udid);
   }
