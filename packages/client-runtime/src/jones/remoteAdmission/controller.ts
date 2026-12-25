@@ -232,6 +232,8 @@ export interface BulkDecisionResult {
 }
 export interface ClearOlderResult extends BulkDecisionResult {
   readonly matched: number;
+  /** Not every held request could be read, so older ones may remain. */
+  readonly incomplete: boolean;
 }
 const MAX_RESOLVED_ITEMS = 64;
 
@@ -873,9 +875,10 @@ export function createReviewController(
       state.loadFailed ||
       state.policyBarrier
     ) {
-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete: true };
     }
     const collected = new Map<string, Item>();
+    let incomplete = true;
     let pageCursor: string | undefined;
     const maxPages = 25;
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
@@ -892,15 +895,19 @@ export function createReviewController(
           collected.set(bindingKey(item.record), item);
         }
       }
-      if (!currentPage.nextCursor || currentPage.nextCursor === pageCursor) break;
+      if (!currentPage.nextCursor) {
+        incomplete = false;
+        break;
+      }
+      if (currentPage.nextCursor === pageCursor) break;
       pageCursor = currentPage.nextCursor;
     }
     const targets = [...collected.values()];
     if (targets.length === 0) {
-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete };
     }
     const result = await decideMany(targets, "deny");
-    return { matched: targets.length, ...result };
+    return { matched: targets.length, ...result, incomplete };
   };
   return {
     getSnapshot: () => state,

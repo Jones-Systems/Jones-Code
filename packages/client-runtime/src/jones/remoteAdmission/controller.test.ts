@@ -232,7 +232,13 @@ it("pages through older requests and denies only those older than the cutoff", a
   await controller.load();
   const cutoffMs = Date.parse("2026-12-02T09:00:00.000Z");
   const result = await controller.denyOlderThan(cutoffMs, "current");
-  expect(result).toEqual({ matched: 2, succeeded: 2, skipped: 0, failed: 0 });
+  expect(result).toEqual({
+    matched: 2,
+    succeeded: 2,
+    skipped: 0,
+    failed: 0,
+    incomplete: false,
+  });
   expect(client.mutate).toHaveBeenCalledTimes(2);
   expect(client.mutate).toHaveBeenCalledWith({
     action: "decide",
@@ -733,4 +739,46 @@ it("reads screening for a receiver it cannot decide for, and drops it when a lat
   controller.invalidateConnection();
   expect(controller.getSnapshot().capabilities).toBeNull();
   expect(unused).not.toHaveBeenCalled();
+});
+
+const heldItem = (id: string, createdAt = time): Item => ({
+  ...hold,
+  record: { ...hold.record, id, createdAt },
+});
+const untilAborted: ReviewClient["changes"] = (_after, signal) =>
+  new Promise<never>((_resolve, reject) =>
+    signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+  );
+const clientOf = (overrides: Partial<ReviewClient>): ReviewClient => ({
+  capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2", "changeFeed"]) }),
+  page: async () => pageOf([]),
+  lookup: async () => hold,
+  lookupAccess: async () => {
+    throw new Error("No access record");
+  },
+  mutate: vi.fn(async () => ({})),
+  head: async () => "head",
+  changes: untilAborted,
+  ...overrides,
+});
+
+it.each([
+  ["the first page cannot be read", 0, 0],
+  ["an older page cannot be read", 1, 1],
+  ["there are more pages than it reads", Infinity, 25],
+])("says that clearing older requests was incomplete when %s", async (_name, readable, denied) => {
+  let reads = 0;
+  const client = clientOf({
+    page: async (_view, cursor) => {
+      if (reads++ === 0) return pageOf([]);
+      const index = Number(cursor ?? 0);
+      if (index >= readable) throw new Error("connection lost");
+      return { ...pageOf([heldItem(`old-${index}`)]), nextCursor: String(index + 1) };
+    },
+  });
+  const controller = createReviewController(client);
+  await controller.load();
+  const result = await controller.denyOlderThan(Date.parse(time) + 1);
+  expect(result).toMatchObject({ matched: denied, succeeded: denied, incomplete: true });
+  expect(client.mutate).toHaveBeenCalledTimes(denied);
 });
