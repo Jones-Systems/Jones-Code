@@ -2006,6 +2006,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           omitOlderSettled: input.omitOlderSettled === true,
         },
       });
+      baselineSequence = Math.max(baselineSequence, forSubscriber.snapshot.snapshotSequence);
       subagentThreadIds = forSubscriber.subagentThreadIds;
       const enriched = yield* enrichProjectShells(forSubscriber.snapshot.projects);
       return {
@@ -2046,6 +2047,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
+      for (const stored of events) {
+        baselineSequence = Math.max(baselineSequence, stored.sequence);
+      }
       const coalesced = coalesceShellApplicationEvents(events);
       const shells = yield* shellReader.getManyVersioned(
         coalesced.flatMap((stored) =>
@@ -2128,12 +2132,14 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             Stream.groupedWithin(128, Duration.millis(25)),
             Stream.mapEffect((changes) =>
               Effect.gen(function* () {
+                const latestSequence = yield* applicationEvents.latestApplicationSequence;
+                const floor = Math.max(baselineSequence, latestSequence);
                 const requested = new Map<ThreadId, number>();
                 for (const change of changes) {
                   for (const threadId of change.threadIds) {
                     requested.set(
                       threadId,
-                      Math.max(baselineSequence, change.sequence, requested.get(threadId) ?? 0),
+                      Math.max(floor, change.sequence, requested.get(threadId) ?? 0),
                     );
                   }
                 }
@@ -2192,6 +2198,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                 )
                 .pipe(NodeSqliteClient.readOnly);
               if (read === null) return [];
+              baselineSequence = Math.max(baselineSequence, read.snapshotSequence);
               const decoded = yield* read.decodeThreads;
               return dependencyRefreshItems(
                 {
@@ -2265,7 +2272,6 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const stream = yield* Effect.gen(function* () {
       if (input.afterSequence === undefined) {
         const loaded = yield* loadSnapshot();
-        baselineSequence = loaded.snapshot.snapshotSequence;
         return composeShellStreamWithEnrichment({
           initial: initialSnapshotItems(loaded),
           tail: completionThenLive(loaded.snapshot.snapshotSequence),
@@ -2281,7 +2287,6 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           ? Effect.succeed(snapshotRequired)
           : Effect.gen(function* () {
               const loaded = yield* loadSnapshot();
-              baselineSequence = loaded.snapshot.snapshotSequence;
               return composeShellStreamWithEnrichment({
                 initial: initialSnapshotItems(loaded),
                 tail: completionThenLive(loaded.snapshot.snapshotSequence),
@@ -2333,7 +2338,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         }
       }
       const loaded = yield* Fiber.join(projectMetadata);
-      baselineSequence = highWater;
+      baselineSequence = Math.max(baselineSequence, highWater);
       return composeShellStreamWithEnrichment({
         initial: initialEnrichmentItems({
           snapshot: loaded.snapshot,

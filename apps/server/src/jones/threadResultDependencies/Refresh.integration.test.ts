@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ShellStreamItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
@@ -21,6 +22,8 @@ import * as Enrichment from "../../project/ProjectEnrichmentService.ts";
 import { subscribeOrchestrationV2Shell } from "../../ws.ts";
 import * as Materialization from "../orchestration/shellMaterialization.ts";
 import { refreshItems } from "../orchestration/shellThreadRefresh.ts";
+import { applyThreadRefresh } from "../../../../../packages/client-runtime/src/jones/threadResultDependencies/shellRefresh.ts";
+import { applyShellStreamEvent } from "../../../../../packages/client-runtime/src/state/shellReducer.ts";
 import { makeCommit } from "./Transactions.ts";
 import * as Changes from "./DependencyChanges.ts";
 import * as Fixture from "./testkit.ts";
@@ -616,6 +619,377 @@ it.effect(
         assert(refreshed.kind === "thread.refreshed");
         assert.isAtLeast(refreshed.sequence, snapshotSequence);
         assert.equal(refreshed.sequence, seqAfter);
+        yield* Fiber.interrupt(fiber);
+      }).pipe(Effect.provide(shellServices));
+    }).pipe(Effect.provide(runtime)),
+);
+
+it.effect(
+  "live dependency refreshes warmed at seq N advance past a later unrelated thread event for another subscriber",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const changes = yield* Changes.DependencyChanges;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const child = {
+        ...f.waiter,
+        lineage: {
+          rootThreadId: f.receiver.id,
+          parentThreadId: f.receiver.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const unrelatedId = ThreadId.make("unrelated-live-thread");
+      yield* f.sink.write({
+        events: [f.event({ type: "thread.metadata-updated", threadId: child.id, payload: child })],
+      });
+      yield* f.send("warmed-refresh");
+      const enrichment = yield* PubSub.unbounded<Enrichment.ProjectEnrichmentChange>();
+      const threadReads = Layer.mock(Threads.ThreadManagementService)({
+        readShellSnapshot: (options) => orchestrator.readShellSnapshot(options),
+        listActiveShellIndex: () => orchestrator.listActiveShellIndex(),
+        getThreadShell: (threadId) => orchestrator.getThreadShell(threadId),
+        listActiveSubagentThreadIds: () =>
+          f.projection.listActiveSubagentThreadIds().pipe(Effect.orDie),
+      });
+      const shellServices = Layer.mergeAll(
+        Materialization.layer.pipe(Layer.provide(threadReads), Layer.provide(Events.layer)),
+        threadReads,
+        Events.layer,
+        Layer.mock(Projects.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
+        Layer.mock(ProjectService.ProjectService)({ getShell: () => Effect.succeedNone }),
+        Layer.mock(Enrichment.ProjectEnrichmentService)({
+          subscribeChanges: PubSub.subscribe(enrichment),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const releaseGate = yield* Deferred.make<void>();
+        const gatedChanges = yield* PubSub.unbounded<Changes.Change>();
+        const realSub = yield* changes.subscribe;
+        yield* Stream.fromSubscription(realSub).pipe(
+          Stream.runForEach((change) =>
+            Deferred.await(releaseGate).pipe(Effect.andThen(PubSub.publish(gatedChanges, change))),
+          ),
+          Effect.forkScoped,
+        );
+
+        const outputA = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        const outputB = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        const fiberA = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const stream = yield* subscribeOrchestrationV2Shell({
+              omitIdleSubagents: true,
+              acceptThreadRefresh: true,
+              requestCompletionMarker: true,
+            });
+            yield* stream.pipe(Stream.runForEach((item) => Queue.offer(outputA, item)));
+          }),
+        ).pipe(Effect.forkScoped);
+        const fiberB = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const stream = yield* subscribeOrchestrationV2Shell({
+              omitIdleSubagents: true,
+              acceptThreadRefresh: true,
+              requestCompletionMarker: true,
+            }).pipe(
+              Effect.provideService(Changes.DependencyChanges, {
+                ...changes,
+                subscribe: PubSub.subscribe(gatedChanges),
+              }),
+            );
+            yield* stream.pipe(Stream.runForEach((item) => Queue.offer(outputB, item)));
+          }),
+        ).pipe(Effect.forkScoped);
+
+        const initialA = yield* Queue.take(outputA);
+        assert(initialA.kind === "snapshot");
+        const seqN = initialA.snapshot.snapshotSequence;
+        assert.equal((yield* Queue.take(outputA)).kind, "synchronized");
+
+        const initialB = yield* Queue.take(outputB);
+        assert(initialB.kind === "snapshot");
+        assert.equal(initialB.snapshot.snapshotSequence, seqN);
+        assert.equal((yield* Queue.take(outputB)).kind, "synchronized");
+        let clientB = initialB.snapshot;
+        assert.equal(
+          clientB.threads.find((thread) => thread.id === child.id)?.pendingBackgroundTasks?.length,
+          1,
+        );
+
+        // Release child's dependency at seqN (0 application events), then let subscriber A
+        // flush its batch and warm ShellMaterialization.newest at seqN.
+        const stop = yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-warmed-child"),
+          threadId: child.id,
+        });
+        assert.deepEqual(stop.storedEvents, []);
+        assert.equal(yield* f.store.sequence, seqN);
+        yield* TestClock.adjust("25 millis");
+        const refreshedA = Option.getOrThrow(
+          yield* Stream.fromQueue(outputA).pipe(
+            Stream.filter(
+              (item) => item.kind === "thread.refreshed" && item.thread.id === child.id,
+            ),
+            Stream.runHead,
+          ),
+        );
+        assert(refreshedA.kind === "thread.refreshed");
+        assert.equal(refreshedA.sequence, seqN);
+        assert.deepEqual(refreshedA.thread.pendingBackgroundTasks, []);
+        assert.isTrue(Option.isNone(yield* Queue.poll(outputB)));
+
+        // Advance the event log with an unrelated thread event so subscriber B's live stream
+        // advances its client snapshotSequence to seqAfter before its dependencyRefreshes flushes.
+        yield* f.sink.write({
+          events: [
+            f.event({
+              type: "thread.created",
+              threadId: unrelatedId,
+              payload: {
+                ...f.waiter,
+                id: unrelatedId,
+                title: "Unrelated live thread",
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: unrelatedId,
+                },
+              },
+            }),
+          ],
+        });
+        const seqAfter = yield* f.store.sequence;
+        assert.isAbove(seqAfter, seqN);
+        yield* TestClock.adjust("50 millis");
+        const unrelatedUpdate = Option.getOrThrow(
+          yield* Stream.fromQueue(outputB).pipe(
+            Stream.filter(
+              (item) => item.kind === "thread.updated" && item.thread.id === unrelatedId,
+            ),
+            Stream.runHead,
+          ),
+        );
+        assert(unrelatedUpdate.kind === "thread.updated");
+        assert.equal(unrelatedUpdate.sequence, seqAfter);
+        clientB = applyShellStreamEvent(clientB, unrelatedUpdate);
+        assert.equal(clientB.snapshotSequence, seqAfter);
+        assert.equal(
+          clientB.threads.find((thread) => thread.id === child.id)?.pendingBackgroundTasks?.length,
+          1,
+        );
+
+        // Now flush subscriber B's held seqN dependency change. It must bypass the warmed seqN
+        // cache entry and emit at >= seqAfter so applyThreadRefresh accepts it.
+        yield* Deferred.succeed(releaseGate, undefined);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("25 millis");
+        const refreshedB = Option.getOrThrow(
+          yield* Stream.fromQueue(outputB).pipe(
+            Stream.filter(
+              (item) => item.kind === "thread.refreshed" && item.thread.id === child.id,
+            ),
+            Stream.runHead,
+          ),
+        );
+        assert(refreshedB.kind === "thread.refreshed");
+        assert.isAtLeast(refreshedB.sequence, seqAfter);
+        assert.equal(refreshedB.sequence, seqAfter);
+        assert.deepEqual(refreshedB.thread.pendingBackgroundTasks, []);
+        const appliedB = applyThreadRefresh(clientB, refreshedB);
+        assert.deepEqual(
+          appliedB.threads.find((thread) => thread.id === child.id)?.pendingBackgroundTasks,
+          [],
+        );
+
+        yield* Fiber.interrupt(fiberA);
+        yield* Fiber.interrupt(fiberB);
+      }).pipe(Effect.provide(shellServices));
+    }).pipe(Effect.provide(runtime)),
+);
+
+it.effect(
+  "mid-stream guardShellChains snapshot reload advances the sequence floor for subsequent dependencyRefreshes",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const changes = yield* Changes.DependencyChanges;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const child = {
+        ...f.waiter,
+        lineage: {
+          rootThreadId: f.receiver.id,
+          parentThreadId: f.receiver.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const middleId = ThreadId.make("idle-middle-subagent");
+      const leafId = ThreadId.make("idle-leaf-subagent");
+      const middleThread = {
+        ...f.waiter,
+        id: middleId,
+        title: "Idle middle",
+        lineage: {
+          rootThreadId: f.receiver.id,
+          parentThreadId: f.receiver.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const leafThread = {
+        ...f.waiter,
+        id: leafId,
+        title: "Idle leaf",
+        lineage: {
+          rootThreadId: f.receiver.id,
+          parentThreadId: middleId,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      yield* f.sink.write({
+        events: [
+          f.event({ type: "thread.metadata-updated", threadId: child.id, payload: child }),
+          f.event({ type: "thread.created", threadId: middleId, payload: middleThread }),
+          f.event({ type: "thread.created", threadId: leafId, payload: leafThread }),
+        ],
+      });
+      yield* f.send("reload-floor");
+      const enrichment = yield* PubSub.unbounded<Enrichment.ProjectEnrichmentChange>();
+      let activeIndexCalls = 0;
+      const threadReads = Layer.mock(Threads.ThreadManagementService)({
+        readShellSnapshot: (options) => orchestrator.readShellSnapshot(options),
+        listActiveShellIndex: () =>
+          Effect.sync(() => {
+            activeIndexCalls++;
+          }).pipe(Effect.andThen(orchestrator.listActiveShellIndex())),
+        getThreadShell: (threadId) => orchestrator.getThreadShell(threadId),
+        listActiveSubagentThreadIds: () =>
+          f.projection.listActiveSubagentThreadIds().pipe(Effect.orDie),
+      });
+      const shellServices = Layer.mergeAll(
+        Materialization.layer.pipe(Layer.provide(threadReads), Layer.provide(Events.layer)),
+        threadReads,
+        Events.layer,
+        Layer.mock(Projects.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
+        Layer.mock(ProjectService.ProjectService)({ getShell: () => Effect.succeedNone }),
+        Layer.mock(Enrichment.ProjectEnrichmentService)({
+          subscribeChanges: PubSub.subscribe(enrichment),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const materialization = yield* Materialization.ShellMaterialization;
+        const releaseGate = yield* Deferred.make<void>();
+        const gatedChanges = yield* PubSub.unbounded<Changes.Change>();
+        const realSub = yield* changes.subscribe;
+        yield* Stream.fromSubscription(realSub).pipe(
+          Stream.runForEach((change) =>
+            Deferred.await(releaseGate).pipe(Effect.andThen(PubSub.publish(gatedChanges, change))),
+          ),
+          Effect.forkScoped,
+        );
+
+        const output = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        const fiber = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const stream = yield* subscribeOrchestrationV2Shell({
+              omitIdleSubagents: true,
+              acceptThreadRefresh: true,
+              requestCompletionMarker: true,
+            }).pipe(
+              Effect.provideService(Changes.DependencyChanges, {
+                ...changes,
+                subscribe: PubSub.subscribe(gatedChanges),
+              }),
+            );
+            yield* stream.pipe(Stream.runForEach((item) => Queue.offer(output, item)));
+          }),
+        ).pipe(Effect.forkScoped);
+
+        const initial = yield* Queue.take(output);
+        assert(initial.kind === "snapshot");
+        const seqInitial = initial.snapshot.snapshotSequence;
+        assert.isTrue(initial.snapshot.threads.some((thread) => thread.id === child.id));
+        assert.isFalse(initial.snapshot.threads.some((thread) => thread.id === middleId));
+        assert.isFalse(initial.snapshot.threads.some((thread) => thread.id === leafId));
+        assert.equal((yield* Queue.take(output)).kind, "synchronized");
+
+        // Release child's dependency at seqInitial and warm ShellMaterialization.newest at seqInitial.
+        const stop = yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-reload-floor"),
+          threadId: child.id,
+        });
+        assert.deepEqual(stop.storedEvents, []);
+        assert.equal(yield* f.store.sequence, seqInitial);
+        yield* Effect.yieldNow;
+        const reader = yield* materialization.forSubscription;
+        const warmed = yield* reader.getManyVersioned([
+          { threadId: child.id, sequence: seqInitial },
+        ]);
+        assert.equal(warmed.get(child.id)?.version, seqInitial);
+
+        // Wake the omitted leaf subagent so guardShellChains triggers a mid-stream loadSnapshot(),
+        // followed by a filtered subagent transcript message so the reloaded snapshot sequence
+        // advances ahead of the waking leaf's own projected event sequence.
+        const leafRun = f.run("leaf-wake-run", leafId, "running", 1);
+        yield* f.sink.write({
+          events: [
+            f.event({
+              type: "run.created",
+              threadId: leafId,
+              runId: leafRun.id,
+              payload: leafRun,
+            }),
+          ],
+        });
+        const seqWake = yield* f.store.sequence;
+        assert.isAbove(seqWake, seqInitial);
+        yield* f.sink.write({
+          events: [
+            f.event({
+              type: "message.updated",
+              threadId: leafId,
+              runId: leafRun.id,
+              payload: f.message("leaf-filtered-message", leafRun, "assistant"),
+            }),
+          ],
+        });
+        const seqReload = yield* f.store.sequence;
+        assert.isAbove(seqReload, seqWake);
+        yield* TestClock.adjust("50 millis");
+        const reloaded = Option.getOrThrow(
+          yield* Stream.fromQueue(output).pipe(
+            Stream.filter((item) => item.kind === "snapshot"),
+            Stream.runHead,
+          ),
+        );
+        assert(reloaded.kind === "snapshot");
+        assert.equal(activeIndexCalls, 2);
+        assert.isAbove(seqReload, seqWake);
+        assert.equal(reloaded.snapshot.snapshotSequence, seqReload);
+        assert.isTrue(reloaded.snapshot.threads.some((thread) => thread.id === middleId));
+        assert.isTrue(reloaded.snapshot.threads.some((thread) => thread.id === leafId));
+        // child is now an idle subagent so the reloaded trimmed snapshot omits it.
+        assert.isFalse(reloaded.snapshot.threads.some((thread) => thread.id === child.id));
+
+        // Release the held seqInitial dependency change after the mid-stream snapshot reload.
+        yield* Deferred.succeed(releaseGate, undefined);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("25 millis");
+        const refreshed = Option.getOrThrow(
+          yield* Stream.fromQueue(output).pipe(
+            Stream.filter(
+              (item) => item.kind === "thread.refreshed" && item.thread.id === child.id,
+            ),
+            Stream.runHead,
+          ),
+        );
+        assert(refreshed.kind === "thread.refreshed");
+        assert.isAtLeast(refreshed.sequence, reloaded.snapshot.snapshotSequence);
+        assert.equal(refreshed.sequence, seqReload);
+        assert.deepEqual(refreshed.thread.pendingBackgroundTasks, []);
+        const applied = applyThreadRefresh(reloaded.snapshot, refreshed);
+        assert.isTrue(applied.threads.some((thread) => thread.id === child.id));
+
         yield* Fiber.interrupt(fiber);
       }).pipe(Effect.provide(shellServices));
     }).pipe(Effect.provide(runtime)),
