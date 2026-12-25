@@ -108,14 +108,24 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   of 1.64, mobile 1.810 of 1.81. Without the fixes 3 of 35 mobile and 6 of 134 web tests fail, with them all pass.
   350 tests of the touched mobile folders pass. Web and mobile typecheck, lint, format, strict boundary, caps: 0.
 - `main` failed the web test cap at `cde78e52d8` (1.641 of 1.64). It holds again since #2119, #2103 and #2092.
-- Running: A finishes CI-1 on `-ci-changed-paths` (branch only). B second-checks RT-4 and RT-5 and fixes R-2 on
-  `-requests-page` (branch only); #2092 is merged, so that controller is free.
 - Still taken: CI-2 `ci.yml` #1921, WEB-5 #2054, nativeWriterFence #2074.
-- Read by the lead, both diffs stand: CI-1 (`cf66c5fb99`, falls back to the old list in every doubtful case) and CI-4
-  (`207ee7c917`) on `-ci-changed-paths`; R-2 (`041d44349e`), RT-4 (`9e319ef9c6`), RT-5 (`6264ae08ea`) on `-requests-page`.
-  Who can approve what, and when, does not change. R-2 adds two visible sentences to the web page; their catalog entries
-  are left out because six open pull requests change those files, so they show in English until `i18n:generate` runs.
-  The agents' own final results are still to come.
+- `-ci-changed-paths` (`207ee7c917`, pushed, NO pull request), read by the lead, merges cleanly with `37517e1898`, all 574
+  CI contract tests pass on that merge:
+  - CI-1 `cf66c5fb99` chooses jobs from the merge CI tests. CORRECTION: saves about 3% of runner minutes (261 of 9,037 in
+    87 runs), not 11%. Finished runs alone 4.3%. Also closes a gap: a change that `main` had taken back was left out and
+    its suite did not run. In doubt it uses the old list. 0 of 87 runs got a list that misses a file.
+  - CI-4 `207ee7c917` runs the server tests for three web and mobile files they load.
+  - Left, low: `apps/server/src/jones/upstreamPointers.test.ts:13` scans all of `apps/desktop/src`; a desktop-only pull
+    request can break it unseen.
+- `-requests-page` (`6264ae08ea`, pushed, NO pull request), read by the lead, merges cleanly with `37517e1898` alone and
+  together with `-app-fixes`, caps hold in both cases:
+  - R-2 `041d44349e` "Clear older" says when it could not check everything (3 failed / 14 passed, then 17).
+  - RT-4 `9e319ef9c6` opened older pages are read again on refresh (1 / 17, then 18). The saved proposal (skip the read) was
+    unsafe: evaluator settings and recovery evidence change without a new feed revision.
+  - RT-5 `6264ae08ea` a failed read no longer ends the feed (3 / 18, then 21). The saved proposal (swallow the error) was
+    unsafe: an old list looked current.
+  - Two new visible sentences show in English until `i18n:generate` runs; six open pull requests change the catalogs.
+- Last sweep running: A reads the unread contract files, B `InstallStatusPanel.tsx` 1300-2895 and `scripts/jones/pr-visuals`.
 - MOB-3 decided by the lead: STANDS, low. An ordinary request leaves the list "Other dispatcher requests and drafts" once
   the Dispatcher accepted it, so the list was never the way back to a working Dispatcher; an accepted answer stays there
   for good and cannot be dismissed. One-line fix in `MobileOrchestratorScreen.tsx:232`, saved as

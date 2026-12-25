@@ -98,3 +98,11 @@ remoteAdmission browser tests 12 files / 196 passed (b/ra/browser-after.txt); un
 - 18 files / 1569 tests passed, fmt, lint, mobile typecheck, strict boundary clean.
 - OPEN: test caps fail. apps/web is over on main itself since #2123 merged (166336/101384 = 1.641, cap 1.64, 16 lines over). apps/mobile: 363580b349 already 19 lines over (1.812, cap 1.81), with these commits 93 over (31137/17147 = 1.816). Needs the lead: re-baseline with justification or fewer test lines.
 - The older local branch `...-b-next` holds a first, longer version of the same two commits; do not use it.
+
+## Requests page job (branch cloud/harden-20261225-jace-jones-code-clients-requests-page, from daeec51de1, not pushed)
+
+- R-2 fixed `041d44349e`: ClearOlderResult.incomplete; page says "Not every request could be checked. Try again." Before: 3 failed / 14 passed (b/ra2/r2-before.txt), page test failed (r2-page-before.txt). After: 17 passed, page file 33 passed.
+- RT-4 STANDS, proposed fix DISPROVED: an unchanged cursor can come back although the evaluator policy changed (RemoteAdmissionIntake.updatePolicy does not bump jones_remote_admission_review_state) and recovery evidence is read live (ReviewService item()). Skipping the read keeps outdated values (rt4-skip-variant.txt). Fixed `9e319ef9c6` by reading the opened older pages again. Before 1 failed / 17 passed (rt4-before.txt).
+- RT-5 STANDS, proposed `.catch(() => undefined)` DISPROVED: warning gone, old held list stays (rt5-swallow-variant.txt). Fixed `6264ae08ea`: repeated reads with backoff, warning stays. Before 3 failed / 18 passed (rt5-before.txt), after 21 passed, 8 runs in a row.
+- Final: client-runtime remoteAdmission 43 passed, web remoteAdmission 12 files / 207 passed, fmt, lint, both typechecks, strict boundary, caps (no FAIL; web 1.631, client-runtime 2.317).
+- Not done: translation catalogs (six open PRs change them); `node scripts/i18n-check.ts` cannot run on main here (GT CLI cannot load TypeScript).

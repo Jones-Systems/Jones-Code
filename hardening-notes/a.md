@@ -96,3 +96,4 @@ Local branch cloud/harden-20261225-jace-jones-code-clients-ci-changed-paths, fro
 ## CI-4: server tests now run for the mobile undo action, its test ports and web bootError.ts
 - The scanner missed vi.importActual<...>("..."): proved (it names both files once it accepts a type argument; its new assertion fails with the old pattern).
 - Left: apps/server/src/jones/upstreamPointers.test.ts also scans all of apps/desktop/src. A desktop-only PR does not run it. A row would start the server suites for every desktop change, so it is not added.
+- Open PRs #2074 and #1993 list linux-changes.cjs on GitHub (#1993 also selection.node-test.cjs). Their copies are byte-identical to older versions of main (46d6079097, f2bc57231b): stacked PRs with a base branch behind main, no change of their own. The files are free.
