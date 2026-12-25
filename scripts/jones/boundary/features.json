@@ -3775,6 +3775,14 @@
       "scope": "Prove that the PID in an SSH host's hub, agent daemon or direct gateway record is still the helper that wrote it before reusing or signalling it, using its command line and start time. sshDeviceScript.ts calls the generated checks where it already read those records. No change to local device hosts, record formats or agent-device's own retirement."
     },
     {
+      "id": "simulator-boot-queue",
+      "tests": [
+        "apps/server/src/jones/device/unlistedSimulators.test.ts",
+        "scripts/jones/mobile/boot-simulator.node-test.mjs"
+      ],
+      "scope": "Start iOS simulators through the build-gate queue of the Mac that owns them, for device_open, the Device panel and the showcase runner. A bounded wait ends in a typed DeviceBootWaitingError, and a caller that goes away leaves the queue. DeviceHubOperations.boot, the two host constructors and the device.open RPC hold the hooks; clients opt in to the new error. The gate owns its rules and limits. Android, physical devices and hosts without an enforcing gate keep the hub boot."
+    },
+    {
       "id": "unlisted-simulators",
       "tests": ["apps/server/src/jones/device/unlistedSimulators.test.ts"],
       "scope": "List available iOS simulators that expo-device-hub omits because they have never been booted, on local and SSH hosts, with a bounded simctl read gated on completed Xcode setup. DeviceHubOperations.list holds the only hook; its private listing state cannot be wrapped without repeating the hub request. No simulator creation, erasure or Xcode installation."
