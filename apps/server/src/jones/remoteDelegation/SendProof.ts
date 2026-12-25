@@ -1,13 +1,27 @@
 import type { MessageId, NodeId, TurnItemId, RunId } from "@t3tools/contracts/baseSchemas";
-import type { RemoteTaskSendProof } from "@t3tools/contracts/jones/remoteTaskObservation";
+import type {
+  RemoteBlockingQuestions,
+  RemoteTaskSendProof,
+} from "@t3tools/contracts/jones/remoteTaskObservation";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import type {
+  ProjectionRecordField,
+  ProjectionRecordFilter,
+  ProjectionRecords,
+} from "../../orchestration-v2/ProjectionStore.ts";
+import {
+  delegatedTaskResultRun,
+  linkedDelegatedRuns,
+} from "../../orchestration-v2/RestartBackgroundNote.ts";
+import { delegatedChildAbandoned } from "../orchestration/AbandonedDelegatedChild.ts";
 import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { runtimeRequestRun } from "./BlockingQuestions.ts";
@@ -175,3 +189,94 @@ export function selectNamedTaskScope(
         };
   return { ownedProjection, excludedRunIds };
 }
+
+interface NamedTaskState {
+  readonly resultRun?: OrchestrationV2Run | undefined;
+  readonly acceptedSend?: LinkedDelegatedSendResult | undefined;
+  readonly questions?: RemoteBlockingQuestions | undefined;
+}
+
+/**
+ * Reads a linked task's named run, and ends the task when no answer of its own can still come:
+ * its attempt was replaced, or its thread was settled while work was still due.
+ */
+export const readNamedTask = Effect.fn("RemoteDelegation.readNamedTask")(function* <E>(
+  ports: {
+    readonly state: Effect.Effect<NamedTaskState, E>;
+    readonly read: <K extends ProjectionRecordField>(
+      fields: ReadonlyArray<K>,
+      filter?: ProjectionRecordFilter,
+    ) => Effect.Effect<ProjectionRecords<K>, E>;
+  },
+  input: {
+    readonly run: OrchestrationV2Run;
+    /** The run and its restarts ended, and the caller wants the result. */
+    readonly ended: boolean;
+    readonly send: LinkedDelegatedSend | undefined;
+  },
+): Effect.fn.Return<NamedTaskState, E> {
+  const { run, ended, send } = input;
+  const state = yield* ports.state;
+  if (!ended || state.resultRun !== undefined) return state;
+  const { thread, attempts } = yield* ports.read(["attempts"], { attemptRunIds: [run.id] });
+  const replacements = attempts.filter(({ reason }) => reason === "steering_restart");
+  if (replacements.length === 0 && thread.settledOverride !== "settled") return state;
+
+  const child = yield* ports.read(
+    [
+      "runs",
+      "attempts",
+      "nodes",
+      "messages",
+      "subagents",
+      "providerThreads",
+      "runtimeRequests",
+      "turnItems",
+    ],
+    { messageRoles: ["user"], turnItemTypes: ["assistant_message", "error"] },
+  );
+  const sent =
+    send === undefined ? undefined : attributedTaskSend(send.origin, child, run.id, send.messageId);
+  if (send !== undefined && sent === undefined) return state;
+  // The task owns the attempt that took its message, and no later one.
+  const accepted = sent?.attempt?.attemptOrdinal ?? 0;
+  if (replacements.some(({ attemptOrdinal }) => attemptOrdinal > accepted))
+    return {
+      ...state,
+      resultRun: { ...run, status: "interrupted" },
+      acceptedSend: {
+        messageId: send?.messageId ?? run.userMessageId,
+        // Names no reply, so the replacement's answer is never read as this task's.
+        replyItemId: null,
+        model: run.modelSelection.model,
+        executedModel: null,
+      },
+    };
+
+  if (!delegatedChildAbandoned(child.thread, delegatedTaskProgress(child))) return state;
+  const { ownedProjection, excludedRunIds } = selectNamedTaskScope(child, run.id, sent);
+  const resultRun = delegatedTaskResultRun(
+    linkedDelegatedRuns(ownedProjection, run.id, { excludedRunIds }).filter(
+      ({ status }) => status !== "queued",
+    ),
+    child.messages,
+  );
+  if (resultRun === undefined || send === undefined) return { ...state, resultRun };
+  const reply = (type: "assistant_message" | "error") =>
+    child.turnItems.findLast(
+      (item) =>
+        item.type === type && item.runId === resultRun.id && item.nodeId === resultRun.rootNodeId,
+    );
+  const answer =
+    (resultRun.status === "failed" ? reply("error") : undefined) ?? reply("assistant_message");
+  return {
+    ...state,
+    resultRun,
+    acceptedSend: {
+      messageId: send.messageId,
+      replyItemId: answer?.id ?? null,
+      model: resultRun.modelSelection.model,
+      executedModel: null,
+    },
+  };
+});
