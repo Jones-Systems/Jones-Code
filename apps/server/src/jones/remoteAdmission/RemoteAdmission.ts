@@ -13,6 +13,7 @@ import {
   withinAccessCeiling,
   type AccessBinding,
   ReceiverAccessConflict,
+  ReceiverAccessGrantIneligible,
   ReceiverAccessUnavailable,
 } from "./ReceiverAccess.ts";
 import { makeReviewProjection } from "./ReviewProjection.ts";
@@ -95,6 +96,7 @@ export class RemoteAdmissionPolicyChanged extends Schema.TaggedError<
 
 export type AdmissionError =
   | ReceiverAccessConflict
+  | ReceiverAccessGrantIneligible
   | ReceiverAccessUnavailable
   | RemoteAdmissionInvalidRequest
   | RemoteAdmissionPersistenceError
@@ -430,7 +432,6 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
                     binding: trustedBinding ?? null,
                     now: yield* nowIso,
                     phase: "intake",
-                    malicious: record.category === "malicious",
                     modeAllowed: withinAccessCeiling,
                   });
                   if (result.managed && result.authorized && record.status === "held")
@@ -541,6 +542,8 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
                   binding_json: string | null;
                 }>`SELECT binding_json FROM jones_remote_admission_extensions WHERE admission_id=${record.id}`;
                 if (!extensions[0]?.binding_json) return yield* new ReceiverAccessUnavailable({});
+                if ((yield* access.ownerOnly(record)) !== null)
+                  return yield* new ReceiverAccessGrantIneligible({});
                 yield* access.createGrantInTransaction({
                   admissionId: record.id,
                   binding: yield* decodeStoredAccessBinding(extensions[0].binding_json),
