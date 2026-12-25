@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -73,7 +73,7 @@ import { RequestThreadStatus, RequestThreadTitle } from "./RequestThreadStatus";
 import { formatRequestTime } from "./requestTime";
 import type { RequestTone } from "./requestTone";
 import { ReviewControls } from "./ReviewControls";
-import { useExpiry, useFrozenRows, useReview } from "./reviewHooks";
+import { useDecidedRowHeight, useExpiry, useFrozenRows, useReview } from "./reviewHooks";
 import { reviewSupportKnownMissing, useReviewController } from "./reviewRuntime";
 import { SenderProjectIcon } from "./SenderProjectIcon";
 import { actionableAdmissions, admissionBindingKey } from "./store";
@@ -434,24 +434,26 @@ function ExpandWidthButton({ wide, onToggle }: { wide: boolean; onToggle: () => 
 function NotificationHeader({
   title,
   receiver,
-  item,
+  inboxLink = true,
 }: {
   title: string;
   receiver: EnvironmentId;
-  item?: Item | null | undefined;
+  inboxLink?: boolean;
 }) {
   const gt = useGT();
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-0.5">
       <h3 className="min-w-0 text-sm/5 font-medium text-foreground wrap-anywhere">{title}</h3>
-      <Link
-        className={REQUEST_LINK_CLASS}
-        aria-label={item ? gt`Open exact request` : gt`Open Requests`}
-        {...requestLink(receiver, item?.record.id, item?.record.bindingDigest)}
-      >
-        {item ? <T>Request</T> : <T>Requests</T>}
-        <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
-      </Link>
+      {inboxLink ? (
+        <Link
+          className={REQUEST_LINK_CLASS}
+          aria-label={gt`Open Requests`}
+          {...requestLink(receiver)}
+        >
+          <T>Requests</T>
+          <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
+        </Link>
+      ) : null}
     </div>
   );
 }
@@ -600,7 +602,8 @@ function IncomingStack({
         resolvedItems={rows.filter((row) => !row.held).map((row) => row.resolved)}
       />
       <div className="min-w-0 flex-1">
-        <NotificationHeader receiver={receiver} item={soloItem} title={headerTitle} />
+        {/* A single request's row links to it beside the thread title. */}
+        <NotificationHeader receiver={receiver} inboxLink={!soloItem} title={headerTitle} />
         {isMulti ? (
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
             <EnvironmentMachineIcon
@@ -733,6 +736,20 @@ function releaseRowFocus(row: HTMLElement | null) {
   else focused.blur();
 }
 
+/** One fact in a wrapping line. Its separator sits before it, so none is left at a line's end. */
+function RowFact({ separated = true, children }: { separated?: boolean; children: ReactNode }) {
+  return (
+    <span className="relative min-w-0 pl-3 wrap-anywhere">
+      {separated ? (
+        <span aria-hidden="true" className="absolute left-0 w-3 text-center opacity-50">
+          ·
+        </span>
+      ) : null}
+      {children}
+    </span>
+  );
+}
+
 function IncomingRow({
   item,
   resolved,
@@ -771,6 +788,7 @@ function IncomingRow({
   const thread = useThreadShell(
     item.threadId ? scopeThreadRef(receiver, ThreadId.make(item.threadId)) : null,
   );
+  useDecidedRowHeight(row, status !== null);
   useExpiry(status?.expires ? DECIDED_NOTICE_MS : null, () => {
     releaseRowFocus(row.current);
     expire();
@@ -803,77 +821,72 @@ function IncomingRow({
               {approvalHeading(item, thread, resolveMessage)}
             </p>
           ) : null}
-          <Link
-            ref={titleLink}
-            className="block text-sm/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
-            {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
-          >
-            <RequestThreadTitle
-              environmentId={receiver}
-              threadId={activeItem.threadId}
-              fallback={view.title ?? gt`Incoming request`}
-            />
-          </Link>
-          <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-            <span className="flex min-w-0 flex-wrap items-center gap-1">
-              {multi ? (
-                <span className="wrap-anywhere">{resolvedSource.label}</span>
-              ) : (
-                <MachineRoute
-                  sourceEnvironmentId={view.sourceEnvironmentId}
-                  source={view.source}
-                  targetEnvironmentId={receiver}
-                  target={label}
-                />
-              )}
-              <span aria-hidden="true" className="opacity-50">
-                ·
-              </span>
-              <span className="wrap-anywhere">
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-0.5">
+            <Link
+              ref={titleLink}
+              className="min-w-0 flex-1 basis-32 text-sm/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
+              {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+            >
+              <RequestThreadTitle
+                environmentId={receiver}
+                threadId={activeItem.threadId}
+                fallback={view.title ?? gt`Incoming request`}
+              />
+            </Link>
+            <span className="flex shrink-0 items-center gap-0.5">
+              <Link
+                className={REQUEST_LINK_CLASS}
+                aria-label={gt`Open exact request`}
+                {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+              >
+                <span>
+                  <T>Request</T>
+                </span>
+                <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
+              </Link>
+              {showRowDismiss ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="icon-micro"
+                        variant="ghost-muted"
+                        aria-label={gt`Dismiss request attention`}
+                        onClick={(event) => dismissRow(event.currentTarget, dismiss)}
+                      />
+                    }
+                  >
+                    <XIcon aria-hidden="true" />
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    <T>Dismiss</T>
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
+            </span>
+          </div>
+          {/* Clips the left edge, where the separator of a fact that starts a line falls. */}
+          <div className="mt-0.5 min-w-0 text-xs text-muted-foreground [clip-path:inset(0_-100vw_0_0)]">
+            <div className="-ml-3 flex flex-wrap gap-y-1">
+              <RowFact separated={false}>
+                {multi ? (
+                  resolvedSource.label
+                ) : (
+                  <MachineRoute
+                    sourceEnvironmentId={view.sourceEnvironmentId}
+                    source={view.source}
+                    targetEnvironmentId={receiver}
+                    target={label}
+                  />
+                )}
+              </RowFact>
+              <RowFact>
                 {thread
                   ? gt`Started ${{ time: formatRequestTime(thread.createdAt, timestampFormat) }}`
                   : view.operation}
-              </span>
-              <span aria-hidden="true" className="opacity-50">
-                ·
-              </span>
-              <span className="wrap-anywhere">{gt`Asked ${{ time: asked }}`}</span>
-            </span>
-            {multi || showRowDismiss ? (
-              <span className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
-                {multi ? (
-                  <Link
-                    className={REQUEST_LINK_CLASS}
-                    aria-label={gt`Open exact request`}
-                    {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
-                  >
-                    <span>
-                      <T>Request</T>
-                    </span>
-                    <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
-                  </Link>
-                ) : null}
-                {showRowDismiss ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-micro"
-                          variant="ghost-muted"
-                          aria-label={gt`Dismiss request attention`}
-                          onClick={(event) => dismissRow(event.currentTarget, dismiss)}
-                        />
-                      }
-                    >
-                      <XIcon aria-hidden="true" />
-                    </TooltipTrigger>
-                    <TooltipPopup>
-                      <T>Dismiss</T>
-                    </TooltipPopup>
-                  </Tooltip>
-                ) : null}
-              </span>
-            ) : null}
+              </RowFact>
+              <RowFact>{gt`Asked ${{ time: asked }}`}</RowFact>
+            </div>
           </div>
           <p
             data-slot="approval-reason"
@@ -894,7 +907,7 @@ function IncomingRow({
           </p>
         </div>
       </div>
-      {/* The outcome takes the controls' place and height, so rows below it do not move. */}
+      {/* The outcome takes the controls' place; `useDecidedRowHeight` keeps the row from shrinking. */}
       <div className="mt-2.5 min-h-7">
         {status ? null : (
           <ReviewControls

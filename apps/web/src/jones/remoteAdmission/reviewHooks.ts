@@ -1,4 +1,13 @@
-import { useEffect, useEffectEvent, useState, useSyncExternalStore, type FocusEvent } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FocusEvent,
+  type RefObject,
+} from "react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   refreshPinnedRows,
@@ -38,6 +47,31 @@ export function useExpiry(ms: number | null, expire: () => void) {
     const timer = setTimeout(() => onExpire(), ms);
     return () => clearTimeout(timer);
   }, [ms]);
+}
+
+/**
+ * Keeps a decided row at least as tall as it last was while undecided, so the rows below never move
+ * up under the pointer. The height is measured because wrapping depends on width, font and wording.
+ */
+export function useDecidedRowHeight(rowRef: RefObject<HTMLElement | null>, decided: boolean) {
+  const undecidedHeight = useRef("");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the undecided row and hold that height before the decided layout paints.
+  useLayoutEffect(() => {
+    const element = rowRef.current;
+    if (!element) return;
+    if (decided) {
+      element.style.minHeight = undecidedHeight.current;
+      return;
+    }
+    element.style.minHeight = "";
+    const measure = () => {
+      undecidedHeight.current = getComputedStyle(element).height;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [rowRef, decided]);
 }
 
 export function useFrozenRows<T>(

@@ -60,8 +60,9 @@ title or **Request** for the full text. Unfinished screening says so and is neve
 worded as a finding.
 
 A decision replaces the duration, Deny and Approve controls at once with a short
-outcome, such as **Approved: continuing** or **Denied**. The row closes after four
-seconds, even under the pointer or keyboard focus. Delivery is reported only once the
+outcome, such as **Approved: continuing** or **Denied**. The row stays at least as tall
+as it was, so the rows below do not move up. It closes after four seconds, even under
+the pointer or keyboard focus. Delivery is reported only once the
 receiver confirms it. Failed and unknown outcomes stay until dismissed, and a failure
 that arrives after the card closed raises it again.
 

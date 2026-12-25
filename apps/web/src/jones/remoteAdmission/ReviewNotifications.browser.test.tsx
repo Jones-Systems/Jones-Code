@@ -208,6 +208,8 @@ function sendRequest(item: Item, overrides: Partial<Item["record"]> = {}): Item 
 const buttonNamed = (root: ParentNode, name: string) =>
   [...root.querySelectorAll("button")].find((button) => button.textContent === name);
 
+const heightOf = (element: Element | null) => element!.getBoundingClientRect().height;
+
 /** Lets this much time pass on the notice clocks. Call after `fakeTimers()`. */
 const pass = (ms: number) =>
   act(async () => {
@@ -850,6 +852,7 @@ it("replaces the controls with a short outcome and closes a decided card under t
   await userEvent.hover(approve);
   await act(() => approve.focus());
   using _timers = fakeTimers();
+  const undecidedHeight = heightOf(screen.container.querySelector("article"));
   await act(() => approve.click());
 
   // Approval is not delivery: nothing claims the message arrived until the receiver says so.
@@ -861,6 +864,9 @@ it("replaces the controls with a short outcome and closes a decided card under t
   for (const name of ["Approve", "Deny"])
     expect(buttonNamed(screen.container, name)).toBeUndefined();
   expect(screen.container.querySelector('[aria-label="Duration"]')).toBeNull();
+  expect(heightOf(screen.container.querySelector("article"))).toBeGreaterThanOrEqual(
+    undecidedHeight,
+  );
   // The clicked button is gone, so focus moves to the title rather than to the page.
   expect(document.activeElement).toBe(screen.container.querySelector("article a"));
 
@@ -945,11 +951,13 @@ it("shows failed, unknown, and denied outcomes clearly without misstating multi-
   const secondDeny = [...rows()[1]!.querySelectorAll("button")].find(
     (button) => button.textContent === "Deny",
   )!;
+  const secondHeight = heightOf(rows()[1]!);
   await act(() => secondDeny.click());
 
   expect(screen.container.textContent).toContain("Requests updated");
   expect(screen.container.textContent).not.toContain("0 approvals requested");
   expect(rows()[1]!.querySelector('[data-request-tone="neutral"]')?.textContent).toBe("Denied");
+  expect(heightOf(rows()[1]!)).toBeGreaterThanOrEqual(secondHeight);
 
   await pass(60_000);
   expect(rows()).toHaveLength(1);
@@ -980,12 +988,16 @@ it("keeps an unconfirmed lost decision marked unknown even if reload drops the r
   await userEvent.hover(approve);
   await act(() => approve.focus());
   using _timers = fakeTimers();
+  const undecidedHeight = heightOf(screen.container.querySelector("article"));
   await act(() => approve.click());
   await pass(60_000);
 
   expect(mocks.close).not.toHaveBeenCalled();
   expect(buttonNamed(screen.container, "Approve")).toBeUndefined();
   expect(screen.container.textContent).toContain("Outcome unknown · do not resend");
+  expect(heightOf(screen.container.querySelector("article"))).toBeGreaterThanOrEqual(
+    undecidedHeight,
+  );
   expect(screen.container.textContent).not.toContain("Resolved · open Request for outcome");
 });
 
@@ -1012,6 +1024,11 @@ it.each([
     await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
     await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
     expect(screen.container.querySelector("h3")?.textContent).toBe(title);
+    // At the usual card width, the Request link shares the thread title's line.
+    screen.container.style.width = "332px";
+    const [threadLink, requestLink] = screen.container.querySelectorAll("article a");
+    expect(requestLink!.getAttribute("aria-label")).toBe("Open exact request");
+    expect(requestLink!.getBoundingClientRect().top).toBe(threadLink!.getBoundingClientRect().top);
     expect(screen.container.textContent).toContain("Tidy the release notes");
     expect(screen.container.textContent).toMatch(/Started .*7:55 AM EDT·Asked .*8:00 AM EDT/);
     const reason = screen.container.querySelector('[data-slot="approval-reason"]')!;

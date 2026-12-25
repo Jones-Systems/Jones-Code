@@ -922,6 +922,8 @@ it("offers no approval period for a selection that includes a request needing it
     evaluator: { verdict: "hold", category: "risky", reason: "It restarts a service." },
   };
   f.page.records = [risky, standard];
+  // Access records are listed as cards too; only the two requests belong in this selection.
+  f.page.access = [];
   await using screen = await render(
     <TooltipProvider>
       <ReviewPage environmentId={f.environmentId} label="Laptop" />
