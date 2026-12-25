@@ -656,7 +656,7 @@ function checkoutBaseSha(pull, cwd) {
       {
         cwd,
         encoding: "utf8",
-        env: { ...childEnvironment(process.env), GIT_NO_LAZY_FETCH: "1" },
+        env: { ...childEnvironment(process.env), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
         stdio: ["ignore", "pipe", "ignore"],
       },
     );

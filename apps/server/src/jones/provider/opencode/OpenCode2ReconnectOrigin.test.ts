@@ -820,6 +820,34 @@ describe("OpenCode2 adapter legacy session runtime", () => {
   });
 
   it.layer(Layer.merge(McpProviderSessions.layer, NodeCrypto.layer))("OpenCode2 adapter", (it) => {
+    it.effect(
+      "proves a resume was unapplied only when session.get reports the exact session missing",
+      () =>
+        Effect.gen(function* () {
+          const source = providerThread(yield* DateTime.now);
+          for (const missingSessionId of ["ses_other", SESSION]) {
+            const runtime = yield* openCode2ReplayRuntime([
+              ...opening,
+              out("session.get", { sessionID: SESSION }),
+              reply("session.get", {
+                status: 404,
+                body: {
+                  _tag: "SessionNotFoundError",
+                  sessionID: missingSessionId,
+                  message: "Session not found",
+                },
+              }),
+            ]);
+            const error = yield* runtime.resumeThread({ providerThread: source }).pipe(Effect.flip);
+            assert.strictEqual(error._tag, "ProviderAdapterResumeThreadError");
+            assert.strictEqual(
+              ProviderAdapter.isUnappliedSourceResume(error, source),
+              missingSessionId === SESSION,
+            );
+          }
+        }),
+    );
+
     // OpenCode types an empty balance as provider.quota too, but answers it with
     // HTTP 402 and it never resets. Usage windows and budgets arrive as 429.
 
