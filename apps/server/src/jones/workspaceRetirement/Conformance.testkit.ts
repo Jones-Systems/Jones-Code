@@ -20,6 +20,11 @@ import type { Preservation } from "./IgnoredClassifier.ts";
 
 export type Recipe = Record<string, unknown>;
 export function command(cwd: string, args: string[]) {
+  // Integration fixtures explicitly transfer objects only between disposable local repositories.
+  const protocol =
+    args[0] === "clone" || args[0] === "fetch" || args[0] === "push"
+      ? { GIT_ALLOW_PROTOCOL: "file" }
+      : { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
   return new Promise<string>((resolve, reject) =>
     NodeChildProcess.execFile(
       "git",
@@ -33,8 +38,7 @@ export function command(cwd: string, args: string[]) {
           HOME: cwd,
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_NO_LAZY_FETCH: "1",
-          GIT_ALLOW_PROTOCOL: "",
+          ...protocol,
           GIT_AUTHOR_NAME: "Fixture",
           GIT_AUTHOR_EMAIL: "fixture@example.invalid",
           GIT_COMMITTER_NAME: "Fixture",
