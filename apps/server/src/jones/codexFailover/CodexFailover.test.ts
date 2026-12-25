@@ -659,7 +659,8 @@ it.effect("prefix gating and explicit queued intent avoid failover lookups and m
   Effect.gen(function* () {
     const ctx = yield* makeService();
     const ordinary = queuedCommand("ordinary", captured, true);
-    assert.isUndefined(ctx.service.commitContext(ordinary));
+    // A picked account is recorded with its message, without the checks of a continuation.
+    assert.isUndefined(ctx.service.commitContext(ordinary)?.revalidate);
     assert.isUndefined(yield* ctx.service.continuationSourceRunId(ordinary));
     assert.isUndefined(ctx.service.commitContext({ ...ordinary, type: "thread.metadata.update" }));
     const inherited = yield* queueRun(ctx, "inherited", undefined);

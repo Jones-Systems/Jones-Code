@@ -1,4 +1,6 @@
 import { RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
@@ -6,6 +8,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   makeQueuedRunEditStore,
   makeQueuedRunsAtom,
+  movedQueuedEditSelection,
+  queuedEditBasedOn,
   resolveQueuedEditExit,
   type QueuedRunStatus,
 } from "./queuedRunEdit.ts";
@@ -37,7 +41,67 @@ describe("resolveQueuedEditExit", () => {
   });
 });
 
+const on = (account: string, model = "m") => ({
+  instanceId: ProviderInstanceId.make(account),
+  model,
+});
+
+describe("movedQueuedEditSelection", () => {
+  const moved = { original: on("limited"), current: on("next") };
+
+  it("moves an account nobody picked and keeps the edited model", () => {
+    expect(
+      movedQueuedEditSelection({ ...moved, accountPicked: false, drafted: on("limited") }),
+    ).toEqual(on("next"));
+    expect(
+      movedQueuedEditSelection({ ...moved, accountPicked: false, drafted: on("limited", "other") }),
+    ).toEqual(on("next", "other"));
+  });
+
+  it.each([true, undefined])(
+    "keeps the drafted account when picked is %s, also when it equals the old one",
+    (accountPicked) => {
+      expect(
+        movedQueuedEditSelection({ ...moved, accountPicked, drafted: on("limited") }),
+      ).toBeNull();
+    },
+  );
+});
+
+describe("queuedEditBasedOn", () => {
+  const version = (text: string, at: number) => ({
+    text,
+    attachments: [],
+    updatedAt: DateTime.makeUnsafe(at),
+  });
+
+  it("counts an account move as seen, but not another person's text", () => {
+    const base = version("sent", 1);
+    expect(queuedEditBasedOn(base, version("sent", 2))).toEqual(DateTime.makeUnsafe(2));
+    expect(queuedEditBasedOn(base, version("changed elsewhere", 2))).toEqual(base.updatedAt);
+    expect(queuedEditBasedOn(base, undefined)).toEqual(base.updatedAt);
+    expect(queuedEditBasedOn(undefined, base)).toBeUndefined();
+  });
+});
+
 describe("makeQueuedRunEditStore", () => {
+  it("reports the run while it waits, and never after it left", () => {
+    const { registry, runs, store } = setup();
+    const seen: Array<string | undefined> = [];
+    store.begin(
+      "env:thread",
+      { runId: RUN, text: "draft" },
+      {
+        runs,
+        onRunLeftQueue: () => {},
+        onRunQueued: (_, __, run) => seen.push(run.modelSelection?.instanceId),
+      },
+    );
+    registry.set(runs, [{ id: RUN, status: "queued", modelSelection: on("next") }]);
+    registry.set(runs, [{ id: RUN, status: "running", modelSelection: on("next") }]);
+    expect(seen).toEqual([undefined, "next"]);
+  });
+
   it("fires once when the edited run leaves the queue, with the latest edit", () => {
     const { registry, runs, store, exits, begin } = setup();
     begin();

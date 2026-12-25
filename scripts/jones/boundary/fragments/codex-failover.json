@@ -83,6 +83,10 @@
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
       "to": "apps/mobile/src/jones/threadConfiguration/queuedCreation.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/codexFailover/MessageAccountChoice.ts"
     }
   ]
 }

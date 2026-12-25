@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
@@ -32,6 +33,7 @@ import type {
 } from "../../orchestration-v2/RecordedTypes.ts";
 import * as Registry from "../../provider/ProviderRegistry.ts";
 import * as Settings from "../../serverSettings.ts";
+import { rebindPreAdmissionRun } from "../threadConfiguration/ownerSelection.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { readmitCodexFailoverTarget, selectCodexFailoverTarget } from "./CodexFailoverAdmission.ts";
 import {
@@ -43,6 +45,11 @@ import {
 } from "./CodexFailoverEligibility.ts";
 import * as Store from "./CodexFailoverStore.ts";
 import * as Lineage from "./CodexFailoverLineage.ts";
+import {
+  leavesMessageWaiting,
+  make as makeAccountChoices,
+  sentAccountChoice,
+} from "./MessageAccountChoice.ts";
 
 const prefix = "jones:codex-failover:";
 export const settlesTurnItem = (stored: RecordedStoredLifecycleEvent): boolean =>
@@ -50,6 +57,7 @@ export const settlesTurnItem = (stored: RecordedStoredLifecycleEvent): boolean =
   !String(stored.commandId).startsWith("command:runtime-reconcile:") &&
   turnItemUpdateCanEndBackgroundWork(stored.event.payload);
 type Command = Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>;
+type QueuedEdit = Extract<OrchestrationV2ServerCommand, { readonly type: "queued-run.edit" }>;
 type Envelope = {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -84,6 +92,21 @@ export interface CodexFailoverHooks {
     threadId: ThreadId,
     run: RecordedRun,
   ) => Effect.Effect<ModelSelection | null, CodexFailoverError>;
+  /**
+   * The selection for a steer its run never read. One that inherited its account goes where
+   * failover took the conversation. A picked account, or one with no record, stays.
+   */
+  readonly followUpSelection: (
+    message: { readonly messageId: MessageId; readonly sourceRunId: RunId },
+    projection: Pick<Projection, "thread" | "runs">,
+    requested: ModelSelection,
+  ) => Effect.Effect<ModelSelection, CodexFailoverError>;
+  /** The selection an edit saves. Without a pick, the message keeps the account it has now. */
+  readonly editedSelection: (
+    edit: QueuedEdit,
+    run: RecordedRun,
+    current: ModelSelection,
+  ) => Effect.Effect<ModelSelection, CodexFailoverError>;
   readonly continuationSourceRunId: (command: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -120,6 +143,7 @@ const fields = [
   "subagents",
   "messages",
 ] as const;
+type Follower = { readonly run: RecordedRun; readonly selection: ModelSelection };
 type Projection = Projections.ProjectionRecords<(typeof fields)[number]>;
 
 /** All dispatch callbacks skip lock acquisition; the caller already owns the thread lock. */
@@ -139,6 +163,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
   const registry = yield* Effect.serviceOption(Registry.ProviderRegistry);
   const fs = yield* FileSystem.FileSystem;
   const store = yield* Store.make;
+  const choices = makeAccountChoices(yield* SqlClient.SqlClient);
   const lineage = yield* Lineage.make();
   const enabled = Option.isSome(registry);
   const snapshot = (threadId: ThreadId) => projections.getThreadRecords(threadId, fields);
@@ -433,6 +458,48 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
     !enabled || run.threadId !== threadId || run.status !== "queued"
       ? Effect.succeed(null)
       : store.getQueuedOverride(run.id);
+  /** Where failover continued this failed run's conversation; null when it did not. */
+  const continuedSelection = Effect.fn("CodexFailover.continuedSelection")(function* (
+    run: Pick<RecordedRun, "id" | "threadId">,
+  ) {
+    if (!enabled) return null;
+    const step = yield* store.getStepByOrigin(run.id);
+    if (step === null || step.threadId !== run.threadId || step.status === "abandoned") return null;
+    // A later hop of the same chain moved the conversation again.
+    const steps = yield* store.listChainSteps(step.chainRootRunId);
+    return (
+      steps.findLast((row) => row.threadId === run.threadId && row.status !== "abandoned")
+        ?.continuationSelection ?? null
+    );
+  });
+  const followUpSelection = Effect.fn("CodexFailover.followUpSelection")(function* (
+    { messageId, sourceRunId }: { readonly messageId: MessageId; readonly sourceRunId: RunId },
+    { thread, runs }: Pick<Projection, "thread" | "runs">,
+    requested: ModelSelection,
+  ) {
+    const source = runs.find((run) => run.id === sourceRunId);
+    if (source === undefined || (yield* choices.get(thread.id, messageId)) !== "inherited")
+      return requested;
+    const continued = yield* continuedSelection(source);
+    if (continued === null) return requested;
+    // The owner may have picked another account for the thread since the move.
+    return continued.instanceId === thread.modelSelection.instanceId
+      ? continued
+      : thread.modelSelection;
+  });
+  const editedSelection = Effect.fn("CodexFailover.editedSelection")(function* (
+    edit: QueuedEdit,
+    run: RecordedRun,
+    current: ModelSelection,
+  ) {
+    const { modelSelection } = edit;
+    if (modelSelection === undefined) return current;
+    if (edit.modelSelectionExplicit !== false) return modelSelection;
+    // Runs moved by an older server still show the previous account.
+    const moved = yield* queuedSelection(run.threadId, run);
+    if (moved !== null) return { ...modelSelection, instanceId: moved.instanceId };
+    return modelSelection.instanceId === current.instanceId ? modelSelection : current;
+  });
   const continuationSourceRunId = (command: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -476,21 +543,100 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       evidence.state !== "decided"
     );
   });
+  /** The queued messages that follow this continuation, each with the selection it will use. */
+  const followersOf = Effect.fn("CodexFailover.followersOf")(function* (
+    step: Store.CodexFailoverStep,
+    before: Projection,
+  ) {
+    const live = yield* admission(before, step.savedSelection, step.continuationSelection);
+    const markers = yield* store.listInheritedQueuedRuns(step.threadId);
+    const chainSteps = yield* store.listChainSteps(step.chainRootRunId);
+    const origin = before.runs.find((run) => run.id === step.originRunId)!;
+    const followers: Follower[] = [];
+    for (const run of before.runs) {
+      const marker = markers.find((row) => row.runId === run.id) ?? null;
+      const queuedMessage = before.messages.find((row) => row.id === run.userMessageId);
+      const effectiveSelection =
+        (yield* store.getQueuedOverride(run.id)) ??
+        (queuedMessage?.notification?.source.kind === "monitor" &&
+        !isBufferedProviderNotification(queuedMessage)
+          ? before.thread.modelSelection
+          : run.modelSelection);
+      const selection = codexFailoverFollowerSelection({
+        run,
+        marker,
+        continuation: {
+          chainRootRunId: step.chainRootRunId,
+          origin,
+          previousStep:
+            chainSteps.find((prior) => prior.switchCommandId === marker?.overrideSwitchCommandId) ??
+            null,
+        },
+        threadId: step.threadId,
+        activeProviderThreadId: before.thread.activeProviderThreadId,
+        sourceInstanceId: step.sourceInstanceId,
+        targetInstanceId: step.targetInstanceId,
+        effectiveSelection,
+        targetAdmissible: (selection) => selectionAdmissionReason({ ...live, selection }) === null,
+      });
+      if (selection !== null) followers.push({ run, selection });
+    }
+    return followers;
+  });
+  /**
+   * Saves what an edit says about the account. A pick takes the message off failover for good. Any
+   * other edit keeps the account, so the stored target takes the edited model and options. An edit
+   * from an older client says nothing, and leaves both as they are.
+   */
+  const editContext = (edit: QueuedEdit): CodexFailoverCommitContext | undefined => {
+    if (edit.modelSelectionExplicit === undefined) return undefined;
+    return {
+      accept: Effect.fn("CodexFailover.acceptQueuedEdit")(function* (envelope: Envelope) {
+        const { runs } = yield* projections.getThreadRecords(edit.threadId, ["runs"], {
+          runIds: [edit.runId],
+        });
+        const run = runs[0];
+        if (run === undefined) return;
+        if (edit.modelSelectionExplicit === true) {
+          yield* store.deleteQueuedRuns([edit.runId]);
+          return yield* choices.set(edit.threadId, run.userMessageId, "picked");
+        }
+        const marker = (yield* store.listInheritedQueuedRuns(edit.threadId)).find(
+          (row) => row.runId === edit.runId,
+        );
+        if (
+          marker?.overrideSwitchCommandId == null ||
+          !envelope.events.some((event) => event.type === "run.updated")
+        )
+          return;
+        yield* store.setQueuedOverride({
+          runId: edit.runId,
+          threadId: edit.threadId,
+          selection: run.modelSelection,
+          switchCommandId: marker.overrideSwitchCommandId,
+          updatedAt: DateTime.formatIso(yield* DateTime.now),
+        });
+      }, Effect.mapError(unavailable)),
+    };
+  };
   const commitContext = (command: {
     readonly type: string;
     readonly commandId: CommandId;
     readonly threadId?: ThreadId;
   }): CodexFailoverCommitContext | undefined => {
+    if (enabled && command.type === "queued-run.edit") return editContext(command as QueuedEdit);
     if (!enabled || command.type !== "message.dispatch" || command.threadId === undefined)
       return undefined;
     const message = command as Command;
     const isContinuation = command.commandId.startsWith(prefix);
-    const inherited =
-      message.modelSelectionExplicit === false || message.modelSelection === undefined;
-    if (!isContinuation && !inherited) return undefined;
+    const followUpOfRunId = message.steerFollowUpOfRunId;
+    // A returned steer keeps the choice its message was first sent with.
+    const sent = followUpOfRunId === undefined ? sentAccountChoice(message) : undefined;
+    if (!isContinuation && sent === undefined && followUpOfRunId === undefined) return undefined;
     // The pre-event snapshot belongs to this one EventSink transaction. Reading the
     // newly inserted continuation would make its own run look like a competing Send.
     let before: Projection | undefined;
+    let followers: ReadonlyArray<Follower> = [];
     return {
       ...(isContinuation
         ? {
@@ -508,7 +654,45 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
                   !(yield* postSwitch(step, before))
                 )
                   return yield* new CodexFailoverError({ reason: "continuation_refused" });
-                return envelope.events;
+                followers = yield* followersOf(step, before);
+                // Clients read a queued message's account from its run, so the run moves too.
+                const now = yield* DateTime.now;
+                const attempts = before.attempts;
+                const messages = before.messages;
+                return [
+                  ...envelope.events,
+                  ...followers.flatMap(({ run, selection }) => {
+                    const rebound = rebindPreAdmissionRun(
+                      run,
+                      attempts.find((attempt) => attempt.id === run.activeAttemptId),
+                      selection,
+                      now,
+                    );
+                    const queued = messages.find((row) => row.id === run.userMessageId);
+                    // A new message version, so an edit opened before the move cannot undo it.
+                    const events =
+                      rebound.length === 0 || queued === undefined
+                        ? rebound
+                        : [
+                            ...rebound,
+                            {
+                              type: "message.updated" as const,
+                              threadId: run.threadId,
+                              runId: run.id,
+                              providerInstanceId: selection.instanceId,
+                              occurredAt: now,
+                              payload: { ...queued, updatedAt: now },
+                            },
+                          ];
+                    return events.map(
+                      (event) =>
+                        ({
+                          ...event,
+                          id: EventId.make(`${step.continueCommandId}:${run.id}:${event.type}`),
+                        }) as RecordedLifecycleEvent,
+                    );
+                  }),
+                ];
               },
               Effect.mapError((cause) =>
                 isCodexFailoverError(cause) ? cause : unavailable(cause),
@@ -523,54 +707,24 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
             const step = yield* store.getStepByContinueCommand(message.commandId);
             if (step === null || before === undefined || !(yield* postSwitch(step, before)))
               return yield* new CodexFailoverError({ reason: "continuation_refused" });
-            const live = yield* admission(before, step.savedSelection, step.continuationSelection);
-            const markers = yield* store.listInheritedQueuedRuns(step.threadId);
-            const chainSteps = yield* store.listChainSteps(step.chainRootRunId);
-            const origin = before.runs.find((run) => run.id === step.originRunId)!;
-            for (const run of before.runs) {
-              const marker = markers.find((row) => row.runId === run.id) ?? null;
-              const queuedMessage = before.messages.find((row) => row.id === run.userMessageId);
-              const effectiveSelection =
-                (yield* store.getQueuedOverride(run.id)) ??
-                (queuedMessage?.notification?.source.kind === "monitor" &&
-                !isBufferedProviderNotification(queuedMessage)
-                  ? before.thread.modelSelection
-                  : run.modelSelection);
-              const selection = codexFailoverFollowerSelection({
-                run,
-                marker,
-                continuation: {
-                  chainRootRunId: step.chainRootRunId,
-                  origin,
-                  previousStep:
-                    chainSteps.find(
-                      (prior) => prior.switchCommandId === marker?.overrideSwitchCommandId,
-                    ) ?? null,
-                },
-                threadId: step.threadId,
-                activeProviderThreadId: before.thread.activeProviderThreadId,
-                sourceInstanceId: step.sourceInstanceId,
-                targetInstanceId: step.targetInstanceId,
-                effectiveSelection,
-                targetAdmissible: (selection) =>
-                  selectionAdmissionReason({ ...live, selection }) === null,
-              });
+            for (const follower of followers)
               if (
-                selection !== null &&
                 !(yield* store.setQueuedOverride({
-                  runId: run.id,
+                  runId: follower.run.id,
                   threadId: step.threadId,
-                  selection,
+                  selection: follower.selection,
                   switchCommandId: step.switchCommandId,
                   updatedAt,
                 }))
               )
                 return yield* new CodexFailoverError({ reason: "continuation_refused" });
-            }
             if (!(yield* store.setStepStatus(step.switchCommandId, "continued", updatedAt)))
               return yield* new CodexFailoverError({ reason: "continuation_refused" });
           }
-          if (!inherited) return;
+          if (!isContinuation && sent !== undefined && leavesMessageWaiting(envelope.events))
+            yield* choices.set(message.threadId, message.messageId, sent);
+          const choice = sent ?? (yield* choices.get(message.threadId, message.messageId));
+          if (choice !== "inherited") return;
           const queuedEvents = envelope.events.filter(
             (event) => event.type === "run.created" && event.payload.status === "queued",
           );
@@ -634,6 +788,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
           ),
         ),
       );
+    yield* choices.prune;
     // Snapshot the open list: newly switched steps are dispatched by evaluate itself.
     const switched = yield* store.listSwitchedSteps();
     for (const evidence of yield* store.listOpenEvidence())
@@ -687,6 +842,10 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       afterChildWorkSettled(threadId).pipe(Effect.mapError(unavailable)),
     queuedSelection: (threadId, run) =>
       queuedSelection(threadId, run).pipe(Effect.mapError(unavailable)),
+    followUpSelection: (message, projection, requested) =>
+      followUpSelection(message, projection, requested).pipe(Effect.mapError(unavailable)),
+    editedSelection: (edit, run, current) =>
+      editedSelection(edit, run, current).pipe(Effect.mapError(unavailable)),
     continuationSourceRunId: (command) =>
       continuationSourceRunId(command).pipe(Effect.mapError(unavailable)),
     holdsChildResult: (threadId, run, taskId, ownedRunIds) =>

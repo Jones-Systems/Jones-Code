@@ -13,7 +13,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { CodexSettings } from "@t3tools/contracts/settings";
@@ -24,6 +27,7 @@ import * as CodexSchema from "effect-codex-app-server/schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -1319,5 +1323,322 @@ describe("a steer Codex refuses because its turn just ended", () => {
       );
       assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
     }).pipe(provideFailoverTest),
+  );
+});
+
+describe("messages waiting when Codex moves to another account", () => {
+  // The thread is on C with its "continue" turn held open, and these messages still wait.
+  const moveToC = Effect.fn("moveToC")(function* <E, R>(
+    server: Effect.Success<ReturnType<typeof makeServer>>,
+    waiting: Effect.Effect<void, E, R>,
+  ) {
+    const { nativeTurnId } = yield* awaitHeldOn("A");
+    yield* waiting;
+    yield* server.release(nativeTurnId);
+    return yield* awaitHeldOn("C");
+  });
+  const holdingC = { A: "--hold", C: "--hold-marker SYNTHETIC_CONTINUATION" };
+  const steerAndFollower = (modelSelection?: ModelSelection) =>
+    Effect.gen(function* () {
+      const { run } = yield* awaitHeldOn("A");
+      yield* send("SYNTHETIC_STEER", {
+        dispatchMode: { type: "steer_active", targetRunId: run.id },
+        ...(modelSelection === undefined ? {} : { modelSelection }),
+      });
+      yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+    });
+
+  it.live.each(["unknown", "known"] as const)(
+    "an unread steer follows the thread, first in line (reset time %s)",
+    (limit) =>
+      Effect.gen(function* () {
+        const reset = limit === "known" ? " --limit 3600" : "";
+        const server = yield* makeServer(`unread-${limit}`, {
+          ...holdingC,
+          A: `--hold${reset}`,
+        });
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { nativeTurnId, projection } = yield* moveToC(server, steerAndFollower());
+            assert.deepEqual(
+              ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"].map(
+                (marker) => runOf(projection, marker)?.modelSelection,
+              ),
+              [selectionOn("C"), selectionOn("C")],
+            );
+            assert.equal(
+              projection.turnItems.some(
+                (item) => item.type === "error" && item.failure.resetAt != null,
+              ),
+              limit === "known",
+            );
+            yield* server.release(nativeTurnId);
+            yield* awaitThread(finished("SYNTHETIC_BEHIND"));
+          }),
+        );
+        const starts = (yield* server.traces).filter((row) => row.method === "turn/start");
+        assert.deepEqual(
+          starts.filter((row) => row.instance === "C").map((row) => row.inputMarker),
+          ["SYNTHETIC_CONTINUATION", "SYNTHETIC_STEER", "SYNTHETIC_BEHIND"],
+        );
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("a steer the owner pointed at another account goes there instead", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("unread-pointed", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* steerAndFollower(selectionOn("D"));
+          yield* awaitThread(finished("SYNTHETIC_BEHIND"));
+        }),
+      );
+      yield* server.run(awaitThread(isIdle));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["D"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("a restart after the move keeps the account and the order, and sends each once", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("unread-restart", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* moveToC(server, steerAndFollower());
+        }),
+      );
+      yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const waiting = yield* orchestrator.getThreadProjection(threadId);
+          for (const marker of ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"])
+            assert.deepEqual(runOf(waiting, marker)?.modelSelection, selectionOn("C"));
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("owner-resume"),
+            threadId,
+          });
+          yield* awaitThread(finished("SYNTHETIC_BEHIND"));
+        }),
+      );
+      const onC = (yield* server.traces).filter(
+        (row) =>
+          row.method === "turn/start" &&
+          row.instance === "C" &&
+          row.inputMarker !== "SYNTHETIC_CONTINUATION",
+      );
+      assert.deepEqual(
+        onC.map((row) => row.inputMarker),
+        ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"],
+      );
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  type Edit = Extract<OrchestrationV2ServerCommand, { readonly type: "queued-run.edit" }>;
+  /** Saves an edit of the queued message, as a client that last saw this projection would. */
+  const edit = Effect.fn("edit")(function* (
+    seen: OrchestrationV2ThreadProjection,
+    commandId: string,
+    changes: Pick<Edit, "modelSelection" | "modelSelectionExplicit">,
+    text = "SYNTHETIC_EDITED",
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const message = seen.messages.find((row) => row.id === "SYNTHETIC_QUEUED")!;
+    yield* orchestrator.dispatch({
+      type: "queued-run.edit",
+      commandId: CommandId.make(commandId),
+      threadId,
+      runId: runOf(seen, "SYNTHETIC_QUEUED")!.id,
+      text,
+      ...(changes.modelSelectionExplicit === undefined
+        ? {}
+        : { basedOnUpdatedAt: message.updatedAt }),
+      ...changes,
+    });
+  });
+  const resumed = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("owner-resume"),
+      threadId,
+    });
+    return yield* awaitThread(finished("SYNTHETIC_QUEUED"));
+  });
+  const queueOne = send("SYNTHETIC_QUEUED", { dispatchMode: queued });
+  const fewerOptions = (account: Account): ModelSelection => ({
+    ...selectionOn(account),
+    options: selectionOn(account).options!.slice(0, 1),
+  });
+
+  const edits: ReadonlyArray<
+    readonly [string, Pick<Edit, "modelSelection" | "modelSelectionExplicit">, ModelSelection]
+  > = [
+    [
+      "picking another account is honoured",
+      { modelSelection: selectionOn("D"), modelSelectionExplicit: true },
+      selectionOn("D"),
+    ],
+    [
+      "changing only the options keeps the new account",
+      { modelSelection: fewerOptions("C"), modelSelectionExplicit: false },
+      fewerOptions("C"),
+    ],
+    ["changing only the text keeps the new account", {}, selectionOn("C")],
+    [
+      "an older client's save keeps the new account",
+      { modelSelection: selectionOn("A") },
+      selectionOn("C"),
+    ],
+  ];
+  it.live.each(edits)("%s for a queued message, across a restart", ([_title, changes, expected]) =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-edit", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          assert.deepEqual(runOf(projection, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("C"));
+          yield* edit(projection, "owner-edit", changes);
+        }),
+      );
+      const done = yield* server.run(resumed);
+      assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, expected);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), [
+        expected.instanceId.slice(-1) as Account,
+      ]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("a save from before the move is refused, and the next one keeps the new account", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-outdated", holdingC);
+      const changes = { modelSelection: fewerOptions("A"), modelSelectionExplicit: false };
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* awaitHeldOn("A");
+          yield* queueOne;
+          const before = yield* awaitThread(
+            (projection) => runOf(projection, "SYNTHETIC_QUEUED") !== undefined,
+          );
+          yield* server.release(nativeTurnId);
+          const { projection } = yield* awaitHeldOn("C");
+          const refused = yield* Effect.exit(edit(before, "outdated-edit", changes));
+          assert.isTrue(Exit.isFailure(refused));
+          yield* edit(projection, "owner-edit", changes);
+        }),
+      );
+      const done = yield* server.run(resumed);
+      assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, fewerOptions("C"));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("an account picked in an edit survives the next move, also when it was current", () =>
+    Effect.gen(function* () {
+      // B is unavailable, so the thread goes A, B, C.
+      const server = yield* makeServer("queued-picked", {
+        A: "--hold",
+        B: "--hold-marker SYNTHETIC_CONTINUATION",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* awaitHeldOn("A");
+          yield* queueOne;
+          yield* server.release(nativeTurnId);
+          const { nativeTurnId: heldOnB, projection } = yield* awaitHeldOn("B");
+          assert.deepEqual(runOf(projection, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("B"));
+          yield* edit(projection, "owner-edit", {
+            modelSelection: selectionOn("B"),
+            modelSelectionExplicit: true,
+          });
+          yield* server.release(heldOnB);
+          const moved = yield* awaitThread(
+            (current) => current.thread.modelSelection.instanceId === selectionOn("C").instanceId,
+          );
+          assert.deepEqual(runOf(moved, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("B"));
+        }),
+      );
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("an account shown from before an upgrade can be picked again", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-upgrade", holdingC);
+      const shown = yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          // As an older server left it: the message shows A, and C is stored beside it.
+          yield* edit(projection, "older-client", { modelSelection: selectionOn("A") });
+          const older = yield* awaitThread(
+            (current) =>
+              runOf(current, "SYNTHETIC_QUEUED")?.modelSelection.instanceId ===
+              selectionOn("A").instanceId,
+          );
+          yield* edit(older, "owner-edit", {
+            modelSelection: selectionOn("A"),
+            modelSelectionExplicit: true,
+          });
+          return older;
+        }),
+      );
+      assert.deepEqual(runOf(shown, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("A"));
+      yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("owner-resume"),
+            threadId,
+          });
+          yield* awaitHeldOn("A");
+        }),
+      );
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), ["A"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["picked", "A"],
+    ["inherited", "C"],
+  ] as const)(
+    "a queued message sent now, but never read, returns with its %s account",
+    ([choice, account]) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(`promoted-${choice}`, holdingC);
+        yield* server.run(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { projection } = yield* moveToC(
+              server,
+              Effect.gen(function* () {
+                yield* send("SYNTHETIC_QUEUED", {
+                  dispatchMode: queued,
+                  ...(choice === "picked" ? { modelSelection: selectionOn("A") } : {}),
+                });
+                const { run, projection } = yield* awaitHeldOn("A");
+                yield* orchestrator.dispatch({
+                  type: "queued-message.promote-to-steer",
+                  commandId: CommandId.make("owner-send-now"),
+                  threadId,
+                  queuedRunId: runOf(projection, "SYNTHETIC_QUEUED")!.id,
+                  targetRunId: run.id,
+                });
+              }),
+            );
+            const returned = runOf(projection, "SYNTHETIC_QUEUED");
+            assert.equal(returned?.status, "queued");
+            assert.deepEqual(returned?.modelSelection, selectionOn(account));
+          }),
+        );
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_QUEUED"), []);
+      }).pipe(provideFailoverTest),
   );
 });

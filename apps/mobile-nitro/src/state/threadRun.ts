@@ -543,7 +543,10 @@ export async function saveQueuedRunEdit(
       threadId: ref.threadId,
       runId: edit.runId,
       text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
-      ...(edit.followsThreadSelection ? {} : { modelSelection: edit.modelSelection }),
+      // An edit here cannot pick an account, so the message keeps the one it has by now.
+      ...(edit.followsThreadSelection
+        ? {}
+        : { modelSelection: edit.modelSelection, modelSelectionExplicit: false }),
       edit: {
         messageId: edit.messageId,
         attachments,

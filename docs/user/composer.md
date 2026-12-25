@@ -244,6 +244,12 @@ apply to a subsequent turn.
 If the agent refuses your steer, or its turn fails before reading it, the message returns to the
 queue. It is sent once: a steer the agent did read is not sent again.
 
+When Codex automatically continues a thread on another account, waiting messages move with it and
+show the new account. A message you sent to an account you picked stays on that account. To choose
+the account of a waiting message, edit it and pick a model under that account, even one that is
+already selected. Changing only the text or an option leaves the choice as it was. If the message
+changed elsewhere while you were editing, saving asks you to review it first.
+
 If you stop the agent or the server restarts, queued messages keep their order and are held.
 Press **Resume** in an empty composer on web and desktop, or **Resume queue** on mobile, to
 continue. Sending a new message does not release messages held by Stop. A new

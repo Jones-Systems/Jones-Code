@@ -319,6 +319,7 @@ import {
   type ThreadTitleCommitContext,
 } from "../jones/threadTitle/commitContext.ts";
 import * as CodexFailover from "../jones/codexFailover/CodexFailover.ts";
+import { isOutdatedQueuedEdit } from "../jones/codexFailover/MessageAccountChoice.ts";
 import * as ChildResultHolds from "../jones/orchestration/childResultHolds.ts";
 import * as AbandonedDelegatedChild from "../jones/orchestration/AbandonedDelegatedChild.ts";
 import * as RemoteObservationHooks from "../jones/remoteDelegation/ObservationHooks.ts";
@@ -11325,6 +11326,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ownerPreparationRebound = true;
     }
     let modelSelection = resolveMessageModelSelection(command, projection.thread.modelSelection);
+    if (command.steerFollowUpOfRunId !== undefined)
+      modelSelection = yield* codexFailover
+        .followUpSelection(
+          { messageId: command.messageId, sourceRunId: command.steerFollowUpOfRunId },
+          projection,
+          modelSelection,
+        )
+        .pipe(mapDispatchError(command));
     if (
       remembersSelection &&
       !ownerPreparationRebound &&
@@ -17973,7 +17982,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
+    if (isOutdatedQueuedEdit(command, queuedMessage)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This message changed while you were editing it. Review it and save again.",
+      });
+    }
+    const modelSelection = yield* codexFailover
+      .editedSelection(command, queuedRun, queuedRunModelSelection(projection, queuedRun))
+      .pipe(mapDispatchError(command));
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },

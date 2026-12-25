@@ -292,6 +292,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                 .thread.modelSelection ?? entry.run.modelSelection)
             : entry.run.modelSelection,
           followsThreadSelection: entry.message?.followsThreadSelection === true,
+          base: entry.message,
           existingAttachments: entry.attachments,
           ...(entry.context ? { context: entry.context } : {}),
         },

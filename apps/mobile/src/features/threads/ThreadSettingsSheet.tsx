@@ -1376,10 +1376,10 @@ export function ExistingThreadSettingsRouteScreen({
     lockedProviderInstanceId,
     selectedThread.projectId,
   );
-  const updateModelSelection = (selection: ModelSelection) =>
+  const updateModelSelection = (selection: ModelSelection, accountPicked = false) =>
     route.params.orchestrator
       ? updateComposerDraftSettings(draftKey, { modelSelection: selection })
-      : selectThreadModel(route.params, selection, m);
+      : selectThreadModel(route.params, selection, m, { accountPicked });
   const runtimeDraftKey = route.params.orchestrator ? draftKey : threadKey;
 
   return (
@@ -1397,7 +1397,7 @@ export function ExistingThreadSettingsRouteScreen({
       onSelectModel={(option) => {
         const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
         rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-        updateModelSelection(selection);
+        updateModelSelection(selection, true);
       }}
       restoreSelection={withRememberedModelOptions}
       onUpdateOptionSelections={(options) => {
