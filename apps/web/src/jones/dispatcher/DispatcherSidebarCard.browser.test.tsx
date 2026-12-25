@@ -671,7 +671,8 @@ it("lists every watched main and opens the thread watching it", async () => {
   await expect.element(screen.getByRole("button", { name: /^Mains/ })).not.toBeInTheDocument();
 
   vi.mocked(useMains).mockReturnValue(brokenMains(2));
-  await screen.rerender(card());
+  // A new parent remounts the card: with unchanged props, its icon would not read the mock again.
+  await screen.rerender(<div>{card()}</div>);
   const icon = screen.getByRole("button", {
     name: "Mains: 2 broken, 1 green, 1 can't be checked. Oldest result 2h ago",
   });

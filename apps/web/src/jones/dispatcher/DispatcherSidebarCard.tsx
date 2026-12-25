@@ -158,7 +158,7 @@ export function DispatcherSidebarCard({
       aria-haspopup={cardAction === "hosts" ? "dialog" : undefined}
       aria-expanded={cardAction === "hosts" ? hostsOpen : undefined}
       disabled={cardAction === null}
-      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default @max-[13.5rem]/dispatcher:gap-1.5"
+      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default @max-[13.5rem]/dispatcher:gap-1.5 @max-[13.5rem]/dispatcher:px-0.5"
       onClick={() => {
         if (canOpen) void onOpenThread({ environmentId: host.environmentId, threadId });
         else if (cardAction === "rotate") startRotation();
@@ -225,7 +225,7 @@ export function DispatcherSidebarCard({
       <div
         ref={rowRef}
         className={cn(
-          "flex min-w-0 items-center gap-0.5 rounded-lg border border-border/75 bg-card px-1 shadow-xs transition-colors hover:border-border hover:bg-accent/35",
+          "flex min-w-0 items-center gap-0.5 rounded-lg border border-border/75 bg-card px-1 shadow-xs transition-colors hover:border-border hover:bg-accent/35 @max-[13.5rem]/dispatcher:gap-0",
           selected && "ring-1 ring-inset ring-primary/65",
         )}
       >
@@ -254,7 +254,7 @@ export function DispatcherSidebarCard({
         ) : (
           cardButton
         )}
-        <div className="flex shrink-0 items-center gap-0.5 @max-[13.5rem]/dispatcher:[&_button]:size-6">
+        <div className="flex shrink-0 items-center gap-0.5 @max-[13.5rem]/dispatcher:gap-0 @max-[13.5rem]/dispatcher:[&_button]:size-6">
           <MainsIndicator anchor={rowRef} onOpenThread={onOpenThread} />
           {retryingConnection ? (
             <Button
