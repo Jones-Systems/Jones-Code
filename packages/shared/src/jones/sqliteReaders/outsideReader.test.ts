@@ -774,3 +774,34 @@ it.effect("keeps the verdict through short reads and rechecks it only for one th
     assert.isFalse(monitor.active(), "our own reader holds work as usual");
   }).pipe(Effect.provide(logs.layer));
 });
+
+it.effect("ends the verdict when copying alternates while two of our short reads overlap", () => {
+  const logs = captureLogs();
+  return Effect.gen(function* () {
+    const monitor = yield* makeOutsideReaderMonitor;
+    let own: OwnReaders = { active: 0, granted: 0, oldest: undefined };
+    monitor.trackOwnReaders(() => own);
+    const sample = (checkpointedFrames: number) =>
+      monitor.sample({
+        logFrames: checkpointedFrames + 5,
+        checkpointedFrames,
+        blocked: true,
+        attempted: true,
+        writerIdle: true,
+      });
+    sample(10);
+    yield* TestClock.adjust("1 second");
+    sample(10);
+    assert.isTrue(monitor.active());
+
+    // The outside reader is gone. Every other attempt copies nothing, held up by a passing read.
+    for (let step = 1; step <= 10; step++) {
+      own = { active: 2, granted: step + 1, oldest: step };
+      sample(10 + Math.ceil(step / 2));
+      yield* TestClock.adjust("120 millis");
+    }
+    sample(16);
+    assert.isFalse(monitor.active(), "writes must be held again, or the log never resets");
+    assert.deepEqual(logs.levels(), ["Warn", "Info"]);
+  }).pipe(Effect.provide(logs.layer));
+});
