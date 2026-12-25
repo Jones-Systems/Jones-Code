@@ -75,7 +75,7 @@ rl.on("line", (line) => {
       send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
       return;
     }
-    if (mode === "silent-run") {
+    if (mode.startsWith("silent-run")) {
       send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
       return;
     }
@@ -136,7 +136,7 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "steer") {
-    if (mode === "silent-run") {
+    if (mode.startsWith("silent-run")) {
       send({ type: "delta", sendId: req.sendId, update: { type: "text-delta", text: "progress" } });
     }
     if (mode === "quiet-tool" && req.text === "finish tool") {
@@ -222,6 +222,10 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "closeSession") {
+    if (mode === "silent-run-close-refused") {
+      send({ type: "response", id: req.id, ok: false, error: { method: "agent.close", cause: { name: "Error", message: "Session did not drain" } } });
+      return;
+    }
     send({ type: "response", id: req.id, ok: true, result: null });
     return;
   }
@@ -374,6 +378,62 @@ describe("CursorAgentSdkProcessRunner", () => {
         assert.isFalse(session.isAlive?.());
         assert.isTrue(Exit.isFailure(yield* Effect.exit(run.nativeWait)));
         yield* session.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([true, false])(
+    "preserves a progressing peer only if the silent session closes (%s)",
+    (closeAcknowledged) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        let launches = 0;
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.sync(() => {
+            launches += 1;
+            return {
+              command: executable,
+              args: [scriptPath],
+              env: {
+                FAKE_WORKER_MODE: closeAcknowledged ? "silent-run" : "silent-run-close-refused",
+              },
+            };
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const silentSession = yield* runner.open(openInput);
+        const peerSession = yield* runner.open({
+          ...openInput,
+          threadId: ThreadId.make("peer"),
+          providerSessionId: ProviderSessionId.make("peer-session"),
+        });
+        const silent = yield* silentSession.send({ message: "silent" });
+        const peer = yield* peerSession.send({ message: "busy" });
+        const silentWait = yield* Effect.forkChild(silent.wait);
+        const peerWait = yield* Effect.forkChild(peer.wait);
+        yield* TestClock.adjust("9 minutes");
+        // The peer reports progress right before the silent run's deadline.
+        assert.equal(yield* peer.steer!("keep going"), "complete_delivered");
+        yield* TestClock.adjust("1 minute");
+        assert.instanceOf(
+          (yield* Fiber.join(silentWait).pipe(Effect.flip)).cause,
+          CursorWorkerTimeout,
+        );
+        assert.equal(launches, 1);
+        assert.isFalse(silentSession.isAlive?.());
+        assert.strictEqual(peerSession.isAlive?.(), closeAcknowledged);
+        if (closeAcknowledged) {
+          assert.isUndefined(peerWait.pollUnsafe());
+          yield* peer.cancel;
+          assert.strictEqual((yield* Fiber.join(peerWait)).status, "cancelled");
+        } else {
+          assert.match(
+            String((yield* Fiber.join(peerWait).pipe(Effect.flip)).cause),
+            /worker exited/,
+          );
+        }
+        yield* silentSession.close;
+        yield* peerSession.close;
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

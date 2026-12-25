@@ -939,19 +939,26 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           }
         });
         const sessionClosedDone = yield* Deferred.make<void>();
-        const closeWorkerSession = Effect.suspend(() => {
-          sessionClosed = true;
-          return worker
-            .drainBackgroundShellStops(sessionId)
-            .pipe(
+        const closeWorkerSession = yield* Effect.cached(
+          Effect.suspend(() => {
+            sessionClosed = true;
+            return worker.drainBackgroundShellStops(sessionId).pipe(
               Effect.andThen(
                 worker.request((id) => ({ id, type: "closeSession", sessionId }), "agent.close"),
               ),
-              Effect.timeoutOption(WORKER_CLOSE_TIMEOUT),
-              Effect.ignore,
-              Effect.ensuring(worker.settleSessionRuns(sessionId)),
+              Effect.timeout(WORKER_CLOSE_TIMEOUT),
+              Effect.asVoid,
+              // A failed or missing acknowledgement leaves the old writer unconfirmed.
+              Effect.catch(() => worker.close(false)),
             );
-        }).pipe(Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)));
+          }).pipe(
+            Effect.ensuring(worker.settleSessionRuns(sessionId)),
+            Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)),
+          ),
+        );
+        const retireSilentSession = yield* Effect.cached(
+          Effect.suspend(() => (lease.users > 1 ? closeWorkerSession : worker.close(false))),
+        );
         const release = (closeInWorker: boolean) =>
           (closeInWorker ? closeWorkerSession : Effect.void).pipe(
             Effect.ensuring(forgetLogger),
@@ -1200,7 +1207,8 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                     Effect.tapError((error) =>
                       isCursorWorkerTimeout(error.cause)
                         ? Deferred.fail(runState.waitDeferred, error).pipe(
-                            Effect.andThen(worker.close(false)),
+                            Effect.andThen(retireSilentSession),
+                            Effect.uninterruptible,
                           )
                         : Effect.void,
                     ),
