@@ -2360,6 +2360,7 @@
     "apps/web/src/state/session.ts": "accepted-shared",
     "apps/web/src/state/threads.ts": "hook",
     "apps/web/src/state/threadUpdateHold.ts": "jones-owned",
+    "apps/web/src/hooks/useWorkspaceRevision.ts": "accepted-shared",
     "apps/web/src/state/tokenAccounting.test.ts": "jones-owned",
     "apps/web/src/state/tokenAccounting.ts": "jones-owned",
     "apps/web/src/state/use-orchestration-command.ts": "accepted-shared",
@@ -5583,6 +5584,38 @@
     {
       "from": "apps/web/src/state/entities.ts",
       "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/BranchToolbarBranchSelector.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/GitActionsControl.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadRepositorySections.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useWorkspaceRevision.ts",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/portDiscoveryState.ts",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/GitActionsControl.tsx",
+      "to": "apps/web/src/jones/popoutThreads/heldPaneChecks.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useWorkspaceRevision.ts",
+      "to": "apps/web/src/jones/popoutThreads/heldPaneChecks.ts"
     },
     {
       "from": "apps/mobile/src/state/use-composer-drafts.ts",

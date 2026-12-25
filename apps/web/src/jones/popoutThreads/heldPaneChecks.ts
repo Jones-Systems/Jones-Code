@@ -15,6 +15,12 @@ import { vcsEnvironment } from "../../state/vcs";
  */
 export const HELD_CHECKS_PAUSE_DELAY_MS = 10_000;
 
+/**
+ * Pauses shorter than the server's default remote poll skip the catch-up refresh: a live pane's
+ * remote status can be that old too, and the refresh would cost more Git work than was saved.
+ */
+export const CATCH_UP_AFTER_MS = 30_000;
+
 /** The pane's pause: set once `heldThreadKey` has stayed held for the delay, cleared at once. */
 export function useHeldPaneChecks(heldThreadKey: string | null): PausedChecksAtom {
   const [paused] = useState(() => Atom.make<string | null>(null));
@@ -48,10 +54,15 @@ function catchUpAtom(paused: PausedChecksAtom, target: CatchUpTarget): Atom.Atom
       const { threadKey, environmentId, cwd } = JSON.parse(key) as CatchUpTarget;
       return Atom.make((get) => {
         const { registry } = get;
-        let wasPaused = get.once(paused) === threadKey;
+        let pausedAt = get.once(paused) === threadKey ? Date.now() : null;
         get.subscribe(paused, (current) => {
-          const isPaused = current === threadKey;
-          if (wasPaused && !isPaused) {
+          if (current === threadKey) {
+            pausedAt ??= Date.now();
+            return;
+          }
+          const longEnough = pausedAt !== null && Date.now() - pausedAt >= CATCH_UP_AFTER_MS;
+          pausedAt = null;
+          if (longEnough) {
             void runAtomCommand(
               registry,
               vcsEnvironment.refreshStatus,
@@ -59,7 +70,6 @@ function catchUpAtom(paused: PausedChecksAtom, target: CatchUpTarget): Atom.Atom
               { reportFailure: false },
             );
           }
-          wasPaused = isPaused;
         });
       });
     });
@@ -69,7 +79,7 @@ function catchUpAtom(paused: PausedChecksAtom, target: CatchUpTarget): Atom.Atom
 }
 
 /**
- * Refreshes a checkout once when its thread's pause ends. Resubscribing rereads local status at
+ * Refreshes a checkout once when its thread's pause of `CATCH_UP_AFTER_MS` or more ends. Resubscribing rereads local status at
  * once, but the server would show the remote status and pull request from before the pause until
  * its next poll. Readers of one checkout in a pane share the refresh.
  */

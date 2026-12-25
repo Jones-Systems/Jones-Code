@@ -65,8 +65,19 @@ export function pausableAtom<A>(
     atom = Atom.readable<A>(
       (get) => {
         const last = Option.filter(get.self<A>(), isLoaded);
-        if (get(paused) === threadKey && Option.isSome(last)) return last.value;
+        const isPaused = get(paused) === threadKey;
+        if (isPaused && Option.isSome(last)) return last.value;
         const value = get(source);
+        if (isPaused && isLoaded(value)) {
+          // Loaded after the pause began: build once more, now without `source`.
+          let current = true;
+          get.addFinalizer(() => {
+            current = false;
+          });
+          queueMicrotask(() => {
+            if (current) get.refreshSelf();
+          });
+        }
         return isLoaded(value) ? value : Option.getOrElse(last, () => value);
       },
       (refresh) => refresh(source),
