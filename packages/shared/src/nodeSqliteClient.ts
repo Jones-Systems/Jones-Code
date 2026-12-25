@@ -40,7 +40,11 @@ import {
   makeReaderPool,
   type CheckpointReaderAdmission,
 } from "./jones/sqliteReaders/admission.ts";
-import { makeOutsideReaderMonitor } from "./jones/sqliteReaders/outsideReader.ts";
+import {
+  makeOutsideReaderMonitor,
+  watchWalSpace,
+  type WalSpaceOptions,
+} from "./jones/sqliteReaders/outsideReader.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -65,6 +69,8 @@ export interface SqliteClientConfig {
    */
   readonly checkpointWorker?: boolean | undefined;
   readonly writerWorker?: boolean | undefined;
+  /** Jones: when a coordinated writer worker warns about WAL growth and free disk space. */
+  readonly walSpace?: WalSpaceOptions | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -2374,7 +2380,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         }
       }
       if (state.id === inFlight) inFlight = undefined;
-      // Diagnostics only. A reply sent while a reset is pending repeats an older attempt.
+      // A reply sent while a reset is pending repeats an older attempt.
       if (truncate === undefined) {
         readers.outside.sample({
           logFrames: Number(state.log),
@@ -2410,7 +2416,9 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       }
       if (
         inTransaction() ||
-        (stopped ? fallbackReady : !uncertain && !pressure && truncate === undefined)
+        (stopped
+          ? fallbackReady
+          : !uncertain && truncate === undefined && (!pressure || readers.outside.active()))
       ) {
         listeners.delete(ready);
         worker.unref();
@@ -2719,7 +2727,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
         readOnly: options.readonly ?? false,
         onReply: (transaction) => {
           writerTransactionStateAvailable = transaction !== undefined;
-          writerInTransaction = transaction === true;
+          // Unknown while a sibling statement is pending, which cannot end an open transaction unseen.
+          if (transaction !== undefined) writerInTransaction = transaction;
           checkpointAfterWrite?.();
         },
         canClose: () => !isReaderRetirementUncertain(),
@@ -2756,6 +2765,10 @@ const make = Effect.fn("makeWithDatabase")(function* (
         undefined,
       );
     }
+  }
+  // Separate from the checkpoint worker, so it also covers a worker that died or never started.
+  if (writerWorker && options.readonly !== true && coordinatedCheckpoint) {
+    yield* watchWalSpace(options.filename, readerAdmission.outside.active, options.walSpace);
   }
   const asyncCheckpoint =
     writerWorker && options.readonly !== true && coordinatedCheckpoint
@@ -2858,16 +2871,21 @@ const make = Effect.fn("makeWithDatabase")(function* (
               acquire,
               lock,
               claimed: false,
+              claim: 0,
             }),
           ),
         )
       : [];
   let legacyClaims = 0;
-  readerAdmission.outside.trackOwnReaders(() => ({
-    active:
-      readers.filter((reader) => reader.claimed).length + (isReaderRetirementUncertain() ? 1 : 0),
-    granted: legacyClaims,
-  }));
+  readerAdmission.outside.trackOwnReaders(() => {
+    const open = readers.filter((reader) => reader.claimed).map((reader) => reader.claim);
+    if (isReaderRetirementUncertain()) open.push(0);
+    return {
+      active: open.length,
+      granted: legacyClaims,
+      oldest: open.length === 0 ? undefined : Math.min(...open),
+    };
+  });
   // One permit per slot, so a queued read waits for any reader, not one it picked while all were busy.
   const legacyReaderAdmission = yield* Semaphore.make(readers.length);
 
@@ -2910,7 +2928,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           // Holding a permit leaves a slot idle; the lowest wins, so idle slots never start a worker.
           const reader = readers.find((slot) => !slot.claimed)!;
           reader.claimed = true;
-          legacyClaims++;
+          reader.claim = ++legacyClaims;
           const release = Effect.andThen(
             Effect.sync(() => {
               reader.claimed = false;
