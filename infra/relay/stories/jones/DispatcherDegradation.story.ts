@@ -152,12 +152,11 @@ describe("Jones: Dispatcher degradation alerts", () => {
         Story.ok({ dispatcherDegradationAccepted: true }),
         Story.drainFcm(),
         Story.expect("a failed run keeps one alert per state across slot revisions", ({ ctx }) => {
-          const [waiting, repeated, stopped] = fcmMessages(ctx.http.fcmRequests).map(
-            ({ data }) => data,
-          );
-          expect(repeated?.alert_id).toBe(waiting?.alert_id);
-          expect(stopped?.alert_id).not.toBe(waiting?.alert_id);
-          expect(stopped?.alert_body).not.toBe(waiting?.alert_body);
+          // All three waited in one queue batch: only the repeated state is replaced.
+          const alerts = fcmMessages(ctx.http.fcmRequests).map(({ data }) => data);
+          expect(alerts).toHaveLength(2);
+          expect(alerts[1]?.alert_id).not.toBe(alerts[0]?.alert_id);
+          expect(alerts[1]?.alert_body).not.toBe(alerts[0]?.alert_body);
         }),
         Story.expect("slot events never become activity rows", ({ ctx }) =>
           Effect.promise(() => ctx.db.select().from(RelaySchema.relayAgentActivityRows)).pipe(
