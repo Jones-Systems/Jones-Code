@@ -13,6 +13,7 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import { ProjectTrackedFolders } from "@t3tools/contracts/project";
 import type { WorktreeCleanupRules } from "@t3tools/contracts/settings";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Config from "../../config.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Registry from "../workspaceLifecycle/RegistryCli.ts";
@@ -166,6 +167,11 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       ? cause
       : new RetirementError({ target: request.worktree, reason: "observation_failed", cause }),
   );
+  // The checkout lookups parse every thread, so they stay off the writer until `begin`. The recheck
+  // after it runs on the writer, which cannot answer from a snapshot older than the reservation.
+  let began = false;
+  const lookup = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => (began ? read : NodeSqliteClient.readOnly(read)));
   const scriptGate = Effect.gen(function* () {
     const pending = yield* sql<{
       script_state: string;
@@ -200,7 +206,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       SELECT thread_id,json_extract(payload_json,'$.worktreePath') AS worktree_path
       FROM orchestration_v2_projection_threads
       WHERE json_extract(payload_json,'$.worktreePath') IN (${request.worktree},${bound.path})
-      LIMIT 201`;
+      LIMIT 201`.pipe(lookup);
     if (threads.length > 200)
       return yield* new RetirementError({
         target: request.worktree,
@@ -317,7 +323,9 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
     }
     const native = yield* sql<{
       payload_json: string;
-    }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE json_extract(payload_json,'$.worktreePath') IN (${request.worktree},${bound.path}) AND deleted_at IS NULL`;
+    }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE json_extract(payload_json,'$.worktreePath') IN (${request.worktree},${bound.path}) AND deleted_at IS NULL`.pipe(
+      lookup,
+    );
     const active = native.some((r) => {
       const t = JSON.parse(r.payload_json);
       return (
@@ -641,7 +649,16 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
               )
             : Effect.void;
       },
-    }).pipe(Effect.provideService(Receipts, store));
+    }).pipe(
+      Effect.provideService(Receipts, {
+        ...store,
+        begin: (receipt) =>
+          Effect.suspend(() => {
+            began = true;
+            return store.begin(receipt);
+          }),
+      }),
+    );
   }).pipe(
     mapError,
     Effect.catch((error) =>

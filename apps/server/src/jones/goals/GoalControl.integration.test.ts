@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -57,6 +57,7 @@ import {
   isGoalNotificationNotDelivered,
 } from "./GoalNotificationDelivery.ts";
 import { makeCommandObservationQuery } from "../../orchestration-v2/CommandObservation.ts";
+import { layerReaderDatabase, traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 
 useReplayWorkspaceCopies();
 
@@ -1816,5 +1817,217 @@ describe("goal start dispatch", () => {
       ).toMatchObject({ reason: "dispatch_rejected" });
       expect((yield* orchestrator.getThreadProjection(threadId)).runs).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layer())),
+  );
+});
+
+describe("command observation reads", () => {
+  const threadId = ThreadId.make("thread:observed");
+  const layerReplay = Replay.layerWithRegistry(
+    { name: "command-observation-reads" },
+    Registry.layerFromAdapters([adapter]),
+    { databaseLayer: layerReaderDatabase, runEffectWorker: false },
+  );
+  const layerThreads = Layer.effect(
+    Threads.ThreadManagementService,
+    Effect.map(Orchestrator.OrchestratorV2, ({ dispatch, getThreadRecords }) =>
+      Threads.ThreadManagementService.of({
+        dispatch,
+        getThreadRecords,
+      } as unknown as Threads.ThreadManagementService["Service"]),
+    ),
+  );
+  const layerTest = GoalStart.layer.pipe(
+    Layer.provideMerge(layerThreads),
+    Layer.provideMerge(layerReplay),
+    Layer.provideMerge(Projections.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
+    Layer.provideMerge(layerReaderDatabase),
+  );
+
+  const createThread = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("command:create"),
+      threadId,
+      projectId: ProjectId.make("project:observed"),
+      title: "Observed",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    return (yield* orchestrator.getThreadProjection(threadId)).thread;
+  });
+
+  const input = {
+    threadId,
+    commandId: CommandId.make("command:message"),
+    messageId: MessageId.make("message:sent"),
+  };
+  const send = Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: input.commandId,
+      messageId: input.messageId,
+      threadId,
+      text: "Start the work",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: { type: "start_immediately" },
+    }),
+  );
+
+  it.effect("a goal start reads its own committed dispatch from a reader", () =>
+    Effect.gen(function* () {
+      const thread = yield* createThread;
+      const starts = yield* GoalStart.GoalStartDispatch;
+      const guard = yield* starts.capture(threadId);
+      const routing = traceSqlRouting();
+      const started = yield* routing.trace(
+        starts.start({ thread, guard: guard!, requestId: "goal", text: "/goal resume" }),
+      );
+      assert.equal(started.outcome, "accepted");
+      const receiptReads = routing.queries.filter(({ query }) =>
+        query.includes("aggregate_id, status, result_sequence FROM orchestration_command_receipts"),
+      );
+      assert.deepEqual(
+        receiptReads.map(({ connection }) => connection),
+        ["reader"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "an observation is one reader snapshot, and a dispatch target stays on the writer",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread;
+        yield* send;
+        const observation = yield* makeCommandObservationQuery();
+        const observed = traceSqlRouting();
+        const result = yield* observed.trace(observation.observe(input));
+        assert.equal(result.commandStatus, "accepted");
+        assert.equal(result.correlation, "pending");
+        assert.isAbove(observed.queries.length, 5);
+        assert.deepEqual(
+          new Set(observed.queries.map(({ connection }) => connection)),
+          new Set(["reader"]),
+        );
+
+        const targeted = traceSqlRouting();
+        yield* targeted.trace(observation.getTarget(threadId));
+        assert.deepEqual(
+          new Set(targeted.queries.map(({ connection }) => connection)),
+          new Set(["writer"]),
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "an observation inside a write transaction sees that transaction's uncommitted rows",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* createThread;
+        yield* send;
+        const observation = yield* makeCommandObservationQuery();
+        const routing = traceSqlRouting();
+        const inside = yield* routing.trace(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`UPDATE orchestration_command_receipts SET status = 'rejected' WHERE command_id = ${input.commandId}`;
+              const result = yield* observation.observe(input);
+              yield* sql`UPDATE orchestration_command_receipts SET status = 'accepted' WHERE command_id = ${input.commandId}`;
+              return result;
+            }),
+          ),
+        );
+        assert.equal(inside.commandStatus, "rejected");
+        assert.deepEqual(
+          new Set(routing.queries.map(({ connection }) => connection)),
+          new Set(["writer"]),
+        );
+        assert.equal((yield* observation.observe(input)).commandStatus, "accepted");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "the observed turn names the run's latest assistant message through the run index",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        yield* createThread;
+        yield* send;
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const message = (id: string, runId: RunId | null, updated: number, created = updated) => ({
+          id: EventId.make(`event:${id}:${updated}:${runId}`),
+          type: "message.updated" as const,
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "agent" as const,
+            creationSource: "provider" as const,
+            id: MessageId.make(id),
+            threadId,
+            runId,
+            nodeId: null,
+            role: "assistant" as const,
+            text: id,
+            attachments: [],
+            streaming: false,
+            createdAt: DateTime.add(now, { seconds: created }),
+            updatedAt: DateTime.add(now, { seconds: updated }),
+          },
+        });
+        const otherRun = RunId.make("run:other");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:running"),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "running", startedAt: now },
+            },
+            message("later-created", run.id, 20, 9),
+            // Equal update times keep the first created, whichever was stored first.
+            message("answer", run.id, 20, 8),
+            message("early", run.id, 5),
+            message("other-run", otherRun, 40),
+            message("no-run", null, 50),
+            // Moved to another run after it was first stored.
+            message("moved", run.id, 30),
+            message("moved", otherRun, 60),
+          ],
+        });
+        assert.deepEqual(
+          yield* sql`SELECT message_id FROM orchestration_v2_projection_messages
+        WHERE run_id IS NOT json_extract(payload_json, '$.runId')`,
+          [],
+        );
+
+        const observation = yield* makeCommandObservationQuery();
+        const routing = traceSqlRouting();
+        const { correlation, turn } = yield* routing.trace(observation.observe(input));
+        assert.equal(correlation, "exact");
+        assert.equal(turn?.assistantMessageId, "answer");
+        const [read] = routing.queries.filter(({ query }) => query.includes("AS messageId"));
+        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${read!.query}`, [
+          threadId,
+          run.id,
+        ]);
+        assert.include(
+          plan.map(({ detail }) => detail).join("\n"),
+          "SEARCH orchestration_v2_projection_messages USING INDEX orchestration_v2_projection_messages_run_idx (run_id=?)",
+        );
+      }).pipe(Effect.provide(layerTest)),
   );
 });
