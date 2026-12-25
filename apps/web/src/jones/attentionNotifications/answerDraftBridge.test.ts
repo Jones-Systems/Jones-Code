@@ -220,22 +220,16 @@ describe("unsent answers when the page reloads", () => {
     expect(third.answers.getState()).toEqual({ [localKey]: chosen });
   });
 
-  it("moves the text to the message box when the question was stopped meanwhile", async () => {
+  it.each([
+    ["moves the text to the message box when the question was stopped", "ten minutes of typing"],
+    ["forgets the text when the question was answered elsewhere", undefined],
+  ])("%s", async (_name, message) => {
     const { open, saved } = browser();
     (await open()).answers.setState({ [localKey]: typed });
     const reopened = await open();
-    reopened.sync([{ id: requestId, status: "cancelled" }]);
-    expect(reopened.message()).toBe("ten minutes of typing");
-    expect(reopened.answers.getState()).toEqual({});
-    expect([...saved.keys()].filter((key) => key.includes(requestId))).toEqual([]);
-  });
-
-  it("forgets the text when the question was answered elsewhere", async () => {
-    const { open, saved } = browser();
-    (await open()).answers.setState({ [localKey]: typed });
-    const reopened = await open();
-    reopened.sync([{ id: requestId, status: "resolved", answers: { question: "from the phone" } }]);
-    expect(reopened.message()).toBeUndefined();
+    const answered = { status: "resolved", answers: { question: "from the phone" } } as const;
+    reopened.sync([{ id: requestId, ...(message ? { status: "cancelled" } : answered) }]);
+    expect(reopened.message()).toBe(message);
     expect(reopened.answers.getState()).toEqual({});
     expect([...saved.keys()].filter((key) => key.includes(requestId))).toEqual([]);
   });

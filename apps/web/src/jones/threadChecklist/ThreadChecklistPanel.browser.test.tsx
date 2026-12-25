@@ -529,6 +529,46 @@ describe("ThreadChecklist web components", () => {
     expect(onOpenInSidePanel).toHaveBeenCalledWith("qa");
   });
 
+  it.each([
+    { place: "thread-checklist-panel", input: "thread-checklist-add-input" },
+    { place: "thread-checklist-chat-card", input: "thread-checklist-chat-card-add-input" },
+  ])("keeps the next item typed in $place while one is being added", async ({ place, input }) => {
+    const answers: Array<(ok: boolean) => void> = [];
+    const onAddItem = vi.fn<ThreadChecklistCallbacks["onAddItem"]>(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const state = viewState([orderedSeed()]);
+    const callbacks = noopCallbacks({ onAddItem });
+    await using screen = await render(
+      <div>
+        <ThreadChecklistPanelView
+          state={state}
+          callbacks={callbacks}
+          selectedChecklistId={null}
+          onSelectChecklist={() => undefined}
+        />
+        <ThreadChecklistChatCardView state={state} callbacks={callbacks} checklistId="default" />
+      </div>,
+    );
+    const field = screen.getByTestId(input);
+    const add = screen.getByTestId(place).getByRole("button", { name: "Add", exact: true });
+    await userEvent.fill(field, "Echo");
+    await add.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+
+    await userEvent.fill(field, "Foxtrot");
+    answers[0]!(true);
+    await expect.element(add).toBeEnabled();
+    await expect.element(field).toHaveValue("Foxtrot");
+
+    // A field left alone still empties once its item is added.
+    await add.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!(true);
+    await expect.element(field).toHaveValue("");
+    expect(onAddItem.mock.calls.map(([item]) => item.text)).toEqual(["Echo", "Foxtrot"]);
+  });
+
   it("explains a deleted checklist in a chat card", async () => {
     await using screen = await render(
       <ThreadChecklistChatCardView
@@ -620,6 +660,10 @@ describe("ThreadChecklist web components", () => {
     onTestFinished(() => registry.dispose());
     const toast = vi.spyOn(toastManager, "add").mockReturnValue("");
     onTestFinished(() => toast.mockRestore());
+    const saysItCouldNot = (change: string) =>
+      vi.waitFor(() =>
+        expect(toast).toHaveBeenLastCalledWith({ type: "error", title: `Could not ${change}` }),
+      );
     function CutOffPanel() {
       const threadRef = { environmentId: EnvironmentId.make("environment-1"), threadId };
       return (
@@ -642,22 +686,12 @@ describe("ThreadChecklist web components", () => {
     const input = screen.getByTestId("thread-checklist-add-input");
     await userEvent.fill(input, "Call the landlord");
     await screen.getByTestId("thread-checklist-add-submit").click();
-    await vi.waitFor(() =>
-      expect(toast).toHaveBeenLastCalledWith({
-        type: "error",
-        title: "Could not add checklist item",
-      }),
-    );
+    await saysItCouldNot("add checklist item");
     await expect.element(input).toHaveValue("Call the landlord");
 
     const checkbox = screen.getByRole("checkbox", { name: 'Mark "Alpha" as done' });
     await checkbox.click();
-    await vi.waitFor(() =>
-      expect(toast).toHaveBeenLastCalledWith({
-        type: "error",
-        title: "Could not update checklist item",
-      }),
-    );
+    await saysItCouldNot("update checklist item");
     await expect.element(checkbox).not.toBeChecked();
 
     await screen
@@ -665,12 +699,7 @@ describe("ThreadChecklist web components", () => {
       .filter({ hasText: "Alpha" })
       .getByRole("button", { name: "Remove item" })
       .click();
-    await vi.waitFor(() =>
-      expect(toast).toHaveBeenLastCalledWith({
-        type: "error",
-        title: "Could not remove checklist item",
-      }),
-    );
+    await saysItCouldNot("remove checklist item");
     // No "Removed" notice with an Undo for an item that may still be there.
     expect(toast).toHaveBeenCalledTimes(3);
   });

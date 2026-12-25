@@ -167,6 +167,8 @@ interface RecordingMetadata {
   readonly llmResult: string | null;
   readonly hasExplicitEmptyTranscript: boolean;
   readonly languageModelName: string | null;
+  /** Whether a language model is named, so its text replaces the transcript. */
+  readonly formatted: boolean;
   readonly modeName: string | null;
   readonly modelName: string | null;
   // Superwhisper 2.18.5 stores duration in milliseconds (6420 for 6.42 seconds).
@@ -240,6 +242,7 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
   const rawResult = trimmedString(data.rawResult);
   const result = trimmedString(data.result);
   const llmResult = trimmedString(data.llmResult);
+  const languageModelName = trimmedString(data.languageModelName);
   const duration = finiteNumber(data.duration);
   const processingTime = finiteNumber(data.processingTime);
   const hasExplicitEmptyTranscript =
@@ -249,10 +252,9 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
     typeof data.rawResult === "string" &&
     (data.result === undefined || typeof data.result === "string") &&
     (data.llmResult === undefined || typeof data.llmResult === "string") &&
-    duration !== null &&
-    duration > 0 &&
-    processingTime !== null &&
-    processingTime > 0;
+    // Superwhisper names the device only once it is done, also for a recording that failed at once.
+    (trimmedString(data.recordingDevice) !== null ||
+      (duration !== null && duration > 0 && processingTime !== null && processingTime > 0));
 
   return {
     ...files,
@@ -262,7 +264,8 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       result,
       llmResult,
       hasExplicitEmptyTranscript,
-      languageModelName: trimmedString(data.languageModelName),
+      languageModelName,
+      formatted: (trimmedString(data.languageModelKey) ?? languageModelName) !== null,
       modeName: trimmedString(data.modeName),
       modelName: trimmedString(data.modelName),
       duration,

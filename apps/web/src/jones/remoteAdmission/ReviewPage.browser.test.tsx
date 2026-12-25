@@ -1003,6 +1003,24 @@ it("clears and denies requests older than a chosen age via the Clear older popov
       decision: "deny",
     },
   });
+  const status = () => screen.container.querySelector('p[role="status"]')?.textContent;
+  await vi.waitFor(() => expect(status()).toBe("Denied 1 request older than 1 hour."));
+
+  // Only the first page can be read now; the older request behind it stays unseen.
+  vi.mocked(f.client.page).mockImplementation(async (_view, cursor) => {
+    if (cursor) throw new Error("connection lost");
+    return { ...f.page, records: [recent], nextCursor: "older" };
+  });
+  await act(() => reviewControllerFor(f.environmentId)!.load());
+  await act(() => trigger.click());
+  await act(() =>
+    [...screen.container.querySelectorAll("button")]
+      .find((button) => button.textContent === "Deny older")!
+      .click(),
+  );
+  await vi.waitFor(() =>
+    expect(status()).toBe("No request denied. Not every request could be checked. Try again."),
+  );
 });
 
 const sendRecord = (id: string, digit: string, threadId = "target-thread") => {
