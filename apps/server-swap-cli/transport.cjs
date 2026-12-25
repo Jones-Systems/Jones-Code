@@ -133,9 +133,7 @@ async function workerMain(argv, dependencies = {}) {
       status: receipt ? "launched" : "unknown",
       planDigest: digest,
       receipt,
-      reason: receipt
-        ? "Launch already recorded; observe or reconcile the transaction, do not launch again"
-        : `Launch was claimed but not confirmed. Check server-swap status ${quote(planPath)}; if it is not-started and no worker is running, use server-swap apply ${quote(planPath)} on this host`,
+      reason: `Launch already recorded; it is never repeated. See the swap: \`server-swap status ${quote(planPath)}\`. If that says not-started and ${receipt ? `process ${receipt.pid}` : "its worker"} has ended, ${quote(path.join(root, "worker.log"))} says why; then run it on this host: \`server-swap apply ${quote(planPath)}\``,
     };
   }
   if (operation === "status") return { status: "not-launched", planDigest: digest };

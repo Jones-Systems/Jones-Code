@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
+const childProcess = require("node:child_process");
 const { promisify } = require("node:util");
 const {
   insist,
@@ -15,7 +15,8 @@ const {
   readJson,
   hashFile,
 } = require("./files.cjs");
-const exec = promisify(execFile);
+const { quote } = require("./transport.cjs");
+const exec = promisify(childProcess.execFile);
 
 async function command(file, args, allowed = [0]) {
   try {
@@ -192,14 +193,13 @@ function verifyLiveConfigIdentity(p) {
       journal.id === p.id && journal.planDigest === p.digest,
       "Config observation journal belongs to another plan",
     );
-    if (["install-config", "rollback"].includes(journal.pending))
-      expected = [p.source.config.sha256, p.target.config.sha256];
-    else if (["configured", "loaded", "target-started", "committed"].includes(journal.phase))
-      expected = [p.target.config.sha256];
+    // An interrupted swap may meet either release's config, for example after a start by hand. The
+    // engine checks which one each step needs.
+    expected = [p.source.config.sha256, p.target.config.sha256];
   }
   insist(
     expected.includes(hashFile(p.service.configPath)),
-    "Selected live drop-in digest differs from its journal phase",
+    "Selected live drop-in belongs to neither release for its journal phase",
   );
 }
 async function validateConfig(p, release, run = command) {
@@ -362,10 +362,15 @@ function serviceAdapter(p, run = command) {
     async reload() {
       if (s.manager !== "launchd") await systemctl("daemon-reload");
     },
-    async start() {
-      if (s.manager === "launchd")
+    async start({ resetFailures = false } = {}) {
+      if (s.manager === "launchd") {
         await run("/bin/launchctl", ["bootstrap", s.domain, s.configPath]);
-      else await systemctl("start", s.name);
+        return;
+      }
+      // After several quick failures systemd refuses any start until its count is cleared. Best
+      // effort, because the start itself reports the outcome that matters.
+      if (resetFailures) await systemctl("reset-failed", s.name).catch(() => {});
+      await systemctl("start", s.name);
     },
   };
 }
@@ -417,157 +422,192 @@ function inventory(p) {
     }
   });
 }
-function processBirth(stat) {
-  const value = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19];
-  insist(/^\d+$/.test(value), "Process birth identity unavailable");
-  return value;
+// macOS only. Linux hides some processes from this kind of scan; see takeLease.
+async function writerScan(p, files) {
+  const result = await command(
+    "/usr/sbin/lsof",
+    ["-nP", "-a", "-u", String(p.uid), "-F", "pfan", "--", ...files.map((f) => f.path)],
+    [0, 1],
+  );
+  insist(
+    !result.stderr && (result.code === 0 || result.stdout === ""),
+    "Writer scan is unavailable",
+  );
+  let pid, access, descriptor;
+  for (const line of result.stdout.split("\n").filter(Boolean)) {
+    const value = line.slice(1);
+    if (line[0] === "p") {
+      insist(/^\d+$/.test(value), "Invalid writer PID");
+      pid = Number(value);
+      access = undefined;
+      descriptor = undefined;
+    } else if (line[0] === "f") {
+      descriptor = value;
+      access = undefined;
+    } else if (line[0] === "a") access = value;
+    else if (line[0] === "n")
+      insist(
+        pid && descriptor && files.some((f) => f.path === value) && access === "r",
+        "State writer is active or access is unknown",
+      );
+    else throw new Error("Unknown writer scan output");
+  }
 }
-function deviceText(value) {
-  const dev = BigInt(value);
-  return `${(((dev >> 8n) & 0xfffn) | ((dev >> 32n) & 0xfffff000n)).toString(16)}:${((dev & 0xffn) | ((dev >> 12n) & 0xffffff00n)).toString(16)}`;
+// Linux grants a read lease only while nobody, whichever user or namespace, has the file open or
+// mapped for writing, and signals the holder before a later writer gets in. Node cannot request
+// one, so this fixed script does; file names reach it only as arguments. It ends with its stdin, or
+// at once by that signal's default action. A Perl handler would run too late now and then, and the
+// writer, perhaps a server starting up, would then wait 45 seconds for the kernel to end the lease.
+const PERL = "/usr/bin/perl";
+const LEASE_HELPER = String.raw`use strict; use Fcntl qw(F_SETLEASE F_GETLEASE F_RDLCK O_RDONLY O_NOFOLLOW);
+$| = 1; $SIG{IO} = 'DEFAULT';
+my @held;
+for my $file (@ARGV) {
+  my $handle;
+  if (sysopen($handle, $file, O_RDONLY | O_NOFOLLOW) && fcntl($handle, F_SETLEASE, F_RDLCK)) { push @held, $handle; next }
+  print scalar(@held), " ", $! + 0, " $!\n"; exit 3;
 }
-// An exited process awaiting its parent holds no files, but hides its descriptor list like a
-// protected one. A leader whose other threads still run does hold them.
-function exited(directory) {
-  const stat = fs.readFileSync(`${directory}/stat`, "utf8");
-  return (
-    stat[stat.lastIndexOf(")") + 2] === "Z" && fs.readdirSync(`${directory}/task`).length === 1
+print "held\n";
+<STDIN>;
+for my $handle (@held) { exit 4 if fcntl($handle, F_GETLEASE, 0) != F_RDLCK }
+print "kept\n";`;
+async function takeLease(files) {
+  const child = childProcess.spawn(PERL, ["-e", LEASE_HELPER, "--", ...files], {
+    stdio: ["pipe", "pipe", "ignore"],
+    env: { LC_ALL: "C" },
+  });
+  child.stdin.on("error", () => {});
+  let output = "";
+  const ended = new Promise((resolve) => {
+    child.once("error", (error) => resolve(error.message));
+    child.once("close", () => resolve("it gave no answer"));
+  });
+  const answered = new Promise((resolve) => {
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (output.includes("\n")) resolve();
+    });
+  });
+  const failure = await Promise.race([answered, ended]);
+  const refused = /^(\d+) (\d+) (.*)\n/.exec(output);
+  if (refused)
+    return {
+      refused: { file: files[Number(refused[1])], writer: refused[2] === "11", reason: refused[3] },
+    };
+  insist(output.startsWith("held\n"), `${PERL} could not hold the state files: ${failure}`);
+  return {
+    async release() {
+      child.stdin.end();
+      await ended;
+      insist(output.endsWith("kept\n"), "A process opened a state file for writing meanwhile");
+    },
+    drop: () => child.kill("SIGKILL"),
+  };
+}
+// Only names processes for the operator. The lease is the proof; this misses what Linux hides.
+function visibleWriters(files) {
+  const writers = [];
+  for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    const directory = `/proc/${pid}`;
+    const writes = (fd) => {
+      try {
+        const stat = fs.statSync(`${directory}/fd/${fd}`, { bigint: true });
+        const flags = /^flags:\s+([0-7]+)$/m.exec(
+          fs.readFileSync(`${directory}/fdinfo/${fd}`, "utf8"),
+        )[1];
+        return (
+          (parseInt(flags, 8) & 3) !== 0 &&
+          files.some((f) => f.device === String(stat.dev) && f.inode === String(stat.ino))
+        );
+      } catch {
+        return false;
+      }
+    };
+    try {
+      if (fs.readdirSync(`${directory}/fd`).some(writes))
+        writers.push(`${pid} (${fs.readFileSync(`${directory}/comm`, "utf8").trim()})`);
+    } catch {
+      /* Gone, or hidden from this account. */
+    }
+  }
+  return writers;
+}
+// Proves nothing can be writing the files. On Linux the proof lasts until release, which rejects
+// if a writer came meanwhile; elsewhere it describes the moment of the call.
+async function holdState(p, files) {
+  const existing = files.filter((file) => !file.absent);
+  if (p.platform !== "linux") {
+    await writerScan(p, existing);
+    return { async release() {}, drop() {} };
+  }
+  const lease = await takeLease(existing.map((file) => file.path));
+  if (!lease.refused) return lease;
+  const { file, writer, reason } = lease.refused;
+  insist(writer, `Cannot prove ${file} unused: ${reason}`);
+  const writers = visibleWriters(existing);
+  throw new Error(
+    writers.length > 0
+      ? `State writer is active: process ${writers.join(", ")}. Close it first`
+      : `State writer is active: a process this account cannot see has ${file} open. Find and close it first: \`sudo lsof ${quote(file)}\``,
   );
 }
-function raced(message) {
-  return Object.assign(new Error(message), { raced: true });
-}
-async function writerScan(p, files) {
-  const existing = files.filter((file) => !file.absent);
-  if (p.platform === "darwin") {
-    const result = await command(
-      "/usr/sbin/lsof",
-      ["-nP", "-a", "-u", String(p.uid), "-F", "pfan", "--", ...existing.map((f) => f.path)],
-      [0, 1],
-    );
-    insist(
-      !result.stderr && (result.code === 0 || result.stdout === ""),
-      "Writer scan is unavailable",
-    );
-    let pid, access, descriptor;
-    for (const line of result.stdout.split("\n").filter(Boolean)) {
-      const value = line.slice(1);
-      if (line[0] === "p") {
-        insist(/^\d+$/.test(value), "Invalid writer PID");
-        pid = Number(value);
-        access = undefined;
-        descriptor = undefined;
-      } else if (line[0] === "f") {
-        descriptor = value;
-        access = undefined;
-      } else if (line[0] === "a") access = value;
-      else if (line[0] === "n")
-        insist(
-          pid && descriptor && existing.some((f) => f.path === value) && access === "r",
-          "State writer is active or access is unknown",
-        );
-      else throw new Error("Unknown writer scan output");
-    }
-    return;
-  }
-  const started = Date.now();
-  let descriptors = 0;
-  const bound = () =>
-    insist(
-      Date.now() - started < 10000 && descriptors < 100000,
-      "Writer scan exceeded proof bounds",
-    );
-  const names = fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  insist(names.length < 8192, "Process inventory exceeds proof bounds");
-  for (const name of names) {
-    bound();
-    const directory = `/proc/${name}`;
-    try {
-      if (fs.statSync(directory).uid !== p.uid || exited(directory)) continue;
-      const birth = processBirth(fs.readFileSync(`${directory}/stat`, "utf8"));
-      for (const fd of fs.readdirSync(`${directory}/fd`)) {
-        bound();
-        descriptors++;
-        try {
-          const stat = fs.statSync(`${directory}/fd/${fd}`, { bigint: true });
-          if (!existing.some((f) => f.device === String(stat.dev) && f.inode === String(stat.ino)))
-            continue;
-          const flags = /^flags:\s+([0-7]+)$/m.exec(
-            fs.readFileSync(`${directory}/fdinfo/${fd}`, "utf8"),
-          )?.[1];
-          insist(
-            flags && (parseInt(flags, 8) & 3) === 0,
-            "State writer is active or access flags are unavailable",
-          );
-        } catch (error) {
-          if (error.code !== "ENOENT" || fs.existsSync(`${directory}/fd/${fd}`)) throw error;
-        }
-      }
-      for (const line of fs.readFileSync(`${directory}/maps`, "utf8").split("\n").filter(Boolean)) {
-        const fields = line.split(/\s+/);
-        insist(fields.length >= 5, "Memory mapping proof unavailable");
-        if (fields[1].includes("w") && fields[1].includes("s"))
-          insist(
-            !existing.some(
-              (f) =>
-                f.inode === fields[4] &&
-                deviceText(f.device) ===
-                  fields[3]
-                    .split(":")
-                    .map((v) => BigInt(`0x${v}`).toString(16))
-                    .join(":"),
-            ),
-            "Writable shared state mapping is active",
-          );
-      }
-      if (processBirth(fs.readFileSync(`${directory}/stat`, "utf8")) !== birth)
-        throw raced("Process identity changed during writer scan");
-    } catch (error) {
-      if (["EACCES", "EPERM"].includes(error.code))
-        throw new Error(
-          `The system hides the open files of process ${name} (${fs.readFileSync(`${directory}/comm`, "utf8").trim()}), so the state cannot be proved unused`,
-          { cause: error },
-        );
-      if (error.code !== "ENOENT" || fs.existsSync(directory)) throw error;
-    }
-  }
-  for (const name of fs
-    .readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name) && !names.includes(name))) {
-    try {
-      if (fs.statSync(`/proc/${name}`).uid === p.uid)
-        throw raced("A process was born during writer proof");
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-  bound();
-}
-// Each attempt is a complete read-only proof. Only a process that came or went during the scan
-// earns another attempt; a found writer or an unreadable process never does.
-async function writerProof(p, files, scan = writerScan) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await scan(p, files);
-    } catch (error) {
-      if (attempt === 20 || !(error.raced || ["ENOENT", "ESRCH"].includes(error.code))) throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-// Before the service stops: could the proof required after the stop complete on this host at all?
+// Before the service stops: would the proof needed after the stop work here at all? Checked beside
+// every state file, both ways, because a lease that ignores writers would prove nothing.
 async function writerProofReady(p) {
-  if (p.platform === "linux") await writerProof(p, []);
+  if (p.platform !== "linux") return;
+  const existing = inventory(p).filter((file) => !file.absent);
+  for (const directory of new Set(existing.map((file) => path.dirname(file.path)))) {
+    const scratch = fs.mkdtempSync(path.join(directory, ".server-swap-lease-"));
+    try {
+      const probe = path.join(scratch, "probe");
+      const writer = fs.openSync(probe, "wx", 0o600);
+      let denied;
+      try {
+        denied = await takeLease([probe]);
+      } finally {
+        fs.closeSync(writer);
+      }
+      denied.drop?.();
+      insist(denied.refused?.writer, denied.refused?.reason ?? "an open writer went unnoticed");
+      const granted = await takeLease([probe]);
+      insist(!granted.refused, granted.refused?.reason);
+      await granted.release();
+    } catch (error) {
+      throw new Error(
+        `File leases do not work in ${directory}, so the swap could not prove the state unused after stopping the server: ${error.message}. They need a local file system, ${PERL} (on Debian or Ubuntu: \`sudo apt install perl-base\`) and leases enabled (\`sudo sysctl fs.leases-enable=1\`)`,
+        { cause: error },
+      );
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
 }
 async function quiescence(p, service) {
   insist((await service.observe()).stopped, "Service is not proved stopped");
   const before = inventory(p);
-  await writerProof(p, before);
-  insist(
-    canonical(inventory(p)) === canonical(before),
-    "State identity changed during writer proof",
-  );
+  const hold = await holdState(p, before);
+  try {
+    insist(
+      canonical(inventory(p)) === canonical(before),
+      "State identity changed during writer proof",
+    );
+    await hold.release();
+  } finally {
+    hold.drop();
+  }
   return before;
+}
+// What a person types to do by hand what this tool refuses to decide for them.
+function byHand(p, verb) {
+  const { manager, name, domain, configPath } = p.service;
+  if (manager === "launchd")
+    return verb === "stop"
+      ? `launchctl bootout ${domain}/${name}`
+      : `launchctl bootstrap ${domain} ${quote(configPath)}`;
+  const systemctl = manager === "systemd-user" ? "systemctl --user" : "sudo systemctl";
+  return verb === "stop"
+    ? `${systemctl} stop ${name}`
+    : `${systemctl} daemon-reload; ${systemctl} reset-failed ${name}; ${systemctl} start ${name}`;
 }
 function proveDarwinImage(output, expected) {
   let record = {};
@@ -595,10 +635,11 @@ function proveDarwinImage(output, expected) {
     "Running executable inode/device differs from the staged runtime",
   );
 }
-async function runtimeIdentity(p, release, service) {
+// allowStaleConfig: judge only what is running, before the config on disk is made to match it.
+async function runtimeIdentity(p, release, service, allowStaleConfig = false) {
   const observed = await service.observe();
   insist(
-    observed.active && observed.pid > 0 && !observed.reloadNeeded,
+    observed.active && observed.pid > 0 && (allowStaleConfig || !observed.reloadNeeded),
     "Service is not active with loaded current config",
   );
   const runtimePath = path.join(p.home, "userdata/server-runtime.json");
@@ -701,10 +742,10 @@ module.exports = {
   parseProperties,
   serviceAdapter,
   inventory,
-  writerScan,
-  writerProof,
+  holdState,
   writerProofReady,
   quiescence,
+  byHand,
   proveDarwinImage,
   runtimeIdentity,
 };

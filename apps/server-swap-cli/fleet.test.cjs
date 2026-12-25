@@ -135,6 +135,19 @@ test("fleet run fences changed digest and final drift on an earlier host", async
   assert.match(drift.laptop, /pending/);
 });
 
+test("a host that went back to its previous server ends the run and fails the command", async () => {
+  const rolledBack = { status: "rolled-back", planDigest: digest };
+  const result = await runUntilComplete(
+    { targets },
+    options,
+    clock(async () => rolledBack),
+  );
+  assert.equal(result.status, "rolled-back");
+  assert.equal(result.stoppedAt, "test");
+  assert.equal(exitCode({ status: "pending", targets: [{ observation: rolledBack }] }), 2);
+  assert.equal(exitCode(rolledBack), 0);
+});
+
 test("deadline expiry during observation cannot launch another host", async () => {
   let time = 0;
   const calls = [];

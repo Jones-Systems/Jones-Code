@@ -38,7 +38,9 @@ if (require.main === module)
 function exitCode(result) {
   const failures = ["unknown", "recovery-required", "failed-before-start", "timed-out", "error"];
   return failures.includes(result?.status) ||
-    result?.targets?.some((target) => failures.includes(target.observation?.status))
+    result?.targets?.some((target) =>
+      [...failures, "rolled-back"].includes(target.observation?.status),
+    )
     ? 2
     : 0;
 }

@@ -5,17 +5,21 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const childProcess = require("node:child_process");
+const { spawn } = childProcess;
 const F = require("./files.cjs");
 const {
   serviceAdapter,
-  writerProof,
+  inventory,
+  holdState,
   writerProofReady,
+  byHand,
   validateSystemdConfig,
   systemdWords,
   resolveServiceUser,
   proveDarwinImage,
 } = require("./native.cjs");
+const { quote } = require("./transport.cjs");
 
 const p = {
   uid: 1000,
@@ -132,43 +136,136 @@ test("an interrupted elevated config install can be repeated", async (t) => {
   assert.equal(fs.readFileSync(live.path, "utf8"), "new");
 });
 
-test("a writer proof repeats only when a process came or went during the scan", async () => {
-  let scans = 0;
-  await writerProof(p, [], async () => {
-    scans++;
-    if (scans === 1) throw Object.assign(new Error("born"), { raced: true });
-    if (scans === 2) throw Object.assign(new Error("exited"), { code: "ESRCH" });
+const linuxOnly = { skip: process.platform !== "linux" || process.getuid() === 0 };
+function stateFixture(t) {
+  // The name would break out of a careless script or shell command.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "server-swap-it's $(id) ")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "home");
+  const userdata = path.join(home, "userdata");
+  fs.mkdirSync(userdata, { recursive: true });
+  const database = path.join(userdata, "statev2.sqlite");
+  fs.writeFileSync(path.join(userdata, "environment-id"), "fixture\n");
+  fs.writeFileSync(database, "database");
+  const plan = {
+    platform: "linux",
+    uid: process.getuid(),
+    home,
+    stateFiles: ["userdata/environment-id", "userdata/statev2.sqlite", "userdata/settings.json"],
+  };
+  // Resolves once the other process has the database open for writing.
+  async function writer(program) {
+    const child = spawn(program, ["-c", 'exec 3>>"$0"; echo open; read -r line', database]);
+    t.after(() => child.kill("SIGKILL"));
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    return () =>
+      new Promise((resolve) => {
+        child.once("close", resolve);
+        child.kill("SIGKILL");
+      });
+  }
+  return { root, userdata, database, plan, writer, hold: () => holdState(plan, inventory(plan)) };
+}
+
+test("an open writer is refused whether or not this account can see it", linuxOnly, async (t) => {
+  const f = stateFixture(t);
+  const close = await f.writer("/bin/sh");
+  await assert.rejects(f.hold(), /writer is active: process \d+ \(sh\)\. Close it first/);
+  await close();
+  // The kernel hides the descriptors of a program its own user cannot read.
+  const program = path.join(f.root, "hidden");
+  fs.copyFileSync("/bin/sh", program);
+  fs.chmodSync(program, 0o111);
+  const closeHidden = await f.writer(program);
+  await assert.rejects(f.hold(), (error) => {
+    assert.match(error.message, /this account cannot see/);
+    assert.ok(error.message.endsWith(`\`sudo lsof ${quote(f.database)}\``));
+    return true;
   });
-  assert.equal(scans, 3);
-  await assert.rejects(
-    writerProof(p, [], async () => {
-      scans++;
-      throw new Error("State writer is active");
-    }),
-    /writer is active/,
-  );
-  assert.equal(scans, 4);
+  await closeHidden();
+  await (await f.hold()).release();
 });
 
 test(
-  "a process whose open files are hidden is named before the service would stop",
-  { skip: !fs.existsSync("/proc/self/fd") || process.getuid() === 0 },
+  "held state tolerates readers and reports any writer that came meanwhile",
+  linuxOnly,
   async (t) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "server-swap-hidden-"));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    // The kernel hides the descriptors of a program its own user cannot read.
-    const program = path.join(root, "hidden-sleep");
-    fs.copyFileSync("/usr/bin/sleep", program);
-    fs.chmodSync(program, 0o111);
-    const child = spawn(program, ["30"], { stdio: "ignore" });
-    t.after(() => child.kill("SIGKILL"));
-    await new Promise((resolve) => child.once("spawn", resolve));
-    await assert.rejects(
-      writerProofReady({ platform: "linux", uid: process.getuid() }),
-      /hides the open files of process \d+ \(.+\)/,
-    );
+    const f = stateFixture(t);
+    const held = await f.hold();
+    assert.equal(fs.readFileSync(f.database, "utf8"), "database");
+    await held.release();
+    const real = childProcess.spawn;
+    t.after(() => {
+      childProcess.spawn = real;
+    });
+    let helper;
+    childProcess.spawn = (...args) => (helper = real(...args));
+    const broken = await f.hold();
+    fs.closeSync(fs.openSync(f.database, "a"));
+    await assert.rejects(broken.release(), /opened a state file for writing/);
+    // Ended by the signal itself. A handler can miss it and freeze the writer for 45 seconds.
+    assert.equal(os.constants.signals[helper.signalCode], os.constants.signals.SIGIO);
+    // Released state is free at once, so the server that starts next never waits for this tool.
+    await (await f.hold()).release();
+    const started = Date.now();
+    fs.closeSync(fs.openSync(f.database, "a"));
+    assert.ok(Date.now() - started < 1000);
   },
 );
+
+test(
+  "a host where leases cannot work is refused by name before the service would stop",
+  linuxOnly,
+  async (t) => {
+    const f = stateFixture(t);
+    await writerProofReady(f.plan);
+    const real = childProcess.spawn;
+    t.after(() => {
+      childProcess.spawn = real;
+    });
+    const answer = (script) => () => spawn("/bin/sh", ["-c", script]);
+    for (const [stub, reason] of [
+      [() => spawn("/nonexistent/perl"), /ENOENT.*`sudo apt install perl-base`/],
+      [
+        answer("echo '0 22 Invalid argument'"),
+        /Invalid argument.*`sudo sysctl fs\.leases-enable=1`/,
+      ],
+      [answer("echo held; read -r line; echo kept"), /an open writer went unnoticed/],
+      [answer("exit 1"), /could not hold the state files/],
+    ]) {
+      childProcess.spawn = stub;
+      await assert.rejects(writerProofReady(f.plan), (error) => {
+        assert.match(error.message, reason);
+        assert.ok(error.message.startsWith(`File leases do not work in ${f.userdata}`));
+        return true;
+      });
+    }
+    assert.deepEqual(fs.readdirSync(f.userdata).sort(), ["environment-id", "statev2.sqlite"]);
+  },
+);
+
+test("the way back clears the manager's failure count, and by-hand commands match the manager", async () => {
+  const commands = [];
+  const service = serviceAdapter(p, async (file, args) => {
+    commands.push(args.slice(1));
+    if (args.includes("reset-failed")) throw new Error("nothing to reset");
+    return { stdout: "", code: 0 };
+  });
+  await service.start({ resetFailures: true });
+  assert.deepEqual(commands, [
+    ["reset-failed", "t3code.service"],
+    ["start", "t3code.service"],
+  ]);
+  const by = (service, verb) => byHand({ service: { ...p.service, ...service } }, verb);
+  assert.equal(by({}, "stop"), "systemctl --user stop t3code.service");
+  assert.equal(
+    by({ manager: "systemd-system" }, "start"),
+    "sudo systemctl daemon-reload; sudo systemctl reset-failed t3code.service; sudo systemctl start t3code.service",
+  );
+  const launchd = { manager: "launchd", domain: "gui/501", configPath: "/a b/t3.plist" };
+  assert.equal(by(launchd, "start"), "launchctl bootstrap gui/501 '/a b/t3.plist'");
+  assert.equal(by(launchd, "stop"), "launchctl bootout gui/501/t3code.service");
+});
 
 test("launchd bootout readback distinguishes absent service from manager failure", async () => {
   const plan = {

@@ -137,7 +137,12 @@ test("detached worker keeps an immutable snapshot and is launched once", async (
   };
   const deps = { core: f.core, spawn: launch };
   assert.equal((await workerMain(["launch", f.plan], deps)).status, "launched");
-  assert.equal((await workerMain(["launch", f.plan], deps)).status, "launched");
+  const repeated = await workerMain(["launch", f.plan], deps);
+  assert.equal(repeated.status, "launched");
+  assert.match(
+    repeated.reason,
+    /`server-swap status '.*process 12345 has ended, '.*worker\.log' says why.*`server-swap apply '/,
+  );
   assert.equal(starts, 1);
   assert.equal(
     fs.readFileSync(path.join(f.transactionDir, "worker-launch", "plan.json"), "utf8"),

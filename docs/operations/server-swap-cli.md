@@ -31,12 +31,18 @@ node apps/server-swap-cli/cli.cjs rollback /absolute/host-plan.json
 ```
 
 `plan` and `apply` refuse while the server is still running when the disk lacks
-room for the backup, or when Linux hides the open files of one of the operator's
-processes. The swap must prove after the stop that nothing else has the database
-open, and it cannot prove that about a process it cannot inspect. The message
-names the process. `ssh-agent` and the `(sd-pam)` process of a systemd user
-session are hidden this way, so a host with such a session is refused. A refusal
-leaves no transaction behind.
+room for the backup, or when a later step could not prove that nothing else is
+writing the state. A refusal leaves no transaction behind and says what to fix.
+
+On Linux that proof is a read lease on every state file, held while the backup
+is copied and released before any server starts. The kernel grants one only when
+no process of any user has the file open for writing, so processes whose open
+files Linux hides, such as `ssh-agent`, no longer matter. Leases need a local
+file system, `/usr/bin/perl` (Debian and Ubuntu always include it, in
+`perl-base`), and `fs.leases-enable=1`, which is the default. To test them,
+`plan` and `apply` briefly create and remove a `.server-swap-lease-*` directory
+beside the state files. An empty one left by a crash can be deleted. macOS uses
+`lsof` instead.
 
 Use an independent terminal or SSH session, outside the server being stopped.
 The CLI rejects running inside that service's process ownership. Pause active
@@ -197,8 +203,8 @@ observe its journal, verify its commit, then advance. The example sets a
 15-minute overall deadline and two-second polling interval. The deadline must
 be 1 second–30 minutes; polling must be 100 milliseconds–30 seconds and within
 the deadline. Every SSH call is capped by the remaining deadline. Unknown
-outcomes, failed-before-start, recovery-required, changed plan digests and
-deadline expiry stop progression and return exit code 2. Invalid input returns
+outcomes, failed-before-start, recovery-required, rolled-back, changed plan digests
+and deadline expiry stop progression and return exit code 2. Invalid input returns
 exit code 1. Output names the stopping host; the laptop handoff stays pending.
 All hosts are revalidated after the final host finishes.
 
@@ -236,31 +242,46 @@ Fleet status revalidates that identity before offering the laptop handoff.
 
 `rollback` is the way back from an interrupted or failed swap. Run it directly;
 it needs no `reconcile` first and can be repeated if it is interrupted itself.
-Errors and `status` (field `next`) name the exact command for the current state:
+Every refusal, and `status` in its `next` field, prints the exact command to run
+next, including the ones to type by hand. Read that first; this table is the
+overview:
 
-| Interrupted                               | Go back                                   | Continue instead                                |
-| ----------------------------------------- | ----------------------------------------- | ----------------------------------------------- |
-| Before or during the stop                 | `rollback`                                | `reconcile`, then `resume`                      |
-| During the backup, or with a full disk    | `rollback`                                | Free the space, then `reconcile`, then `resume` |
-| While installing configuration, or reload | `rollback`                                | `reconcile`, then `resume`                      |
-| At the start; the new server is running   | Not offered                               | `reconcile`                                     |
-| At the start; stopped, data unchanged     | `rollback`                                | Not offered; roll back and make a new plan      |
-| At the start; the new server changed data | Not offered                               | `reconcile` once the new server is healthy      |
-| By a host restart                         | `rollback` if the previous server came up | `reconcile` if the new one did                  |
+| Situation                                           | What to do                                                       |
+| --------------------------------------------------- | ---------------------------------------------------------------- |
+| Server stopped, data untouched                      | `rollback`; to continue instead, `reconcile`, then `resume`      |
+| Previous server running again, also after a restart | `rollback` closes the swap and keeps it                          |
+| New server running, also after a restart or by hand | `reconcile` keeps it and installs its configuration              |
+| New server keeps failing to start                   | Stop it with the printed command, then `rollback`                |
+| Previous server came back, wrote data and went down | Start it with the printed command, then `rollback`               |
+| New server wrote data and went down                 | Start it again, then `reconcile`; or put the backup back by hand |
+| Swap finished, but its server is down               | Start it with the printed command, then repeat the command       |
+| Worker launched, but `status` stays `not-started`   | Read the printed `worker.log`, then `apply` on that host         |
 
 Rollback never stops a server, never copies data back and never deletes a backup.
 It restores the previous configuration and starts the previous release only when
 the service is stopped, no process can write the state, the release matches its
-inventory, and every state file is exactly as that release left it. If any of
-these cannot be proved, it starts nothing and says why. An unfinished backup has
-no receipt; it is renamed to `backup.incomplete-*` and never used. A completely
-full disk needs a few kilobytes freed first, because each step is recorded before
-it runs. After `rolled-back`, use a new plan ID for the next attempt.
+inventory, and every state file is exactly as that release left it. Merely
+reading the database does not count as a change. If any of these cannot be
+proved, it starts nothing and says why.
+
+The tool can tell which release is installed, but not which one wrote the data.
+Where it asks, for example "If only the previous release has used the data",
+check before choosing: starting an old release on data a newer one changed can
+damage it. If the new release was installed by hand before the stop was recorded,
+used, and then replaced by the previous configuration again, the tool cannot
+notice.
+
+An unfinished backup has no receipt; it is renamed to `backup.incomplete-*` and
+never used. A swap closed by `reconcile` without a complete backup says
+`backup: "missing"`. A completely full disk needs a few kilobytes freed first,
+because each step is recorded before it runs. After `rolled-back`, use a new plan
+ID for the next attempt.
 
 After target startup may have written data, the CLI does not automatically put
-back an old database or start an old binary against advanced state. It preserves
-the backup and current state for a separately qualified recovery. Backups are
-retained; this CLI has no cleanup or delete command.
+back an old database or start an old binary against advanced state. When a
+complete backup exists, the refusal prints one command that puts it back by hand
+and moves the current files aside, so neither copy is lost. Backups are retained;
+this CLI has no cleanup or delete command.
 
 ## Package and check
 

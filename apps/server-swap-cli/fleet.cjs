@@ -113,6 +113,8 @@ async function main(argv) {
   };
 }
 
+// Ends a fleet run without a commit.
+const ENDED = ["unknown", "failed-before-start", "recovery-required", "rolled-back", "timed-out"];
 async function runUntilComplete(manifest, options, dependencies = {}) {
   const { timeoutMs, pollMs } = options;
   if (
@@ -189,14 +191,7 @@ async function runUntilComplete(manifest, options, dependencies = {}) {
       record.observation = observation;
       if (observation.status === "committed") break;
       if (!["launched", "in-progress", "not-started"].includes(observation.status)) {
-        const status = [
-          "unknown",
-          "failed-before-start",
-          "recovery-required",
-          "timed-out",
-        ].includes(observation.status)
-          ? observation.status
-          : "unknown";
+        const status = ENDED.includes(observation.status) ? observation.status : "unknown";
         return report(
           status,
           target.id,
@@ -218,11 +213,7 @@ async function runUntilComplete(manifest, options, dependencies = {}) {
     const observation = await observe(target, "reconcile");
     results[index].observation = observation;
     if (observation.status !== "committed") {
-      const status = ["unknown", "failed-before-start", "recovery-required", "timed-out"].includes(
-        observation.status,
-      )
-        ? observation.status
-        : "unknown";
+      const status = ENDED.includes(observation.status) ? observation.status : "unknown";
       return report(
         status,
         target.id,
