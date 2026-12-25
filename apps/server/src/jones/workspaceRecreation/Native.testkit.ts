@@ -7,7 +7,6 @@ import * as NodeCryptoService from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { vi } from "vite-plus/test";
 import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ServerConfig from "../../config.ts";
@@ -333,7 +332,8 @@ export const nativeCases: Record<string, () => Promise<void>> = {
       await commit(checkout, "filtered asset");
       await NodeFSP.rm(checkout, { recursive: true });
       const source = await missingSource(repo, checkout);
-      vi.stubEnv("GIT_CONFIG_GLOBAL", userConfig);
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = userConfig;
       try {
         await recreate({
           cwd: repo,
@@ -342,7 +342,8 @@ export const nativeCases: Record<string, () => Promise<void>> = {
           alternatePath: NodePath.join(root, "alternate"),
         });
       } finally {
-        vi.unstubAllEnvs();
+        if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previous;
       }
       NodeAssert.equal(
         await NodeFSP.readFile(NodePath.join(checkout, "asset.bin"), "utf8"),
@@ -624,7 +625,8 @@ export const nativeCases: Record<string, () => Promise<void>> = {
       await g(repo, ["config", "filter.fixture.required", "true"]);
       const userConfig = NodePath.join(root, "gitconfig");
       await NodeFSP.writeFile(userConfig, '[filter "fixture"]\nsmudge = sed s/pointer/content/\n');
-      vi.stubEnv("GIT_CONFIG_GLOBAL", userConfig);
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = userConfig;
       try {
         const workflow = Layer.effect(
           GitWorkflowService,
@@ -674,7 +676,8 @@ export const nativeCases: Record<string, () => Promise<void>> = {
           "content\n",
         );
       } finally {
-        vi.unstubAllEnvs();
+        if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previous;
       }
     }),
   "a bounded population command allows a slow required filter to finish": () =>
