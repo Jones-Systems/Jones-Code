@@ -17,8 +17,7 @@
     "apps/server/src/jones/processPlacement/processPlacementRuntime.test.ts",
     "apps/server/src/jones/processPlacement/scopedCommand.test.ts",
     "apps/server/src/jones/processPlacement/scopedCommand.ts",
-    "apps/server/src/jones/processPlacement/macWorkloadPriority.ts",
-    "apps/server/src/jones/processPlacement/macWorkloadPriority.test.ts"
+    "apps/server/src/jones/processPlacement/macWorkloadPriority.ts"
   ],
   "hookPaths": [
     "apps/server/src/process/ProcessLauncher.ts",
