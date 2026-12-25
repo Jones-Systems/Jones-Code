@@ -1,0 +1,494 @@
+From 6cfb05f4bdeec629169aa62e1efa91a582870d04 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:33:30 +0000
+Subject: [PATCH 1/3] fix(web): show only failed update requests as errors
+
+The build status in Connections put the answer to every update request in
+its red error line. A download the host had accepted read "Operation <id>:
+running." as an error and hid the host's own progress until the next
+request, and a cancelled review or a stopped download looked like a failure.
+
+"Read operation status" had the opposite fault: when the host did not
+answer, or answered without the requested receipt, nothing was shown.
+
+Leave accepted work to the host status, show a cancelled review, a stopped
+download and a plan hand-off as plain notes, and say when the exact outcome
+could not be read. Refused, failed and unconfirmed requests stay errors.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../src/jones/installStatus/connectionHost.ts | 25 +++++++---
+ apps/web/src/jones/installStatus/execution.ts |  5 +-
+ .../src/jones/updates/JonesBuildStatus.tsx    |  4 ++
+ .../src/jones/updates/JonesUpdateControls.tsx | 46 ++++++++++++++---
+ .../updates/productionReview.browser.test.tsx | 49 +++++++++++++++++++
+ 5 files changed, 113 insertions(+), 16 deletions(-)
+
+diff --git a/apps/web/src/jones/installStatus/connectionHost.ts b/apps/web/src/jones/installStatus/connectionHost.ts
+index 766d30838a..b2859c2fd6 100644
+--- a/apps/web/src/jones/installStatus/connectionHost.ts
++++ b/apps/web/src/jones/installStatus/connectionHost.ts
+@@ -83,14 +83,16 @@ export function connectionExecutorHost(
+         : authority.wait(() => chooseRecoveryPolicy(input), null),
+   };
+ }
+-export async function readUnresolvedJonesExecution(environmentId: EnvironmentId) {
++/** Resolves false when some outstanding request got no exact answer. */
++export async function readUnresolvedJonesExecution(environmentId: EnvironmentId): Promise<boolean> {
+   await webJonesJournal.load();
++  let answered = true;
+   const native = webJonesJournal
+     .getSnapshot()
+     .duties.find((d) => d.environmentId === environmentId && d.kind === "native");
+   if (native?.native !== undefined) {
+     const result = await requestInstallPlan({ type: "read", commandId: native.native.commandId });
+-    await reconcileNativeJonesDuty(result);
++    answered = await reconcileNativeJonesDuty(result);
+   }
+   const canRead = () =>
+     readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted";
+@@ -122,18 +124,25 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
+       if (!canRead()) return "stop";
+       if (exact.receipt?.operationId === exact.operationId)
+         await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
++      else answered = false;
+     }
+     return "read";
+   };
+ 
+   const operationIds = pendingJonesOperationIds(environmentId);
+-  for (let offset = 0; offset < operationIds.length && canRead(); offset += 32) {
++  for (let offset = 0; offset < operationIds.length; offset += 32) {
+     const batch = operationIds.slice(offset, offset + 32);
+     const result = await readBatch(batch);
+-    if (result === "stop") return;
+-    if (result === "split" && batch.length > 1) {
+-      // One unreadable ledger entry can fail the entire batch. Read each ID independently.
+-      for (const id of batch) if ((await readBatch([id])) === "stop") return;
+-    }
++    if (result === "stop") return false;
++    if (result === "read") continue;
++    if (batch.length === 1) answered = false;
++    // One unreadable ledger entry can fail the entire batch. Read each ID independently.
++    else
++      for (const id of batch) {
++        const single = await readBatch([id]);
++        if (single === "stop") return false;
++        if (single === "split") answered = false;
++      }
+   }
++  return answered;
+ }
+diff --git a/apps/web/src/jones/installStatus/execution.ts b/apps/web/src/jones/installStatus/execution.ts
+index 7ffc800ba1..f0bfaf3f5c 100644
+--- a/apps/web/src/jones/installStatus/execution.ts
++++ b/apps/web/src/jones/installStatus/execution.ts
+@@ -35,6 +35,7 @@ import { operationAdmissionMessage } from "./copy";
+ 
+ const unknownMessage =
+   "The request may have been accepted. Its effect is unknown. Read its exact outcome; nothing will be resent.";
++export const stoppedJonesDownloadMessage = "Download stopped. Nothing was installed.";
+ export const unconfirmedJonesStopMessage =
+   "Stop is not confirmed. Read its exact operation; nothing will be resent.";
+ export function unresolvedJonesExecution(
+@@ -388,7 +389,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
+         ...(stopped.receipt === undefined ? {} : { receipt: stopped.receipt }),
+         message:
+           stopped.receipt?.stop?.result === "stopped"
+-            ? "Download stopped. Nothing was installed."
++            ? stoppedJonesDownloadMessage
+             : unconfirmedJonesStopMessage,
+       };
+     if (
+@@ -480,7 +481,7 @@ export function stopWebJonesDownload(
+       const settled = await journal.reconcileReceipt(receipt);
+       return settled && !journal.getSnapshot().duties.some((d) => d.id === stopId)
+         ? receipt.stop?.result === "stopped"
+-          ? "Download stopped. Nothing was installed."
++          ? stoppedJonesDownloadMessage
+           : "The exact Stop result was recorded. Review installation separately."
+         : unconfirmedJonesStopMessage;
+     } catch (error) {
+diff --git a/apps/web/src/jones/updates/JonesBuildStatus.tsx b/apps/web/src/jones/updates/JonesBuildStatus.tsx
+index 8ecd8e407a..cf5b058fbf 100644
+--- a/apps/web/src/jones/updates/JonesBuildStatus.tsx
++++ b/apps/web/src/jones/updates/JonesBuildStatus.tsx
+@@ -162,6 +162,7 @@ export function JonesBuildStatus({
+   installedComparison = null,
+   pending = false,
+   actionError = null,
++  actionNotice = null,
+   layout = "inline",
+   renderExtraAction,
+   check,
+@@ -178,6 +179,8 @@ export function JonesBuildStatus({
+   readonly installedComparison?: JonesInstalledComparison | null;
+   readonly pending?: boolean;
+   readonly actionError?: string | null;
++  /** What became of the last request when nothing went wrong and no host status reports it. */
++  readonly actionNotice?: string | null;
+   readonly layout?: JonesBuildStatusLayout;
+   /** An action that starts its own update attempt calls `onAttempt` to clear older feedback. */
+   readonly renderExtraAction?: ((onAttempt: () => void) => ReactNode) | undefined;
+@@ -415,6 +418,7 @@ export function JonesBuildStatus({
+       },
+     freshnessReason !== undefined && { text: freshnessReason, tone: "muted" },
+     check !== undefined && FAILED_CHECKS.has(check.kind) && { text: check.text, tone: "error" },
++    actionNotice ? { text: actionNotice, tone: "muted" } : null,
+     // An operation's own phase (stopped, restarting); its idle headline repeats the host message.
+     operation !== undefined &&
+       operation.headline !== presentation.message && { text: operation.headline, tone: "muted" },
+diff --git a/apps/web/src/jones/updates/JonesUpdateControls.tsx b/apps/web/src/jones/updates/JonesUpdateControls.tsx
+index b5fe03842c..335eff0af6 100644
+--- a/apps/web/src/jones/updates/JonesUpdateControls.tsx
++++ b/apps/web/src/jones/updates/JonesUpdateControls.tsx
+@@ -23,6 +23,7 @@ import {
+   pendingJonesOperationIds,
+   reconcileJonesExecution,
+   stopWebJonesDownload,
++  stoppedJonesDownloadMessage,
+   unconfirmedJonesStopMessage,
+ } from "../installStatus/execution";
+ import { useJonesExecutionJournal } from "../installStatus/executionJournal";
+@@ -94,6 +95,18 @@ const installedSourceAncestryAtom = Atom.family((key: string): AncestryAtom => {
+     );
+ });
+ 
++const unreadOutcomeMessage = "The exact outcome is unavailable. Nothing will be resent.";
++
++/** Phases of an accepted request that the host's own status describes. */
++const HOST_REPORTED_PHASES: ReadonlySet<string> = new Set([
++  "accepted",
++  "running",
++  "stop-requested",
++  "adopting",
++  "handed-off",
++  "completed",
++]);
++
+ /** Jones main-build status for one host. Download and Install stay separate host actions. */
+ export function JonesUpdateControls({
+   environmentId,
+@@ -196,17 +209,21 @@ export function JonesUpdateControls({
+   });
+   const inFlight = useRef(false);
+   const [actionError, setActionError] = useState<string | null>(null);
++  const [actionNotice, setActionNotice] = useState<string | null>(null);
+   const [unconfirmedStop, setUnconfirmedStop] = useState<string | null>(null);
+   const showOperationFeedback = (message: string | null, operationId?: string) => {
+     const unconfirmed = message === unconfirmedJonesStopMessage && operationId !== undefined;
++    const stopped = message === stoppedJonesDownloadMessage;
+     setUnconfirmedStop(unconfirmed ? operationId : null);
+-    setActionError(unconfirmed ? null : message);
++    setActionNotice(stopped ? message : null);
++    setActionError(unconfirmed || stopped ? null : message);
+   };
+   const run = async (input: JonesBuildRequest) => {
+     if (inFlight.current) return;
+     inFlight.current = true;
+     setPending(true);
+     setActionError(null);
++    setActionNotice(null);
+     setUnconfirmedStop(null);
+     await (async () => {
+       if (input.action === "install" || input.action === "download") {
+@@ -256,7 +273,8 @@ export function JonesUpdateControls({
+               })
+             : resolveDownloadAction({ environmentId, targetSource, ...host.readLatest() });
+         if (proposed.kind !== "ready") {
+-          setActionError(proposed.message);
++          if (proposed.code === "cancelled") setActionNotice(proposed.message);
++          else setActionError(proposed.message);
+           return;
+         }
+         const result = await executeWebJonesAction({
+@@ -267,7 +285,14 @@ export function JonesUpdateControls({
+           host,
+           ...(proposed.review === undefined ? {} : { review: proposed.review }),
+         });
+-        showOperationFeedback(result.message, result.receipt?.operationId);
++        const handedToPlan = result.receipt === undefined && result.state === undefined;
++        if (result.kind === "accepted" && handedToPlan) setActionNotice(result.message);
++        else if (
++          result.kind !== "accepted" ||
++          result.message === unconfirmedJonesStopMessage ||
++          (result.receipt !== undefined && !HOST_REPORTED_PHASES.has(result.receipt.phase))
++        )
++          showOperationFeedback(result.message, result.receipt?.operationId);
+         return;
+       }
+       if (input.action === "check") {
+@@ -330,6 +355,7 @@ export function JonesUpdateControls({
+             ? unconfirmedJonesStopMessage
+             : null)
+         }
++        actionNotice={actionNotice}
+         layout={layout}
+         check={jonesCheckOutcome(observation.state)}
+         operation={
+@@ -424,9 +450,17 @@ export function JonesUpdateControls({
+             size="xs"
+             variant="outline"
+             onClick={() => {
+-              void readUnresolvedJonesExecution(environmentId).catch(() =>
+-                setActionError("The exact outcome is unavailable. Nothing will be resent."),
+-              );
++              void readUnresolvedJonesExecution(environmentId)
++                .catch(() => false)
++                .then((answered) =>
++                  setActionError((shown) =>
++                    answered
++                      ? shown === unreadOutcomeMessage
++                        ? null
++                        : shown
++                      : unreadOutcomeMessage,
++                  ),
++                );
+             }}
+           >
+             Read operation status
+diff --git a/apps/web/src/jones/updates/productionReview.browser.test.tsx b/apps/web/src/jones/updates/productionReview.browser.test.tsx
+index a8233425ab..8fee284460 100644
+--- a/apps/web/src/jones/updates/productionReview.browser.test.tsx
++++ b/apps/web/src/jones/updates/productionReview.browser.test.tsx
+@@ -598,6 +598,55 @@ describe("production web review authority", () => {
+     expect(h.native).not.toHaveBeenCalled();
+   });
+ 
++  it("alarms about a request that failed, not about accepted or cancelled ones", async () => {
++    await using _fixture = await fixture();
++    const { a, b } = hosts();
++    const alerts = () =>
++      [...container.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
++    await draw("connections", b);
++    await click("Install");
++    await act(async () => h.confirmations[0]!(false));
++    expect(container.textContent).toContain("Nothing was sent.");
++    expect(alerts()).toEqual([]);
++
++    const { stagedHandle: _stage, ...unstaged } = state(a, true);
++    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
++    await draw("connections", a);
++    await click("Download");
++    expect(h.operation).toHaveBeenCalledOnce();
++    const { operationId } = h.operation.mock.calls[0]![0].input.input as JonesOperationStartInput;
++    h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
++    await draw("connections", a);
++    expect(alerts()).toEqual([]);
++    expect(container.querySelector('[role="status"]')?.textContent).toBe("downloading");
++
++    const unavailable = ["The exact outcome is unavailable. Nothing will be resent."];
++    await click("Read operation status");
++    expect(alerts()).toEqual(unavailable);
++    h.canRead.add(a);
++    h.operation.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("offline")) });
++    await click("Read operation status");
++    expect(alerts()).toEqual(unavailable);
++    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt: null }] }));
++    await click("Read operation status");
++    expect(alerts()).toEqual(unavailable);
++    const { receipt } = webJonesJournal.getSnapshot().duties.find((d) => d.id === operationId)!;
++    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt }] }));
++    await click("Read operation status");
++    expect(alerts()).toEqual([]);
++
++    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
++    await draw("connections", a);
++    h.stop.mockImplementation(async ({ input }) => {
++      await input.beforeSend?.();
++      const stop = { stopId: input.input.stopId, requestedAt: receipt!.updatedAt };
++      return success({ ...receipt, phase: "stopped", stop: { ...stop, result: "stopped" } });
++    });
++    await click("Stop download");
++    expect(container.textContent).toContain("Download stopped. Nothing was installed.");
++    expect(alerts()).toEqual([]);
++  });
++
+   it.each(["running", "already settled"] as const)(
+     "reconciles legacy unsupported in Connections with a %s download",
+     async (outcome) => {
+-- 
+2.43.0
+
+
+From 2d51a6ef260ccc1a7ec44937bab06d2e043422f5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:35:52 +0000
+Subject: [PATCH 2/3] fix(web): settle an unconfirmed decision when its request
+ leaves the list
+
+On a receiver without the newer request review, a decision whose reply was
+lost is marked unconfirmed until the receiver answers. Only a request that
+was still listed with another status cleared the mark, but denied and
+dispatched requests leave the list. "Decision could not be confirmed"
+then stayed on Requests until the app was reloaded, and the newer review
+could not take over for that receiver.
+
+Keep the mark only while the receiver still lists the request as held.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ apps/web/src/jones/remoteAdmission/store.test.ts | 13 +++++++++++++
+ apps/web/src/jones/remoteAdmission/store.ts      | 11 +++++++----
+ 2 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/apps/web/src/jones/remoteAdmission/store.test.ts b/apps/web/src/jones/remoteAdmission/store.test.ts
+index 4a5935c5a2..3807f5b2c0 100644
+--- a/apps/web/src/jones/remoteAdmission/store.test.ts
++++ b/apps/web/src/jones/remoteAdmission/store.test.ts
+@@ -66,6 +66,19 @@ describe("owner request state", () => {
+     expect(actionableAdmissions(other.getSnapshot())).toHaveLength(1);
+   });
+ 
++  it("settles an uncertain decision once the receiver no longer lists its request", async () => {
++    const held = admissionFixture();
++    const request = vi.fn().mockResolvedValue(admissionSnapshot());
++    const store = createAdmissionStore(request);
++    await store.refresh();
++    request.mockRejectedValueOnce(new Error("reply lost"));
++    await store.decide({ id: held.id, bindingDigest: held.bindingDigest, decision: "deny" });
++    expect(store.getSnapshot().error).toContain("Decision could not be confirmed.");
++    request.mockResolvedValue(admissionSnapshot([]));
++    await store.refresh();
++    expect(store.getSnapshot()).toMatchObject({ error: null, unconfirmed: new Set() });
++  });
++
+   it("removes a confirmed denial immediately even when server refresh fails", async () => {
+     const held = admissionFixture();
+     const request = vi.fn().mockResolvedValue(admissionSnapshot());
+diff --git a/apps/web/src/jones/remoteAdmission/store.ts b/apps/web/src/jones/remoteAdmission/store.ts
+index 82617b8913..321c2c9c12 100644
+--- a/apps/web/src/jones/remoteAdmission/store.ts
++++ b/apps/web/src/jones/remoteAdmission/store.ts
+@@ -114,10 +114,13 @@ export function createAdmissionStore(
+         if (started === epoch) {
+           refreshFailures = 0;
+           retryAt = 0;
+-          const unconfirmed = new Set(state.unconfirmed);
+-          for (const record of result.pending) {
+-            if (record.status !== "held") unconfirmed.delete(admissionBindingKey(record));
+-          }
++          // Denied and dispatched requests leave the list, so only a held one is still open.
++          const unconfirmed = new Set(
++            result.pending.flatMap((record) => {
++              const key = admissionBindingKey(record);
++              return record.status === "held" && state.unconfirmed.has(key) ? [key] : [];
++            }),
++          );
+           publish({
+             snapshot: accept(result),
+             loadFailed: false,
+-- 
+2.43.0
+
+
+From 50e201840ad75995140756d88815e4ce875bf6ad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:41:16 +0000
+Subject: [PATCH 3/3] fix(web): keep the next checklist item typed while one is
+ being added
+
+Adding a checklist item cleared the field when the server answered, whatever
+stood in it by then. Someone listing several items types the next one while the
+first is still on its way, so over a slow connection that next item was wiped,
+in the side panel and in the chat card.
+
+Clear the field only when it still holds the item that was added. The panel's
+status and note for the next item follow the same rule.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../ThreadChecklistChatCard.tsx               |  3 +-
+ .../ThreadChecklistPanel.browser.test.tsx     | 40 +++++++++++++++++++
+ .../threadChecklist/ThreadChecklistPanel.tsx  |  7 ++--
+ 3 files changed, 46 insertions(+), 4 deletions(-)
+
+diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx
+index b205f10820..4b1247bbc7 100644
+--- a/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx
++++ b/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx
+@@ -114,7 +114,8 @@ export function ThreadChecklistChatCardView(props: {
+       .onAddItem({ checklistId: target, text, status: "open" })
+       .catch(() => false);
+     setSubmitting(false);
+-    if (ok) setDraft("");
++    // Keep what was typed for the next item while this one was being added.
++    if (ok) setDraft((current) => (current === draft ? "" : current));
+   };
+ 
+   return shell(
+diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
+index 5d83dabc9f..25f813a017 100644
+--- a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
++++ b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
+@@ -522,6 +522,46 @@ describe("ThreadChecklist web components", () => {
+     expect(onOpenInSidePanel).toHaveBeenCalledWith("qa");
+   });
+ 
++  it.each([
++    { place: "thread-checklist-panel", input: "thread-checklist-add-input" },
++    { place: "thread-checklist-chat-card", input: "thread-checklist-chat-card-add-input" },
++  ])("keeps the next item typed in $place while one is being added", async ({ place, input }) => {
++    const answers: Array<(ok: boolean) => void> = [];
++    const onAddItem = vi.fn<ThreadChecklistCallbacks["onAddItem"]>(
++      () => new Promise((resolve) => answers.push(resolve)),
++    );
++    const state = viewState([orderedSeed()]);
++    const callbacks = noopCallbacks({ onAddItem });
++    await using screen = await render(
++      <div>
++        <ThreadChecklistPanelView
++          state={state}
++          callbacks={callbacks}
++          selectedChecklistId={null}
++          onSelectChecklist={() => undefined}
++        />
++        <ThreadChecklistChatCardView state={state} callbacks={callbacks} checklistId="default" />
++      </div>,
++    );
++    const field = screen.getByTestId(input);
++    const add = screen.getByTestId(place).getByRole("button", { name: "Add", exact: true });
++    await userEvent.fill(field, "Echo");
++    await add.click();
++    await vi.waitFor(() => expect(answers).toHaveLength(1));
++
++    await userEvent.fill(field, "Foxtrot");
++    answers[0]!(true);
++    await expect.element(add).toBeEnabled();
++    await expect.element(field).toHaveValue("Foxtrot");
++
++    // A field left alone still empties once its item is added.
++    await add.click();
++    await vi.waitFor(() => expect(answers).toHaveLength(2));
++    answers[1]!(true);
++    await expect.element(field).toHaveValue("");
++    expect(onAddItem.mock.calls.map(([item]) => item.text)).toEqual(["Echo", "Foxtrot"]);
++  });
++
+   it("explains a deleted checklist in a chat card", async () => {
+     await using screen = await render(
+       <ThreadChecklistChatCardView
+diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx
+index 6adcb5c673..9464d113fa 100644
+--- a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx
++++ b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx
+@@ -581,9 +581,10 @@ export function ThreadChecklistPanelView(props: {
+     if (!matchesFilter(newStatus, effectiveFilter)) {
+       changeFilter("all");
+     }
+-    setNewText("");
+-    setNewStatus("open");
+-    setNewNote("");
++    // Keep what was typed for the next item while this one was being added.
++    setNewText((current) => (current === newText ? "" : current));
++    setNewStatus((current) => (current === newStatus ? "open" : current));
++    setNewNote((current) => (current === newNote ? "" : current));
+     addInputRef.current?.focus();
+   };
+ 
+-- 
+2.43.0
+

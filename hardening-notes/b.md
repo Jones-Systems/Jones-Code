@@ -58,3 +58,27 @@ Candidates, NOT proved yet, both in `apps/web/src/jones/updates/JonesUpdateContr
 - C2: "Read operation status" says nothing when the read fails: `readUnresolvedJonesExecution` returns silently on "stop" (no read right, timeout, wrong receipt); only a journal or native error reaches the catch. Check in `run()` relies on the silent return, so tell the button only.
 
 Next: entrypoints, actions, services, InstallPlanController, ManualInstallClosure, finishPlan, recoveryReview, InstallStatusPanel; then remoteAdmission, workQueue, ThreadChecklistRow after 200, mobile-nitro Jones parts.
+
+### Sweep finding U-1 (fixed, commit 6cfb05f4bd on cloud/harden-20261225-jace-jones-code-clients-b-sweep)
+JonesUpdateControls: accepted / cancelled / stopped requests drawn as red alert and hide progress; failed "Read operation status" silent.
+Before: b/upd/dump.txt and b/upd/before.txt (1 failed / 44 passed). After: b/upd/after.txt (28 files, 583 passed). fmt, lint, web typecheck, strict boundary, caps OK.
+
+### Sweep finding R-1 (fixed, commit 2d51a6ef26, legacy review only, minor)
+remoteAdmission/store.ts refresh(): an unconfirmed decision never cleared once the request left the V1 list (denied/dispatched). Before b/ra/store-before.txt (1 failed/19), after b/ra/store-after.txt (99 passed).
+
+### Sweep finding R-2 (report only, controller.ts and ReviewPage.tsx are in #2092/#2105 and others)
+packages/client-runtime/src/jones/remoteAdmission/controller.ts:867-873 denyOlderThan: a failed page read just ends the loop. First page fails: result matched 0, no error, ReviewPage.tsx runClearOlder says "No held requests older than X." Later page fails: "Denied N requests older than X", rest not mentioned. Proof b/ra/deny-older.txt.
+
+### Sweep finding W-1 (true but not worth a push; patch kept in b/wq/thread-status-clock.patch, not committed)
+RequestThreadStatus.tsx:28 follows the second clock for every row, working or not. 200 idle rows measured: one render per second of 0.5-1.2 ms. Proved (5 renders in 5 idle seconds, 0 after), but the cost is too small for an owner to notice.
+workQueue: all non-test files read, UnifiedQueuePage from 990. Nothing else.
+
+### Sweep finding K-1 (fixed for web, commit 50e201840a)
+ThreadChecklistPanel.tsx handleAddItem and ThreadChecklistChatCard.tsx handleAdd cleared the add field on success whatever stood in it, so the next item typed while the first was in flight was wiped. Before: b/chk/before.txt 2 failed / 14 passed; after: b/chk/after.txt 16 passed. fmt, lint 0, web typecheck 0, strict boundary 0, caps 10/0. The two source files are free; the test sits in ThreadChecklistPanel.browser.test.tsx, which only our own #2123 changes (elsewhere in the file; git merge-tree with every clients branch is clean).
+
+### Sweep finding K-2 (report-only, file taken by #2014 and #2105, same code in #2105)
+apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx:133 setDraftText("") on success: same loss as K-1 on the phone. Proof b/chk/mobile.txt, test b/chk/mobile-checklist.test.tsx.txt (M1).
+### Sweep finding K-3 (report-only, same file)
+ThreadChecklistRow.tsx (openChecklist / targetChecklistId near the end of ThreadChecklistRow): when the open checklist is deleted elsewhere the sheet stays open as an empty "Checklist"; targetChecklistId becomes null, so Add sends no checklistId and the item goes to the thread's first checklist, while the sheet goes on saying "No checklist items yet." Proof: same files (M2). Small fix: close the sheet when openChecklistId is not "" and no longer listed.
+
+mobile-nitro: Jones changes read as a diff against the merged upstream commit ba148309d8 (nitro src/jones in full). Nothing else found.

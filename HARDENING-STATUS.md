@@ -56,6 +56,22 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   follow the live thread, only WEB-6 redraws in normal use. The thread monitor does while its window is open (its
   `detail.ts` is taken by eight open pull requests). Nothing else found.
 
+## Update 09:55 UTC
+
+- #2113 is merged. #2114, #2119 and #2123 still merge cleanly with `main` (`3f4d686a53`).
+- GitHub's file lists overstate stacked pull requests. Checked with a trial merge instead: nobody changes the files of
+  MOB-1, WEB-2 and WEB-6 any more, so they are being fixed and go to #2123 in ONE more push.
+- Local branch, not pushed yet (patches below hold the same commits): WEB-2 (notice buttons reload the app), WEB-6 (linked
+  threads panel redraws), and from the last sweep: accepted update requests shown as errors, an unconfirmed decision that
+  never cleared, the next checklist item wiped while one is added. 120 tests in 7 files and the web typecheck pass.
+- MOB-1: agent A applies `doubt-MOB1-variant.diff` after checking it against "Send again" from #2087.
+- New, report only: R-2 `packages/client-runtime/src/jones/remoteAdmission/controller.ts:867` (`denyOlderThan` says nothing
+  when a page read fails, #2092). K-2 `apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx:133` (next item wiped
+  on the phone) and K-3, same file (a checklist deleted elsewhere leaves its sheet open and Add goes to the first
+  checklist): #2014 and #2105 change the file.
+- Blockers now: CI-1 and CI-4 #2117, CI-2 #1921, RT-4 and RT-5 #2092, WEB-5 #2054, MOB-3 #2103 and #2106, rest of MOB-4
+  #2027 and #2105.
+
 ## In progress
 
 - B: one bounded sweep of web installer/update status, Requests pages, work queue, mobile checklist row, mobile-nitro.
