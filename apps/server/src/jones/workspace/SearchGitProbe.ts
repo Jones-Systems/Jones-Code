@@ -16,7 +16,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { ProjectSearchContentsInput } from "@t3tools/contracts/project";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { parseIgnoreFile } from "../../workspace/IgnorePatterns.ts";
-import { canPrefilterWholeWord } from "./contentSearchWords.ts";
+import { canPrefilterWholeWord, gitGrepQuery } from "./contentSearchWords.ts";
 import type { FinderToken } from "../serverParallelism/computeContract.ts";
 import { isKey, type Bootstrap, type Operation } from "../serverCompute/protocol.ts";
 import {
@@ -572,24 +572,24 @@ export const make = Effect.gen(function* () {
       if (all.reduce((n, c) => n + c.descriptorBytes, 0) + descriptorBytes > L.descriptorBytes)
         throw probeFailure("oversize");
       if (descriptor.kind === "grep") {
-        const input = lease.input as {
-          query?: string;
-          caseSensitive?: boolean;
-          useRegex?: boolean;
-        };
+        if (owner.kind !== "foreground" || lease.operation !== "searchContents")
+          throw probeFailure("protocol");
+        const input = lease.input as Omit<ProjectSearchContentsInput, "cwd">;
+        const asks = (query: ReturnType<typeof gitGrepQuery>) =>
+          descriptor.pattern === query.pattern &&
+          descriptor.regexMode === query.regexMode &&
+          descriptor.ignoreCase === query.ignoreCase;
         if (
-          owner.kind !== "foreground" ||
-          lease.operation !== "searchContents" ||
-          descriptor.pattern !== input.query ||
-          descriptor.ignoreCase !== !input.caseSensitive ||
-          (descriptor.regexMode && !input.useRegex) ||
+          // A regex git rejects is searched as text.
+          !(asks(gitGrepQuery(input)) || asks(gitGrepQuery({ ...input, useRegex: false }))) ||
           (descriptor.onlyMatching && !descriptor.regexMode)
         )
           throw probeFailure("protocol");
       } else if (descriptor.kind === "ignoredPaths") {
         if (
           owner.kind !== "foreground" ||
-          !["open", "refresh", "refreshContent"].includes(lease.operation)
+          // A content search reloads the ignored paths when it adopts a refreshed index.
+          !["open", "refresh", "refreshContent", "searchContents"].includes(lease.operation)
         )
           throw probeFailure("protocol");
       } else if (owner.kind !== "scan") throw probeFailure("protocol");
