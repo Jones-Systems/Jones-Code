@@ -945,13 +945,39 @@ it.effect.each(linkedLaunchStates)(
             activeAttemptId: replacement.id,
             rootNodeId: replacement.rootNodeId,
           };
-          yield* projections.apply({
-            id: EventId.make("event:owned-stop:replacement-run"),
-            type: "run.updated",
-            threadId,
-            occurredAt: now,
-            payload: replacedRun,
+          const applyReplaced = (suffix: string, payload: typeof run) =>
+            projections.apply({
+              id: EventId.make(`event:owned-stop:replacement-run${suffix}`),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload,
+            });
+          yield* applyReplaced(":ended", {
+            ...replacedRun,
+            status: "completed",
+            completedAt: now,
           });
+          // The owner's restart ends the follow-up it replaced, without giving it an answer.
+          const ending = yield* Effect.forkScoped(
+            threads.waitForThread({
+              projectId: after.thread.projectId,
+              threadId,
+              runId: run.id,
+              timeoutMs: 20,
+              untilDelegatedWorkSettled: true,
+              delegatedResultForRunId: run.id,
+              ...(inPlace ? { delegatedResultForSend: { messageId, origin } } : {}),
+            }),
+          );
+          yield* TestClock.adjust("25 millis");
+          const ended = yield* Fiber.join(ending);
+          assert.isFalse(ended.timedOut);
+          assert.equal(ended.resultRun?.status, "interrupted");
+          if (inPlace) assert.equal(ended.acceptedSend?.messageId, messageId);
+          // Naming no reply keeps every parent from reading the replacement's answer.
+          assert.isNull(ended.acceptedSend?.replyItemId);
+          yield* applyReplaced("", replacedRun);
           const input = {
             threadId,
             originalRunId: run.id,

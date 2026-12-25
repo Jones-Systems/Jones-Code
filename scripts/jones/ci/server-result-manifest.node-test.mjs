@@ -451,6 +451,25 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("one refused fetch is repeated instead of losing the shard's reuse", async (t) => {
+  const wanted = Buffer.from("the manifest");
+  const worker = await serve(t, (_request, response) =>
+    worker.requests.length === 1
+      ? send(response, 503, "Service unavailable (concurrency_limit)", { "Retry-After": "60" })
+      : send(response, 200, exact(wanted)),
+  );
+  const value = await fetchManifestBytes({
+    endpoint: worker.url + "/projects/t3code",
+    token,
+    identity: producer,
+    expectedSha256: sha256(wanted),
+    retryDelayMs: 1,
+  });
+  NodeAssert.deepEqual(value, wanted);
+  NodeAssert.equal(worker.requests.length, 2);
+  NodeAssert.deepEqual(worker.requests[1].body, worker.requests[0].body);
+});
+
 NodeTest.test("every Worker failure is a structured fallback, never an exception", async (t) => {
   const cases = [
     ["rate-limited", (_request, r) => send(r, 429, "Too many requests")],
@@ -481,10 +500,13 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
         identity: producer,
         expectedSha256: sha256("the manifest"),
         timeoutMs: 300,
+        retryDelayMs: 1,
       }),
       (error) => error instanceof CacheFallback && error.reason === reason,
       reason,
     );
+    // Only a busy or failing Worker is asked again, and only once.
+    NodeAssert.equal(worker.requests.length, reason.startsWith("server-error-") ? 2 : 1, reason);
   }
   // A closed port is a network error, not a crash.
   await NodeAssert.rejects(
@@ -933,6 +955,7 @@ NodeTest.test(
         runtime: plannedRuntime,
         allowLoopbackHttp: true,
         timeoutMs: 400,
+        retryDelayMs: 1,
       });
       NodeAssert.equal(plan.mode, "fallback", name);
       NodeAssert.equal(plan.reason, reason, name);

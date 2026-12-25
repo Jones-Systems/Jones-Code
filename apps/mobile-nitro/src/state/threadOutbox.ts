@@ -39,6 +39,7 @@ import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttac
 import { environmentShell } from "./environments.ts";
 import { alert } from "../ui/uikit.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { dropCarriedReviewComments } from "./reviewComments.ts";
 import { environmentSession, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
 import {
@@ -525,7 +526,10 @@ export function startThreadOutbox(): Promise<boolean> {
           for (const chat of chats) {
             if (pairings.get(chat.environmentId) !== (chat.pairingId ?? null)) {
               (pendingDiskCleanup ??= []).push(...chat.attachments);
-            } else if (!ids.has(chat.messageId)) restored.push(chat);
+            } else if (!ids.has(chat.messageId)) {
+              restored.push(chat);
+              void dropCarriedReviewComments(chat, chat.context?.records ?? []);
+            }
           }
           if (pendingDiskCleanup) await writeOutbox(restored).catch(() => undefined);
           if (restored.length > outbox.length) publishOutbox(restored);

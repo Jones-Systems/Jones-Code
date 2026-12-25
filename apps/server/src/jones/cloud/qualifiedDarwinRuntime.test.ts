@@ -207,6 +207,8 @@ async function cancellationFixture(
     },
     onCleanupProved: async () => {
       await NodeAssert.rejects(NodeFSP.lstat(NodePath.dirname(mount)), { code: "ENOENT" });
+      // The failed copy can be what filled the disk this proof is saved to.
+      assert.deepEqual(await NodeFSP.readdir(destination), []);
       provedClean += 1;
     },
     ...(omitSignal ? {} : { signal: controller.signal }),
@@ -218,6 +220,7 @@ async function cancellationFixture(
         mount = command.args[command.args.indexOf("-mountpoint") + 1]!;
         await NodeFSP.mkdir(NodePath.join(mount, "Fixture.app"));
       } else if (command.command === "/usr/bin/ditto") {
+        await NodeFSP.mkdir(command.args.at(-1)!);
         controller.abort(primary);
         throw primary;
       } else {

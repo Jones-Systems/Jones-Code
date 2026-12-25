@@ -100,6 +100,15 @@
       ]
     },
     {
+      "id": "linkedRequests",
+      "title": "Requests from linked computers",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/remoteAdmission/RemoteAdmissionNotifications.tsx",
+        "apps/web/src/jones/remoteAdmission/ReviewControls.tsx"
+      ]
+    },
+    {
       "id": "dispatcherMains",
       "title": "Watched mains in the Dispatcher card",
       "defaultThemes": ["dark", "light"],

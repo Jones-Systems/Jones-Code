@@ -7,6 +7,7 @@ import {
 } from "../jones/pullRequestWatch/goalWait.ts";
 import { makeHostReadsAnswer } from "../jones/pullRequestWatch/hostReads.ts";
 import {
+  type DelayNotice,
   makeRateLimitNotices,
   rateLimitNoticeMessage,
   rateLimitRetryAt,
@@ -21,6 +22,7 @@ import {
   type WatchFailure,
   watchFailedMessage,
 } from "../jones/pullRequestWatch/watchSupervision.ts";
+import { makeWakeSender } from "../jones/pullRequestWatch/wakeSender.ts";
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
@@ -188,6 +190,8 @@ interface HeldWake {
   readonly endedWatch?: ThreadPullRequestWatch;
   readonly wake: Wake;
   readonly reason?: WatchEndReason;
+  /** Jones: set when the wake says the watch is delayed. */
+  readonly notice?: DelayNotice;
 }
 
 const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
@@ -393,6 +397,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const readFailures = new Map<string, number>();
   // Jones: a rate-limited read changes nothing, so a waiting thread is told the watch is delayed.
   const rateLimitNotices = makeRateLimitNotices();
+  const sender = makeWakeSender(engine.dispatch);
   const rateLimited = (group: WatchGroup, cause: Cause.Cause<unknown>) =>
     Effect.map(Clock.currentTimeMillis, (now) =>
       rateLimitNotices.paused(group.key, now, rateLimitRetryAt(cause)),
@@ -441,21 +446,25 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     next: ThreadPullRequestWatch | null,
     wake?: Wake,
     endedWatch?: ThreadPullRequestWatch,
+    notice?: DelayNotice,
   ) {
     const uuid = yield* random.uuidV4();
-    yield* engine.dispatch({
-      type: "thread.pull-request-watch.sync",
-      commandId: CommandId.make(`server:pr-watch:${target.thread.id}:${uuid}`),
-      threadId: target.thread.id,
-      ...identityOf(target.link),
-      startedAt: target.watch.startedAt,
-      watch: next,
-      ...checksBeforeOf(target),
-      ...(endedWatch === undefined ? {} : { endedWatch }),
-      ...(wake === undefined
-        ? {}
-        : { wake: { ...wake, messageId: MessageId.make(`message:pr-watch:${uuid}`) } }),
-    });
+    yield* sender.send(
+      {
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make(`server:pr-watch:${target.thread.id}:${uuid}`),
+        threadId: target.thread.id,
+        ...identityOf(target.link),
+        startedAt: target.watch.startedAt,
+        watch: next,
+        ...checksBeforeOf(target),
+        ...(endedWatch === undefined ? {} : { endedWatch }),
+        ...(wake === undefined
+          ? {}
+          : { wake: { ...wake, messageId: MessageId.make(`message:pr-watch:${uuid}`) } }),
+      },
+      notice === undefined ? [] : [notice],
+    );
   });
 
   const giveUp = (target: WatchTarget, cause: Cause.Cause<PullRequestService.PullRequestError>) => {
@@ -571,7 +580,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const hold = (wake: HeldWake) => Effect.sync(() => void held.push(wake));
 
   const sendOne = (item: HeldWake) =>
-    record(item.target, item.next, item.wake, item.endedWatch).pipe(
+    record(item.target, item.next, item.wake, item.endedWatch, item.notice).pipe(
       Effect.tap(() => woke(item.target)),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
       Effect.catchCause((cause) => {
@@ -588,34 +597,37 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   ) {
     const [first, ...rest] = items;
     const uuid = yield* random.uuidV4();
-    yield* engine.dispatch({
-      type: "thread.pull-request-watch.sync",
-      commandId: CommandId.make(`server:pr-watch:${first.target.thread.id}:${uuid}`),
-      threadId: first.target.thread.id,
-      ...identityOf(first.target.link),
-      startedAt: first.target.watch.startedAt,
-      watch: first.next,
-      ...checksBeforeOf(first.target),
-      ...(first.endedWatch === undefined ? {} : { endedWatch: first.endedWatch }),
-      others: rest.map((item) => ({
-        ...identityOf(item.target.link),
-        startedAt: item.target.watch.startedAt,
-        watch: item.next,
-        ...checksBeforeOf(item.target),
-        ...(item.endedWatch === undefined ? {} : { endedWatch: item.endedWatch }),
-        ...(item.wake.includesRemarks === true ? { includesRemarks: true } : {}),
-      })),
-      wake: {
-        ...combinePullRequestWatchWakes([first.wake, ...rest.map((item) => item.wake)]),
-        ...(first.wake.includesRemarks === true ? { includesRemarks: true } : {}),
-        sections: items.map(({ wake }) => ({
-          text: wake.text,
-          outcome: wake.notification.outcome,
-          summary: wake.notification.summary,
+    yield* sender.send(
+      {
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make(`server:pr-watch:${first.target.thread.id}:${uuid}`),
+        threadId: first.target.thread.id,
+        ...identityOf(first.target.link),
+        startedAt: first.target.watch.startedAt,
+        watch: first.next,
+        ...checksBeforeOf(first.target),
+        ...(first.endedWatch === undefined ? {} : { endedWatch: first.endedWatch }),
+        others: rest.map((item) => ({
+          ...identityOf(item.target.link),
+          startedAt: item.target.watch.startedAt,
+          watch: item.next,
+          ...checksBeforeOf(item.target),
+          ...(item.endedWatch === undefined ? {} : { endedWatch: item.endedWatch }),
+          ...(item.wake.includesRemarks === true ? { includesRemarks: true } : {}),
         })),
-        messageId: MessageId.make(`message:pr-watch:${uuid}`),
+        wake: {
+          ...combinePullRequestWatchWakes([first.wake, ...rest.map((item) => item.wake)]),
+          ...(first.wake.includesRemarks === true ? { includesRemarks: true } : {}),
+          sections: items.map(({ wake }) => ({
+            text: wake.text,
+            outcome: wake.notification.outcome,
+            summary: wake.notification.summary,
+          })),
+          messageId: MessageId.make(`message:pr-watch:${uuid}`),
+        },
       },
-    });
+      items.flatMap(({ notice }) => notice ?? []),
+    );
     yield* Effect.forEach(
       items,
       (item) =>
@@ -1155,11 +1167,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       const due = rateLimitNotices.due(group.key, waiting.map(watchKey), now);
       if (due === undefined) continue;
       for (const target of waiting) {
-        if (!due.watches.has(watchKey(target))) continue;
+        const notice = due.notices.get(watchKey(target));
+        if (notice === undefined) continue;
         yield* hold({
           groupKey: group.key,
           target,
           next: target.watch,
+          notice,
           wake: rateLimitNoticeMessage({
             number: target.link.number,
             url: target.link.url,
@@ -1171,6 +1185,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }
     }
     yield* sendHeld;
+    yield* sender.resend;
   });
 
   // Jones: a pass always gives its permit back, and one cut short reads again what it never told.

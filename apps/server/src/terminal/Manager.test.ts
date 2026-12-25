@@ -1715,7 +1715,7 @@ it.layer(
               .writeFileString(path, data, options)
               .pipe(
                 Effect.tap(() =>
-                  path === logPath && data.length > 0
+                  (path === logPath || path.includes(".history-")) && data.length > 0
                     ? Queue.offer(writes, Buffer.byteLength(data))
                     : Effect.void,
                 ),
@@ -2518,6 +2518,121 @@ it.layer(
         platform === "win32" ? ["SIGTERM", "SIGKILL"] : ["SIGHUP", "SIGTERM", "SIGKILL"],
       );
       expect(process.exitListenerCount).toBe(0);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  // A manager whose saved history outlives it, and `stop`, which ends it as a shutdown does.
+  const createStoppableManager = Effect.fn("createStoppableManager")(function* (
+    options: CreateManagerOptions,
+    writeFileString?: (original: FileSystem.FileSystem) => FileSystem.FileSystem["writeFileString"],
+  ) {
+    const scope = yield* Scope.make();
+    const testScope = yield* Effect.scope;
+    const fs = yield* FileSystem.FileSystem;
+    const created = yield* createManager(5, options).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        makeTempDirectoryScoped: (tempOptions) =>
+          fs
+            .makeTempDirectoryScoped(tempOptions)
+            .pipe(Effect.provideService(Scope.Scope, testScope)),
+        ...(writeFileString ? { writeFileString: writeFileString(fs) } : {}),
+      }),
+      Effect.provideService(Scope.Scope, scope),
+    );
+    const logPath = yield* historyLogPath(created.logsDir);
+    yield* fs.makeDirectory(created.logsDir, { recursive: true });
+    yield* fs.writeFileString(logPath, "old\n");
+    return { ...created, logPath, stop: Scope.close(scope, Exit.void) };
+  });
+
+  it.effect("saves a terminal's last output when the manager shuts down", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter, logPath, stop } = yield* createStoppableManager({
+        processKillGraceMs: 10_000,
+      });
+      const printed = yield* Queue.unbounded<void>();
+      yield* manager.subscribe((event) =>
+        event.type === "output" ? Queue.offer(printed, undefined) : Effect.void,
+      );
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      process.onKill = () => process.emitExit({ exitCode: 0, signal: 1 });
+      process.emitData("$ make\n");
+      yield* Queue.take(printed);
+      process.emitData("build failed: missing file\n");
+      yield* Queue.take(printed);
+      yield* stop;
+
+      expect(yield* readFileString(logPath)).toBe("old\n$ make\nbuild failed: missing file\n");
+    }),
+  );
+
+  it.effect("saves output a slow listener was still holding up when the manager shuts down", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter, logPath, stop } = yield* createStoppableManager({
+        processKillGraceMs: 10_000,
+      });
+      const listening = yield* Deferred.make<void>();
+      yield* manager.subscribe((event) =>
+        event.type === "output"
+          ? Deferred.succeed(listening, undefined).pipe(Effect.andThen(Effect.never))
+          : Effect.void,
+      );
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      process.onKill = () => process.emitExit({ exitCode: 0, signal: 1 });
+      process.emitData("first\n");
+      yield* Deferred.await(listening);
+      process.emitData("second\n");
+      process.emitData("last\n");
+      yield* stop;
+
+      expect(yield* readFileString(logPath)).toBe("old\nfirst\nsecond\nlast\n");
+    }),
+  );
+
+  it.effect.each([
+    ["is cut off by the end of the shutdown", Effect.never],
+    [
+      "fails on a full disk",
+      Effect.fail(
+        PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "writeFileString",
+          cause: { code: "ENOSPC" },
+        }),
+      ),
+    ],
+  ] as const)("keeps the saved history when the save that would replace it %s", ([, afterwards]) =>
+    Effect.gen(function* () {
+      const saving = yield* Deferred.make<void>();
+      const { manager, ptyAdapter, logsDir, logPath, stop } = yield* createStoppableManager(
+        { processKillGraceMs: 40 },
+        (fs) => (filePath, data, options) =>
+          data.includes("new")
+            ? // Opening a file to replace it empties it before anything is written.
+              fs
+                .writeFileString(filePath, "", options)
+                .pipe(
+                  Effect.andThen(Deferred.succeed(saving, undefined)),
+                  Effect.andThen(afterwards),
+                )
+            : fs.writeFileString(filePath, data, options),
+      );
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      process.onKill = () => process.emitExit({ exitCode: 0, signal: 1 });
+      process.emitData("new\n");
+      const stopping = yield* stop.pipe(Effect.forkChild);
+      yield* Deferred.await(saving);
+      yield* TestClock.adjust("40 millis");
+      yield* Fiber.join(stopping);
+
+      expect(yield* readFileString(logPath)).toBe("old\n");
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.readDirectory(logsDir)).toHaveLength(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

@@ -161,12 +161,8 @@ export function updateUnsavedProjectFile(
   });
 }
 
-/** Whether a draft waits until the person chooses between it and the file on disk. */
-export const isAnyFileChangedOnDisk = (): boolean =>
-  [...unsavedFileMounts.keys()].some((atom) => {
-    const file = appAtomRegistry.get(atom);
-    return file?.saved === false && file.changedOnDisk;
-  });
+/** Whether any file holds text that is not on disk yet. */
+export const hasUnsavedProjectFile = (): boolean => unsavedFileMounts.size > 0;
 
 export function confirmProjectFileQueryData(
   environmentId: EnvironmentId,

@@ -495,6 +495,7 @@ it.effect(
         [201, "ReactiveAccountLimits"],
         [202, "SidebarProfiles"],
         [205, "RemoteDelegationKeyIndexes"],
+        [206, "DispatcherRecoveries"],
         [208, "ScheduledTaskMainStatus"],
       ]);
       assert.deepStrictEqual(

@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "review-comments-once",
+  "jonesOwnedPaths": ["packages/source-control-core/src/jones/reviewReplay.ts"],
+  "hookPaths": [
+    "packages/source-control-bitbucket/src/server/BitbucketPullRequestApi.test.ts",
+    "packages/source-control-gitlab/src/server/GitLabPullRequestCli.test.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/source-control-bitbucket/src/server/BitbucketPullRequestApi.ts",
+      "to": "packages/source-control-core/src/jones/reviewReplay.ts"
+    },
+    {
+      "from": "packages/source-control-gitlab/src/server/GitLabPullRequestCli.ts",
+      "to": "packages/source-control-core/src/jones/reviewReplay.ts"
+    }
+  ]
+}

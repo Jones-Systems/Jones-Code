@@ -1,0 +1,198 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the real helper and rescue tool in made-up homes, never a real install.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, expect, it } from "vite-plus/test";
+import { jonesNativeHelperSource } from "../../../apps/desktop/src/jones/updates/jonesNativeHelperSource.ts";
+
+const here = import.meta.dirname;
+const rescueTool = NodePath.join(here, "rescue-laptop-update.py");
+const homes = new Set<string>();
+afterEach(async () => {
+  for (const home of homes) await NodeFSP.rm(home, { recursive: true, force: true });
+  homes.clear();
+});
+
+function python(script: string, ...args: readonly string[]) {
+  // The helper is longer than one command-line argument may be.
+  return NodeChildProcess.spawnSync("/usr/bin/python3", ["-", ...args], {
+    input: script,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+}
+
+/** Runs the real update until `stop`, as if the power went out there. */
+async function cutOff(stop: string, failing: boolean): Promise<string> {
+  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const home = await NodeFSP.mkdtemp(NodePath.join(parent, "rescue-"));
+  homes.add(home);
+  const marker = "\nparser = argparse.ArgumentParser()";
+  const [definitions, commandLine] = jonesNativeHelperSource.split(marker);
+  const fixture = await NodeFSP.readFile(
+    NodePath.join(here, "rescue-laptop-update-fixture.py"),
+    "utf8",
+  );
+  const library = definitions + "\n" + fixture;
+  const result = python(
+    library + "\nrun_update(sys.argv[1], sys.argv[2], sys.argv[3] == 'true')",
+    home,
+    stop,
+    String(failing),
+  );
+  expect(result.status, result.stderr).toBe(stop === "preparation" ? 0 : 9);
+  const helper = library + marker + commandLine;
+  const hash = NodeCrypto.createHash("sha256").update(helper).digest("hex");
+  await NodeFSP.writeFile(
+    NodePath.join(home, "runtime", "jones-updates", `activate-v1-${hash}.py`),
+    helper,
+    { mode: 0o700 },
+  );
+  return home;
+}
+
+function rescue(home: string, ...args: readonly string[]) {
+  return NodeChildProcess.spawnSync("/usr/bin/python3", [rescueTool, "--home", home, ...args], {
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+}
+
+/** Opens the app that is in place through the real startup check. */
+async function openApp(home: string): Promise<string> {
+  const plist = await NodeFSP.readFile(
+    NodePath.join(home, "Applications", "Jones Code.app", "Contents", "Info.plist"),
+    "utf8",
+  ).catch(() => "");
+  if (plist === "") return "no app";
+  const version = plist.includes("<string>new</string>") ? "new" : "old";
+  const [sha, tree] = version === "new" ? ["c", "d"] : ["a", "b"];
+  const fence = new URL("../../../packages/shared/src/jones/nativeWriterFence.ts", import.meta.url);
+  const input = {
+    home,
+    databasePath: NodePath.join(home, "userdata", "statev2.sqlite"),
+    profile: NodePath.join(home, "profile"),
+    version,
+    buildMetadata: {
+      jonesSource: {
+        repository: "Jones-Systems/Jones-Code",
+        sha: sha!.repeat(40),
+        tree: tree!.repeat(40),
+      },
+    },
+  };
+  const opened = NodeChildProcess.spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const m = await import(${JSON.stringify(fence.href)});
+       m.holdJonesNativeWriterFence(${JSON.stringify(input)});`,
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  return opened.status === 0 ? version + " opens" : "refuses";
+}
+
+async function state(home: string) {
+  const count = python(
+    "import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute('SELECT count(*) FROM upgrades').fetchone()[0])",
+    NodePath.join(home, "userdata", "statev2.sqlite"),
+  );
+  return {
+    app: await openApp(home),
+    upgrades: Number(count.stdout),
+    settings: await NodeFSP.readFile(NodePath.join(home, "userdata", "settings.json"), "utf8"),
+  };
+}
+
+async function files(home: string): Promise<readonly string[]> {
+  const names = await NodeFSP.readdir(home, { recursive: true });
+  return Promise.all(
+    names.sort().map(async (name) => {
+      const info = await NodeFSP.lstat(NodePath.join(home, name), { bigint: true });
+      return [name, info.ino, info.mtimeNs].join(" ");
+    }),
+  );
+}
+
+const before = { app: "old opens", upgrades: 1, settings: "old settings" };
+const after = { app: "new opens", upgrades: 3, settings: "new settings" };
+
+it.each([
+  { when: "the update was only prepared", stop: "preparation", ends: before },
+  { when: "the new app was still being copied", stop: "preparing", ends: before },
+  { when: "the recovery copy was complete", stop: "paired", ends: before },
+  { when: "no app was in Applications", stop: "rename 2", ends: before },
+  { when: "the new app was in place", stop: "swapped", ends: before },
+  { when: "the database was half upgraded", stop: "half upgraded", ends: before },
+  { when: "the new version was checked but not recorded", stop: "validated", ends: before },
+  { when: "the new version was recorded", stop: "record", ends: after },
+  { when: "the update was about to resume", stop: "resume-intent", ends: after },
+  { when: "undoing had removed the new app", stop: "rename 4", failing: true, ends: before },
+  { when: "undoing had moved the database out", stop: "rename 6", failing: true, ends: before },
+  { when: "undoing had put half the copy back", stop: "rename 9", failing: true, ends: before },
+])("gets the app back when it was cut off while $when", async ({ stop, failing = false, ends }) => {
+  const home = await cutOff(stop, failing);
+  expect(await openApp(home)).toMatch(/^(refuses|no app)$/);
+  const untouched = await files(home);
+  const shown = rescue(home);
+  expect(shown.status, shown.stderr).toBe(0);
+  expect(shown.stdout).toContain("Nothing was changed.");
+  expect(await files(home)).toEqual(untouched);
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await state(home)).toEqual(ends);
+  expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+// Two app moves, then the database and two settings files, out and back in.
+it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+  "can be cut off before move %i of 8 and run again",
+  async (move) => {
+    const cutRescue = `
+import os, runpy, sys
+rename, left = os.rename, int(sys.argv[1])
+def cut(source, target):
+    global left
+    left -= 1
+    if left == 0: os._exit(9)
+    rename(source, target)
+os.rename = cut
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+`;
+    const home = await cutOff("half upgraded", false);
+    const first = python(cutRescue, String(move), rescueTool, "--home", home, "--apply");
+    expect(first.status, first.stderr).toBe(9);
+    const second = rescue(home, "--apply");
+    expect(second.status, second.stderr).toBe(0);
+    expect(await state(home)).toEqual(before);
+  },
+);
+
+it("changes nothing when the update still runs or the files are not what it expects", async () => {
+  const home = await cutOff("half upgraded", false);
+  const lock = NodePath.join(home, "runtime", "jones-activation.lock");
+  const busy = python(
+    "import fcntl, subprocess, sys; lock = open(sys.argv[1]); fcntl.flock(lock, fcntl.LOCK_EX); sys.exit(subprocess.run(sys.argv[2:]).returncode)",
+    lock,
+    "/usr/bin/python3",
+    rescueTool,
+    "--home",
+    home,
+    "--apply",
+  );
+  expect(busy.status).toBe(1);
+  expect(busy.stderr).toContain("The update is still running.");
+  const kept = NodePath.join(home, "runtime", "jones-rollbacks", "previous", "Jones Code.app");
+  await NodeFSP.appendFile(NodePath.join(kept, "Contents", "Info.plist"), " ");
+  const untouched = await files(home);
+  const damaged = rescue(home, "--apply");
+  expect(damaged.status).toBe(1);
+  expect(damaged.stderr).toContain("The kept copy of the earlier app is not intact.");
+  expect(await files(home)).toEqual(untouched);
+});

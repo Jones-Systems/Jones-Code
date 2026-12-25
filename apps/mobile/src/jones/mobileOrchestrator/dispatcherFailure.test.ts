@@ -4,10 +4,12 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ProjectId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
@@ -23,8 +25,10 @@ import {
   deriveMobileDispatcherFailure,
   dismissDispatcherRecovery,
   dispatcherRecoveryKey,
+  dispatcherRecoveryTargets,
   dispatcherRoutingCalls,
   dispatcherRoutingOutcome,
+  followRecoveredRequests,
   observeDispatcherRequest,
   readDispatcherRecoveries,
   type DispatcherRecovery,
@@ -450,5 +454,65 @@ describe("thread-derived recovery without a device record", () => {
         true,
       ),
     ).toBeNull();
+  });
+});
+
+describe("requests that outlive a replaced Dispatcher", () => {
+  const replacementId = ThreadId.make("replacement");
+  const recovered = {
+    fromThreadId: threadId,
+    fromMessageId: messageId,
+    threadId: replacementId,
+    messageId: MessageId.make("sent-again"),
+  };
+
+  it("follows the request to the Dispatcher that received it", () => {
+    const failed = {
+      ...record,
+      runId,
+      failure: { message: "The provider stopped" },
+      retry: { environmentId, threadId, messageId, routingRequestId },
+      sentAgain: true,
+    } satisfies DispatcherRecovery;
+    const other = { ...record, messageId: MessageId.make("another-message") };
+    expect(followRecoveredRequests([failed, other], environmentId, [recovered])).toEqual([
+      { ...record, threadId: replacementId, messageId: recovered.messageId },
+      other,
+    ]);
+  });
+
+  it("leaves records alone for another computer or once they have moved", () => {
+    const records = [record];
+    const peer = EnvironmentId.make("peer");
+    expect(followRecoveredRequests(records, peer, [recovered])).toBe(records);
+    const moved = followRecoveredRequests(records, environmentId, [recovered]);
+    expect(followRecoveredRequests(moved, environmentId, [recovered])).toBe(moved);
+  });
+
+  it("still finds a held request after the slot has moved on", () => {
+    const at = "2026-12-20T23:22:00.000Z";
+    const slot = {
+      slot: "primary",
+      revision: 2,
+      status: "ready",
+      binding: {
+        threadId: replacementId,
+        projectId: ProjectId.make("project"),
+        threadCreatedAt: at,
+        updatedAt: at,
+      },
+      previousThreadId: threadId,
+      modelSummary: null,
+      heldRequests: [{ threadId, runId, failedAt: at, reason: "may_have_acted" }],
+    } satisfies DispatcherSlotState;
+    const targets = dispatcherRecoveryTargets(
+      [{ environmentId, slot, reachable: true }],
+      () => "VPS",
+    );
+    // Only the bound Dispatcher carries its slot, so the old one offers no reset.
+    expect(targets).toEqual([
+      { environmentId, label: "VPS", threadId: replacementId, slot, canOperate: true },
+      { environmentId, label: "VPS", threadId, slot: undefined, canOperate: true },
+    ]);
   });
 });
