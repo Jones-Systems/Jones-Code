@@ -8,8 +8,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PreviewSavedDownload } from "@t3tools/contracts/jones/previewDownloads";
 import { type PreviewEvent, PreviewTabId } from "@t3tools/contracts/preview";
 import type {
+  PreviewAutomationOperation,
   PreviewAutomationResizeResult,
   PreviewAutomationSnapshot,
   PreviewAutomationSnapshotMetadata,
@@ -35,8 +37,17 @@ import * as TestClock from "effect/testing/TestClock";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { beforeEach, describe, expect, vi } from "vite-plus/test";
 
+import {
+  parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPathById,
+  toSafeThreadAttachmentSegment,
+} from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  saveDownloadToThread,
+  UnfinishedDownloads,
+} from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
@@ -4448,7 +4459,7 @@ const startAgent = Effect.fn("startAgent")(function* (threadId = testThread.thre
 });
 const invokeAs =
   (caller: typeof scope, tabId?: PreviewTabId) =>
-  <A = void>(operation: "status" | "snapshot" | "evaluate" | "open" | "close", input = {}) =>
+  <A = void>(operation: PreviewAutomationOperation, input = {}) =>
     Broker.PreviewAutomationBroker.pipe(
       Effect.flatMap((broker) =>
         broker.invoke<A>({
@@ -4715,6 +4726,330 @@ it.effect("a popup stays hidden when the agent tab that opened it is hidden", ()
   ).pipe(Effect.provide(layer)),
 );
 
+// Jones: private sign-in. These cases need this file's fake browser too.
+const threadId = scope.thread.threadId;
+const sessionOf = (tabId: string) =>
+  Effect.gen(function* () {
+    const { sessions } = yield* (yield* Manager.PreviewManager).list({ threadId });
+    return sessions.find((session) => session.tabId === tabId);
+  });
+const openAt = Effect.fn("openAt")(function* (url: string) {
+  const opened = yield* ready;
+  yield* invokeAs(scope, opened.tabId)("navigate", { url });
+  return opened;
+});
+const emitTraffic = (page: ReturnType<typeof makeContext>["page"], name: string) => {
+  const request = {
+    url: () => `https://example.test/${name}`,
+    method: () => "POST",
+    isNavigationRequest: () => false,
+    frame: () => page,
+    failure: () => null,
+  };
+  page.emit("request", request);
+  page.emit("console", { type: () => "log", text: () => name, args: () => [] });
+  page.emit("pageerror", new Error(name));
+  return () =>
+    page.emit("response", { url: request.url, status: () => 200, request: () => request });
+};
+
+it.effect("no agent can see or use a tab it handed over for private sign-in", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/secret-login");
+      const manager = yield* Manager.PreviewManager;
+      const page = contexts[0]!.page;
+      const other = invokeAs(asSession("agent-b"));
+      const sibling = yield* other<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+      });
+      const agent = invokeAs(scope, tabId);
+      emitTraffic(page, "before")();
+      const handed = yield* agent<PreviewAutomationStatus>("privateSignIn");
+      expect(yield* sessionOf(tabId)).toMatchObject({
+        privateSignIn: true,
+        reveal: true,
+        revealRequest: { force: true },
+      });
+
+      const answerLate = emitTraffic(page, "during");
+      emitTraffic(page, "during")();
+      page.title.mockClear();
+      page.goto.mockClear();
+      page.ariaSnapshot.mockClear();
+      for (const session of contexts[0]!.sessions) session.send.mockClear();
+      const statuses = [
+        handed,
+        yield* agent<PreviewAutomationStatus>("status"),
+        yield* invokeAs(asSession("agent-b"), tabId)<PreviewAutomationStatus>("status"),
+      ];
+      for (const status of statuses) {
+        expect(status).toMatchObject({
+          tabId,
+          url: null,
+          title: null,
+          privateSignIn: true,
+          control: { owner: "human" },
+        });
+        for (const hidden of ["downloads", "viewport", "dialog", "fileChooser", "loadError"])
+          expect(status).not.toHaveProperty(hidden);
+      }
+      const listed = yield* invokeAs(
+        asSession("agent-b"),
+        PreviewTabId.make(sibling.tabId!),
+      )<PreviewAutomationStatus>("status");
+      expect(listed.privateSignIn).toBeUndefined();
+      expect(listed.tabs).toContainEqual(
+        expect.objectContaining({ tabId, url: null, privateSignIn: true, owner: "human" }),
+      );
+      expect(JSON.stringify([statuses, listed])).not.toContain("secret-login");
+
+      for (const caller of [agent, invokeAs(asSession("agent-b"), tabId)])
+        for (const [operation, input] of [
+          ["snapshot", {}],
+          ["waitFor", { text: "Welcome" }],
+          ["evaluate", { expression: "document.cookie" }],
+          ["click", { x: 1, y: 1 }],
+          ["hover", { x: 1, y: 1 }],
+          ["drag", {}],
+          ["select", {}],
+          ["scroll", {}],
+          ["type", { text: "typed" }],
+          ["press", { key: "Enter" }],
+          ["upload", {}],
+          ["dialog", { accept: true }],
+          ["navigate", { url: "http://localhost:5173/elsewhere" }],
+          ["resize", { mode: "fill" }],
+          ["setColorScheme", { colorScheme: "dark" }],
+          ["recordingStart", {}],
+          ["recordingStop", {}],
+          ["open", { reuseExistingTab: true, show: true }],
+          ["privateSignIn", {}],
+          ["close", {}],
+        ] as const) {
+          const refused = yield* caller(operation, input).pipe(Effect.flip);
+          expect(refused, operation).toMatchObject({ reason: "privateSignIn" });
+          expect(refused.message).toContain("End private sign-in");
+        }
+      expect(page.title).not.toHaveBeenCalled();
+      expect(page.goto).not.toHaveBeenCalled();
+      expect(page.ariaSnapshot).not.toHaveBeenCalled();
+      for (const session of contexts[0]!.sessions) expect(session.send).not.toHaveBeenCalled();
+      expect(yield* sessionOf(tabId)).toBeDefined();
+
+      // A look from the panel changes nothing, and only the person's own release lets agents back.
+      const watcher = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* watcher.input({ type: "releaseControl" });
+      expect(yield* agent("snapshot").pipe(Effect.flip)).toMatchObject({ reason: "privateSignIn" });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
+      answerLate();
+      emitTraffic(page, "after")();
+      expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "interrupted" });
+      const seen = yield* agent<PreviewAutomationSnapshot>("snapshot");
+      expect(seen.networkEntries.map(({ url }) => url)).toEqual([
+        "https://example.test/before",
+        "https://example.test/after",
+      ]);
+      expect(JSON.stringify(seen.consoleEntries)).toContain("before");
+      expect(JSON.stringify(seen.consoleEntries)).not.toContain("during");
+      expect(yield* agent<string>("evaluate")).toBe("evaluated");
+      expect(yield* agent<PreviewAutomationStatus>("status")).toMatchObject({
+        url: "http://localhost:5173/secret-login",
+        title: "test page",
+        control: { owner: "agent", ownedByCaller: true },
+      });
+      expect((yield* manager.list({ threadId })).sessions).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("private sign-in a person starts outlasts their connection, but not their release", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/account");
+      const agent = invokeAs(scope, tabId);
+      const connection = yield* Scope.fork(yield* Effect.scope);
+      const first = yield* browser
+        .attachViewer(viewerInput(tabId, true))
+        .pipe(Scope.provide(connection));
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      const shown = (yield* Queue.clear(first.output)).filter((item) => item._tag === "control");
+      expect(shown.at(-1)).toMatchObject({ controller: "unclaimed" });
+      yield* first.input({ type: "takeControl" });
+      yield* Scope.close(connection, Exit.void);
+      expect(yield* agent("snapshot").pipe(Effect.flip)).toMatchObject({ reason: "privateSignIn" });
+
+      // Their other device ends it, which also takes control back from this viewer.
+      const second = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* second.input({ type: "takeControl" });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      const released = (yield* Queue.clear(second.output)).filter(
+        (item) => item._tag === "control",
+      );
+      expect(released.at(-1)).toMatchObject({ controller: "agent" });
+      yield* agent("snapshot");
+
+      // The button of a client that does not know private sign-in ends it as well.
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      yield* second.input({ type: "takeControl" });
+      yield* second.input({ type: "releaseControl" });
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
+      yield* agent("snapshot");
+      const unknown = { threadId, tabId: PreviewTabId.make("tab_gone"), private: true };
+      expect(yield* browser.setPrivateSignIn(unknown).pipe(Effect.flip)).toMatchObject({
+        _tag: "PreviewSessionLookupError",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("work an agent had running or queued gives nothing away once a tab is private", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/form");
+      const agent = invokeAs(scope, tabId);
+      const page = contexts[0]!.page;
+      const reading = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      page.ariaSnapshot.mockImplementationOnce(async () => {
+        reading.resolve();
+        await finish.promise;
+        return "- text: hunter2";
+      });
+      const running = yield* agent("snapshot").pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.promise(() => reading.promise);
+      page.goto.mockClear();
+      const queued = yield* agent("navigate", { url: "http://localhost:5173/away" }).pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      finish.resolve();
+      expect(yield* Fiber.join(running)).toMatchObject({ reason: "privateSignIn" });
+      expect(yield* Fiber.join(queued)).toMatchObject({ reason: "privateSignIn" });
+      expect(page.goto).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a pop-up from a private tab is private until the person ends both", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/login");
+      const manager = yield* Manager.PreviewManager;
+      const agent = invokeAs(scope, tabId);
+      yield* agent("privateSignIn");
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext(undefined, "https://id.example.test/").page);
+      const popup = yield* nextPopup(events, true);
+      expect(popup).toMatchObject({ openerTabId: tabId, privateSignIn: true });
+      const popupId = PreviewTabId.make(popup.tabId);
+      const popupAgent = invokeAs(scope, popupId);
+      expect(yield* popupAgent("snapshot").pipe(Effect.flip)).toMatchObject({
+        reason: "privateSignIn",
+      });
+      expect(yield* popupAgent<PreviewAutomationStatus>("status")).toMatchObject({ url: null });
+
+      // A link that the desktop app opens as a tab of its own is no way out either.
+      const link = yield* manager.open({
+        threadId,
+        runtime: "server",
+        url: "https://id.example.test/help",
+        openerTabId: PreviewTabId.make(tabId),
+      });
+      expect(yield* sessionOf(link.tabId)).toMatchObject({ privateSignIn: true });
+      const linkAgent = invokeAs(scope, PreviewTabId.make(link.tabId));
+      expect(yield* linkAgent("snapshot").pipe(Effect.flip)).toMatchObject({
+        reason: "privateSignIn",
+      });
+
+      // Closing one leaves the others private, and ending it in one ends it in all.
+      yield* manager.close({ threadId, tabId: link.tabId });
+      expect(yield* agent("snapshot").pipe(Effect.flip)).toMatchObject({ reason: "privateSignIn" });
+      yield* browser.setPrivateSignIn({ threadId, tabId: popupId, private: false });
+      for (const id of [tabId, popupId])
+        expect((yield* sessionOf(id))?.privateSignIn).toBeUndefined();
+      expect(yield* popupAgent("evaluate").pipe(Effect.flip)).toMatchObject({
+        reason: "interrupted",
+      });
+      yield* popupAgent("snapshot");
+      yield* agent("snapshot");
+
+      // An agent could script a pop-up through its opener, so the pair turns private together.
+      yield* browser.setPrivateSignIn({ threadId, tabId: popupId, private: true });
+      expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "privateSignIn" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a private tab stays private when its page crashes and never goes idle", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = vi.spyOn(Date, "now").mockReturnValue(0);
+      yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+      const { tabId } = yield* openAt("http://localhost:5173/login");
+      const agent = invokeAs(scope, tabId);
+      yield* agent("privateSignIn");
+      yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
+      expect(contexts).toHaveLength(2);
+      expect(yield* sessionOf(tabId)).toMatchObject({ privateSignIn: true });
+      expect(yield* agent("snapshot").pipe(Effect.flip)).toMatchObject({ reason: "privateSignIn" });
+      expect(yield* agent<PreviewAutomationStatus>("status")).toMatchObject({
+        url: null,
+        privateSignIn: true,
+      });
+      now.mockReturnValue(24 * 60 * 60 * 1000);
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* sessionOf(tabId)).toMatchObject({ privateSignIn: true });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("private sign-in throws a recording away and keeps its downloads from agents", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/login");
+      const agent = invokeAs(scope, tabId);
+      const encoder = makeEncoderPage();
+      encoderPageOverride = encoder as unknown as Page;
+      yield* agent("recordingStart");
+      yield* agent("privateSignIn");
+      expect(encoder.isClosed()).toBe(true);
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      const download = (name: string) => ({
+        failure: async () => null,
+        delete: async () => {},
+        saveAs: (path: string) => NodeFSP.writeFile(path, name),
+        suggestedFilename: () => name,
+        url: () => `https://example.test/${name}`,
+      });
+      const saved = Effect.fn("saved")(function* (name: string) {
+        contexts[0]!.page.emit("download", download(name));
+        let offered = yield* Queue.take(viewer.output);
+        while (offered._tag !== "download") offered = yield* Queue.take(viewer.output);
+        return offered;
+      });
+      const codes = yield* saved("recovery-codes.txt");
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      yield* viewer.input({ type: "takeControl" });
+      yield* saved("report.csv");
+      yield* viewer.input({ type: "releaseControl" });
+      expect((yield* agent<PreviewAutomationStatus>("status")).downloads).toEqual([
+        expect.objectContaining({ fileName: "report.csv" }),
+      ]);
+      const kept = yield* browser.openDownload({ threadId, tabId, downloadId: codes.id });
+      expect(Option.isSome(kept)).toBe(true);
+      yield* agent("snapshot");
+      const stopped = yield* agent("recordingStop").pipe(Effect.flip);
+      expect(stopped.message).toContain("No recording is active");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 describe("SessionControl.inherit", () => {
   it("drops work the ended session still had queued and drains what it was running", async () => {
     const control = new SessionControl("ended");
@@ -4768,3 +5103,348 @@ describe("assertSeen", () => {
     refused();
   });
 });
+
+// Jones: saved downloads. They need this file's fake browser.
+const fakeDownload = (fileName: string, content: string, failure: Promise<string | null>) => {
+  const settled = Promise.withResolvers<void>();
+  return {
+    failure: () => failure,
+    // The browser's own copy goes last, once the server has stored or given up on the file.
+    delete: async () => settled.resolve(),
+    saveAs: (path: string) => NodeFSP.writeFile(path, content),
+    suggestedFilename: () => fileName,
+    url: () => `https://example.test/${fileName}`,
+    settled: Effect.promise(() => settled.promise),
+  };
+};
+const saveAs = (caller: typeof scope, tabId: PreviewTabId, downloadId: string) =>
+  Effect.flatMap(Broker.PreviewAutomationBroker, (broker) =>
+    broker.invoke<PreviewSavedDownload>({
+      scope: caller,
+      tabId,
+      operation: "saveDownload",
+      input: { downloadId },
+    }),
+  );
+const onlyDownload = (tabId: PreviewTabId) =>
+  invokeAs(
+    scope,
+    tabId,
+  )<PreviewAutomationStatus>("status").pipe(
+    Effect.map(({ downloads }) => {
+      expect(downloads).toHaveLength(1);
+      return { ...downloads![0]!, id: downloads![0]!.id! };
+    }),
+  );
+
+it.effect(
+  "a saved download outlives its tab and a server restart, and only its owner saves it",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const saved = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { browser, tabId } = yield* ready;
+          const page = contexts[0]!.page;
+          const file = fakeDownload("report.csv", "a,b", Promise.resolve(null));
+          page.emit("download", file);
+          yield* file.settled;
+          const download = yield* onlyDownload(tabId);
+          expect(download.state).toBe("complete");
+
+          // Neither another thread nor another agent of this thread reaches the file, and only an
+          // id the tab lists works, never a path.
+          const stranger = {
+            ...scope,
+            thread: { ...testThread, threadId: ThreadId.make("another-thread") },
+          };
+          expect(yield* saveAs(stranger, tabId, download.id).pipe(Effect.flip)).toMatchObject({
+            _tag: "PreviewAutomationTabNotFoundError",
+          });
+          expect(
+            yield* saveAs(asSession("agent-b"), tabId, download.id).pipe(Effect.flip),
+          ).toMatchObject({ reason: "agentMismatch" });
+          for (const id of ["guess", `../${download.id}`, download.path!]) {
+            expect(yield* saveAs(scope, tabId, id).pipe(Effect.flip), id).toMatchObject({
+              _tag: "PreviewAutomationExecutionError",
+              message: expect.stringContaining("no download with that id"),
+            });
+          }
+
+          const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+          yield* viewer.input({ type: "takeControl" });
+          expect(yield* saveAs(scope, tabId, download.id).pipe(Effect.flip)).toMatchObject({
+            reason: "humanControl",
+          });
+          expect(yield* fs.readDirectory(config.attachmentsDir)).toEqual([]);
+          yield* viewer.input({ type: "releaseControl" });
+          yield* invokeAs(scope, tabId)("snapshot");
+
+          const first = yield* saveAs(scope, tabId, download.id);
+          expect(first).toMatchObject({ fileName: "report.csv", sizeBytes: 3 });
+          expect(yield* saveAs(scope, tabId, download.id)).toEqual(first);
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: first.id,
+            }),
+          ).toBe(first.path);
+          expect(parseThreadSegmentFromAttachmentId(first.id)).toBe(
+            toSafeThreadAttachmentSegment(testThread.threadId),
+          );
+          // Saving twice kept one file and left nothing half-written.
+          expect(yield* fs.readDirectory(config.attachmentsDir)).toEqual([
+            path.basename(first.path),
+          ]);
+          if ((yield* HostProcess.Platform) !== "win32") {
+            expect((yield* fs.stat(first.path)).mode & 0o777).toBe(0o600);
+          }
+
+          yield* invokeAs(scope, tabId)("close");
+          yield* Effect.promise(() =>
+            vi.waitFor(() => expect(NodeFSP.access(download.path!)).rejects.toThrow()),
+          );
+          expect(yield* saveAs(scope, tabId, download.id).pipe(Effect.flip)).toMatchObject({
+            _tag: "PreviewAutomationTabNotFoundError",
+          });
+          return first;
+        }).pipe(Effect.provide(ServerBrowser.layer)),
+      );
+      yield* Effect.scoped(Layer.build(ServerBrowser.layer));
+      expect(yield* fs.readFileString(saved.path)).toBe("a,b");
+    }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect("a download that is running or failed says so and is never saved", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const finished = Promise.withResolvers<string | null>();
+      const file = fakeDownload("big.zip", "half", finished.promise);
+      contexts[0]!.page.emit("download", file);
+
+      const running = yield* onlyDownload(tabId);
+      expect(running).toMatchObject({ fileName: "big.zip", state: "running" });
+      expect(running).not.toHaveProperty("path");
+      expect((yield* saveAs(scope, tabId, running.id).pipe(Effect.flip)).message).toContain(
+        "still running",
+      );
+
+      finished.resolve("net::ERR_CONNECTION_RESET");
+      yield* file.settled;
+      const failed = yield* onlyDownload(tabId);
+      expect(failed).toMatchObject({
+        id: running.id,
+        state: "failed",
+        error: "net::ERR_CONNECTION_RESET",
+      });
+      expect(failed).not.toHaveProperty("path");
+      expect((yield* saveAs(scope, tabId, failed.id).pipe(Effect.flip)).message).toContain(
+        "did not finish (net::ERR_CONNECTION_RESET), so there is no file to save",
+      );
+      expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("only an unchanged plain file inside the tab's own folder is saved", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const downloadsRoot = `${root}/downloads`;
+      const attachmentsDir = `${root}/attachments`;
+      const tabDir = `${downloadsRoot}/tab`;
+      yield* fs.makeDirectory(tabDir, { recursive: true });
+      yield* fs.makeDirectory(`${root}/outside`);
+      yield* fs.makeDirectory(`${tabDir}/folder`);
+      yield* fs.writeFileString(`${tabDir}/kept`, "a,b");
+      yield* fs.writeFileString(`${root}/outside/kept`, "x,y");
+      yield* fs.symlink(`${root}/outside/kept`, `${tabDir}/link`);
+      yield* fs.symlink(`${root}/outside`, `${downloadsRoot}/linked-tab`);
+      const save = (path: string, dir = tabDir, sizeBytes = 3) =>
+        Effect.tryPromise({
+          try: () =>
+            saveDownloadToThread({
+              attachmentsDir,
+              downloadsRoot,
+              tabDir: dir,
+              threadId: testThread.threadId,
+              download: {
+                id: "0b9f6c1e-3c1d-4f7a-9d2e-5a6b7c8d9e0f",
+                fileName: "report.csv",
+                path,
+                sizeBytes,
+              },
+            }),
+          catch: (cause) => cause as ServerBrowserPage.ServerBrowserOperationError,
+        });
+      for (const refused of [
+        save(`${root}/outside/kept`),
+        save(`${tabDir}/../../outside/kept`),
+        save(`${tabDir}/link`),
+        save(`${downloadsRoot}/linked-tab/kept`, `${downloadsRoot}/linked-tab`),
+        save(`${tabDir}/folder`),
+        save(`${tabDir}/missing`),
+        save(`${tabDir}/kept`, tabDir, 2),
+      ]) {
+        expect((yield* refused.pipe(Effect.flip)).message).toContain("gone or was changed");
+      }
+      expect(
+        (yield* save(`${tabDir}/kept`, tabDir, 51 * 1024 * 1024).pipe(Effect.flip)).message,
+      ).toContain("too large to save: 51 MiB");
+      expect(yield* fs.exists(attachmentsDir)).toBe(false);
+      expect(yield* fs.readFileString((yield* save(`${tabDir}/kept`)).path)).toBe("a,b");
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("agents never learn of a download that private sign-in overlapped", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const starts = vi.spyOn(UnfinishedDownloads.prototype, "start");
+      yield* Effect.addFinalizer(() => Effect.sync(() => starts.mockRestore()));
+      const { browser, tabId } = yield* openAt("http://localhost:5173/login");
+      const page = contexts[0]!.page;
+      const begin = (fileName: string) => {
+        const outcome = Promise.withResolvers<string | null>();
+        const file = fakeDownload(fileName, "a,b", outcome.promise);
+        page.emit("download", file);
+        const { id } = starts.mock.lastCall![0];
+        return {
+          id,
+          finish: Effect.suspend(() => {
+            outcome.resolve(null);
+            return file.settled;
+          }),
+          fail: Effect.suspend(() => {
+            outcome.resolve("net::ERR_CONNECTION_RESET");
+            return file.settled;
+          }),
+        };
+      };
+      const setPrivate = (isPrivate: boolean) =>
+        browser.setPrivateSignIn({ threadId, tabId, private: isPrivate });
+      const listed = invokeAs(
+        scope,
+        tabId,
+      )<PreviewAutomationStatus>("status").pipe(
+        Effect.map(({ downloads }) =>
+          downloads!.map(({ fileName, state }) => `${fileName} ${state}`).sort(),
+        ),
+      );
+
+      const kept = begin("kept.csv");
+      yield* kept.finish;
+      const broken = begin("broken.csv");
+      yield* broken.fail;
+      const beforeToDuring = begin("before-to-during.csv");
+      const beforeFailsDuring = begin("before-fails-during.csv");
+      const beforeToAfter = begin("before-to-after.csv");
+      yield* setPrivate(true);
+      const during = begin("during.csv");
+      yield* during.finish;
+      const failsDuring = begin("fails-during.csv");
+      yield* failsDuring.fail;
+      const duringToAfter = begin("during-to-after.csv");
+      const duringFailsAfter = begin("during-fails-after.csv");
+      const neverEnds = begin("never-ends.csv");
+      yield* beforeToDuring.finish;
+      yield* beforeFailsDuring.fail;
+      expect((yield* saveAs(scope, tabId, kept.id).pipe(Effect.flip)).message).toContain(
+        "signing in privately",
+      );
+      const whilePrivate = yield* invokeAs(scope, tabId)<PreviewAutomationStatus>("status");
+      expect(whilePrivate).not.toHaveProperty("downloads");
+
+      yield* setPrivate(false);
+      yield* invokeAs(scope, tabId)("snapshot");
+      // What was over before private sign-in stays known, also after another one.
+      expect(yield* listed).toEqual(["broken.csv failed", "kept.csv complete"]);
+      yield* beforeToAfter.finish;
+      yield* duringToAfter.finish;
+      yield* duringFailsAfter.fail;
+      yield* begin("later.csv").finish;
+      yield* setPrivate(true);
+      yield* setPrivate(false);
+      yield* invokeAs(scope, tabId)("snapshot");
+      expect(yield* listed).toEqual([
+        "broken.csv failed",
+        "kept.csv complete",
+        "later.csv complete",
+      ]);
+
+      const unknown = yield* saveAs(scope, tabId, "guess").pipe(Effect.flip);
+      expect(unknown.message).toContain("no download with that id");
+      for (const { id } of [
+        beforeToDuring,
+        beforeFailsDuring,
+        beforeToAfter,
+        during,
+        failsDuring,
+        duringToAfter,
+        duringFailsAfter,
+        neverEnds,
+      ]) {
+        const refused = yield* saveAs(scope, tabId, id).pipe(Effect.flip);
+        expect({ ...refused, requestId: "" }).toEqual({ ...unknown, requestId: "" });
+      }
+      expect(yield* saveAs(scope, tabId, kept.id)).toMatchObject({ fileName: "kept.csv" });
+      // The person can still open theirs.
+      expect(
+        Option.isSome(yield* browser.openDownload({ threadId, tabId, downloadId: during.id })),
+      ).toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { from: "a page", url: "http://localhost:5173/login", after: "Success" },
+  { from: "an empty tab", url: undefined, after: "Idle" },
+])("ending private sign-in does not list a download that $from was going to", ({ url, after }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* url === undefined ? ready : openAt(url);
+      const manager = yield* Manager.PreviewManager;
+      const page = contexts[0]!.page;
+      const navStatus = manager
+        .list({ threadId })
+        .pipe(Effect.map(({ sessions }) => sessions.find((s) => s.tabId === tabId)!.navStatus));
+      const events = yield* manager.subscribeEvents;
+      const loading = Effect.gen(function* () {
+        const seen: Array<PreviewEvent> = [];
+        for (;;) {
+          const event = yield* PubSub.take(events);
+          if (event.type === "navigated" && event.snapshot.navStatus._tag === "Loading")
+            return seen;
+          seen.push(event);
+        }
+      });
+      const outcome = Promise.withResolvers<string | null>();
+      const file = fakeDownload("statement.pdf", "pdf", outcome.promise);
+      const request = {
+        url: file.url,
+        method: () => "GET",
+        isNavigationRequest: () => true,
+        frame: () => page,
+        failure: () => ({ errorText: "net::ERR_ABORTED" }),
+      };
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      page.emit("request", request);
+      page.emit("requestfailed", request);
+      page.emit("download", file);
+      yield* loading;
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      expect(yield* navStatus).toMatchObject({ _tag: after, ...(url ? { url } : {}) });
+      outcome.resolve(null);
+      yield* file.settled;
+      // A later report follows any the download still sent.
+      page.emit("request", { ...request, url: () => "http://localhost:5173/next" });
+      expect(JSON.stringify(yield* loading)).not.toContain("statement.pdf");
+    }),
+  ).pipe(Effect.provide(layer)),
+);

@@ -56,6 +56,7 @@ describe("repository freshness RPC authorization", () => {
         Layer.provide(
           Layer.succeed(RepoFreshness.RepoFreshness, {
             activateWorkspace: () => Effect.void,
+            pullDueProjects: Effect.void,
             health: Stream.make([
               { projectId, projectTitle: "Fixture", checking: false, localDefault: null },
             ]),

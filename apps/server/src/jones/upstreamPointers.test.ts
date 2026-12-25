@@ -4,9 +4,16 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import {
+  connectReachabilityHelpUrl,
+  EnvironmentConnectReachabilityCause,
+} from "@t3tools/contracts/environmentHttp";
 
 const REPOSITORY_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");
-const SCANNED_ROOTS = ["apps/desktop/src", "apps/server/src"];
+const SCANNED_ROOTS = ["apps/desktop/src", "apps/server/src", "packages/contracts/src"];
+/** The page a failed start shows. The rest of the web app is not scanned. */
+const BOOT_ERROR_PAGE = "apps/web/src/lib/bootError.ts";
+const TROUBLESHOOTING_GUIDE = "docs/user/t3-connect-troubleshooting.md";
 const UPSTREAM_REPOSITORY = "pingdotgg/t3code";
 
 /**
@@ -46,9 +53,9 @@ const collectRuntimeSources = (directory: string): ReadonlyArray<string> =>
     },
   );
 
-describe("upstream pointers in desktop and server runtime source", () => {
+describe("upstream pointers in runtime source", () => {
   const namesUpstream = new Set(
-    SCANNED_ROOTS.flatMap(collectRuntimeSources).filter((relativePath) =>
+    [...SCANNED_ROOTS.flatMap(collectRuntimeSources), BOOT_ERROR_PAGE].filter((relativePath) =>
       NodeFS.readFileSync(NodePath.join(REPOSITORY_ROOT, relativePath), "utf8").includes(
         UPSTREAM_REPOSITORY,
       ),
@@ -60,6 +67,35 @@ describe("upstream pointers in desktop and server runtime source", () => {
       [...namesUpstream].filter((relativePath) => !ALLOWED.has(relativePath)).toSorted(),
       [],
     );
+  });
+
+  it("does not send a failed start to the upstream npm package", () => {
+    const source = NodeFS.readFileSync(NodePath.join(REPOSITORY_ROOT, BOOT_ERROR_PAGE), "utf8");
+    assert.notMatch(source, /"npx t3\b/);
+  });
+
+  it("links to T3 Connect troubleshooting sections this repository's guide has", () => {
+    const guide = NodeFS.readFileSync(
+      NodePath.join(REPOSITORY_ROOT, TROUBLESHOOTING_GUIDE),
+      "utf8",
+    );
+    const anchors = new Set(
+      [...guide.matchAll(/^## (.+)$/gm)].map(([, heading]) =>
+        heading!
+          .toLowerCase()
+          .replace(/[^\w\s-]/g, "")
+          .replaceAll(" ", "-"),
+      ),
+    );
+    const causes = EnvironmentConnectReachabilityCause.literals;
+    for (const url of causes.map(connectReachabilityHelpUrl)) {
+      const [page, anchor] = url.split("#");
+      assert.strictEqual(
+        page,
+        `https://github.com/Jones-Systems/Jones-Code/blob/main/${TROUBLESHOOTING_GUIDE}`,
+      );
+      assert.isTrue(anchors.has(anchor!), url);
+    }
   });
 
   it("keeps the allowlist free of files that stopped naming it", () => {

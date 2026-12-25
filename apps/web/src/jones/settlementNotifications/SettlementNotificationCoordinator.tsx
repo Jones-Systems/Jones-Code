@@ -105,6 +105,7 @@ export function SettlementNotificationCoordinator() {
           bodyContent: singleBody,
           expandableContent: content,
           expandableDescriptionTrigger: true,
+          expandableCollapseOnOutsidePress: true,
           expandableFitWidth:
             singleEntry === undefined || Boolean(singleEntry.projectRemaining?.length),
           expandableSize: "large" as const,
