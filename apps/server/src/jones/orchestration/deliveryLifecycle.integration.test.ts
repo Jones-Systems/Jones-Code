@@ -12,6 +12,7 @@ import {
   EventId,
   NodeId,
 } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
@@ -33,6 +34,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { createPendingAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as Checkpoints from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as Git from "../../git/GitWorkflowService.ts";
@@ -575,7 +577,7 @@ const fixture = (runEffectWorker: boolean) =>
       }),
       Layer.mock(Text.TextGeneration)({}),
       Layer.mock(DocumentText.DocumentText)({
-        ensure: () => Effect.die("This fixture sends no uploads"),
+        ensure: () => Effect.undefined,
       }),
       Layer.mock(Providers.ProviderRegistry)({
         getProviders: Ref.update(providerReads, (count) => count + 1).pipe(Effect.as([])),
@@ -1110,6 +1112,68 @@ it.effect(
         );
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a launch retried after its upload is gone returns the thread it already started", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture(false);
+      yield* Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const threads = yield* Threads.ThreadManagementService;
+        const withUpload = (key: string) => {
+          const input = f.launch(key);
+          const id = ChatAttachmentId.make(createPendingAttachmentId()!);
+          return {
+            pendingPath: path.join(attachmentsDir, `${id}.png`),
+            input: {
+              ...input,
+              initialMessage: {
+                ...input.initialMessage,
+                attachments: [
+                  {
+                    type: "image" as const,
+                    id,
+                    name: "screen.png",
+                    mimeType: "image/png",
+                    sizeBytes: 3,
+                  },
+                ],
+              },
+            },
+          };
+        };
+
+        const sent = withUpload("upload-retry");
+        yield* fs.writeFile(sent.pendingPath, new Uint8Array([1, 2, 3]));
+        const first = yield* Intake.launchThread(sent.input);
+        const attachments = first.projection.messages.flatMap((message) => message.attachments);
+        assert.lengthOf(attachments, 1);
+        yield* fs.remove(sent.pendingPath);
+        const retried = yield* Intake.launchThread(sent.input);
+        assert.isTrue(retried.resumed);
+        assert.equal(retried.threadId, first.threadId);
+        assert.lengthOf(retried.projection.runs, 1);
+        assert.deepEqual(
+          retried.projection.messages.flatMap((message) => message.attachments),
+          attachments,
+        );
+        assert.isTrue(
+          yield* fs.exists(resolveAttachmentPath({ attachmentsDir, attachment: attachments[0]! })!),
+        );
+
+        // This launch made its thread but never recorded the message, so the file is still needed.
+        const unsent = withUpload("upload-unsent");
+        const { initialMessage: _message, ...shell } = unsent.input;
+        yield* Intake.launchThread(shell);
+        const refused = yield* Intake.launchThread(unsent.input).pipe(Effect.flip);
+        assert.equal(refused._tag, "AttachmentClaimError");
+        assert.lengthOf((yield* threads.getThreadProjection(shell.threadId)).messages, 0);
+      }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
 );
 
 describe("plan creation replay", () => {
