@@ -67,8 +67,9 @@ describe("HostStartAdmissionBroker policy and macOS vm_stat helpers", () => {
       swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
       swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
       swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
-      loadHoldEnabled: false,
-      loadThresholdPercent: 150,
+      loadHoldMode: "enforce",
+      loadSlowPercent: 80,
+      loadHoldPercent: 100,
     });
     assert.deepEqual(resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }), {
       profile: "macos_mini",
@@ -78,8 +79,9 @@ describe("HostStartAdmissionBroker policy and macOS vm_stat helpers", () => {
       swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
       swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
       swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
-      loadHoldEnabled: false,
-      loadThresholdPercent: 150,
+      loadHoldMode: "enforce",
+      loadSlowPercent: 150,
+      loadHoldPercent: 200,
     });
     assert.deepEqual(resolveHostAdmissionPolicy({ os: "linux", machineKind: "cloud" }), {
       profile: "linux",
@@ -89,8 +91,9 @@ describe("HostStartAdmissionBroker policy and macOS vm_stat helpers", () => {
       swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
       swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
       swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
-      loadHoldEnabled: true,
-      loadThresholdPercent: 150,
+      loadHoldMode: "enforce",
+      loadSlowPercent: 150,
+      loadHoldPercent: 200,
     });
     assert.equal(
       resolveHostAdmissionPolicy({ os: "linux", profileOverride: "laptop" }).batchCap,
@@ -985,11 +988,12 @@ describe("HostStartAdmissionBroker scheduled wakes", () => {
   });
 });
 
-describe("HostStartAdmissionBroker Linux load hold", () => {
-  const loadSample = (load1: number, cpuPressurePercent: number | null = 40, usableCpus = 14) => ({
-    usableCpus,
+describe("HostStartAdmissionBroker load hold", () => {
+  /** 16 CPUs, so 24 is 150%, 32 is 200% and 40 is 250%. */
+  const loadSample = (load1: number, cpuPercent: number | null = 40, ioPercent = 0) => ({
+    logicalCpus: 16,
     load1,
-    cpuPressurePercent,
+    congestion: { kind: "pressure" as const, cpuPercent, ioPercent },
   });
   const withLoad = <A, E>(
     initial: HostLoad.HostLoadSample | null,
@@ -997,6 +1001,7 @@ describe("HostStartAdmissionBroker Linux load hold", () => {
       broker: HostStartAdmissionBrokerService,
       setLoad: (sample: HostLoad.HostLoadSample | null) => Effect.Effect<void>,
     ) => Effect.Effect<A, E>,
+    policy = resolveHostAdmissionPolicy({ os: "linux" }),
   ) =>
     Effect.gen(function* () {
       const load = yield* Ref.make(initial);
@@ -1005,44 +1010,33 @@ describe("HostStartAdmissionBroker Linux load hold", () => {
       ).pipe(
         Effect.provide(
           layerWithOptions({
-            policy: resolveHostAdmissionPolicy({ os: "linux" }),
+            policy,
             sampleHostLoad: Ref.get(load),
+            sampleSwapMiBPerSec: Effect.succeed(0),
           }),
         ),
       );
     });
 
-  it("reads CPU pressure and needs it to agree with load", () => {
-    const psi =
-      "some avg10=38.48 avg60=23.02 avg300=25.95 total=344446563684\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
-    assert.equal(HostLoad.parseCpuPressure(psi), 23.02);
-    assert.isNull(HostLoad.parseCpuPressure(""));
-
-    // 21 is exactly 150% of the 14 CPUs the server may use, though only 131% of the host's 16.
-    assert.isFalse(HostLoad.isOverloaded(loadSample(21), false, 150));
-    assert.isTrue(HostLoad.isOverloaded(loadSample(21.1), false, 150));
-    assert.isFalse(HostLoad.isOverloaded(loadSample(21.1, 40, 16), false, 150));
-    // Tasks waiting on disk raise load without CPU pressure. A kernel without PSI has load alone.
-    assert.isFalse(HostLoad.isOverloaded(loadSample(90, 5), false, 150));
-    assert.isTrue(HostLoad.isOverloaded(loadSample(90, null), false, 150));
-  });
-
-  it.effect("holds only new workers above 150% and resumes at 120%", () =>
-    withLoad(loadSample(28), (broker, setLoad) =>
+  it.effect("holds only new agents from 200%, says why, and resumes at 150%", () =>
+    withLoad(loadSample(32), (broker, setLoad) =>
       Effect.gen(function* () {
         const held = yield* broker.tryAdmit(makeRunRequest(1));
         assert.isFalse(held.admitted);
         if (!held.admitted) {
           // Released clients reject an unknown reason, so the wire keeps a known one.
           assert.equal(held.status.reason, "batch_cooldown");
-          assert.deepInclude(held.status.hostLoad, {
+          assert.deepEqual(held.status.hostLoad, {
+            mode: "enforce",
             held: true,
+            slowPercent: 150,
+            holdPercent: 200,
             loadPercent: 200,
-            usableCpus: 14,
-            thresholdPercent: 150,
-            resumePercent: 120,
+            logicalCpus: 16,
+            cpuPressurePercent: 40,
+            ioPressurePercent: 0,
           });
-          assert.include(held.status.detail, "200% of 14 usable CPUs");
+          assert.include(held.status.detail, "200% of 16 CPUs");
           assert.include(held.status.detail, held.status.nextEligibleAt);
         }
         const snapshot = yield* broker.snapshot;
@@ -1057,108 +1051,179 @@ describe("HostStartAdmissionBroker Linux load hold", () => {
           (yield* broker.tryAdmit({ ...makeRunRequest(51), continuesWork: true })).admitted,
         );
 
-        // Below 150% but above 120%: still held, so a load near the line does not flap.
-        yield* setLoad(loadSample(18));
-        yield* TestClock.adjust("30 seconds");
-        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+        // Below 200% but above 150%: still held, however long it lasts. Its status keeps up.
+        yield* setLoad(loadSample(25));
+        for (let minute = 0; minute < 30; minute++) {
+          yield* TestClock.adjust("30 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+        }
+        yield* setLoad(loadSample(28));
+        yield* TestClock.adjust("5 seconds");
+        const status = yield* broker.getHoldStatus(makeRunRequest(1));
+        assert.equal(status?.hostLoad?.loadPercent, 175);
 
-        yield* setLoad(loadSample(16.5));
+        yield* setLoad(loadSample(24));
         const waiter = yield* broker
           .awaitAdmit(makeRunRequest(1))
           .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("30 seconds");
-        const release = yield* Fiber.join(waiter);
-        yield* release;
+        yield* TestClock.adjust("10 seconds");
+        yield* yield* Fiber.join(waiter);
         assert.equal((yield* broker.snapshot)?.queueDepth, 0);
       }),
     ),
   );
 
-  it.effect("spreads queued starts at release until their load can show", () =>
-    withLoad(loadSample(28), (broker, setLoad) =>
+  it.effect("holds from 100% on a laptop while its CPUs are busy, and slows from 80%", () => {
+    const mac = (load1: number, cpuPercent: number | null) => ({
+      logicalCpus: 10,
+      load1,
+      congestion: { kind: "cpu_busy" as const, cpuPercent },
+    });
+    return withLoad(
+      mac(10, 95),
+      (broker, setLoad) =>
+        Effect.gen(function* () {
+          const held = yield* broker.tryAdmit(makeRunRequest(1));
+          assert.isFalse(held.admitted);
+          if (!held.admitted) assert.equal(held.status.hostLoad?.cpuBusyPercent, 95);
+
+          // Load from swapping, with idle CPUs, is not CPU demand.
+          yield* setLoad(mac(12, 15));
+          yield* TestClock.adjust("10 seconds");
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+
+          yield* setLoad(mac(8, 95));
+          yield* TestClock.adjust("70 seconds");
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(3))).admitted);
+        }),
+      resolveHostAdmissionPolicy({ os: "darwin", machineKind: "laptop" }),
+    );
+  });
+
+  it.effect("starts one agent every 10 seconds between the slow and hold lines, in order", () =>
+    withLoad(loadSample(25), (broker) =>
       Effect.gen(function* () {
-        const tryQueue = Effect.gen(function* () {
-          let admitted = 0;
-          for (let i = 1; i <= 30; i++) {
-            const decision = yield* broker.tryAdmit(makeRunRequest(i));
-            if (decision.admitted && !decision.alreadyAdmitted) admitted += 1;
+        const order: Array<number> = [];
+        const waiters = [];
+        for (let i = 1; i <= 4; i++) {
+          waiters.push(
+            yield* broker.awaitAdmit(makeRunRequest(i)).pipe(
+              Effect.tap(() => Effect.sync(() => order.push(i))),
+              Effect.forkChild({ startImmediately: true }),
+            ),
+          );
+        }
+        assert.deepEqual(order, [1]);
+        yield* TestClock.adjust("10 seconds");
+        assert.deepEqual(order, [1, 2]);
+        // A newcomer cannot take the turn of an agent that waited longer.
+        const newcomer = yield* broker.tryAdmit(makeRunRequest(9));
+        assert.isFalse(newcomer.admitted);
+        if (!newcomer.admitted) assert.include(newcomer.status.detail, "at most one every 10s");
+        yield* TestClock.adjust("60 seconds");
+        assert.deepEqual(order, [1, 2, 3, 4]);
+        yield* Effect.forEach(waiters, Fiber.join, { discard: true });
+      }),
+    ),
+  );
+
+  it.effect("releases a queue gradually and keeps room for the agents that waited longest", () =>
+    withLoad(loadSample(32), (broker, setLoad) =>
+      Effect.gen(function* () {
+        const attempt = Effect.fnUntraced(function* (ids: ReadonlyArray<number>) {
+          const admitted: Array<number> = [];
+          for (const id of ids) {
+            const decision = yield* broker.tryAdmit(makeRunRequest(id));
+            if (decision.admitted && !decision.alreadyAdmitted) admitted.push(id);
           }
           return admitted;
         });
-        assert.equal(yield* tryQueue, 0);
+        const all = Array.from({ length: 30 }, (_, index) => index + 1);
+        assert.deepEqual(yield* attempt(all), []);
 
-        // 16.5 busy of the 21 allowed leaves room for four, not a full batch of ten.
-        yield* setLoad(loadSample(16.5));
+        // 23 busy of the 32 allowed leaves room for nine. Asking last first changes nothing.
+        yield* setLoad(loadSample(23));
         yield* TestClock.adjust("30 seconds");
-        assert.equal(yield* tryQueue, 4);
+        assert.deepEqual(yield* attempt([99, ...all.toReversed()]), [9, 8, 7, 6, 5, 4, 3, 2, 1]);
         const held = yield* broker.tryAdmit(makeRunRequest(30));
-        assert.isFalse(held.admitted);
         if (!held.admitted) assert.include(held.status.detail, "just started");
-        yield* TestClock.adjust("10 seconds");
-        assert.equal(yield* tryQueue, 0);
+        yield* TestClock.adjust("5 seconds");
+        assert.deepEqual(yield* attempt(all), []);
 
-        // Those four turned out heavy: the full hold returns instead of releasing more.
-        yield* setLoad(loadSample(24));
-        yield* TestClock.adjust("20 seconds");
-        assert.equal(yield* tryQueue, 0);
-        assert.isAbove((yield* broker.snapshot)?.hostLoad?.loadPercent ?? 0, 150);
+        // Those nine turned out heavy: the full hold returns instead of releasing more.
+        yield* setLoad(loadSample(34));
+        yield* TestClock.adjust("30 seconds");
+        assert.deepEqual(yield* attempt(all), []);
+        assert.include((yield* broker.snapshot)?.detail ?? "", "overloaded");
       }),
     ),
   );
 
-  it.effect("never lets one CPU's worth of recent starts block a small host for good", () =>
-    withLoad(loadSample(0.2, 0, 1), (broker) =>
-      Effect.gen(function* () {
-        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
-        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
-        yield* TestClock.adjust("60 seconds");
-        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
-      }),
-    ),
-  );
-
-  it.effect("starts work when load is unreadable, and ends a hold at its next check", () =>
-    withLoad(null, (broker, setLoad) =>
+  it.effect("starts work when load is unreadable", () =>
+    withLoad(null, (broker) =>
       Effect.gen(function* () {
         assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
         assert.isNull((yield* broker.snapshot)?.hostLoad?.loadPercent);
-
-        yield* setLoad(loadSample(28));
-        yield* TestClock.adjust("5 seconds");
-        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
-        yield* setLoad(null);
-        yield* TestClock.adjust("29 seconds");
-        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
-        yield* TestClock.adjust("1 second");
-        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
       }),
     ),
   );
 
-  it.effect("applies a new threshold or the off switch to waiting starts at once", () =>
-    withLoad(loadSample(28), (broker) =>
+  it.effect("only logs in record mode, and reads no load when off", () => {
+    const messages: Array<string> = [];
+    const logger = Logger.make<unknown, void>(({ message }) => {
+      messages.push(String(Array.isArray(message) ? message[0] : message));
+    });
+    const wouldHold = () =>
+      messages.filter((message) => message === "host-start-admission.load-would-hold").length;
+    return withLoad(loadSample(40), (broker) =>
       Effect.gen(function* () {
         const waiter = yield* broker
           .awaitAdmit(makeRunRequest(1))
           .pipe(Effect.forkChild({ startImmediately: true }));
-        // 200% load is under this threshold but over its 176% resume line, so the hold stays.
-        const raised = yield* broker.setMode({
+        assert.equal(wouldHold(), 0);
+
+        // The change wakes the held agent at once.
+        const record = yield* broker.setMode({
           mode: "custom",
-          custom: { loadThresholdPercent: 220 },
+          custom: { loadHoldMode: "record" },
         });
-        assert.isTrue(raised.hostLoad?.held);
-        assert.equal(raised.hostLoad?.resumePercent, 176);
+        assert.equal(record.state, "open");
+        assert.isFalse(record.hostLoad?.held);
+        assert.equal(record.hostLoad?.loadPercent, 250);
+        yield* yield* Fiber.join(waiter);
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
+        assert.equal(wouldHold(), 2);
 
-        const off = yield* broker.setMode({ mode: "custom", custom: { loadHoldEnabled: false } });
-        assert.equal(off.state, "open");
-        assert.isFalse(off.hostLoad?.enabled);
-        const release = yield* Fiber.join(waiter);
-        yield* release;
+        const off = yield* broker.setMode({ mode: "custom", custom: { loadHoldMode: "off" } });
+        assert.isNull(off.hostLoad?.loadPercent);
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(3))).admitted);
+        assert.equal(wouldHold(), 2);
+      }),
+    ).pipe(Effect.provide(Logger.layer([logger])));
+  });
 
-        const invalid = yield* broker
-          .setMode({ mode: "custom", custom: { loadThresholdPercent: 20 } })
-          .pipe(Effect.flip);
-        assert.equal(invalid._tag, "HostStartAdmissionConfigError");
+  it.effect("judges waiting agents by new limits at once, and refuses a slow line above hold", () =>
+    withLoad(loadSample(33), (broker) =>
+      Effect.gen(function* () {
+        const waiter = yield* broker
+          .awaitAdmit(makeRunRequest(1))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const raised = yield* broker.setMode({ mode: "custom", custom: { loadHoldPercent: 240 } });
+        assert.equal(raised.hostLoad?.holdPercent, 240);
+        yield* yield* Fiber.join(waiter);
+
+        const lowered = yield* broker.setMode({ mode: "custom", custom: { loadHoldPercent: 120 } });
+        assert.equal(lowered.hostLoad?.slowPercent, 120);
+
+        for (const custom of [
+          { loadHoldPercent: 20 },
+          { loadSlowPercent: 210 },
+          { loadSlowPercent: 130, loadHoldPercent: 120 },
+        ]) {
+          const error = yield* broker.setMode({ mode: "custom", custom }).pipe(Effect.flip);
+          assert.equal(error._tag, "HostStartAdmissionConfigError");
+        }
       }),
     ),
   );

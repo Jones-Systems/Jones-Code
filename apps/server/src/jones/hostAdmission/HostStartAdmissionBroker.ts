@@ -3,13 +3,13 @@ import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import {
   HOST_ADMISSION_MAX_BATCH_CAP,
   HOST_ADMISSION_MAX_COOLDOWN_MS,
-  HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT,
+  HOST_ADMISSION_MAX_LOAD_PERCENT,
   HOST_ADMISSION_MAX_SWAP_RECHECK_MS,
   HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MAX_SWAP_WINDOW_MS,
   HOST_ADMISSION_MIN_BATCH_CAP,
   HOST_ADMISSION_MIN_COOLDOWN_MS,
-  HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT,
+  HOST_ADMISSION_MIN_LOAD_PERCENT,
   HOST_ADMISSION_MIN_SWAP_RECHECK_MS,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_SWAP_WINDOW_MS,
@@ -22,6 +22,7 @@ import {
   type HostStartAdmissionSnapshot,
   type HostStartAdmissionStatus,
   type HostStartLoad,
+  type HostStartLoadHoldMode,
 } from "@t3tools/contracts/jones/hostStartAdmission";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -48,8 +49,12 @@ export const HOST_ADMISSION_MACOS_SWAP_WINDOW_MS = 20_000;
 export const HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC = 150;
 export const HOST_ADMISSION_MACOS_SWAP_RECHECK_MS = 30_000;
 const HOST_ADMISSION_MACOS_SWAP_SAMPLE_INTERVAL_MS = 5_000;
-const HOST_ADMISSION_LINUX_LOAD_THRESHOLD_PERCENT = 150;
-const HOST_ADMISSION_LINUX_LOAD_RECHECK_MS = 30_000;
+/** M Jones's limits. Up to 150% is fine on a shared machine; his laptop also has to serve him. */
+const SHARED_MACHINE_LOAD_LIMITS = { loadSlowPercent: 150, loadHoldPercent: 200 };
+const LAPTOP_LOAD_LIMITS = { loadSlowPercent: 80, loadHoldPercent: 100 };
+/** The first in line checks again after one step, the next after two, up to the maximum. */
+const LOAD_RECHECK_STEP_MS = HostLoad.SLOW_START_INTERVAL_MS;
+const LOAD_RECHECK_MAX_MS = 30_000;
 /** The kernel updates the load average every 5 seconds, so a fresher read says nothing new. */
 const HOST_LOAD_SAMPLE_TTL_MS = 5_000;
 const HOST_ADMISSION_CAPACITY_RECHECK_MS = 30_000;
@@ -61,12 +66,12 @@ const HELD_ENTRY_STALE_GRACE_MS = 60_000;
 
 /**
  * `scheduled_wake` is one timer-fired run of a scheduled task. It is not a bulk worker start, so
- * it never waits behind the worker batch cap, cooldown, reserved capacity or Linux load hold, but it
- * still waits out a macOS swap hold: that protects the host, not the batch.
+ * it never waits behind the worker batch cap, cooldown, reserved capacity or load hold, but it still
+ * waits out a macOS swap hold: that protects the host, not the batch.
  */
 export type HostStartAdmissionLane = "control" | "owner_input" | "worker_launch" | "scheduled_wake";
 
-export interface HostStartAdmissionPolicy {
+export interface HostStartAdmissionPolicy extends HostLoad.HostLoadLimits {
   readonly profile: HostStartAdmissionProfile;
   readonly batchCap: number;
   readonly cooldownMs: number;
@@ -74,22 +79,21 @@ export interface HostStartAdmissionPolicy {
   readonly swapWindowMs: number;
   readonly swapThresholdMiBPerSec: number;
   readonly swapRecheckMs: number;
-  readonly loadHoldEnabled: boolean;
-  readonly loadThresholdPercent: number;
+  readonly loadHoldMode: HostStartLoadHoldMode;
 }
 
-/** `linux_load_hold` never reaches the wire, see `HostStartAdmissionHoldReason`. */
-type HoldReason = HostStartAdmissionHoldReason | "linux_load_hold";
+/** `host_load_hold` never reaches the wire, see `HostStartAdmissionHoldReason`. */
+type HoldReason = HostStartAdmissionHoldReason | "host_load_hold";
 
 const wireHoldReason = (reason: HoldReason): HostStartAdmissionHoldReason =>
-  reason === "linux_load_hold" ? "batch_cooldown" : reason;
+  reason === "host_load_hold" ? "batch_cooldown" : reason;
 
 export interface HostStartAdmissionRequest {
   readonly key: string;
   readonly threadId: ThreadId;
   readonly runId?: RunId | null | undefined;
   readonly lane: HostStartAdmissionLane;
-  /** Resumes or messages an existing worker. The Linux load hold only stops new ones. */
+  /** Resumes or messages an existing worker. The load hold only stops new ones. */
   readonly continuesWork?: boolean | undefined;
   readonly trackInFlight?: boolean | undefined;
   readonly maxConcurrentWorkerStarts?: number | undefined;
@@ -199,8 +203,8 @@ export function resolveHostAdmissionPolicy(input: {
         swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
         swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
         swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
-        loadHoldEnabled: false,
-        loadThresholdPercent: HOST_ADMISSION_LINUX_LOAD_THRESHOLD_PERCENT,
+        loadHoldMode: "enforce",
+        ...LAPTOP_LOAD_LIMITS,
       };
     case "macos_mini":
       return {
@@ -211,8 +215,8 @@ export function resolveHostAdmissionPolicy(input: {
         swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
         swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
         swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
-        loadHoldEnabled: false,
-        loadThresholdPercent: HOST_ADMISSION_LINUX_LOAD_THRESHOLD_PERCENT,
+        loadHoldMode: "enforce",
+        ...SHARED_MACHINE_LOAD_LIMITS,
       };
     case "linux":
       return {
@@ -223,8 +227,8 @@ export function resolveHostAdmissionPolicy(input: {
         swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
         swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
         swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
-        loadHoldEnabled: true,
-        loadThresholdPercent: HOST_ADMISSION_LINUX_LOAD_THRESHOLD_PERCENT,
+        loadHoldMode: "enforce",
+        ...SHARED_MACHINE_LOAD_LIMITS,
       };
   }
 }
@@ -338,18 +342,33 @@ function resolveHostAdmissionPolicyForMode(input: {
           HOST_ADMISSION_MIN_SWAP_RECHECK_MS,
           HOST_ADMISSION_MAX_SWAP_RECHECK_MS,
         ),
-    custom.loadThresholdPercent === undefined
-      ? null
-      : validateBoundedInt(
-          "loadThresholdPercent",
-          custom.loadThresholdPercent,
-          HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT,
-          HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT,
-        ),
+    ...(["loadSlowPercent", "loadHoldPercent"] as const).map((name) => {
+      const value = custom[name];
+      return value === undefined
+        ? null
+        : validateBoundedInt(
+            name,
+            value,
+            HOST_ADMISSION_MIN_LOAD_PERCENT,
+            HOST_ADMISSION_MAX_LOAD_PERCENT,
+          );
+    }),
   ];
   const firstError = errors.find((error) => error !== null);
   if (firstError !== undefined && firstError !== null) {
     return Effect.fail(firstError);
+  }
+
+  const loadHoldPercent = custom.loadHoldPercent ?? standardPolicy.loadHoldPercent;
+  // A lower hold line on its own takes the default slow line down with it.
+  const loadSlowPercent =
+    custom.loadSlowPercent ?? Math.min(standardPolicy.loadSlowPercent, loadHoldPercent);
+  if (loadSlowPercent > loadHoldPercent) {
+    return Effect.fail(
+      new HostStartAdmissionConfigError({
+        detail: `loadSlowPercent (${loadSlowPercent}) must not be above loadHoldPercent (${loadHoldPercent}).`,
+      }),
+    );
   }
 
   const normalizedCustom: HostStartAdmissionCustomConfig = {
@@ -361,10 +380,9 @@ function resolveHostAdmissionPolicyForMode(input: {
       ? {}
       : { swapThresholdMiBPerSec: custom.swapThresholdMiBPerSec }),
     ...(custom.swapRecheckMs === undefined ? {} : { swapRecheckMs: custom.swapRecheckMs }),
-    ...(custom.loadHoldEnabled === undefined ? {} : { loadHoldEnabled: custom.loadHoldEnabled }),
-    ...(custom.loadThresholdPercent === undefined
-      ? {}
-      : { loadThresholdPercent: custom.loadThresholdPercent }),
+    ...(custom.loadHoldMode === undefined ? {} : { loadHoldMode: custom.loadHoldMode }),
+    ...(custom.loadSlowPercent === undefined ? {} : { loadSlowPercent: custom.loadSlowPercent }),
+    ...(custom.loadHoldPercent === undefined ? {} : { loadHoldPercent: custom.loadHoldPercent }),
   };
 
   return Effect.succeed({
@@ -377,8 +395,9 @@ function resolveHostAdmissionPolicyForMode(input: {
       swapThresholdMiBPerSec:
         custom.swapThresholdMiBPerSec ?? standardPolicy.swapThresholdMiBPerSec,
       swapRecheckMs: custom.swapRecheckMs ?? standardPolicy.swapRecheckMs,
-      loadHoldEnabled: custom.loadHoldEnabled ?? standardPolicy.loadHoldEnabled,
-      loadThresholdPercent: custom.loadThresholdPercent ?? standardPolicy.loadThresholdPercent,
+      loadHoldMode: custom.loadHoldMode ?? standardPolicy.loadHoldMode,
+      loadSlowPercent,
+      loadHoldPercent,
     },
     custom: normalizedCustom,
   });
@@ -393,8 +412,7 @@ function formatHoldDetail(input: {
   readonly nextEligibleAt: string;
   readonly policy: HostStartAdmissionPolicy;
   readonly swapAverageMiBPerSec: number | null;
-  readonly overloaded: boolean;
-  readonly load: HostLoad.HostLoadSample | null;
+  readonly load: LoadReading | null;
 }): string {
   switch (input.reason) {
     case "batch_cooldown":
@@ -406,18 +424,42 @@ function formatHoldDetail(input: {
           : `${roundTenth(input.swapAverageMiBPerSec).toFixed(1)} MiB/s`;
       return `macOS 20s combined swap average (${reading}) exceeds ${input.policy.swapThresholdMiBPerSec} MiB/s; holding new batches until recheck at ${input.nextEligibleAt}.`;
     }
-    case "linux_load_hold": {
+    case "host_load_hold": {
+      const sample = input.load?.sample ?? null;
       const reading =
-        input.load === null
-          ? "elevated"
-          : `${Math.round(HostLoad.loadPercent(input.load))}% of ${input.load.usableCpus} usable CPUs`;
-      return input.overloaded
-        ? `Host is overloaded: 1-minute load is ${reading}. New workers wait until it falls to ${HostLoad.resumePercent(input.policy.loadThresholdPercent)}%; running work continues. Next check at ${input.nextEligibleAt}.`
-        : `Workers that just started could push host load (now ${reading}) past ${input.policy.loadThresholdPercent}%. New workers wait for their load to show. Next check at ${input.nextEligibleAt}.`;
+        sample === null
+          ? "1-minute load could not be read"
+          : `1-minute load is ${Math.round(HostLoad.loadPercent(sample))}% of ${sample.logicalCpus} CPUs`;
+      const { loadSlowPercent, loadHoldPercent } = input.policy;
+      const next = `Running work continues. Next check at ${input.nextEligibleAt}.`;
+      switch (input.load?.band) {
+        case "held":
+          return `Host is overloaded: ${reading}. New agents wait in order until it falls to ${loadSlowPercent}%. ${next}`;
+        case "slow":
+          return `Host is busy: ${reading}. From ${loadSlowPercent}%, new agents start in order, at most one every ${HostLoad.SLOW_START_INTERVAL_MS / 1000}s. ${next}`;
+        default:
+          return `Agents that just started or are ahead in line could push the host past ${loadHoldPercent}% (${reading}). New agents wait in order for that load to show. ${next}`;
+      }
     }
     case "reserved_capacity":
       return `Worker launch slots are busy while preserving capacity for Stop and owner input. Waiting for a release, with a safety check at ${input.nextEligibleAt}.`;
   }
+}
+
+function hostLoadReading(sample: HostLoad.HostLoadSample | null) {
+  if (sample === null) return { loadPercent: null, logicalCpus: null };
+  const { congestion } = sample;
+  const round = (percent: number | null) => (percent === null ? null : Math.round(percent));
+  return {
+    loadPercent: Math.round(HostLoad.loadPercent(sample)),
+    logicalCpus: sample.logicalCpus,
+    ...(congestion.kind === "pressure"
+      ? {
+          cpuPressurePercent: round(congestion.cpuPercent),
+          ioPressurePercent: round(congestion.ioPercent),
+        }
+      : { cpuBusyPercent: round(congestion.cpuPercent) }),
+  };
 }
 
 export interface HostStartAdmissionBrokerService {
@@ -487,6 +529,12 @@ interface HeldStartEntry {
   capacity:
     | { readonly limit: number; readonly notify: Effect.Effect<void> | undefined }
     | undefined;
+}
+
+interface LoadReading {
+  readonly sample: HostLoad.HostLoadSample | null;
+  readonly atMs: number;
+  readonly band: HostLoad.LoadBand;
 }
 
 interface SwapSample {
@@ -568,9 +616,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   // An explicit policy comes from a test, which must not depend on the load of its own host.
   const sampleHostLoad = (
     options.sampleHostLoad ??
-    (options.policy === undefined && hostPlatform === "linux"
-      ? HostLoad.sampleLinuxHostLoad
-      : undefined)
+    (options.policy === undefined ? yield* HostLoad.makeSampler(hostPlatform) : undefined)
   )?.pipe(Effect.catchCause(() => Effect.succeed(null)));
 
   const mutex = yield* Semaphore.make(1);
@@ -581,10 +627,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   let cooldownUntilMs: number | null = null;
   let swapHoldUntilMs: number | null = null;
   const swapSamples: Array<SwapSample> = [];
-  let load: { readonly sample: HostLoad.HostLoadSample | null; readonly atMs: number } | null =
-    null;
-  let overloaded = false;
-  let loadRecheckAtMs: number | null = null;
+  let load: LoadReading | null = null;
   let recentWorkerStarts: ReadonlyArray<number> = [];
   const admittedKeys = new Map<string, number>();
   const inFlightKeys = new Set<string>();
@@ -675,57 +718,72 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   });
 
   /**
-   * The next check time while Linux load holds new workers, else null. Reads on demand, so there is
-   * no stale reading to trust: a failed read ends any hold at its next check, because broken
-   * telemetry says nothing about the host and must not strand work. The batch cap still applies.
+   * Reads on demand, so there is no stale reading to trust. A failed load read holds nothing:
+   * broken telemetry must not strand work, and the batch cap still applies.
    */
-  const checkLoadHold = Effect.fnUntraced(function* (nowMs: number) {
-    if (!policy.loadHoldEnabled || sampleHostLoad === undefined) return null;
-    // Bounded both ways, so a clock that steps back cannot stretch a hold or keep an old reading.
-    const recheckInMs = loadRecheckAtMs === null ? 0 : loadRecheckAtMs - nowMs;
-    if (recheckInMs > 0 && recheckInMs <= HOST_ADMISSION_LINUX_LOAD_RECHECK_MS) {
-      return loadRecheckAtMs;
+  const refreshLoad = Effect.fnUntraced(function* (nowMs: number) {
+    if (policy.loadHoldMode === "off" || sampleHostLoad === undefined) {
+      load = null;
+      return;
     }
-    if (load === null || Math.abs(nowMs - load.atMs) >= HOST_LOAD_SAMPLE_TTL_MS) {
-      load = { sample: yield* sampleHostLoad, atMs: nowMs };
-    }
-    const sample = load.sample;
-    const wasOverloaded = overloaded;
-    overloaded =
-      sample !== null && HostLoad.isOverloaded(sample, wasOverloaded, policy.loadThresholdPercent);
-    if (overloaded !== wasOverloaded) {
+    const previous = load;
+    const ageMs = previous === null ? Number.POSITIVE_INFINITY : Math.abs(nowMs - previous.atMs);
+    const reading =
+      previous !== null && ageMs < HOST_LOAD_SAMPLE_TTL_MS
+        ? { sample: previous.sample, atMs: previous.atMs }
+        : { sample: yield* sampleHostLoad, atMs: nowMs };
+    // A hold that nobody has checked for a while ended unseen, so it does not carry over.
+    const wasBand = previous !== null && ageMs <= HostLoad.LOAD_LAG_MS ? previous.band : "open";
+    const band =
+      reading.sample === null ? "open" : HostLoad.loadBand(reading.sample, wasBand, policy);
+    load = { ...reading, band };
+    if ((band === "held") !== (previous?.band === "held")) {
       yield* Effect.logInfo(
-        overloaded ? "host-start-admission.load-held" : "host-start-admission.load-resumed",
-        { ...sample, queueDepth: heldQueue.size },
+        band === "held" ? "host-start-admission.load-held" : "host-start-admission.load-resumed",
+        {
+          mode: policy.loadHoldMode,
+          ...hostLoadReading(reading.sample),
+          queueDepth: heldQueue.size,
+        },
       );
     }
-    const held =
-      overloaded ||
-      (sample !== null &&
-        !HostLoad.hasRoomForStart(
-          sample,
-          recentWorkerStarts.map((startedAtMs) => nowMs - startedAtMs),
-          policy.loadThresholdPercent,
-        ));
-    loadRecheckAtMs = held ? nowMs + HOST_ADMISSION_LINUX_LOAD_RECHECK_MS : null;
-    return loadRecheckAtMs;
   });
 
-  const hostLoadField = (held: boolean): { readonly hostLoad?: HostStartLoad } => {
-    if (sampleHostLoad === undefined) return {};
-    const sample = load?.sample ?? null;
-    return {
-      hostLoad: {
-        enabled: policy.loadHoldEnabled,
-        held,
-        thresholdPercent: policy.loadThresholdPercent,
-        resumePercent: HostLoad.resumePercent(policy.loadThresholdPercent),
-        loadPercent: sample === null ? null : Math.round(HostLoad.loadPercent(sample)),
-        cpuPressurePercent: sample?.cpuPressurePercent ?? null,
-        usableCpus: sample?.usableCpus ?? null,
-      },
-    };
+  /** How many agents held by load came before `key`, or are waiting in all. */
+  const loadHeldBefore = (key?: string) => {
+    let ahead = 0;
+    for (const entry of heldQueue.values()) {
+      if (entry.key === key) break;
+      if (entry.reason === "host_load_hold") ahead += 1;
+    }
+    return ahead;
   };
+
+  /** When to check again if load holds back a new agent behind `ahead` others, else null. */
+  const loadRecheckAt = (nowMs: number, ahead: number): number | null => {
+    if (load === null || load.sample === null) return null;
+    const room = HostLoad.hasRoomForStart({
+      sample: load.sample,
+      band: load.band,
+      limits: policy,
+      recentStartAgesMs: recentWorkerStarts.map((startedAtMs) => nowMs - startedAtMs),
+      ahead,
+    });
+    return room ? null : nowMs + Math.min(LOAD_RECHECK_MAX_MS, LOAD_RECHECK_STEP_MS * (ahead + 1));
+  };
+
+  const hostLoadField = (held: boolean): { readonly hostLoad?: HostStartLoad } =>
+    sampleHostLoad === undefined
+      ? {}
+      : {
+          hostLoad: {
+            mode: policy.loadHoldMode,
+            held,
+            slowPercent: policy.loadSlowPercent,
+            holdPercent: policy.loadHoldPercent,
+            ...hostLoadReading(load?.sample ?? null),
+          },
+        };
 
   const buildHeldStatus = (
     entry: HeldStartEntry,
@@ -734,7 +792,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   ): HostStartAdmissionStatus => {
     const swapAvg = policy.swapHoldEnabled ? currentSwapAverage(nowMs) : null;
     const wave =
-      entry.reason === "reserved_capacity" || entry.reason === "linux_load_hold"
+      entry.reason === "reserved_capacity" || entry.reason === "host_load_hold"
         ? 0
         : Math.floor(Math.max(0, queuePosition - 1) / policy.batchCap);
     const estimatedEligibleAtMs = entry.wakeAtMs + wave * policy.cooldownMs;
@@ -748,8 +806,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         nextEligibleAt,
         policy,
         swapAverageMiBPerSec: swapAvg,
-        overloaded,
-        load: load?.sample ?? null,
+        load,
       }),
       nextEligibleAt,
       queuePosition,
@@ -762,7 +819,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
             swapThresholdMiBPerSec: policy.swapThresholdMiBPerSec,
           }
         : {}),
-      ...(entry.reason === "linux_load_hold" ? hostLoadField(true) : {}),
+      ...(entry.reason === "host_load_hold" ? hostLoadField(true) : {}),
     };
   };
 
@@ -924,11 +981,14 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         }
 
         const newWorker = !scheduledWake && request.continuesWork !== true;
+        let recordedLoadHold = false;
         if (newWorker) {
-          const recheckAtMs = yield* checkLoadHold(nowMs);
-          if (recheckAtMs !== null) {
-            return recordHeld(request, "linux_load_hold", recheckAtMs, nowMs);
+          yield* refreshLoad(nowMs);
+          const recheckAtMs = loadRecheckAt(nowMs, loadHeldBefore(request.key));
+          if (recheckAtMs !== null && policy.loadHoldMode === "enforce") {
+            return recordHeld(request, "host_load_hold", recheckAtMs, nowMs);
           }
+          recordedLoadHold = recheckAtMs !== null;
         }
 
         if (!scheduledWake && cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
@@ -946,6 +1006,14 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         }
 
         heldQueue.delete(request.key);
+        if (recordedLoadHold) {
+          yield* Effect.logInfo("host-start-admission.load-would-hold", {
+            key: request.key,
+            threadId: request.threadId,
+            band: load?.band,
+            ...hostLoadReading(load?.sample ?? null),
+          });
+        }
         if (scheduledWake && heldSince !== undefined) {
           yield* Effect.logInfo("scheduled-task.host-admission-admitted", {
             key: request.key,
@@ -1056,6 +1124,8 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
                 (entry.runId === null && entry.threadId === target.threadId)
               : entry.threadId === target.threadId;
           if (matches && (entry.capacity === undefined || capacityBlocked(entry))) {
+            // Show the load as it is now, not as it was at the entry's last check.
+            if (entry.reason === "host_load_hold") yield* refreshLoad(nowMs);
             return buildHeldStatus(entry, index, nowMs);
           }
         }
@@ -1068,7 +1138,9 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   const buildSnapshotLocked = Effect.fnUntraced(function* (nowMs: number) {
     yield* advanceState(nowMs, false);
     const swapAvg = policy.swapHoldEnabled ? currentSwapAverage(nowMs) : null;
-    const loadHeldUntilMs = yield* checkLoadHold(nowMs);
+    yield* refreshLoad(nowMs);
+    const loadHeldUntilMs =
+      policy.loadHoldMode === "enforce" ? loadRecheckAt(nowMs, loadHeldBefore()) : null;
     let holdReason: HoldReason | null = null;
     let nextEligibleAtMs: number | null = null;
 
@@ -1083,7 +1155,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
       holdReason = "macos_swap_hold";
       nextEligibleAtMs = nowMs + policy.swapRecheckMs;
     } else if (loadHeldUntilMs !== null) {
-      holdReason = "linux_load_hold";
+      holdReason = "host_load_hold";
       nextEligibleAtMs = loadHeldUntilMs;
     } else if (cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
       holdReason = "batch_cooldown";
@@ -1122,8 +1194,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
               nextEligibleAt,
               policy,
               swapAverageMiBPerSec: swapAvg,
-              overloaded,
-              load: load?.sample ?? null,
+              load,
             }),
       nextEligibleAt,
       queueDepth: heldQueue.size,
@@ -1136,7 +1207,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
             swapAverageMiBPerSec: swapAvg === null ? null : roundTenth(swapAvg),
           }
         : {}),
-      ...hostLoadField(holdReason === "linux_load_hold"),
+      ...hostLoadField(holdReason === "host_load_hold"),
     } satisfies HostStartAdmissionSnapshot;
   });
 
@@ -1170,9 +1241,8 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
           swapHoldUntilMs = Math.min(swapHoldUntilMs, nowMs + policy.swapRecheckMs);
         }
 
-        // Judge the load again now. A hold in force resumes at the new policy's lower limit.
-        loadRecheckAtMs = null;
-        if (!policy.loadHoldEnabled) overloaded = false;
+        // Judge the load afresh by the new limits instead of continuing a hold from the old ones.
+        if (load !== null) load = { ...load, band: "open" };
 
         if (cooldownUntilMs !== null) {
           if (policy.cooldownMs === 0) {
@@ -1210,7 +1280,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
               !policy.swapHoldEnabled || swapHoldUntilMs === null
                 ? Math.min(entry.wakeAtMs, nowMs)
                 : Math.min(entry.wakeAtMs, swapHoldUntilMs);
-          } else if (entry.reason === "linux_load_hold") {
+          } else if (entry.reason === "host_load_hold") {
             entry.wakeAtMs = Math.min(entry.wakeAtMs, nowMs);
           }
         }

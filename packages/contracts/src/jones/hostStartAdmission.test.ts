@@ -148,22 +148,22 @@ describe("host start admission MCP contracts", () => {
     ).toBe("batch_cooldown");
   });
 
-  it("keeps a Linux load hold readable by clients that predate it", () => {
+  it("keeps a load hold readable by clients that predate it", () => {
     const loadHold = {
       state: "held",
       reason: "batch_cooldown",
-      detail: "Host is overloaded: 1-minute load is 200% of 14 usable CPUs.",
+      detail: "Host is overloaded: 1-minute load is 200% of 16 CPUs.",
       nextEligibleAt: "2026-12-24T06:00:30.000Z",
       batchCap: 10,
       cooldownMs: 10_000,
       hostLoad: {
-        enabled: true,
+        mode: "enforce",
         held: true,
-        thresholdPercent: 150,
-        resumePercent: 120,
+        slowPercent: 150,
+        holdPercent: 200,
         loadPercent: 200,
         cpuPressurePercent: 40,
-        usableCpus: 14,
+        logicalCpus: 16,
       },
     };
     const decodeStatus = Schema.decodeUnknownSync(HostStartAdmissionStatus);
@@ -174,7 +174,7 @@ describe("host start admission MCP contracts", () => {
     const decodeReleased = Schema.decodeUnknownSync(Schema.Struct(releasedFields));
     const { hostLoad: _load, ...withoutLoad } = loadHold;
     expect(decodeReleased(loadHold)).toEqual(withoutLoad);
-    expect(() => decodeReleased({ ...loadHold, reason: "linux_load_hold" })).toThrow();
+    expect(() => decodeReleased({ ...loadHold, reason: "host_load_hold" })).toThrow();
     expect(HostStartAdmissionHoldReason.literals).toEqual([
       "batch_cooldown",
       "macos_swap_hold",
@@ -212,8 +212,12 @@ describe("host start admission MCP contracts", () => {
     expect(() => decodeUpdate({ mode: "custom", custom: { cooldownMs: 300_001 } })).toThrow();
     expect(() => decodeUpdate({ mode: "custom", custom: { swapThresholdMiBPerSec: 5 } })).toThrow();
 
-    const load = { mode: "custom", custom: { loadHoldEnabled: true, loadThresholdPercent: 180 } };
+    const load = {
+      mode: "custom",
+      custom: { loadHoldMode: "record", loadSlowPercent: 120, loadHoldPercent: 180 },
+    };
     expect(decodeUpdate(load)).toEqual(load);
-    expect(() => decodeUpdate({ mode: "custom", custom: { loadThresholdPercent: 49 } })).toThrow();
+    expect(() => decodeUpdate({ mode: "custom", custom: { loadHoldPercent: 49 } })).toThrow();
+    expect(() => decodeUpdate({ mode: "custom", custom: { loadHoldMode: "maybe" } })).toThrow();
   });
 });

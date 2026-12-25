@@ -17,8 +17,20 @@ export const HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC = 10;
 export const HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC = 10_000;
 export const HOST_ADMISSION_MIN_SWAP_RECHECK_MS = 1_000;
 export const HOST_ADMISSION_MAX_SWAP_RECHECK_MS = 300_000;
-export const HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT = 50;
-export const HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT = 1_000;
+export const HOST_ADMISSION_MIN_LOAD_PERCENT = 50;
+export const HOST_ADMISSION_MAX_LOAD_PERCENT = 1_000;
+
+/** What high host load does: hold new agents, only log what it would have held, or nothing. */
+export const HostStartLoadHoldMode = Schema.Literals(["enforce", "record", "off"]);
+export type HostStartLoadHoldMode = typeof HostStartLoadHoldMode.Type;
+
+/** 100 x 1-minute load / logical CPUs, the same number as the app's load badge. */
+const LoadPercent = Schema.Int.check(
+  Schema.isBetween({
+    minimum: HOST_ADMISSION_MIN_LOAD_PERCENT,
+    maximum: HOST_ADMISSION_MAX_LOAD_PERCENT,
+  }),
+);
 
 export const HostStartAdmissionCustomConfig = Schema.Struct({
   batchCap: Schema.optional(
@@ -62,17 +74,11 @@ export const HostStartAdmissionCustomConfig = Schema.Struct({
       }),
     ),
   ),
-  /** Linux only. Servers that predate the load hold ignore both load fields. */
-  loadHoldEnabled: Schema.optional(Schema.Boolean),
-  /** 1-minute load as a percentage of the CPUs the server may use. */
-  loadThresholdPercent: Schema.optional(
-    Schema.Int.check(
-      Schema.isBetween({
-        minimum: HOST_ADMISSION_MIN_LOAD_THRESHOLD_PERCENT,
-        maximum: HOST_ADMISSION_MAX_LOAD_THRESHOLD_PERCENT,
-      }),
-    ),
-  ),
+  /** Servers that predate the load hold ignore the three load fields. */
+  loadHoldMode: Schema.optional(HostStartLoadHoldMode),
+  /** New agents slow down from this load, and a hold ends at it. */
+  loadSlowPercent: Schema.optional(LoadPercent),
+  loadHoldPercent: Schema.optional(LoadPercent),
 });
 export type HostStartAdmissionCustomConfig = typeof HostStartAdmissionCustomConfig.Type;
 
@@ -96,7 +102,7 @@ export class HostStartAdmissionConfigError extends Schema.TaggedError<HostStartA
 /**
  * Closed on the wire: a released client rejects the whole snapshot, `delegate_task` result or
  * capabilities reply on a literal it does not know. Do not add one. Send the nearest known reason
- * and describe the new hold in an optional field, as `hostLoad` does for the Linux load hold.
+ * and describe the new hold in an optional field, as `hostLoad` does for the load hold.
  */
 export const HostStartAdmissionHoldReason = Schema.Literals([
   "batch_cooldown",
@@ -106,18 +112,21 @@ export const HostStartAdmissionHoldReason = Schema.Literals([
 export type HostStartAdmissionHoldReason = typeof HostStartAdmissionHoldReason.Type;
 
 /**
- * Linux load hold state. While `held` is true the hold comes from host load, and the accompanying
+ * Load hold state. While `held` is true the hold comes from host load, and the accompanying
  * `batch_cooldown` reason is only there for clients that predate this field.
  */
 export const HostStartLoad = Schema.Struct({
-  enabled: Schema.Boolean,
+  mode: HostStartLoadHoldMode,
   held: Schema.Boolean,
-  thresholdPercent: Schema.Number,
-  resumePercent: Schema.Number,
-  /** Null when the host's load could not be read. An unreadable load never starts a hold. */
+  slowPercent: Schema.Number,
+  holdPercent: Schema.Number,
+  /** 100 x 1-minute load / logical CPUs. Null when it was not read. */
   loadPercent: Schema.NullOr(Schema.Number),
-  cpuPressurePercent: Schema.NullOr(Schema.Number),
-  usableCpus: Schema.NullOr(PositiveInt),
+  logicalCpus: Schema.NullOr(PositiveInt),
+  /** Congestion evidence, null when missing: Linux pressure averages, or CPU use on a Mac. */
+  cpuPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
+  ioPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
+  cpuBusyPercent: Schema.optional(Schema.NullOr(Schema.Number)),
 });
 export type HostStartLoad = typeof HostStartLoad.Type;
 
@@ -168,7 +177,7 @@ export const HostStartAdmissionSnapshot = Schema.Struct({
   swapThresholdMiBPerSec: Schema.optional(Schema.Number),
   swapRecheckMs: Schema.optional(PositiveInt),
   swapAverageMiBPerSec: Schema.optional(Schema.NullOr(Schema.Number)),
-  /** Present when this server can measure Linux load, whether or not the hold is enabled. */
+  /** Present when this server can measure host load, whatever the hold mode is. */
   hostLoad: Schema.optional(HostStartLoad),
 });
 export type HostStartAdmissionSnapshot = typeof HostStartAdmissionSnapshot.Type;

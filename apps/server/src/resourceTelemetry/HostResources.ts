@@ -115,7 +115,7 @@ function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
   return cpu.count > 0 ? cpu : null;
 }
 
-function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
+export function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
   const cpus = getCpus();
   const cpu = cpus.reduce(
     (sum, { times }) => ({
@@ -145,7 +145,7 @@ type CpuReading = ReturnType<typeof readCpu> &
  * Share of CPU time idle between two readings. A cgroup at its quota has none left however idle
  * the host is, so the smallest share among the host, the server's cgroup and those above it counts.
  */
-function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): number | null {
+export function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): number | null {
   if (
     before === null ||
     after === null ||
@@ -190,7 +190,11 @@ function darwinAvailableMemory(output: string): number | null {
 }
 
 /** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
-function psiAverage(text: string, kind: "some" | "full", window: "avg10" | "avg60"): number | null {
+export function psiAverage(
+  text: string,
+  kind: "some" | "full",
+  window: "avg10" | "avg60",
+): number | null {
   const value = new RegExp(`^${kind} .*\\b${window}=(\\d+(?:\\.\\d+)?)`, "m").exec(text)?.[1];
   return value === undefined ? null : Number(value);
 }
