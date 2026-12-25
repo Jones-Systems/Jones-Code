@@ -1,11 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the questions stand in for text a provider writes */
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  NodeId,
-  ProviderSessionId,
-  RuntimeRequestId,
-  TurnItemId,
-} from "@t3tools/contracts/baseSchemas";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { vi } from "vite-plus/test";
@@ -18,10 +13,12 @@ import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
   refreshFakeShell,
-  threadWithHistory,
+  threadWithQuestion,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
+
+type UserInputItem = Extract<FakeThread["items"][number], { type: "user_input_request" }>;
 
 export function makeQuestion(
   index: number,
@@ -40,51 +37,18 @@ export function makeQuestion(
   };
 }
 
+/** A one-turn thread whose live session waits on the answers to `questions`. */
 export function threadWithQuestions(name: string, questions: UserInputQuestion[]): FakeThread {
-  const baseThread = threadWithHistory(name, 1);
-  const requestId = RuntimeRequestId.make(`${name}-user-input`);
-  const nodeId = NodeId.make(requestId);
-  const timestamp = baseThread.runs[0]!.requestedAt;
+  const thread = threadWithQuestion(name, "");
+  const { responseMode: _byMessage, ...item } = thread.items.at(-1) as UserInputItem;
+  const providerSessionId = ProviderSessionId.make(`${name}-session`);
   return {
-    ...baseThread,
-    runtimeRequests: [
-      {
-        id: requestId,
-        nodeId,
-        providerTurnId: null,
-        nativeRequestRef: null,
-        kind: "user_input",
-        status: "pending",
-        responseCapability: {
-          type: "live",
-          providerSessionId: ProviderSessionId.make(`${name}-session`),
-        },
-        createdAt: timestamp,
-        resolvedAt: null,
-      },
-    ],
-    items: [
-      ...baseThread.items,
-      {
-        id: TurnItemId.make(requestId),
-        threadId: baseThread.id,
-        runId: null,
-        nodeId,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: baseThread.items.length,
-        status: "completed",
-        title: null,
-        startedAt: timestamp,
-        completedAt: timestamp,
-        updatedAt: timestamp,
-        type: "user_input_request",
-        requestId,
-        questions,
-      },
-    ],
+    ...thread,
+    runtimeRequests: thread.runtimeRequests!.map((request) => ({
+      ...request,
+      responseCapability: { type: "live", providerSessionId },
+    })),
+    items: [...thread.items.slice(0, -1), { ...item, runId: null, questions }],
   };
 }
 

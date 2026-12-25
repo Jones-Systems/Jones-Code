@@ -33,6 +33,11 @@ export class PeerMcpClient extends Context.Service<
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
       readonly questionCursor?: string | undefined;
+      /**
+       * Jones: answer from the last reply to this tool while the peer's session lasts. Needs
+       * `expectedGeneration`, and only suits answers that change when the peer restarts.
+       */
+      readonly reuseForSession?: true;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       readonly success: S;
