@@ -553,3 +553,181 @@ it("changes nothing when the update still runs or the files are not what it expe
   expect(damaged.stderr).toContain("ask for help");
   expect(await files(home)).toEqual(untouched);
 });
+
+async function idleRescueHome() {
+  const home = await cutOff("preparation", false);
+  const root = NodePath.join(home, "runtime", "jones-updates");
+  for (const name of ["transactions", "attempt-selections", "staging"])
+    await NodeFSP.rm(NodePath.join(root, name), { recursive: true });
+  return { home, root };
+}
+
+it.each([
+  "ready",
+  "completion",
+  "plan",
+  "selection",
+  "active",
+  "retained",
+  "live-pid",
+  "live-group",
+  "recent",
+  "mounted",
+  "symlink",
+  "wrong-owner",
+  "wrong-device",
+  "unknown-worker",
+])("moves an interrupted app copy aside only with every proof (%s)", async (condition) => {
+  const { home, root } = await idleRescueHome();
+  const handle = "f".repeat(64);
+  const attempt = NodePath.join(root, "apps", "attempts", "stage-Ab12cd");
+  const copy = NodePath.join(attempt, handle);
+  for (const folder of [
+    "apps",
+    "apps/attempts",
+    "apps/attempts/stage-Ab12cd",
+    `apps/attempts/stage-Ab12cd/${handle}`,
+  ])
+    await NodeFSP.mkdir(NodePath.join(root, folder), { mode: 0o700 });
+  await NodeFSP.writeFile(NodePath.join(copy, "partial"), "preserve these bytes");
+  const worker = NodePath.join(attempt, "worker.json");
+  if (condition !== "unknown-worker")
+    await NodeFSP.writeFile(
+      worker,
+      JSON.stringify({
+        protocol: 1,
+        handle,
+        source: "c".repeat(40),
+        pid: 4242,
+        processGroup: 4242,
+      }),
+      { mode: 0o600 },
+    );
+  const reference = {
+    plan: "../jones-install-plan/desktop-test/plan.json",
+    selection: "staging/selected.json",
+    retained: "transactions/retained/retained.json",
+  }[condition];
+  if (reference !== undefined) {
+    const path = NodePath.join(root, reference);
+    await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+    await NodeFSP.writeFile(path, JSON.stringify({ handle }));
+  }
+  if (condition === "active") {
+    const path = NodePath.join(root, "../jones-active-install.json");
+    await NodeFSP.writeFile(
+      path,
+      JSON.stringify({ ...JSON.parse(await NodeFSP.readFile(path, "utf8")), handle }),
+    );
+  }
+  if (condition === "completion")
+    await NodeFSP.writeFile(NodePath.join(attempt, "completion.json"), "");
+  if (condition === "symlink") await NodeFSP.symlink("partial", NodePath.join(copy, "link"));
+  const shim = `
+import os, pathlib, runpy, sys, time
+state, tool, *args = sys.argv[1:]
+main = runpy.run_path(tool)['main']
+scope = main.__globals__
+def probe(command, *args):
+    if command.endswith('sysctl'): return '{ sec = %d, usec = 0 }' % (time.time() + (-86400 if state == 'recent' else 86400))
+    return '/dev/disk on ' + args_for_mount if state == 'mounted' else '/dev/disk on / (apfs)'
+def absent(pid, signal):
+    if (state, pid) not in {('live-pid', 4242), ('live-group', -4242)}: raise ProcessLookupError()
+args_for_mount = args[1] + '/runtime/jones-updates/apps/attempts/stage-Ab12cd/' + 'f' * 64 + '/mount (apfs)'
+scope['probe'] = probe
+os.kill = absent
+real_lstat = pathlib.Path.lstat
+def lstat(path):
+    info = real_lstat(path)
+    if path.name == 'partial' and state in ('wrong-owner', 'wrong-device'):
+        fields = list(info)
+        fields[4 if state == 'wrong-owner' else 2] += 1
+        return os.stat_result(fields)
+    return info
+pathlib.Path.lstat = lstat
+sys.argv = [tool, *args]
+try: main()
+except scope['Stop'] as problem:
+    print(problem, file=sys.stderr)
+    sys.exit(1)
+`;
+  const args = ["--home", home, "--move-aside-copy", "stage-Ab12cd"];
+  const before = await files(home);
+  if (condition === "ready") {
+    expect(python(shim, condition, rescueTool, ...args).status).toBe(0);
+    expect(await files(home)).toEqual(before);
+  }
+  const result = python(shim, condition, rescueTool, ...args, "--apply");
+  if (condition !== "ready") {
+    expect(result.status, result.stderr).toBe(1);
+    expect(await files(home)).toEqual(before);
+    return;
+  }
+  expect(result.status, result.stderr).toBe(0);
+  await expect(NodeFSP.lstat(attempt)).rejects.toMatchObject({ code: "ENOENT" });
+  const [saved] = await NodeFSP.readdir(NodePath.join(root, "rescue-kept"));
+  expect(
+    await NodeFSP.readFile(
+      NodePath.join(root, "rescue-kept", saved!, "stage-Ab12cd", handle, "partial"),
+      "utf8",
+    ),
+  ).toBe("preserve these bytes");
+});
+
+it.each([
+  "empty",
+  "first-download",
+  "partial",
+  "valid",
+  "garbage",
+  "intent",
+  "journal",
+  "active",
+  "hard-link",
+])(
+  "moves aside only interrupted selected-update records without an install in progress (%s)",
+  async (condition) => {
+    const { home, root } = await idleRescueHome();
+    const name = `${"a".repeat(40)}-${"e".repeat(64)}.json`;
+    const selection = NodePath.join(root, "staging", name);
+    const content =
+      { partial: '{"schema":1,"source":"jones-', valid: "{}", garbage: "broken" }[condition] ?? "";
+    await NodeFSP.mkdir(NodePath.dirname(selection), { mode: 0o700 });
+    await NodeFSP.writeFile(selection, content, { mode: 0o600 });
+    if (condition === "hard-link") await NodeFSP.link(selection, NodePath.join(home, "other"));
+    if (condition === "intent" || condition === "journal") {
+      const tx = NodePath.join(root, "transactions", "e".repeat(64));
+      await NodeFSP.mkdir(tx, { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(tx, `${condition}.json`), "{}");
+    }
+    if (condition === "active") {
+      const path = NodePath.join(root, "../jones-active-install.json");
+      await NodeFSP.writeFile(
+        path,
+        JSON.stringify({
+          ...JSON.parse(await NodeFSP.readFile(path, "utf8")),
+          transactionId: "e".repeat(64),
+        }),
+      );
+    }
+    const before = await files(home);
+    if (condition === "first-download") {
+      const lock = NodePath.join(home, "runtime", "jones-activation.lock");
+      await NodeFSP.unlink(lock);
+      expect(rescue(home, "--move-aside-selection", name).status).toBe(0);
+      await expect(NodeFSP.lstat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    const result = rescue(home, "--move-aside-selection", name, "--apply");
+    if (!["empty", "first-download", "partial"].includes(condition)) {
+      expect(result.status, result.stderr).toBe(1);
+      expect(await files(home)).toEqual(before);
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    await expect(NodeFSP.lstat(selection)).rejects.toMatchObject({ code: "ENOENT" });
+    const [saved] = await NodeFSP.readdir(NodePath.join(root, "rescue-kept"));
+    expect(await NodeFSP.readFile(NodePath.join(root, "rescue-kept", saved!, name), "utf8")).toBe(
+      content,
+    );
+  },
+);
