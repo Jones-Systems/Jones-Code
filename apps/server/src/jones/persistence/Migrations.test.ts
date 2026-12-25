@@ -538,6 +538,7 @@ it.effect(
           [205, "RemoteDelegationKeyIndexes"],
           [206, "DispatcherRecoveries"],
           [207, "DispatcherRuns"],
+          [208, "ScheduledTaskMainStatus"],
         ],
       );
       assert.deepStrictEqual(
@@ -825,6 +826,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [205, "RemoteDelegationKeyIndexes"],
       [206, "DispatcherRecoveries"],
       [207, "DispatcherRuns"],
+      [208, "ScheduledTaskMainStatus"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
