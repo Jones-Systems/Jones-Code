@@ -4,9 +4,11 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { TurnItemId, NodeId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { AttentionNotificationDock } from "~/jones/attentionNotifications/AttentionNotificationDock";
+import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentSession, sessionHasScope } from "~/state/session";
 import { ENVIRONMENT_ID, threadWithHistory, type FakeThread } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
@@ -23,6 +25,7 @@ import {
   noRecording,
   openRecording,
   pressEnter,
+  questionTarget,
   recording,
   settle,
   type Detect,
@@ -109,6 +112,187 @@ it.each([
     expect(app.bridge.arm).not.toHaveBeenCalled();
   },
 );
+
+/** The real notification dock, on another thread's question. */
+const renderDock = (thread: FakeThread) =>
+  render(
+    <AppAtomRegistryProvider>
+      <AttentionNotificationDock
+        surface="dock"
+        onOpenThread={() => {}}
+        onHide={() => {}}
+        entries={[
+          {
+            kind: "input",
+            key: thread.id,
+            environmentId: ENVIRONMENT_ID,
+            threadId: thread.id,
+            requestId: thread.runtimeRequests![0]!.id,
+            title: thread.title,
+            projectId: null,
+            waitingSince: null,
+          },
+        ]}
+      />
+    </AppAtomRegistryProvider>,
+  );
+
+const button = (name: string | RegExp) => page.getByRole("button", { name });
+/** What Enter could change through a focused button. */
+const pressable = () => ({
+  sent: consequences().length,
+  picked: [
+    ...document.querySelectorAll('button[aria-pressed="true"]:not([data-question-capture])'),
+  ].map(({ textContent }) => textContent),
+  steps: page
+    .getByText(/^\d\/2$/)
+    .elements()
+    .map(({ textContent }) => textContent),
+  toggle: cardToggle().dataset.pendingUserInputToggle,
+});
+
+const mousePlaces = {
+  "the next question's option": async () => {
+    await userEvent.click(button(/Option 1B/));
+    await expect.element(button(/Option 2A/)).toHaveFocus();
+  },
+  "the Send that Continue became": async () => {
+    await userEvent.click(button(/^Question 2 of/));
+    await userEvent.click(button(/Option 2A/));
+    await userEvent.click(button(/^Question 1 of/));
+    await userEvent.click(button(/Option 1A/));
+    await userEvent.click(button("Continue"));
+    await expect.element(page.getByRole("button", { name: "Send", exact: true })).toHaveFocus();
+  },
+  "the card's toggle": async () => {
+    await userEvent.click(cardToggle());
+    await userEvent.click(cardToggle());
+    expect(document.activeElement).toBe(cardToggle());
+  },
+  "another thread's option in the dock": async () => {
+    await userEvent.click(button(/Option 7B/));
+    await expect.element(button(/Option 8A/)).toHaveFocus();
+  },
+} as const;
+
+const keysBetween = {
+  "no key": "{Shift}",
+  Copy: "{Meta>}c{/Meta}",
+  Escape: "{Escape}",
+  "Page Down": "{PageDown}",
+  F5: "{F5}",
+  "a letter": "x",
+  "an arrow that moves nothing": "{ArrowDown}",
+  "Tab and the app putting focus back": async () => {
+    const left = document.activeElement as HTMLElement;
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).not.toBe(left);
+    await act(() => left.focus());
+  },
+} as const;
+
+const placeNames = Object.keys(mousePlaces) as Array<keyof typeof mousePlaces>;
+const keyNames = Object.keys(keysBetween) as Array<keyof typeof keysBetween>;
+
+/** Two questions, and another thread's two in the dock, with focus where the mouse left it. */
+async function openMousePlace(place: keyof typeof mousePlaces, name: string, detect: Detect) {
+  await using stack = new AsyncDisposableStack();
+  const id = `${placeNames.indexOf(place)}-${name}`;
+  const multiple = { multiSelect: place === "the Send that Continue became" };
+  const thread = threadWithQuestions(`mouse-${id}`, [
+    makeQuestion(1, multiple),
+    makeQuestion(2, multiple),
+  ]);
+  const other = threadWithQuestions(`mouse-dock-${id}`, [makeQuestion(7), makeQuestion(8)]);
+  const app = stack.use(await openRecording([thread, other], detect));
+  if (place.endsWith("dock")) stack.use(await renderDock(other));
+  await mousePlaces[place]();
+  const resources = stack.move();
+  return { app, thread, [Symbol.asyncDispose]: () => resources.disposeAsync() };
+}
+
+it.each(placeNames.flatMap((place) => keyNames.map((key) => [place, key] as const)))(
+  "while recording, Enter never presses %s where the mouse left focus, after %s",
+  async (place, key) => {
+    const id = `key-${keyNames.indexOf(key)}`;
+    await using opened = await openMousePlace(place, id, recording());
+    const { app, thread } = opened;
+    const between = keysBetween[key];
+    await (typeof between === "string" ? userEvent.keyboard(between) : between());
+    const before = pressable();
+    await holdEnter();
+    if (place === "the next question's option") {
+      await vi.waitFor(() => expect(app.targets()).toEqual([questionTarget(thread, "q-2")]));
+    } else {
+      await expect
+        .element(page.getByText(/^Enter was still on a button you clicked\./))
+        .toBeVisible();
+      expect(app.targets()).toEqual([]);
+    }
+    await settle();
+    expect(pressable()).toEqual(before);
+  },
+);
+
+it.each(
+  placeNames.flatMap((place) => [
+    [
+      place,
+      "reached again with Tab while recording",
+      recording,
+      "{Shift>}{Tab}{/Shift}{Tab}",
+    ] as const,
+    [place, "left by the mouse with nothing recording", noRecording, "x"] as const,
+  ]),
+)("Enter presses %s, %s", async (place, how, make, keys) => {
+  const detect = make();
+  await using opened = await openMousePlace(place, `press-${how.length}`, detect);
+  const focused = document.activeElement;
+  await userEvent.keyboard(keys);
+  expect(document.activeElement).toBe(focused);
+  const before = pressable();
+  await pressEnter();
+  await vi.waitFor(() => expect(pressable()).not.toEqual(before));
+  expect(opened.app.targets()).toEqual([]);
+  expect(detect).toHaveBeenCalledTimes(make === recording ? 0 : 1);
+  await expect.element(cue()).not.toBeInTheDocument();
+});
+
+it("while recording, Enter presses a button the arrow keys reached from a clicked one", async () => {
+  const detect = recording();
+  await using _app = await openRecording([threadWithHistory("cue-arrow", 1)], detect);
+  await using _group = await render(
+    <ToggleGroup className="fixed top-0 left-0 z-50" defaultValue={["one"]}>
+      <Toggle value="one">First choice</Toggle>
+      <Toggle value="two">Second choice</Toggle>
+    </ToggleGroup>,
+  );
+  await userEvent.click(button("First choice"));
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(button("Second choice")).toHaveFocus();
+  await pressEnter();
+  await expect.element(button("Second choice")).toHaveAttribute("aria-pressed", "true");
+  expect(detect).not.toHaveBeenCalled();
+});
+
+it("while recording, Enter never presses a clicked button beside a covered chat", async () => {
+  const thread = threadWithHistory("cue-covered", 1);
+  await using app = await openRecording([thread], recording());
+  const pressed = vi.fn();
+  await using _button = await render(
+    <button className="fixed top-0 left-0 z-50" onClick={pressed}>
+      Click me
+    </button>,
+  );
+  composer().element().closest("form")!.style.visibility = "hidden";
+  await userEvent.click(page.getByText("Click me"));
+  pressed.mockClear();
+  await holdEnter();
+  await expect.element(cue()).toBeVisible();
+  await settle();
+  expect(pressed).not.toHaveBeenCalled();
+  expect(app.bridge.arm).not.toHaveBeenCalled();
+});
 
 const failing = () => vi.fn<Detect>(async () => Promise.reject(new Error("Unreadable")));
 
@@ -387,7 +571,7 @@ it("modified, repeated and composing Enter and other owners of Enter are left al
       '<div role="dialog"><button data-owner>Confirm</button></div>',
     ]) {
       owner.innerHTML = markup;
-      // The key before Enter was the keyboard's, so the focus is meant.
+      // Tab moved focus last, so it stays the keyboard's when the app moves it on.
       await userEvent.keyboard("{Tab}");
       const element = owner.querySelector<HTMLElement>("[data-owner]")!;
       await act(() => element.focus());

@@ -295,18 +295,22 @@ a capture, and a thread takes one at a time.
 
 If Enter cannot attach a running recording, it does nothing else and one
 [notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
-an approval is pending, the thread already has a recording, a button the mouse
-clicked still has focus, a menu or dialog is open, the question is minimized, or
-the message box is not empty. If the check fails or takes over a second, the
-notice says so and nothing is resumed or sent. Without a recording, Enter keeps
-its usual action, including **Resume thread**, and shows nothing. Typed text,
-dictation and controls reached with the keyboard keep Enter throughout. Holding
-Enter counts as one press. A Mac without a Superwhisper recordings folder skips
-all of this.
+an approval is pending, the thread already has a recording, the mouse left focus
+on a button, a menu or dialog is open, the question is minimized, or the message
+box is not empty. If the check fails or takes over a second, the notice says so
+and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
+including **Resume thread**, and shows nothing. Typed text, dictation and controls
+that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts
+as one press. A Mac without a Superwhisper recordings folder skips all of this.
 
 After you pick an answer with the mouse, focus stays on an option. While a
 recording runs, Enter there records for the open question instead of picking.
 Otherwise every key works on the options as usual.
+
+Only a key that [moves focus](../../apps/web/src/jones/superwhisper/keyboardFocus.ts)
+makes a button the keyboard's. Copy, Escape, Page Down or a letter after a click
+does not, nor does the app moving focus itself. The same holds for the notification
+dock, which shows other threads' questions, so Enter there never records for them.
 The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
 and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 

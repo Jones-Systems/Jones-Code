@@ -15,6 +15,7 @@ import {
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
 import { armSuperwhisperTarget } from "./armSuperwhisperTarget";
+import { isFocusFromKeyboard, trackKeyboardFocus } from "./keyboardFocus";
 import { showSuperwhisperEnterCue, type SuperwhisperEnterBlock } from "./superwhisperEnterCue";
 import {
   getDesktopSuperwhisperBridge,
@@ -30,6 +31,8 @@ const CHECK_TIMEOUT_MS = 1_000;
 const PANE_SELECTOR = "[data-side-chat-pane]";
 const QUESTION_CARD_SELECTOR = "[data-question-answer-card]";
 const ANSWER_FIELD_SELECTOR = `${QUESTION_CARD_SELECTOR} textarea`;
+// Shows other threads' questions, so nothing in it stands for the thread being read.
+const DOCK_SELECTOR = '[data-slot="attention-dock"]';
 const ANSWER_OPTION_SELECTOR = `${QUESTION_CARD_SELECTOR} [role="group"] button[aria-pressed]:not([data-question-capture])`;
 const roles = (...names: ReadonlyArray<string>) => names.map((name) => `[role="${name}"]`);
 // Controls that a plain Enter presses.
@@ -39,7 +42,7 @@ const CONTROL_SELECTOR = [
   "summary",
   ...roles("button", "checkbox", "link", "radio", "switch", "tab"),
 ].join(",");
-// Places that keep Enter whatever is recording. The attention dock shows other threads' questions.
+// Places that keep Enter whatever is recording.
 const ENTER_OWNER_SELECTOR = [
   TYPE_TO_FOCUS_EDITABLE_SELECTOR,
   "iframe",
@@ -48,7 +51,6 @@ const ENTER_OWNER_SELECTOR = [
   "audio[controls]",
   "video[controls]",
   '[data-v2-item-type="secret_request"]',
-  '[data-slot="attention-dock"]',
   ...roles(
     "application",
     "combobox",
@@ -66,7 +68,6 @@ const ENTER_OWNER_SELECTOR = [
     "treeitem",
   ),
 ].join(",");
-const MODIFIER_KEYS = new Set(["Alt", "CapsLock", "Control", "Meta", "Shift"]);
 
 /** Enter presses handed back to the focused element after a check found no recording. */
 const replayed = new WeakSet<Event>();
@@ -83,8 +84,8 @@ export interface ComposerEnterState {
 }
 
 /**
- * Where a plain Enter with nothing typed lands. The mouse left focus on an `option`, which stands
- * for its question, or on another `control`.
+ * Where a plain Enter with nothing typed lands. Focus the keyboard did not place is on an `option`,
+ * which stands for its question, or on another `control`.
  */
 type EnterPlace = "composer" | "answer" | "option" | "control" | "page";
 
@@ -236,15 +237,16 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
   // The one rule for what Enter does here. Null leaves the key to whatever has focus.
   const readEnter = useEffectEvent((place: EnterPlace): EnterAction | null => {
     const form = formRef.current;
+    if (!form || isCommandPaletteOpen(view)) return null;
+    // A button is still on screen when a panel covers the whole chat.
     if (
-      !form ||
-      form.closest("[inert]") ||
-      !form.checkVisibility({ visibilityProperty: true }) ||
-      isCommandPaletteOpen(view)
+      place !== "control" &&
+      (form.closest("[inert]") || !form.checkVisibility({ visibilityProperty: true }))
     )
       return null;
     const composer = readComposer();
-    if (composer.ownsEnter) return null;
+    // Dictation and the composer's menus never take Enter from a focused button.
+    if (composer.ownsEnter && place !== "option" && place !== "control") return null;
     if (place === "composer" && (composer.hasDraft || disabled)) return null;
 
     const threadKey = resolveSuperwhisperTargetKey(target);
@@ -293,12 +295,11 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Enter in the window that shows this composer
   useEffect(() => {
+    trackKeyboardFocus(view);
     const controller = new AbortController();
     const { signal } = controller;
     let checking = false;
     let lastPressed: Element | null = null;
-    // Focus is where the mouse left it until a key moves or uses it.
-    let mouseLast = false;
 
     const settle = async (
       detect: Detect,
@@ -321,16 +322,16 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       }
     };
 
+    const isInThisPane = (target: Element) =>
+      formRef.current !== null &&
+      target.closest(PANE_SELECTOR) === formRef.current.closest(PANE_SELECTOR);
+
     /** With nothing focused, the pane clicked last is the one being read. */
     const isReadingHere = (target: Element) => {
       const { body, documentElement } = view.document;
       const unfocused = target === body || target === documentElement;
       const owner = unfocused && lastPressed?.isConnected ? lastPressed : target;
-      return (
-        formRef.current !== null &&
-        owner.closest(PANE_SELECTOR) === formRef.current.closest(PANE_SELECTOR) &&
-        !owner.closest('[data-slot="attention-dock"]')
-      );
+      return isInThisPane(owner) && !owner.closest(DOCK_SELECTOR);
     };
 
     const heldPlace = (event: KeyboardEvent, target: Element): EnterPlace | null => {
@@ -347,7 +348,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       if (
         !target.matches(CONTROL_SELECTOR) ||
         eventPathContainsSelector(event, ENTER_OWNER_SELECTOR) ||
-        !isReadingHere(target)
+        !isInThisPane(target)
       )
         return null;
       return formRef.current?.contains(target) && target.matches(ANSWER_OPTION_SELECTOR)
@@ -366,16 +367,12 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
         }
         tookHeldEnter = false;
       }
-      if (!isPlainEnter(event)) {
-        if (!MODIFIER_KEYS.has(event.key)) mouseLast = false;
-        return;
-      }
-      if (event.defaultPrevented || !isElementOfAnyWindow(target)) return;
+      if (!isPlainEnter(event) || event.defaultPrevented || !isElementOfAnyWindow(target)) return;
       const detect = getDesktopSuperwhisperBridge()?.detectRecording;
       const place = detect ? heldPlace(event, target) : null;
       const isControl = place === "control" || place === "option";
       // Read once: a key pressed during the check must not lose this press.
-      if (!detect || !place || (isControl && !mouseLast)) return;
+      if (!detect || !place || (isControl && isFocusFromKeyboard())) return;
       // The message box and the answer field ignore repeats themselves.
       if (event.repeat && !isControl) return;
       const read = () => (heldPlace(event, target) === place ? readEnter(place) : null);
@@ -414,7 +411,6 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || !isElementOfAnyWindow(event.target)) return;
       lastPressed = event.target;
-      mouseLast = true;
     };
 
     view.addEventListener("keydown", onHeldKeyDown, { capture: true, signal });
