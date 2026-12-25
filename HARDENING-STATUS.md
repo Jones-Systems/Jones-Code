@@ -9,6 +9,30 @@ pull request has been opened. The branch holds only this file and `hardening-pau
   runner or linter picks them up. They contain absolute paths of the sandbox they ran in.
 - Delete `HARDENING-STATUS.md` and `hardening-paused/` before any of this becomes a pull request.
 
+## Second pause (2026-12-25, about 08:37 UTC)
+
+Resumed for a few minutes, then paused again by the owner. The sub-agents were stopped before they saved anything new: no new
+finding, no fix, no pull request. Only the plan changed. Where this section and the rest of the file differ, this section wins.
+
+- **Pull requests checked again** against `main` at `dc0a3d765`, and against the combined pull request #2105. None of the findings we can
+  still fix is fixed there. Files that another open pull request touches are left to it.
+- **Still ours to fix**, in this order, one pull request each:
+  1. PROC-P1, P2 and P3 in `apps/server/src/jones/serverCompute/`. The other agents confirmed that they are not working on this.
+  2. PKG-P5 and P4 in `provider-pi`, `provider-muse` and `provider-opencode/src/server/v2`, only if a cross-check confirms them.
+  3. PKG-P3 in `CursorAgentSdkProcessRunner.ts`, after a cross-check.
+  4. PKG-P1 in `providerAutoUpdater.ts` after a cross-check, or A3 in `CodexFailoverAdmission.ts`.
+- **Report only**, because the files are taken: S1, A1, A2, A4, A5, PKG-P6, and PKG-P5 for OpenCode 1 and the shared ACP adapter.
+  S2 is also report-only, because its file is outside this group's focus.
+- **Design agreed for item 1, not written yet:** contain the failed start in `ServerCompute.ts` with one log line naming the folder; treat a
+  claim as stale when it has this process's own ID but this process never made it; return a slot to `empty` after a known
+  never-started error, whether the launch returned no process ID or threw; reset the restart delay after real success. Do not clear
+  leftover records automatically, because that is a decision for the owner.
+- **S1:** the second version of the fix was rebuilt as a clean patch and run against the scratch test again, with the same result. The owner has
+  both texts. The rest of that test file, lint and type checks were not run on it.
+- **What each sub-agent had just been asked to do:** processes, write item 1, tests first; accounts, finish the PROC-P1 and P2 check, then check
+  PKG-P3, PKG-P1 and PROC-P3; sessions, check PKG-P5 and P4, then finish its sweep; packages, settle PKG-P6, then finish its sweep.
+- **Next step:** give the four sub-agents those same tasks again, from fresh branches off the current `main`.
+
 ## Where the work stands
 
 | Step                             | State                                             |
