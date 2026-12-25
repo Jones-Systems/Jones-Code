@@ -7760,6 +7760,15 @@
       ]
     },
     {
+      "id": "jones-laptop-update-rescue",
+      "tests": ["scripts/jones/updates/rescue-laptop-update.test.ts"],
+      "commands": [
+        "vp test run scripts/jones/updates/rescue-laptop-update.test.ts --maxWorkers=1",
+        "vp exec effect-tsgo vp lint scripts/jones/updates/rescue-laptop-update.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-macos-install-rehearsal-lab",
       "tests": ["scripts/jones/updates/rehearse-macos-lab.test.ts"],
       "commands": [

@@ -608,7 +608,40 @@ Keep the displayed code and transaction ID for diagnosis:
 | `writer-mismatch`, `foreign-state`                                        | The selected writer or state belongs to a different binding.                                                 |
 
 Do not repeatedly relaunch or manually edit activation journals, locks or leases.
-Have the displayed evidence investigated before retrying.
+If the update was cut off by a power cut, a forced restart or a full disk, use the
+rescue tool below. Otherwise have the displayed evidence investigated before
+retrying.
+
+### Get the Mac app back after an update was cut off
+
+An update that is cut off can leave Jones Code refusing to start, or missing from
+**Applications**. Your chats are still there: the update makes a complete copy of the
+database before it changes anything. Do not install another copy of the app, and do not
+delete or move anything in `~/.t3`.
+
+Free some disk space if the disk was full, quit Jones Code, then run this in
+**Terminal**. It only shows what it would do:
+
+```bash
+curl -fsSLo ~/rescue-laptop-update.py https://raw.githubusercontent.com/Jones-Systems/Jones-Code/main/scripts/jones/updates/rescue-laptop-update.py
+/usr/bin/python3 ~/rescue-laptop-update.py
+```
+
+To do it, add `--apply`, then open Jones Code:
+
+```bash
+/usr/bin/python3 ~/rescue-laptop-update.py --apply
+```
+
+- If the update had finished, the new version stays.
+- Otherwise the earlier version and its database come back, and you can install the
+  update again later.
+
+The [rescue tool](../../scripts/jones/updates/rescue-laptop-update.py) deletes nothing and
+can be run again if it is cut off too. A database that the new version had started to
+change is kept in the update's folder, so the disk stays fuller until it is cleaned up.
+If the tool says **The update is still running**, leave it alone. If it says **Stopped**,
+keep everything as it is and ask for help.
 
 ### Other server update failures
 
@@ -617,6 +650,29 @@ For a command-line server, use the exact version shown in the notice when
 relaunching. Only one server can use a T3 home directory at a time. If startup
 reports another owner, resolve that ownership before starting another server;
 use a separate home directory when a separate server is intended.
+
+After a power cut or a crash during an update, a server goes back to its earlier version
+by itself. Give it several minutes. Two cases need you:
+
+- **The service gave up.** On Linux it stops trying after five failed starts in five
+  minutes, for example while the disk is full. Free some space, then start it again. The
+  service is `jones-code.service`, or `t3code.service` if it was set up by `t3 service`.
+  Use your own name and command if you set the service up yourself:
+
+  ```bash
+  systemctl --user reset-failed jones-code.service
+  systemctl --user start jones-code.service
+  ```
+
+- **It still does not start, and its log says `Unexpected end of JSON input`.** A second
+  cut left one of the update's own notes empty. Remove only the empty notes, then start
+  the service as above. This does not touch any copy of your database:
+
+  ```bash
+  find ~/.t3/runtime/db-backup -type f -empty \( -name rename-journal.json -o -name advanced-state-retained.json -o -name '.*-restore.json' -o -name '.*-restore.json.complete' \) -print -delete
+  ```
+
+Do not delete `~/.t3/runtime/db-backup` itself: it can hold the only copy of your database.
 
 ## Update providers
 
