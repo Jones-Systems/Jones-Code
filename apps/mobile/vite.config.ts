@@ -27,7 +27,6 @@ const reactTests = [
   "src/jones/updates/SettingsEnvironmentDetailRouteScreen.test.tsx",
   "src/jones/descendantApproval/DescendantApprovalCard.test.tsx",
   "src/jones/descendantApproval/PendingApprovalStack.test.tsx",
-  "src/jones/shownBranch/gitMenu.test.tsx",
   "src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
   "src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx",
   "src/jones/settings/SettingsFileHealthNotice.test.tsx",

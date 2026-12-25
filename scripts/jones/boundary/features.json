@@ -516,7 +516,7 @@
         "apps/mobile/src/reactCompilerCoverage.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
-        "apps/mobile/src/jones/mobileOrchestrator/dispatcherChoice.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
@@ -5388,15 +5388,15 @@
       "id": "phone-git-shown-branch",
       "tests": [
         "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
-        "apps/mobile/src/jones/shownBranch/gitMenu.test.tsx"
+        "apps/mobile/src/features/threads/git/GitConfirmSheet.test.tsx"
       ],
       "scope": "A Git action started on either phone app sends the branch it showed as expectedBranch, so the server refuses it when the checkout has moved to another branch. After \"Feature branch & continue\" it sends the branch created for it. Servers that predate the field ignore it. Hooks: threadGit.ts in apps/mobile-nitro; ThreadGitControls.tsx, GitOverviewSheet.tsx, GitConfirmSheet.tsx and use-selected-thread-git-actions.ts in apps/mobile."
     },
     {
       "id": "web-client-writes",
       "tests": [
-        "apps/web/src/jones/clientWrites/addChatGptAccount.browser.test.tsx",
-        "apps/web/src/jones/clientWrites/settingsNotSaved.test.ts",
+        "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
         "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx"
       ],
       "scope": "Adding a ChatGPT account creates only that account instead of sending back a copy of the whole provider list. A device setting that could not be stored shows an error. A browser reload asks first while typed file text is not saved. Hooks: AddCodexAccountDialog.tsx, useSettings.ts, fileSaveSessions.ts and projectFilesQueryState.ts."
