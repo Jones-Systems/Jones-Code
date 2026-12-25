@@ -3,6 +3,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -57,8 +58,10 @@ export class SourceControlRepositoryService extends Context.Service<
       input: SourceControlCloneRepositoryInput,
       options?: SourceControlCloneOptions,
     ) => Effect.Effect<SourceControlCloneRepositoryResult, SourceControlRepositoryError>;
+    /** `clonedUntil` is when a clone that ended earlier stopped; later repositories are kept. */
     readonly discardClone: (
       destinationPath: string,
+      clonedUntil?: string,
     ) => Effect.Effect<void, SourceControlRepositoryError>;
     readonly publishRepository: (
       input: SourceControlPublishRepositoryInput,
@@ -566,6 +569,7 @@ export const make = Effect.gen(function* () {
 
   const discardClone = Effect.fn("SourceControlRepositoryService.discardClone")(function* (
     destinationPath: string,
+    clonedUntil?: string,
   ) {
     const normalized = yield* normalizeDestinationPath(destinationPath);
     // Only .git-bearing partial clones may be deleted; other files arrived after the empty-directory check.
@@ -585,7 +589,21 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    if (entries.length > 0 && !entries.includes(".git")) {
+    // Someone can clone here by hand, or repair what git left, after the clone failed.
+    const changedSince = (times: ReadonlyArray<Option.Option<Date>>) =>
+      clonedUntil !== undefined &&
+      times.some((time) => Option.isSome(time) && time.value.getTime() > Date.parse(clonedUntil));
+    const statOf = (...segments: ReadonlyArray<string>) =>
+      fileSystem.stat(path.join(normalized, ...segments)).pipe(Effect.option);
+    const repository = yield* statOf(".git");
+    const index = yield* statOf(".git", "index");
+    if (
+      (entries.length > 0 && !entries.includes(".git")) ||
+      changedSince([
+        Option.flatMap(repository, (info) => info.birthtime),
+        Option.flatMap(index, (info) => info.mtime),
+      ])
+    ) {
       return yield* new SourceControlRepositoryError({
         operation: "discardClone",
         provider: SourceControlProviderKind.make("unknown"),
@@ -729,8 +747,8 @@ export const make = Effect.gen(function* () {
         ),
       );
     }),
-    discardClone: Effect.fnUntraced(function* (destinationPath) {
-      return yield* discardClone(destinationPath).pipe(
+    discardClone: Effect.fnUntraced(function* (destinationPath, clonedUntil) {
+      return yield* discardClone(destinationPath, clonedUntil).pipe(
         mapRepositoryError("discardClone", SourceControlProviderKind.make("unknown")),
       );
     }),

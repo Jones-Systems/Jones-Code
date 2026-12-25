@@ -96,6 +96,9 @@ interface TrackedClone {
   };
 }
 
+/** When a clone ended earlier; what is in its folder since then is not the clone's to remove. */
+const clonedUntil = ({ snapshot }: TrackedClone) => snapshot.endedAt ?? undefined;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const repositories = yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -415,7 +418,7 @@ export const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      yield* repositories.discardClone(tracked.input.destinationPath);
+      yield* repositories.discardClone(tracked.input.destinationPath, clonedUntil(tracked));
       const startedAt = yield* nowIso;
       yield* modify(projectId, (entry) => ({
         ...entry,
@@ -447,7 +450,9 @@ export const make = Effect.gen(function* () {
     // is going away either way, but a complete checkout is the user's.
     const after = yield* get(projectId);
     if (after?.phase !== "done") {
-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+      yield* repositories
+        .discardClone(tracked.input.destinationPath, clonedUntil(tracked))
+        .pipe(Effect.ignore);
     }
     yield* clearRetention(projectId);
     yield* remove(projectId);

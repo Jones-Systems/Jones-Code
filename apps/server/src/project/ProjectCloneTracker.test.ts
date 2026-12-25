@@ -62,6 +62,7 @@ function makeHarness(options?: {
   const created: Array<{ projectId: ProjectId; workspaceRoot: string }> = [];
   const cloned: Array<ProjectId> = [];
   const discarded: Array<string> = [];
+  const discardedSince: Array<string | undefined> = [];
   const hooks: ProjectCloneTracker.ProjectCloneHooks = {
     createProject: (input) =>
       Effect.sync(() => {
@@ -74,11 +75,15 @@ function makeHarness(options?: {
       makeRepositoryService({
         ...(options?.prepare === undefined ? {} : { prepareClone: options.prepare }),
         ...(options?.clone === undefined ? {} : { cloneRepository: options.clone }),
-        discardClone: (destination) => Effect.sync(() => void discarded.push(destination)),
+        discardClone: (destination, clonedUntil) =>
+          Effect.sync(() => {
+            discarded.push(destination);
+            discardedSince.push(clonedUntil);
+          }),
       }),
     ),
   );
-  return { layer, hooks, created, cloned, discarded };
+  return { layer, hooks, created, cloned, discarded, discardedSince };
 }
 
 const awaitPhase = (
@@ -279,6 +284,31 @@ describe("ProjectCloneTracker", () => {
       yield* tracker.discard(projectId);
       expect(yield* tracker.get(projectId)).toBeNull();
       expect(harness.discarded).toEqual(["/workspace/t3code"]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("says when a failed clone ended, so later work in its folder is kept", () => {
+    const harness = makeHarness({
+      clone: () =>
+        Effect.fail(
+          new SourceControlRepositoryError({
+            operation: "cloneRepository",
+            provider: SourceControlProviderKind.make("unknown"),
+            detail: "fatal: repository not found",
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      yield* tracker.start(startInput, harness.hooks);
+      const first = yield* awaitPhase(tracker, projectId, "failed");
+      yield* TestClock.adjust("1 minute");
+      yield* tracker.retry(projectId);
+      const second = yield* awaitPhase(tracker, projectId, "failed");
+      yield* TestClock.adjust("1 minute");
+      yield* tracker.discard(projectId);
+      expect(second.endedAt).not.toBe(first.endedAt);
+      expect(harness.discardedSince).toEqual([first.endedAt, second.endedAt]);
     }).pipe(Effect.provide(harness.layer));
   });
 

@@ -8,10 +8,12 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -513,6 +515,46 @@ it.effect("discards only a directory git wrote to", () =>
     assert.deepStrictEqual(yield* fs.readDirectory(partial), []);
     assert.deepStrictEqual(yield* fs.readDirectory(foreign), ["notes.txt"]);
     assert.strictEqual(yield* fs.readFileString(replaced), "not a directory");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps a repository someone made in the destination after the clone ended", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-discard-" });
+    const made = Effect.fnUntraced(function* (name: string) {
+      const folder = path.join(parent, name);
+      yield* fs.makeDirectory(path.join(folder, ".git"), { recursive: true });
+      yield* fs.writeFileString(path.join(folder, ".git", "index"), "index");
+      yield* fs.writeFileString(path.join(folder, "work.txt"), "mine");
+      return folder;
+    });
+    const byHand = yield* made("by-hand");
+    const repaired = yield* made("repaired");
+    const partial = yield* made("partial");
+    const madeAt = (yield* fs.stat(path.join(repaired, ".git", "index"))).mtime;
+    const now = Option.getOrThrow(madeAt).getTime();
+    const minute = 60_000;
+    const at = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+    const repairedAt = DateTime.toDateUtc(DateTime.makeUnsafe(now + 2 * minute));
+    yield* fs.utimes(path.join(repaired, ".git", "index"), repairedAt, repairedAt);
+
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      for (const [folder, clonedUntil] of [
+        [byHand, now - minute],
+        [repaired, now + minute],
+      ] as const) {
+        const error = yield* Effect.flip(service.discardClone(folder, at(clonedUntil)));
+        assert.include(error.detail, "not from the clone");
+      }
+      yield* service.discardClone(partial, at(now + minute));
+    }).pipe(Effect.provide(layer({})));
+
+    assert.strictEqual(yield* fs.readFileString(path.join(byHand, "work.txt")), "mine");
+    assert.strictEqual(yield* fs.readFileString(path.join(repaired, "work.txt")), "mine");
+    assert.deepStrictEqual(yield* fs.readDirectory(partial), []);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
