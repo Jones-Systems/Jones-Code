@@ -89,6 +89,7 @@
     "./jones/remoteTaskObservation": "./src/jones/remoteTaskObservation.ts",
     "./jones/repoFreshness": "./src/jones/repoFreshness.ts",
     "./jones/requestManagement": "./src/jones/requestManagement.ts",
+    "./jones/restartHoldRelease": "./src/jones/restartHoldRelease.ts",
     "./jones/routingIndex": "./src/jones/routingIndex.ts",
     "./jones/runtimeStop": "./src/jones/runtimeStop.ts",
     "./jones/scheduledTaskDiagnostics": "./src/jones/scheduledTaskDiagnostics.ts",

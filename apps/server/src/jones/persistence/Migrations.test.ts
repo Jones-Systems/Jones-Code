@@ -536,6 +536,7 @@ it.effect(
           [201, "ReactiveAccountLimits"],
           [202, "SidebarProfiles"],
           [203, "RestartHolds"],
+          [204, "RestartHoldReleases"],
         ],
       );
       assert.deepStrictEqual(
@@ -821,6 +822,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [201, "ReactiveAccountLimits"],
       [202, "SidebarProfiles"],
       [203, "RestartHolds"],
+      [204, "RestartHoldReleases"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

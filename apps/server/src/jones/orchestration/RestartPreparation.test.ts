@@ -1137,6 +1137,41 @@ it.effect("a server restart keeps an interrupt hold, whatever startup recovery t
   }).pipe(Effect.provide(testLayer)),
 );
 
+it.effect("a release frees only the hold it names, for good, and records no Stop", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const { threadId } = f.target;
+    const { runs } = yield* f.projections.getThreadRecords(threadId, ["runs"]);
+    const release = (preparation: typeof f.preparation, holdId: string) =>
+      preparation.releaseWithoutProof({
+        threadId,
+        holdId,
+        refusedRun: runs.at(-1)!,
+        releasedBy: { sessionId: "session-owner", subject: "owner", method: "bearer" },
+      });
+    yield* holdAtInterrupt(f);
+    const shown = (yield* f.preparation.readHold(threadId))!;
+    const sql = yield* SqlClient.SqlClient;
+    // The same restart was held again later, so the question the person saw is out of date.
+    yield* sql`UPDATE jones_restart_holds SET created_at = '2030-01-01T00:00:00.000Z'`;
+    const next = yield* afterServerRestart;
+    assert.isNull(yield* release(next, shown.holdId));
+    const current = (yield* next.readHold(threadId))!;
+    assert.notEqual(current.holdId, shown.holdId);
+    assert.isNotNull(yield* release(next, current.holdId));
+    yield* next.assertThreadOpen(threadId);
+    assert.isNull(yield* release(next, current.holdId));
+    const later = yield* afterServerRestart;
+    yield* later.assertThreadOpen(threadId);
+    assert.deepEqual(
+      yield* later.releasedProviderThreads(threadId),
+      new Set([f.target.providerThreadId]),
+    );
+    assert.lengthOf(yield* sql`SELECT * FROM jones_restart_hold_releases`, 1);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_runtime_stop_observations`, []);
+  }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("a turn that ended before the server restart leaves no hold behind", () =>
   Effect.gen(function* () {
     const f = yield* fixture();

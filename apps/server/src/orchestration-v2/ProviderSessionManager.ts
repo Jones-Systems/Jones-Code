@@ -421,6 +421,14 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly runtimeGeneration: string | undefined;
   }) => Effect.Effect<boolean>;
+  /**
+   * Jones: a person let this thread start without proof that this session's writer ended. The
+   * writer never serves the thread again. It is not closed here, and nothing records a stop.
+   */
+  readonly abandonThreadWriter?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
+  }) => Effect.Effect<void>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -6323,7 +6331,9 @@ export const layerWithOptions = (
                           event.type === "runtime_identity.observed" ||
                           event.type === "subagent.updated" ||
                           (event.type === "turn_item.updated" && event.sessionScoped === true)) &&
-                          !current.attachedThreadIds.has(threadId))
+                          !current.attachedThreadIds.has(threadId)) ||
+                        // Jones: a late question or update must not land in the turn that replaced it.
+                        retirements.abandoned(entry.runtime, threadId)
                       )
                         return;
                       yield* providerEventIngestor
@@ -7470,6 +7480,15 @@ export const layerWithOptions = (
           const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
           return yield* entry?.runtime.refusesNewConversations ?? Effect.succeed(false);
         }),
+        abandonThreadWriter: (input) =>
+          Ref.get(sessions).pipe(
+            Effect.map((entries) =>
+              retirements.abandon({
+                ...input,
+                live: entries.get(sessionKey(input.providerSessionId))?.runtime,
+              }),
+            ),
+          ),
         captureThreadRetirement: (binding) =>
           Effect.sync(() => recoveryRetirements.capture(binding)),
         proveThreadWriterAbsent: (input) =>

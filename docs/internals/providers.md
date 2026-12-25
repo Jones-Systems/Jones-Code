@@ -135,6 +135,20 @@ observe the old runtime, so a restored hold clears only on a recorded Stop of
 that runtime. Startup recovery closes leftover provider turns itself, so their
 status counts only on the first load, before recovery has run.
 
+Without proof, only a person can open the thread. "Start anyway" calls
+`restartHold.startWithoutProof`, which looks for proof again before anyone is
+asked. It accepts an interactive signed-in session, so agents, tools, schedules
+and linked computers are refused. The answer names the hold that was shown, and a
+hold that changed since refuses it. One transaction saves
+`jones_restart_hold_releases`, removes the hold and leaves a warning in the
+thread. None of them claims that the old runtime stopped.
+
+The old agent may still be running, so the thread never uses its session or
+conversation again. The waiting message is sent once, to a new conversation that
+starts from the thread's written history. Late reports can reach only the old
+turn. Nothing stops two live agents from changing the same files. A thread whose
+goal must keep its original conversation can still refuse the new one.
+
 A closed session is proof only when its adapter sets `closeProvesNativeExit`,
 which promises that a turn still running makes the close fail. Only Cursor sets
 it, because its worker reports how the run ended. Codex and Claude see only the

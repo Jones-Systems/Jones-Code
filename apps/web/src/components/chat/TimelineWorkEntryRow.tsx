@@ -7,6 +7,7 @@ import {
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_RESTART_HELD_FAILURE_CODE } from "@t3tools/contracts/jones/restartHoldRelease";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ThreadReference,
@@ -57,6 +58,7 @@ import {
 } from "lucide-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
+import { StartAnywayButton } from "../../jones/restartHold/StartAnywayButton";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
@@ -584,6 +586,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               <T>Retry</T>
             </Button>
           </div>
+        ) : null}
+        {item.runId !== null && item.failure.code === PROVIDER_RESTART_HELD_FAILURE_CODE ? (
+          <StartAnywayButton
+            environmentId={ctx.activeThreadEnvironmentId}
+            threadId={item.threadId}
+            runId={item.runId}
+          />
         ) : null}
       </WorkLogRow>
     );

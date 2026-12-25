@@ -69,6 +69,30 @@ describe("control admission", () => {
       }).pipe(Effect.provide(ControlAdmission.layer)),
   );
 
+  it.effect("an abandoned producer frees its thread and still fences its own conversation", () =>
+    Effect.gen(function* () {
+      const admission = yield* ControlAdmission.ControlAdmission;
+      yield* admission.markUnknown(yield* admission.begin(binding));
+      const fresh = {
+        ...target,
+        nativeThreadId: "thread-fresh",
+        producer: {
+          instanceId: binding.instanceId,
+          providerSessionId: "session-fresh",
+          runtimeGeneration: "generation-fresh",
+        },
+      };
+      yield* admission.assertOpen(fresh).pipe(Effect.flip);
+      yield* admission.abandonProducer(binding.providerSessionId, "logical-b");
+      yield* admission.assertOpen(fresh).pipe(Effect.flip);
+      yield* admission.abandonProducer(binding.providerSessionId, binding.threadId);
+      yield* admission.assertOpen(fresh);
+      yield* admission.assertOpen(target).pipe(Effect.flip);
+      yield* admission
+        .assertOpen({ ...fresh, nativeThreadId: binding.nativeThreadId })
+        .pipe(Effect.flip);
+    }).pipe(Effect.provide(ControlAdmission.layer)),
+  );
   it.effect("admits only the exact publication through its own hold", () =>
     Effect.gen(function* () {
       const admission = yield* ControlAdmission.ControlAdmission;

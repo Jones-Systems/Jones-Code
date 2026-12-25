@@ -39,6 +39,11 @@ export function makeRetirementLedger() {
   const pending = new Set<Retirement>();
   // Completion releases pending proof, but a transferred producer/thread incarnation stays fenced.
   const retiredWriters = new WeakMap<object, Set<ThreadId>>();
+  // A person let this thread start without proof that the writer ended. Nothing here is proof: the
+  // writer never serves the thread again, and its retirement keeps fencing its own session.
+  const abandonedWriters = new WeakMap<object, Set<ThreadId>>();
+  const holdsThread = (record: Retirement, threadId: ThreadId) =>
+    record.threadIds.has(threadId) && abandonedWriters.get(record.source)?.has(threadId) !== true;
   // A close that failed with no later proof to observe. Waiting on it cannot help.
   const unprovable = new WeakSet<Scope.Closeable>();
   const retain = (input: Omit<Retirement, "completion">): Retirement => {
@@ -73,12 +78,28 @@ export function makeRetirementLedger() {
     retain,
     complete,
     retiredWriter: (source: object, threadId: ThreadId) =>
-      retiredWriters.get(source)?.has(threadId) === true,
+      retiredWriters.get(source)?.has(threadId) === true ||
+      abandonedWriters.get(source)?.has(threadId) === true,
+    abandon: (input: {
+      readonly providerSessionId: ProviderSessionId;
+      readonly threadId: ThreadId;
+      readonly live: object | undefined;
+    }) => {
+      const sources = [...pending]
+        .filter((record) => record.providerSessionId === input.providerSessionId)
+        .map((record) => record.source);
+      for (const source of input.live === undefined ? sources : [...sources, input.live]) {
+        const threads = abandonedWriters.get(source) ?? new Set<ThreadId>();
+        abandonedWriters.set(source, threads.add(input.threadId));
+      }
+    },
+    abandoned: (source: object, threadId: ThreadId) =>
+      abandonedWriters.get(source)?.has(threadId) === true,
     pendingConversation: (threadId: ThreadId, destinationKey: string | undefined) =>
       [...pending].filter(
         (record) =>
           record.conversationKey !== undefined &&
-          record.threadIds.has(threadId) &&
+          holdsThread(record, threadId) &&
           (destinationKey === undefined || destinationKey === record.conversationKey),
       ),
     /** Session teardowns still closing this thread's previous runtime, on any provider. */
@@ -86,7 +107,7 @@ export function makeRetirementLedger() {
       [...pending].filter(
         (record) =>
           record.kind !== "transfer" &&
-          record.threadIds.has(threadId) &&
+          holdsThread(record, threadId) &&
           !unprovable.has(record.scope),
       ),
     /** The scope's close failed and nothing can still prove its writer ended; it stays fenced. */
@@ -95,7 +116,7 @@ export function makeRetirementLedger() {
     },
     /** Unfinished retirements holding this thread, whichever session owns them. */
     pendingForThread: (threadId: ThreadId) =>
-      [...pending].some((record) => record.threadIds.has(threadId)),
+      [...pending].some((record) => holdsThread(record, threadId)),
     /** Any unfinished retirement of this session's runtime or of this thread's writer. */
     pendingFor: (input: {
       readonly providerSessionId: ProviderSessionId;
@@ -127,7 +148,7 @@ export function makeRetirementLedger() {
     }) =>
       [...pending].some(
         (record) =>
-          (record.threadIds.has(input.threadId) &&
+          (holdsThread(record, input.threadId) &&
             (record.conversationKey === undefined ||
               input.destinationKey === undefined ||
               input.destinationKey === record.conversationKey)) ||

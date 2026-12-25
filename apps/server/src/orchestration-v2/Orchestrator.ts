@@ -70,7 +70,7 @@ import {
   type GuestMessageId,
   MessageId,
   type NodeId,
-  type ProviderSessionId,
+  ProviderSessionId,
   type ProviderThreadId,
   RunId,
   type RunAttemptId,
@@ -235,6 +235,7 @@ import type { PreparationContext } from "../jones/ordinaryCheckout/CheckoutCommi
 import { goalNotificationMaySteer } from "../jones/goals/GoalNotificationDelivery.ts";
 import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import { queuedToolBoundaryTarget } from "./QueuedToolBoundary.ts";
+import * as RestartHoldStore from "../jones/orchestration/RestartHoldStore.ts";
 import { OwnerSelectionIngress } from "../jones/threadConfiguration/ownerIngress.ts";
 import {
   AccountLaunchIntent,
@@ -2969,6 +2970,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getBoundedHandoffItems(threadId, runIds)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
+  /** Jones: conversations a person let this thread leave without proof that their agent stopped. */
+  const readReleasedConversations = (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "providerThreads">,
+  ): Effect.Effect<ReadonlySet<ProviderThreadId>, OrchestratorProjectionError> =>
+    RestartHoldStore.releasedProviderThreads(sql, projection.thread.id).pipe(
+      Effect.map((released) =>
+        RestartHoldStore.onReleasedConversation(projection.providerThreads, released),
+      ),
+      Effect.mapError(
+        (cause) => new OrchestratorProjectionError({ threadId: projection.thread.id, cause }),
+      ),
+    );
+
+  const readUnusableProviderThreads = Effect.fn("Orchestrator.readUnusableProviderThreads")(
+    function* (projection: Parameters<typeof readProviderThreadsRetiredByCompaction>[0]) {
+      const released = yield* readReleasedConversations(projection);
+      const retired = yield* readProviderThreadsRetiredByCompaction(projection);
+      return released.size === 0 ? retired : new Set([...retired, ...released]);
+    },
+  );
+
   // Only a thread that ran on several instances can hold a session another one compacted past;
   // provider-switching dispatches reload full history before reading it.
   const readProviderThreadsRetiredByCompaction = (
@@ -4246,7 +4268,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
       // Read at delivery: another instance may have compacted since this run reserved its session.
-      const retiredByCompaction = yield* readProviderThreadsRetiredByCompaction(projection);
+      const retiredByCompaction = yield* readUnusableProviderThreads(projection);
+      const leavesReleasedConversation =
+        activeProviderThread !== undefined &&
+        (yield* readReleasedConversations(projection)).has(activeProviderThread.id);
       // A run queued before a fresh run started is bound to the conversation that run left behind.
       const followsLatestContext =
         !freshContext &&
@@ -4262,6 +4287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !startedByScheduledFreshRun(projection, activeProviderThread)));
       const targetProviderThread = followsLatestContext
         ? activeProviderThread?.providerInstanceId === queuedRun.providerInstanceId &&
+          !leavesReleasedConversation &&
           !providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
           ? activeProviderThread
           : rootProviderThreadsForProvider(
@@ -4282,7 +4308,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const activeProviderDiffers =
         activeProviderThread !== undefined &&
-        activeProviderThread.providerInstanceId !== queuedRun.providerInstanceId;
+        (leavesReleasedConversation ||
+          activeProviderThread.providerInstanceId !== queuedRun.providerInstanceId);
       // The picker may already have moved ahead of the native conversation.
       const switchFromActiveProvider = followsCurrent && activeProviderDiffers;
       // Another provider is handed what ran since it last saw the thread, so a provider switch
@@ -4295,7 +4322,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection = yield* readCommandProjection(threadId);
       }
       const switchPlan =
-        selectionChanged || switchFromActiveProvider
+        !leavesReleasedConversation && (selectionChanged || switchFromActiveProvider)
           ? yield* providerSwitchService
               .plan({
                 projection: switchFromActiveProvider
@@ -10257,7 +10284,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const existingTargetProviderThread = rootProviderThreadsForProvider(
         input.projection,
         input.modelSelection.instanceId,
-        yield* readProviderThreadsRetiredByCompaction(input.projection),
+        yield* readUnusableProviderThreads(input.projection),
       ).find((candidate) => candidate.id !== providerThread.id);
       const targetProviderSessionId =
         existingTargetProviderThread?.providerSessionId ??
@@ -10374,7 +10401,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const destination = rootProviderThreadsForProvider(
           input.projection,
           input.modelSelection.instanceId,
-          yield* readProviderThreadsRetiredByCompaction(input.projection),
+          yield* readUnusableProviderThreads(input.projection),
         ).find(
           (candidate) =>
             candidate.driver === providerThread.driver &&
@@ -12105,7 +12132,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : rootProviderThreadsForProvider(
               projection,
               modelSelection.instanceId,
-              yield* readProviderThreadsRetiredByCompaction(projection),
+              yield* readUnusableProviderThreads(projection),
             )[0];
       const queuedAdapter = yield* providerAdapters
         .get(modelSelection.instanceId)
@@ -12586,6 +12613,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
     const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
     const rootNodeId = idAllocator.derive.rootNode({ runId });
+    // Jones: the previous agent may still write to a released conversation, so start another.
+    const leavesReleasedConversation =
+      activeProviderThread !== undefined &&
+      (yield* readReleasedConversations(projection)).has(activeProviderThread.id);
+    if (leavesReleasedConversation && !freshContext) ownerContinuationHandoff = true;
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
     const isMessageHandoffSourceRun = (run: OrchestrationV2Run) =>
@@ -12626,6 +12658,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : null;
     const canResumeAcrossInstances =
       !freshContext &&
+      !leavesReleasedConversation &&
       activeProviderThread !== undefined &&
       activeProviderThread.nativeThreadRef !== null &&
       providerSwitchPlan?.transition.type === "restart_and_resume";
@@ -12633,11 +12666,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...projection.providerSessions.filter(
         (session) =>
           isProviderSwitch &&
+          !leavesReleasedConversation &&
           providerSwitchPlan?.releaseProviderSessionIds.includes(session.id) &&
           session.status !== "stopped" &&
           session.status !== "error",
       ),
-      ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
+      ...(freshContext && !leavesReleasedConversation
+        ? sessionsReleasedByFreshContext(projection, activeProviderThread)
+        : []),
     ]);
     const sessionsToDetach: Array<OrchestrationV2ProviderSession> = [];
     for (const detaching of releasableSessions) {
@@ -13136,11 +13172,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? rootProviderThreadsForProvider(
             projection,
             modelSelection.instanceId,
-            yield* readProviderThreadsRetiredByCompaction(projection),
+            yield* readUnusableProviderThreads(projection),
           )[0]
         : activeProviderThread;
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
+      (leavesReleasedConversation
+        ? ProviderSessionId.make(`restart-release:${runId}`)
+        : undefined) ??
       (yield* mapDispatchError(command)(
         providerSessionIdFor({
           adapter,

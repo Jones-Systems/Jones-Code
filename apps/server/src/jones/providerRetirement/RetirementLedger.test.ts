@@ -260,3 +260,29 @@ it.effect("only a teardown that can still finish is worth waiting for", () =>
     assert.isFalse(ledger.pendingForThread(ThreadId.make("sibling")));
   }),
 );
+
+it.effect("an abandoned writer stops holding its thread but still fences its own session", () =>
+  Effect.gen(function* () {
+    const ledger = makeRetirementLedger();
+    const source = {};
+    const sibling = ThreadId.make("sibling");
+    ledger.retain({
+      source,
+      scope: yield* Scope.make(),
+      providerSessionId: sessionId,
+      threadIds: new Set([threadId, sibling]),
+      kind: "session",
+      sessionWide: true,
+      bindings: [],
+    });
+    const elsewhere = ProviderSessionId.make("different");
+    ledger.abandon({ providerSessionId: sessionId, threadId, live: undefined });
+    assert.isFalse(ledger.blocks({ providerSessionId: elsewhere, threadId }));
+    assert.isFalse(ledger.pendingForThread(threadId));
+    assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
+    assert.isTrue(ledger.retiredWriter(source, threadId));
+    // One person's answer about one thread says nothing about the others.
+    assert.isTrue(ledger.pendingForThread(sibling));
+    assert.isFalse(ledger.abandoned(source, sibling));
+  }),
+);

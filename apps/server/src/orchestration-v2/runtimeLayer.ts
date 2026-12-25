@@ -4,6 +4,7 @@ import * as StartRefusalProbe from "../jones/startRefusal/Probe.ts";
 import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
 import * as GoalContinuityRuntime from "../jones/goals/continuity/RuntimeIntegration.ts";
 import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
+import * as RestartHoldRelease from "../jones/orchestration/RestartHoldRelease.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuity.ts";
 import * as NativeCreationRepositorySqlite from "../jones/nativeCreation/NativeCreationRepositorySqlite.ts";
@@ -679,6 +680,16 @@ export const layer = Layer.mergeAll(
   layerStartAdmission,
   layerPlannedUpdateContinuityProvided,
   currentRuntimeStopProvided,
+  RestartHoldRelease.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ControlAdmission.layer,
+        layerRestartPreparationProvided,
+        layerProviderSessionManagerProvided,
+        layerThreadManagementProvided,
+      ),
+    ),
+  ),
   providerConversationReselectionProvided,
   ThreadSelfConfiguration.layer.pipe(
     Layer.provide(

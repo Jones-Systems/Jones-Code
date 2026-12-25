@@ -12,7 +12,10 @@ import {
   ThreadId,
   ProjectId,
   EnvironmentId,
+  type RunId,
 } from "@t3tools/contracts/baseSchemas";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { PROVIDER_RESTART_HELD_FAILURE_CODE } from "@t3tools/contracts/jones/restartHoldRelease";
 import {
   ThreadConfigurationEvidence,
   ThreadSelfConfigurationResult,
@@ -61,6 +64,9 @@ import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { continueRestartedRun } from "../../orchestration-v2/RestartContinuation.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Settings from "../../serverSettings.ts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as RestartHoldRelease from "../orchestration/RestartHoldRelease.ts";
+import { UNPROVEN_START_NOTICE } from "../orchestration/RestartPreparation.ts";
 import * as Service from "./ThreadSelfConfiguration.ts";
 import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
 import {
@@ -190,6 +196,7 @@ function scenario<E>(
     | Outbox.EffectOutboxV2
     | Threads.ThreadManagementService
     | Settings.ServerSettingsService
+    | RestartHoldRelease.RestartHoldRelease
   >,
   target?: {
     readonly driver: "codex" | "claude-code";
@@ -368,6 +375,7 @@ function scenario<E>(
         ]),
       });
       const service = Service.layer.pipe(Layer.provide(selfConfigurationRuntime));
+      const holdRelease = RestartHoldRelease.layer.pipe(Layer.provide(runtime));
       const tools = Layer.mergeAll(
         Mcp.layerThreadToolkit,
         Mcp.layerThreadSelfConfigurationToolkit,
@@ -430,7 +438,7 @@ function scenario<E>(
           // Capture committed crash state before scoped shutdown can persist stopped sessions.
           yield* sql`VACUUM INTO ${scratch}`;
         }
-      }).pipe(Effect.provide(Layer.fresh(Layer.merge(runtime, tools))));
+      }).pipe(Effect.provide(Layer.fresh(Layer.mergeAll(runtime, tools, holdRelease))));
       if (afterRestart !== undefined) {
         recoverFromSnapshot = true;
         yield* Effect.gen(function* () {
@@ -443,7 +451,7 @@ function scenario<E>(
             sql: recoveredSql,
             ...toolCalls(server, scope),
           });
-        }).pipe(Effect.provide(Layer.fresh(Layer.merge(runtime, tools))));
+        }).pipe(Effect.provide(Layer.fresh(Layer.mergeAll(runtime, tools, holdRelease))));
       }
     }),
   );
@@ -2235,6 +2243,293 @@ it.live("a failed owner interrupt still prevents a second execution after a serv
           (yield* orchestrator.getThreadProjection(threadId)).turnItems.some(
             (item) => item.type === "error" && item.title === "Provider restart is held",
           ),
+        );
+      }),
+  ),
+);
+
+const owner = {
+  sessionId: "session-owner",
+  subject: "desktop-bootstrap",
+  method: "browser-session-cookie",
+  scopes: [AuthOrchestrationOperateScope],
+};
+const targetProvider = ProviderInstanceId.make("target-provider");
+
+/** Leaves the first turn running behind a failed interrupt, then has the next message refused. */
+const refuseMessageBehindHold = Effect.fn("ThreadConfigurationTest.refuseMessageBehindHold")(
+  function* (
+    threadId: ThreadId,
+    state: Ref.Ref<RestartAdapterState>,
+    instanceId: ProviderInstanceId,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* Worker.OrchestrationEffectWorkerV2;
+    yield* Ref.update(state, (s) => ({ ...s, failInterrupt: true }));
+    const failed = yield* observeRun(threadId, 1, "failed");
+    yield* orchestrator
+      .dispatch({
+        ...messageCommand(threadId, "owner:interrupt-fails"),
+        modelSelection: replacement,
+        modelSelectionExplicit: true,
+        deliveryIntent: "auto" as const,
+      })
+      .pipe(withOwnerSelectionIngress);
+    yield* Fiber.join(failed);
+    yield* worker.drain();
+    const refused = yield* observeRun(threadId, 2, "failed");
+    yield* orchestrator
+      .dispatch({
+        ...messageCommand(threadId, "owner:waiting"),
+        // This model's turn keeps running, so a late report can meet it.
+        modelSelection: { ...initialSelection, instanceId },
+        modelSelectionExplicit: true,
+        dispatchMode: { type: "start_immediately" as const },
+      })
+      .pipe(withOwnerSelectionIngress);
+    yield* Fiber.join(refused);
+    yield* worker.drain();
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const run = projection.runs.find((candidate) => candidate.ordinal === 2)!;
+    assert.isTrue(
+      projection.turnItems.some(
+        (item) =>
+          item.runId === run.id &&
+          item.type === "error" &&
+          item.failure.code === PROVIDER_RESTART_HELD_FAILURE_CODE,
+      ),
+    );
+    return { threadId, runId: run.id };
+  },
+);
+
+const startAnyway = Effect.fn("ThreadConfigurationTest.startAnyway")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+}) {
+  const release = yield* RestartHoldRelease.RestartHoldRelease;
+  const asked = yield* release.start(owner, { ...input, holdId: null });
+  assert.equal(asked.status, "held");
+  const holdId = asked.status === "held" ? asked.holdId : null;
+  const running = yield* observeRun(input.threadId, 3, "running");
+  assert.deepEqual(yield* release.start(owner, { ...input, holdId }), { status: "started" });
+  yield* Fiber.join(running);
+  return holdId;
+});
+
+const assertStartedOnce = Effect.fn("ThreadConfigurationTest.assertStartedOnce")(function* (
+  threadId: ThreadId,
+  state: Ref.Ref<RestartAdapterState>,
+  sql: SqlClient.SqlClient,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { started } = yield* Ref.get(state);
+  const projection = yield* orchestrator.getThreadProjection(threadId);
+  assert.lengthOf(projection.runs, 3);
+  assert.lengthOf(started, 2);
+  assert.include(started[1]!.input.message.text, "owner:waiting");
+  // Its own session and conversation, so the previous agent shares nothing with it but files.
+  assert.notEqual(started[1]!.sessionId, started[0]!.sessionId);
+  assert.notEqual(
+    started[1]!.input.providerThread.nativeThreadRef?.nativeId,
+    started[0]!.input.providerThread.nativeThreadRef?.nativeId,
+  );
+  assert.lengthOf(
+    projection.turnItems.filter(
+      (item) => item.type === "system_notice" && item.message === UNPROVEN_START_NOTICE,
+    ),
+    1,
+  );
+  const releases = yield* sql<Record<string, unknown>>`SELECT thread_id, provider_turn_id,
+    refused_run_id, released_by_session, released_by_subject, released_by_method
+    FROM jones_restart_hold_releases`;
+  assert.deepEqual(
+    releases.map((row) => ({ ...row })),
+    [
+      {
+        thread_id: threadId,
+        provider_turn_id: `provider-turn:${started[0]!.attemptId}`,
+        refused_run_id: projection.runs[1]!.id,
+        released_by_session: owner.sessionId,
+        released_by_subject: owner.subject,
+        released_by_method: owner.method,
+      },
+    ],
+  );
+  assert.lengthOf(yield* sql`SELECT effect_id FROM jones_restart_holds`, 0);
+  return { projection, latest: projection.runs[2]! };
+});
+
+it.live.each([
+  { provider: "the same provider", instanceId: providerInstanceId, pooled: false },
+  { provider: "the same provider's shared process", instanceId: providerInstanceId, pooled: true },
+  { provider: "another provider", instanceId: targetProvider, pooled: true },
+] as const)(
+  "a person can start a held thread once on $provider, and the old agent's late report changes nothing",
+  ({ instanceId, pooled, provider }) =>
+    scenario(
+      `restart-release-${provider}`.replaceAll(/[^a-z]+/g, "-"),
+      true,
+      ({ threadId, state, sql }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* Worker.OrchestrationEffectWorkerV2;
+          const sink = yield* Sink.EventSinkV2;
+          const release = yield* RestartHoldRelease.RestartHoldRelease;
+          const previousAgent = yield* Ref.get(state);
+          const held = yield* refuseMessageBehindHold(threadId, state, instanceId);
+
+          for (const stranger of [
+            { ...owner, subject: "mcp-client" },
+            { ...owner, subject: "mcp-approval:peer" },
+            { ...owner, subject: "cli-issued-session" },
+            { ...owner, subject: "voice-panel" },
+            { ...owner, subject: "scheduled-task" },
+            { ...owner, scopes: [] },
+          ])
+            assert.equal(
+              (yield* Effect.flip(release.start(stranger, { ...held, holdId: null }))).code,
+              "owner_only",
+            );
+          assert.equal(
+            (yield* Effect.flip(release.start(owner, { ...held, holdId: "another-hold" }))).code,
+            "hold_changed",
+          );
+          assert.lengthOf((yield* Ref.get(state)).started, 1);
+
+          const holdId = yield* startAnyway(held);
+          // A double click or a retry after a lost reply.
+          assert.deepEqual(yield* release.start(owner, { ...held, holdId }), {
+            status: "started",
+          });
+          yield* worker.drain();
+          const before = yield* assertStartedOnce(threadId, state, sql);
+          assert.equal(before.latest.status, "running");
+          const binding = previousAgent.started[0]!.input.providerThread;
+          assert.isFalse(
+            yield* sink.hasStoppedRuntime(
+              ProviderAdapter.runtimeBinding(binding, binding.runtimeIdentity!.runtimeGeneration!)!,
+            ),
+          );
+
+          // The old agent was alive after all: it writes a reply, then ends its turn.
+          yield* finishActive(yield* Ref.make(previousAgent));
+          yield* worker.drain();
+          const after = yield* assertStartedOnce(threadId, state, sql);
+          assert.equal(after.latest.status, "running");
+          assert.equal(
+            after.projection.thread.activeProviderThreadId,
+            before.projection.thread.activeProviderThreadId,
+          );
+          assert.isFalse(
+            after.projection.turnItems.some(
+              (item) => item.runId === after.latest.id && item.type === "assistant_message",
+            ),
+          );
+
+          const completed = yield* observeRun(threadId, 3, "completed");
+          yield* finishActive(state);
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+          const settled = yield* assertStartedOnce(threadId, state, sql);
+          assert.deepEqual(settled.projection.runs[0], before.projection.runs[0]);
+          // Whatever the old agent could still say stays in its own failed turn.
+          const replies = settled.projection.turnItems.flatMap((item) =>
+            item.type === "assistant_message" ? [item.runId] : [],
+          );
+          assert.lengthOf(
+            replies.filter((runId) => runId !== before.projection.runs[0]!.id),
+            1,
+          );
+          assert.include(replies, settled.latest.id);
+
+          // The next ordinary message stays in the new conversation.
+          const next = yield* observeRun(threadId, 4, "running");
+          yield* orchestrator
+            .dispatch({
+              ...messageCommand(threadId, "owner:next"),
+              modelSelection: { ...initialSelection, instanceId },
+              modelSelectionExplicit: true,
+              dispatchMode: { type: "start_immediately" as const },
+            })
+            .pipe(withOwnerSelectionIngress);
+          yield* Fiber.join(next);
+          const { started } = yield* Ref.get(state);
+          assert.lengthOf(started, 3);
+          assert.equal(
+            started[2]!.input.providerThread.nativeThreadRef?.nativeId,
+            started[1]!.input.providerThread.nativeThreadRef?.nativeId,
+          );
+        }),
+      { driver: "claude-code", compatible: false },
+      undefined,
+      pooled,
+    ),
+);
+
+it.live("a person can start a thread that a server restart left held", () =>
+  scenario(
+    "restart-release-after-server-restart",
+    true,
+    ({ threadId, state }) =>
+      refuseMessageBehindHold(threadId, state, providerInstanceId).pipe(
+        Effect.asVoid,
+        Effect.orDie,
+      ),
+    { driver: "claude-code", compatible: false },
+    ({ threadId, state, sql }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        yield* startAnyway({ threadId, runId: runs[1]!.id });
+        assert.equal((yield* assertStartedOnce(threadId, state, sql)).latest.status, "running");
+      }).pipe(Effect.orDie),
+  ),
+);
+
+it.live("a released thread stays released after a server restart", () =>
+  scenario(
+    "restart-release-survives-server-restart",
+    true,
+    ({ threadId, state, sql }) =>
+      Effect.gen(function* () {
+        const held = yield* refuseMessageBehindHold(threadId, state, providerInstanceId);
+        yield* startAnyway(held);
+        const completed = yield* observeRun(threadId, 3, "completed");
+        yield* finishActive(state);
+        yield* Fiber.join(completed);
+        yield* assertStartedOnce(threadId, state, sql);
+      }),
+    { driver: "claude-code", compatible: false },
+    ({ threadId, state, sql }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const release = yield* RestartHoldRelease.RestartHoldRelease;
+        const { projection } = yield* assertStartedOnce(threadId, state, sql);
+        // A client that never saw the reply asks again.
+        assert.deepEqual(
+          yield* release.start(owner, {
+            threadId,
+            runId: projection.runs[1]!.id,
+            holdId: null,
+          }),
+          { status: "started" },
+        );
+        const next = yield* observeRun(threadId, 4, "running");
+        yield* orchestrator
+          .dispatch({
+            ...messageCommand(threadId, "owner:after-restart"),
+            modelSelection: initialSelection,
+            modelSelectionExplicit: true,
+            dispatchMode: { type: "start_immediately" as const },
+          })
+          .pipe(withOwnerSelectionIngress);
+        yield* Fiber.join(next);
+        const { started } = yield* Ref.get(state);
+        assert.lengthOf(started, 3);
+        assert.equal(
+          started[2]!.input.providerThread.nativeThreadRef?.nativeId,
+          started[1]!.input.providerThread.nativeThreadRef?.nativeId,
         );
       }),
   ),

@@ -51,7 +51,10 @@ export const layer = Layer.mergeAll(
   layerWorkspace,
   ContinuityAdmissionTestkit.layerAbsent,
   ControlAdmission.layer,
-  Layer.mock(RestartPreparation.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
+  Layer.mock(RestartPreparation.RestartPreparation)({
+    assertThreadOpen: () => Effect.void,
+    releasedProviderThreads: () => Effect.succeed(new Set()),
+  }),
 );
 
 // One SQLite graph owns command acceptance, event lineage, projections and outbox leases.

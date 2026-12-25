@@ -11051,6 +11051,34 @@ it.effect(
         assert.equal(node?.status, "waiting");
         assert.equal(turnItem?.runId, null);
         assert.equal(turnItem?.status, "waiting");
+
+        // Jones: a person started this thread again without proof that this session's agent
+        // stopped. What it still reports must not reach the turn that replaced it.
+        yield* manager.abandonThreadWriter!({ threadId, providerSessionId });
+        assert.isTrue(yield* manager.hasRetiredWriter!({ threadId, providerSessionId }));
+        const abandonedAt = yield* eventSink.latestSequence({ threadId });
+        const [lateRequest, otherRequest] = yield* Effect.forEach([threadId, otherThreadId], (id) =>
+          makePendingRuntimeRequestEvents({
+            idAllocator,
+            threadId: id,
+            providerSessionId,
+            providerThread: { ...providerThread, appThreadId: id },
+            now,
+          }),
+        );
+        const otherAsked = yield* eventSink.stream({ threadId: otherThreadId }).pipe(
+          Stream.filter(({ event }) => event.type === "runtime-request.updated"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* Queue.offerAll(adapterEvents!, [
+          ...lateRequest!.providerEvents,
+          ...commandEvents,
+          ...otherRequest!.providerEvents,
+        ]);
+        yield* Fiber.join(otherAsked);
+        assert.equal(yield* eventSink.latestSequence({ threadId }), abandonedAt);
       });
 
       yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })));

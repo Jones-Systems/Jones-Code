@@ -4,6 +4,7 @@ import {
   historyMirrorSocketLayer,
 } from "./jones/historyMirror/rpcHandlers.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
+import { restartHoldRpcHandlers } from "./jones/orchestration/RestartHoldRelease.ts";
 import {
   makeV2MessageIngressPreparer,
   messageOriginsRpcHandlers,
@@ -4029,6 +4030,7 @@ export const layerWsRpc = (
           ...(yield* dispatcherRpcHandlers),
           ...(yield* historyMirrorRpcHandlers),
           ...(yield* attentionInboxRpcHandlers(currentSession)),
+          ...(yield* restartHoldRpcHandlers(currentSession)),
           ...(yield* messageOriginsRpcHandlers()),
           ...(yield* threadChecklistRpcHandlers()),
           ...(yield* sidebarProfilesRpcHandlers()),

@@ -3,7 +3,12 @@ import {
   awaitRetirementForAdmission,
   RETIREMENT_ADMISSION_BUDGET_MS,
 } from "../providerRetirement/admissionWait.ts";
-import { EventId, ProviderSessionId, RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  EventId,
+  ProviderSessionId,
+  type ProviderThreadId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
   OrchestrationV2ProviderRef,
@@ -20,6 +25,7 @@ import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
+import { onReleasedConversation } from "../orchestration/RestartHoldStore.ts";
 import { executionProjection } from "./executionSelection.ts";
 
 export class ExecutionSessionRevalidationError extends Schema.TaggedError<ExecutionSessionRevalidationError>()(
@@ -154,6 +160,33 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
       });
   },
 );
+
+/**
+ * A released conversation has no proof to wait for, and its session is not this thread's to
+ * release. The next conversation is planned as if the thread never had either.
+ */
+export function withoutReleasedConversations<
+  P extends Pick<OrchestrationV2ThreadProjection, "providerThreads" | "providerSessions">,
+>(projection: P, releasedIds: ReadonlySet<ProviderThreadId>): P {
+  const released = onReleasedConversation(projection.providerThreads, releasedIds);
+  if (released.size === 0) return projection;
+  const providerThreads = projection.providerThreads.filter((row) => !released.has(row.id));
+  const keptSessions = new Set(providerThreads.map((row) => row.providerSessionId));
+  const releasedSessions = new Set(
+    projection.providerThreads.flatMap((row) =>
+      released.has(row.id) && !keptSessions.has(row.providerSessionId)
+        ? [row.providerSessionId]
+        : [],
+    ),
+  );
+  return {
+    ...projection,
+    providerThreads,
+    providerSessions: projection.providerSessions.filter(
+      (session) => !releasedSessions.has(session.id),
+    ),
+  };
+}
 
 /** Runs only at normal start; retirement and its durable binding removal precede replacement. */
 export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession")(function* (
