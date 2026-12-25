@@ -11,7 +11,12 @@ import { command, fixture } from "./Conformance.testkit.ts";
 import { RetirementReceiptJson } from "./DurableCodecs.ts";
 import { exists } from "./Filesystem.ts";
 import { incarnation } from "./OutputAttestation.ts";
-import { preserveBranchBase, restoreCommand, type NativeGitDriver } from "./PreserveBranch.ts";
+import {
+  preserveBranchBase,
+  preserveCommit,
+  restoreCommand,
+  type NativeGitDriver,
+} from "./PreserveBranch.ts";
 import { qualify, type QualificationInput } from "./Qualification.ts";
 import {
   layer,
@@ -191,6 +196,31 @@ export const preserveCases: Record<string, () => Promise<void>> = {
         restoreCommand("/repo", "/a b/it's", "preserve/x"),
         "git -C /repo worktree add '/a b/it'\\''s' preserve/x",
       );
+    }),
+  "preservation keeps selected files when the Git writer has a personal ignore file": () =>
+    fixture(async ({ base, worktree, input }) => {
+      await write(worktree, "draft.md", "# keep this draft\n");
+      await write(base, "ignore", "draft.md\n");
+      await write(
+        base,
+        "gitconfig",
+        "[core]\nexcludesFile = " + NodePath.join(base, "ignore") + "\n",
+      );
+      const proposal = await qualify(input);
+      NodeAssert.deepEqual(proposal.preservePlan?.selected, ["draft.md"]);
+      const { driver } = fixtureGit(base, (input) => ({
+        ...input,
+        env: { ...input.env, GIT_CONFIG_GLOBAL: NodePath.join(base, "gitconfig") },
+      }));
+      const { sha } = await Effect.runPromise(
+        preserveCommit(driver, {
+          worktree,
+          head: proposal.head!,
+          plan: proposal.preservePlan!,
+          message: "preserve draft",
+        }),
+      );
+      NodeAssert.equal(await command(worktree, ["show", `${sha}:draft.md`]), "# keep this draft");
     }),
   "owner Retire preserves edits to a verified branch, removes the checkout, and the branch restores it byte for byte":
     () =>

@@ -139,10 +139,11 @@ export const preserveTree = Effect.fn("WorkspaceRetirement.preserve.tree")(funct
       env,
     });
     // An empty pathspec list means the whole tree to `git add -A`, so it runs only with a selection.
+    // The qualified paths can include files matched by the writer's personal ignore rules.
     if (input.plan.selected.length)
       yield* run(driver, "preserve_commit_failed", {
         cwd: target,
-        args: ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        args: ["add", "-f", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
         env,
         stdin: input.plan.selected.join("\0"),
         timeoutMs: LONG_MS,

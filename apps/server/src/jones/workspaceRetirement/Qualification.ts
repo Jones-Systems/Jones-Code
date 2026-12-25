@@ -135,6 +135,11 @@ export const storeAnchored = (
 // Git makes every pseudoref and these three ref namespaces worktree-local.
 const localRefNamespaces = ["refs/bisect/", "refs/worktree/", "refs/rewritten/"];
 const localRef = (ref: string) => localRefNamespaces.some((prefix) => ref.startsWith(prefix));
+// The server writes these around a turn, fetch or handoff and deletes or moves them later, and
+// `git stash drop` deletes a stash. None of them keeps a commit for the owner.
+const transientNamespaces = ["refs/t3/", "refs/t3code/"];
+const transientRef = (ref: string) =>
+  ref === "refs/stash" || transientNamespaces.some((prefix) => ref.startsWith(prefix));
 const reflogByteLimit = 1024 * 1024;
 
 async function candidateReflog(
@@ -592,6 +597,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       .split("\0");
     const untracked: string[] = [];
     const changed: string[] = [];
+    const restaged: string[] = [];
     for (let i = 0; i < status.length; i++) {
       const item = status[i]!;
       if (!item) continue;
@@ -601,6 +607,8 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       else {
         reasons.add("dirty_tracked");
         changed.push(path);
+        // Both columns set: the index holds a version that neither HEAD nor the working file has.
+        if (!code.includes(" ")) restaged.push(path);
         // A rename or copy lists its origin next; the origin path is a deletion to preserve.
         if (code.includes("R") || code.includes("C")) changed.push(status[++i]!);
       }
@@ -704,7 +712,11 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     // but must not change this candidate's containment comparison during removal.
     const ownRecovery = `refs/retired-worktrees/${incarnation(current)}/`;
     const other = containing.filter(
-      (ref) => ref !== result.branch && !ref.startsWith(ownRecovery) && !localRef(ref),
+      (ref) =>
+        ref !== result.branch &&
+        !ref.startsWith(ownRecovery) &&
+        !localRef(ref) &&
+        !transientRef(ref),
     );
     result.containingRefs = other;
     if (!anchored && !other.some((ref) => ref.startsWith("refs/remotes/"))) {
@@ -721,11 +733,27 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     );
     stage = "reflog_containment";
     const orphan: string[] = [];
-    for (const tip of tips)
-      if (!(await g(["for-each-ref", "--contains", tip, "--format=%(refname)"])).length) {
-        orphan.push(tip);
-        if (orphan.length > 50) break;
-      }
+    if (tips.length === 1) {
+      const tip = tips[0]!;
+      const refs = (await g(["for-each-ref", "--contains", tip, "--format=%(refname)"]))
+        .toString()
+        .split(/\r?\n/u)
+        .filter(Boolean);
+      if (!refs.some((ref) => !transientRef(ref) && !localRef(ref))) orphan.push(tip);
+    } else if (tips.length > 1) {
+      // A missing reflog commit leaves its reachability unknown, even if name-rev skips it.
+      await g(["rev-parse", ...tips.map((tip) => `${tip}^{commit}`)]);
+      const excluded = [...localRefNamespaces, ...transientNamespaces].map(
+        (prefix) => `--exclude=${prefix}*`,
+      );
+      const lines = (await g(["name-rev", "--exclude=refs/stash", ...excluded, ...tips]))
+        .toString()
+        .split("\n");
+      const kept = new Set(
+        lines.filter((line) => !line.endsWith(" undefined")).map((line) => line.split(" ", 1)[0]),
+      );
+      orphan.push(...tips.filter((tip) => !kept.has(tip)).slice(0, 51));
+    }
     if (orphan.length > 50) reasons.add("orphan_commits_bound");
     result.preservationTips = [
       ...new Set([...orphan, ...(!result.branch && !other.length ? [result.head] : [])]),
@@ -747,6 +775,22 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     stage = "submodules";
     const index = (await g(["ls-files", "--stage", "-z"])).toString().split("\0").filter(Boolean);
     if (index.length > 1000000) unknown.add("bound_exceeded");
+    // Git's status never enters a repository whose folder also holds tracked files.
+    const folders = new Set<string>();
+    for (const line of index) {
+      let folder = NodePath.posix.dirname(line.slice(line.indexOf("\t") + 1));
+      while (folder !== "." && !folders.has(folder)) {
+        folders.add(folder);
+        folder = NodePath.posix.dirname(folder);
+      }
+    }
+    for (const folder of folders) {
+      if (performance.now() - started > 60000) throw new ObservationError("timeout");
+      if (await exists(NodePath.join(current.path, folder, ".git"))) {
+        reasons.add("nested_repository");
+        break;
+      }
+    }
     for (const line of index)
       if (line.startsWith("160000 ")) {
         const path = line.slice(line.indexOf("\t") + 1);
@@ -833,6 +877,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       result.preservePlan = await planPreservation({
         worktree: current.path,
         tracked: changed,
+        restaged,
         untracked: reasons.has("untracked") ? untracked : [],
         checkpoint: () => {
           if (performance.now() - started > 60000) throw new ObservationError("timeout");
