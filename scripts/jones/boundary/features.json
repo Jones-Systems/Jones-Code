@@ -5486,6 +5486,19 @@
         "packages/shared/src/toolOutput.test.ts"
       ],
       "scope": "preview_save_download copies a finished server browser download into its thread's attachments, where it outlives the tab and the server, and preview_status gives each download an id and says which are running or failed. The Jones module owns the file checks, the copy and the unfinished list. ServerBrowser keeps small hooks that report a download's progress and pass the save through its existing ownership, human-control and queue rules. A new tool name, rather than a preview_act action, lets the attachment cleanup of deleted threads and step retention, which select stored files by tool name, treat a saved download like a recording. The status downloads list gains optional fields and makes path, sizeBytes and completedAt optional for unfinished entries. Nothing is saved automatically, and no stored event or table changes. The ServerBrowser cases stay in the upstream test because its fake browser is not exported."
+    },
+    {
+      "id": "restart-hold-release",
+      "tests": [
+        "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts",
+        "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
+        "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
+        "apps/server/src/jones/providerRetirement/RetirementLedger.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/web/src/components/ChatView.browser.test.tsx"
+      ],
+      "scope": "A person can start a thread whose provider restart is held without proof that the old provider process ended. RestartHoldRelease owns the restartHold.startWithoutProof RPC: only the owner's own client may call it, it tries the ordinary proof first, and it releases exactly the hold the person was shown or refuses if that hold changed. RestartHoldStore keeps the hold (migration 209) and a record of who released it, when and which old turn it was about (migration 210); neither table references upstream tables, and the record never says the old runtime stopped. The thread leaves the old native conversation for good and starts a new one through the existing full-history handoff, and late reports from the abandoned writer are dropped. The restartHoldRelease capability gates the button, so older clients and servers keep today's error. StartAnywayButton reuses the existing error row and confirmation dialog, whose button labels became optional inputs; the phone only says where to release the hold. Nothing releases a hold automatically."
     }
   ]
 }

@@ -1,0 +1,45 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "restart-hold-release",
+  "jonesOwnedPaths": ["apps/web/src/jones/restartHold/StartAnywayButton.tsx"],
+  "hookPaths": ["apps/web/src/confirmDialog.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/threads/thread-work-log.tsx",
+      "to": "packages/contracts/src/jones/restartHoldRelease.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/RestartHoldStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "packages/contracts/src/jones/restartHoldRelease.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
+      "to": "apps/server/src/jones/orchestration/RestartHoldRelease.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/orchestration/RestartHoldRelease.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.browser.test.tsx",
+      "to": "packages/contracts/src/jones/restartHoldRelease.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+      "to": "apps/web/src/jones/restartHold/StartAnywayButton.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+      "to": "packages/contracts/src/jones/restartHoldRelease.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/restartHoldRelease.ts"
+    }
+  ]
+}
