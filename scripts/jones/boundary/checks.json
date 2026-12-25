@@ -3839,7 +3839,6 @@
         "apps/mobile/src/jones/settlementNotifications/navigation.test.ts",
         "apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts",
         "apps/server/src/jones/settlementOrigins/http.test.ts",
-        "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.test.ts",
         "apps/server/src/jones/mcp/delegationComposition.test.ts",
         "packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.test.ts",
         "packages/contracts/src/jones/settlementOrigins.test.ts",

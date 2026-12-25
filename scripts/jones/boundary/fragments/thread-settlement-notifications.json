@@ -22,7 +22,6 @@
     "packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.ts",
     "apps/server/src/jones/settlementOrigins/projectRemaining.ts",
     "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.ts",
-    "apps/server/src/jones/settlementOrigins/ownerSelectedSettle.test.ts",
     "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.ts",
     "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.test.ts"
   ],
