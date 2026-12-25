@@ -8317,6 +8317,21 @@
       ]
     },
     {
+      "id": "jones-preview-private-sign-in",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/server/src/preview/ServerBrowser.test.ts apps/server/src/mcp/toolkits/previewControls/handlers.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/components/preview/PreviewView.browser.test.tsx src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-preview-tab-handoff",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
@@ -8352,6 +8367,19 @@
       "commands": [
         "vp test run apps/server/src/preview/ServerBrowserContexts.test.ts apps/server/src/preview/Manager.test.ts apps/server/src/policy/ManagedPolicy.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-preview-durable-downloads",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
+        "packages/shared/src/toolOutput.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/preview/ServerBrowser.test.ts apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts packages/shared/src/toolOutput.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
