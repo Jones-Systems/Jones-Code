@@ -7,6 +7,7 @@ import {
   AuthSessionId,
   CheckpointScopeId,
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   NodeId,
@@ -57,6 +58,7 @@ import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBound
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+import { IncomingLinkedMessage } from "../peerTransport/LinkedMessageOrigin.ts";
 
 useReplayWorkspaceCopies();
 
@@ -965,9 +967,20 @@ it.effect.each(batchScenarios)(
                   : [],
               createdBy: "agent" as const,
               creationSource: "mcp" as const,
-              senderThreadId: ThreadId.make(`sender:${i}`),
+              ...(i === 1
+                ? {
+                    linkedSender: {
+                      environmentId: EnvironmentId.make("environment:linked"),
+                      threadId: ThreadId.make("linked-sender"),
+                      title: "Linked sender",
+                    },
+                  }
+                : { senderThreadId: ThreadId.make(`sender:${i}`) }),
             };
-            if (automatic) yield* threads.sendToThread({ ...input, mode: "queue" });
+            if (automatic)
+              yield* threads
+                .sendToThread({ ...input, mode: "queue" })
+                .pipe(Effect.provideService(IncomingLinkedMessage, i === 1));
             else
               yield* orchestrator.dispatch({
                 ...input,
@@ -1862,6 +1875,7 @@ it.effect.each(batchScenarios)(
             assert.equal(item.createdBy, original.createdBy);
             assert.equal(item.creationSource, original.creationSource);
             assert.equal(item.senderThreadId, original.senderThreadId);
+            assert.deepEqual(item.linkedSender, original.linkedSender);
             assert.deepEqual(item.attachments, original.attachments);
           }
           for (const item of command.items)

@@ -542,6 +542,48 @@ describe("KiroAdapter", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("shows the next answer in full after a turn ended inside Kiro's steering note", () => {
+    const info = (kiro: Record<string, unknown>) =>
+      update({ sessionUpdate: "session_info_update", _meta: { kiro } });
+    const chunk = (text: string) =>
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    return runKiroScript({
+      scenario: "unfinished-steering-note",
+      frames: [
+        ...openSessionFrames({
+          initialize: KIRO_V3_INITIALIZE,
+          configOptions: [modeOption, modelOption("auto"), autopilotOption("on")],
+        }),
+        turnPrompt,
+        info({ kind: "steering_injected", messageId: "steer-1" }),
+        chunk("First answer\n\n["),
+        chunk("STEERING steer-1: Updated the resp"),
+        info({ kind: "turn_end", stopReason: "max_tokens" }),
+        answer("session/prompt", { stopReason: "max_tokens" }),
+        turnPrompt,
+        chunk("Second "),
+        chunk("answer"),
+        info({ kind: "turn_end", stopReason: "end_turn" }),
+        answer("session/prompt", { stopReason: "end_turn" }),
+        ...closeSession,
+      ],
+      drive: ({ events, startTurnOn }) =>
+        Effect.gen(function* () {
+          const answerTo = Effect.fnUntraced(function* (ordinal: number) {
+            yield* startTurnOn(ordinal, "default");
+            const texts = new Map<string, string>();
+            for (const event of yield* collectTurn(events)) {
+              if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message")
+                texts.set(event.turnItem.id, event.turnItem.text.trim());
+            }
+            return [...texts.values()];
+          });
+          assert.deepEqual(yield* answerTo(1), ["First answer"]);
+          assert.deepEqual(yield* answerTo(2), ["Second answer"]);
+        }),
+    }).pipe(Effect.provide(testLayer));
+  });
+
   it.effect("sets the thread's effort once the model write advertises it, and after a switch", () =>
     runKiroScript({
       scenario: "effort-after-model",
