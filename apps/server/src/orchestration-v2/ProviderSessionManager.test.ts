@@ -15027,6 +15027,63 @@ it.effect.each(["before dispatch", "with unknown outcome"] as const)(
     }),
 );
 
+it.effect("resumes natively again once another client lets go of the conversation", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    let resumes = 0;
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("retry-resume-in-use");
+      const providerSessionId = yield* ids.allocate.providerSession({
+        threadId,
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* sink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator: ids, threadId, now })],
+      });
+      const runtime = yield* manager.open({
+        ...makeTestAdmission().input,
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const resume = runtime.resumeThread({
+        threadId,
+        providerThread: makeProviderThread({ idAllocator: ids, threadId, providerSessionId, now }),
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.equal((yield* Effect.flip(resume))._tag, "ProviderAdapterThreadInUseError");
+      const retried = yield* Effect.exit(resume);
+      assert.deepEqual([retried._tag, resumes], ["Success", 2]);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          resumeThread: (input) =>
+            Effect.suspend(() =>
+              ++resumes === 1
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterThreadInUseError({
+                      driver: CODEX_DRIVER,
+                      providerThreadId: input.providerThread.id,
+                      detail: "Quit that client, then send your message again.",
+                      cause: "already has an active writer",
+                    }),
+                  )
+                : Effect.succeed(input.providerThread),
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect(
   "changed requested settings first finish original publication without repeating its native load",
   () =>

@@ -4,6 +4,7 @@ import {
   CheckpointScopeId,
   CommandId,
   EventId,
+  MessageId,
   NodeId,
   ProviderSessionId,
   ProviderThreadId,
@@ -1485,5 +1486,65 @@ it.effect("Stop's child fan-out does not wait for the same thread's pending file
     const ordered = Option.getOrThrow(yield* outbox.claimNext({ workerId: "ordered" }));
     assert.equal(ordered.id, "effect:capture");
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "blocked" })));
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a Stop overtakes the work it can end, batched or task-owned", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const target = {
+      providerSessionId: ProviderSessionId.make("provider-session:held-steer"),
+      providerThreadId: ProviderThreadId.make("provider-thread:held-steer"),
+      providerTurnId: ProviderTurnId.make("provider-turn:held-steer"),
+    };
+    const messageId = MessageId.make("message:held-steer");
+    const runId = RunId.make("run:held-steer");
+    const interrupt = { type: "provider-turn.interrupt", ...target } as const;
+    const interruptOwned = {
+      ...interrupt,
+      type: "provider-turn.interrupt-owned",
+      attemptId: RunAttemptId.make("attempt:held-steer"),
+      runId,
+    } as const;
+    const steer = { type: "provider-turn.steer", ...target, messageId } as const;
+    const steerBatch = {
+      ...steer,
+      type: "provider-turn.steer-batch",
+      messageIds: [messageId],
+    } as const;
+    const capture = {
+      type: "checkpoint.capture",
+      runId,
+      scopeId: CheckpointScopeId.make("scope:held-steer"),
+    } as const;
+    const stopOwned = {
+      type: "delegated-tasks.stop-owned",
+      taskIds: [NodeId.make("node:held-steer")],
+      rootStop: {
+        threadId: ThreadId.make("thread:held-steer"),
+        commandId: CommandId.make("command:held-steer"),
+      },
+    } as const;
+    const held: Array<string> = [];
+    for (const [stop, active] of [
+      [interrupt, steer],
+      [interrupt, steerBatch],
+      [interruptOwned, steer],
+      [interruptOwned, steerBatch],
+      [stopOwned, capture],
+    ] as const) {
+      const key = `${stop.type} waits for ${active.type}`;
+      const effect = (request: typeof stop | typeof active) => ({
+        id: `effect:${key}:${request.type}`,
+        commandId: CommandId.make(`command:${key}:${request.type}`),
+        threadId: ThreadId.make(`thread:${key}`),
+        request,
+      });
+      yield* outbox.enqueue([effect(active)]);
+      assert.isTrue(Option.isSome(yield* outbox.claimNext({ workerId: "active" })));
+      yield* outbox.enqueue([effect(stop)]);
+      if (Option.isNone(yield* outbox.claimNext({ workerId: "stop" }))) held.push(key);
+    }
+    assert.deepEqual(held, []);
   }).pipe(Effect.provide(layer)),
 );

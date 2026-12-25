@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, assert, it } from "@effect/vitest";
 import {
   EventId,
+  MessageId,
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
@@ -350,6 +351,66 @@ it.layer(testLayer)("OrphanedRunRecords", (it) => {
       assert.strictEqual(status.get(commandItemId), "running");
       assert.strictEqual(status.get(fixture.toolNodeId), "interrupted");
       assert.strictEqual(status.get(providerTurnId), "interrupted");
+    }),
+  );
+
+  it.effect("leaves cards and unread steers of an ended run to the user and the queue", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const fixture = singleRunThread("waiting-on-user", "completed", now);
+      const { threadId, runId, rootNodeId, providerTurnId, providerThreadId } = fixture;
+      const item = {
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerThreadId,
+        providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      };
+      const linkId = TurnItemId.make("waiting-on-user:item:link");
+      const steerId = TurnItemId.make("waiting-on-user:item:steer");
+      yield* sink.write({
+        events: [
+          ...fixture.events,
+          Fixture.turnItemUpdated({
+            ...item,
+            id: linkId,
+            ordinal: 2,
+            status: "waiting",
+            type: "link_request",
+            reason: "Needs the build machine",
+            linkStatus: "pending",
+          }),
+          Fixture.turnItemUpdated({
+            ...item,
+            id: steerId,
+            ordinal: 3,
+            status: "pending",
+            type: "user_message",
+            messageId: MessageId.make("waiting-on-user:message:steer"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            text: "Also check the docs",
+            attachments: [],
+          }),
+        ],
+      });
+
+      yield* (yield* OrphanedRunRecords.OrphanedRunRecords).closeAtStartup;
+
+      const status = yield* statusOf(threadId);
+      assert.strictEqual(status.get(fixture.itemId), "interrupted");
+      assert.deepStrictEqual(
+        { link: status.get(linkId), steer: status.get(steerId) },
+        { link: "waiting", steer: "pending" },
+      );
     }),
   );
 

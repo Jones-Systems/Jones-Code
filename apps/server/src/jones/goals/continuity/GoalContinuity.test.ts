@@ -18,6 +18,7 @@ import * as Threads from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../../orchestration-v2/ProviderSessionManager.ts";
 import { RecordedAppThreadJson, RecordedRunJson } from "../../../orchestration-v2/RecordedTypes.ts";
 import migration from "../../persistence/Migrations/134_JonesGoalContinuity.ts";
+import { continuityAdmissionRefusal } from "./admission.ts";
 import * as Store from "./GoalContinuityStore.ts";
 import * as Continuity from "./GoalContinuity.ts";
 import { canonicalJson, continuityDigest, snapshotRef } from "./model.ts";
@@ -825,6 +826,36 @@ it.effect(
       expect(read.outcome === "snapshot" && canonicalJson(read.snapshot)).toBe(
         canonicalJson(snapshot),
       );
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
+);
+
+it.effect.each(["close", "abandon"] as const)(
+  "a goal ended with %s lets the thread's next message start",
+  (action) =>
+    Effect.gen(function* () {
+      const { service, caller, snapshot } = yield* start;
+      const covered = applied(
+        yield* service.execute(caller, {
+          action: "checkpoint",
+          clientRequestId: "cover",
+          expected: target(snapshot),
+          patch: {
+            boundaries: {
+              append: [{ id: "done", text: "Done", finishIds: ["finish"], evidenceIds: ["start"] }],
+            },
+          },
+        }),
+      );
+      const ended = yield* service.execute(caller, {
+        clientRequestId: "end",
+        expected: target(covered),
+        ...(action === "close"
+          ? { action, completionEvidenceIds: ["start"] }
+          : { action, reason: "Owner stopped", evidenceIds: ["start"] }),
+      });
+      expect(applied(ended).status).toBe(action === "close" ? "complete" : "abandoned");
+      const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId);
+      expect(continuityAdmissionRefusal(requirement, owner)).toBeUndefined();
     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
 );
 

@@ -2185,14 +2185,14 @@ function makeLocalCommandHarness(
         }),
         Layer.succeed(StartAdmission.StartAdmission, {
           capture: () =>
-            Effect.succeed({
+            Effect.as(revalidateAdmission, {
               revalidate: revalidateAdmission,
               classifyResume: Effect.succeed(
                 input.resumeDisposition ??
                   (input.sideChat?.unsentResume &&
                   (!input.sideChat.acceptedResume || input.sideChat.restartedResume)
-                    ? "unsent"
-                    : "native_resume"),
+                    ? ("unsent" as const)
+                    : ("native_resume" as const)),
               ),
             }),
         }),
@@ -4438,6 +4438,34 @@ effectIt.effect(
       expect(harness.startRootRun).toHaveBeenCalledTimes(1);
       expect(harness.startTurn).toHaveBeenCalledTimes(1);
       expect(dispatched).toBe(0);
+    }),
+);
+
+effectIt.effect(
+  "hands a running Claude run to its execution when its recorded ID cannot be admitted",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Hello",
+        driver: "claudeAgent",
+        sideChat: { contextRun: "current" },
+      });
+      const write = harness.writeIfRunCurrent.getMockImplementation()!;
+      harness.writeIfRunCurrent.mockImplementation((input) =>
+        write(input).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (harness.projection().runs.at(-1)?.status === "running")
+                harness.withdrawAdmission();
+            }),
+          ),
+        ),
+      );
+      yield* harness.startWithRetry.pipe(Effect.exit);
+      yield* harness.startWithRetry.pipe(Effect.exit);
+      // Only run execution can end a run that is already running.
+      expect(harness.projection().runs.at(-1)?.status).toBe("running");
+      expect(harness.startRootRun).toHaveBeenCalledTimes(1);
     }),
 );
 
