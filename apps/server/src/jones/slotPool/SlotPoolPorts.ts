@@ -132,8 +132,14 @@ export class SlotPoolLauncher extends Context.Service<
       pool: SlotPoolRecord,
       slot: SlotPoolSlotRecord,
     ) => Effect.Effect<SlotInspectionOutcome>;
-    /** Whether the leaf has ended, from its task here. Never asks another computer. */
-    readonly readEnding: (pool: SlotPoolRecord, taskId: NodeId) => Effect.Effect<SlotLeafEnding>;
+    /**
+     * Whether the leaf has ended, from its task here. Never asks another computer. Fails when the
+     * task can't be read, which says nothing about the leaf.
+     */
+    readonly readEnding: (
+      pool: SlotPoolRecord,
+      taskId: NodeId,
+    ) => Effect.Effect<SlotLeafEnding, OrchestratorMcpFailure>;
     /** Whether the thread was archived or deleted. Fails when that can't be read. */
     readonly isThreadStopped: (
       threadId: ThreadId,
@@ -191,6 +197,24 @@ export type SlotPoolWakeEvent =
       readonly completed: number;
       readonly failed: number;
     };
+
+/** Names one notice for good: saying it again under this key never tells the parent twice. */
+export const wakeEventKey = (event: SlotPoolWakeEvent): string => {
+  switch (event.kind) {
+    case "breaker_tripped":
+      return `breaker:${event.poolId}:trip:${event.tripCount}`;
+    case "slot_failed":
+      return `failed:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`;
+    case "slot_needs_input":
+      return `needs-input:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.dedupeKey}`;
+    case "slot_unknown":
+      return `unknown:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`;
+    case "slot_quarantined":
+      return `quarantined:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`;
+    case "pool_drained":
+      return `drained:${event.poolId}`;
+  }
+};
 
 export class SlotPoolNotifier extends Context.Service<
   SlotPoolNotifier,

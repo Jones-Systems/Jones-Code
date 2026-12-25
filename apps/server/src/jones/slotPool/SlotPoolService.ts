@@ -48,6 +48,7 @@ import {
   SlotPoolLauncher,
   SlotPoolNotifier,
   type SlotPoolWakeEvent,
+  wakeEventKey,
 } from "./SlotPoolPorts.ts";
 import {
   type SlotPoolRecord,
@@ -201,7 +202,11 @@ export class SlotPoolService extends Context.Service<
       readonly lastEvidenceAt?: IsoDateTime | null | undefined;
     }) => Effect.Effect<boolean>;
     readonly onSlotUnknown: (input: SlotUnknownUpdate) => Effect.Effect<boolean>;
-    readonly onParentThreadStopped: (parentThreadId: ThreadId) => Effect.Effect<void>;
+    /** Stops the pools that the parent had when it was archived or deleted. */
+    readonly onParentThreadStopped: (
+      parentThreadId: ThreadId,
+      stoppedAt: IsoDateTime,
+    ) => Effect.Effect<void>;
     readonly recoverPools: () => Effect.Effect<void>;
     readonly handleDomainEvent: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
   }
@@ -219,6 +224,8 @@ const make = Effect.gen(function* () {
   const retryFiberByPool = new Map<SlotPoolId, Fiber.Fiber<void, never>>();
   /** The one running watch of each slot that has one. */
   const watches = new Map<string, SlotWatch>();
+  /** The notices that arrived since this server started, or that are being repeated. */
+  const notices = new Set<string>();
   /** Requests with an ID that `pool_set_target` has carried out since this server started. */
   const carriedOut: Array<OrchestratorMcpPoolSetTargetInput> = [];
 
@@ -280,7 +287,12 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** Tells the parent, and repeats that until it arrives. Recovery may say the same thing again. */
   const emitWake = Effect.fnUntraced(function* (event: SlotPoolWakeEvent) {
+    const key = wakeEventKey(event);
+    if (notices.has(key)) return;
+    notices.add(key);
+    const forget = Effect.sync(() => notices.delete(key));
     const send = notifier.wakeParent(event).pipe(
       Effect.tapCause((cause) =>
         Effect.logWarning("Slot pool parent wake failed", {
@@ -291,19 +303,21 @@ const make = Effect.gen(function* () {
       ),
       Effect.exit,
     );
-    if (Exit.isSuccess(yield* send)) return;
+    if (Exit.isSuccess(yield* send.pipe(Effect.onInterrupt(() => forget)))) return;
     const waitsForSomeone = event.kind !== "slot_failed" && event.kind !== "pool_drained";
     yield* Effect.gen(function* () {
       for (let tries = 0; ; tries += 1) {
         const delay =
           WAKE_RETRY_DELAYS[tries] ?? (waitsForSomeone ? WAKE_REMINDER_DELAY : undefined);
-        if (delay === undefined) return;
+        if (delay === undefined) break;
         yield* Effect.sleep(delay);
         const stillTrue = yield* Effect.exit(isStillTrue(event));
         // Without an answer from the store, leave it to the next try.
         if (Exit.isFailure(stillTrue)) continue;
-        if (!stillTrue.value || Exit.isSuccess(yield* send)) return;
+        if (!stillTrue.value) break;
+        if (Exit.isSuccess(yield* send)) return;
       }
+      yield* forget;
     }).pipe(Effect.forkIn(serviceScope));
   });
 
@@ -563,13 +577,16 @@ const make = Effect.gen(function* () {
 
   /**
    * Reads the saved task that a slot has just been tied to. A leaf that ended before that found no
-   * slot to free, and won't say so again.
+   * slot to free, and won't say so again. False when the task can't be read. That changes nothing
+   * about the slot, but somebody has to look again.
    */
   const settleIfEndedUnlocked = Effect.fnUntraced(function* (ref: SlotRef) {
     const found = yield* readSlot(ref);
-    if (found === undefined || found.slot.taskId === null) return;
+    if (found === undefined || found.slot.taskId === null) return true;
     const { snapshot, slot } = found;
-    const ending = yield* launcher.readEnding(snapshot.pool, found.slot.taskId);
+    const read = yield* Effect.result(launcher.readEnding(snapshot.pool, found.slot.taskId));
+    if (read._tag === "Failure") return false;
+    const ending = read.success;
     if (ending.kind === "ended") {
       yield* applyTerminalOutcomeUnlocked({
         snapshot,
@@ -582,6 +599,7 @@ const make = Effect.gen(function* () {
     } else if (ending.kind === "unconfirmed" && slot.state !== "UNKNOWN") {
       yield* markUnknownUnlocked(slot, ending.error, ending.lastEvidenceAt ?? slot.lastEvidenceAt);
     }
+    return true;
   });
 
   /** Tells the parent about a newly unknown slot, and starts looking for what became of its leaf. */
@@ -593,14 +611,14 @@ const make = Effect.gen(function* () {
     yield* emitWake(slotNotice("slot_unknown", found.snapshot, found.slot));
   });
 
-  /** Records what a look found. */
+  /** Records what a look found. False when somebody has to look again, whatever the slot says. */
   const applyInspectionUnlocked = Effect.fnUntraced(function* (
     seen: SlotPoolSlotRecord,
     inspected: SlotInspectionOutcome,
   ) {
     const found = yield* readSlot(seen);
     // The leaf ended, or a person freed the slot, while the look was under way.
-    if (found === undefined || found.slot.state !== seen.state) return;
+    if (found === undefined || found.slot.state !== seen.state) return true;
     const slot = {
       ...found.slot,
       taskId: inspected.taskId ?? found.slot.taskId,
@@ -617,7 +635,7 @@ const make = Effect.gen(function* () {
         lastEvidenceAt: inspected.lastEvidenceAt,
         now,
       });
-      return;
+      return true;
     }
     // Nothing new, and the parent was already told.
     if (
@@ -625,7 +643,7 @@ const make = Effect.gen(function* () {
       seen.state === "QUARANTINED" &&
       slot.taskId === found.slot.taskId
     )
-      return;
+      return true;
     const wasFenced = seen.state === "UNKNOWN" || seen.state === "QUARANTINED";
     if (inspected.kind === "unknown" && !wasFenced) {
       yield* markUnknownUnlocked(slot, inspected.error, inspected.lastEvidenceAt);
@@ -646,9 +664,9 @@ const make = Effect.gen(function* () {
     }
     // The leaf may have ended, or been cancelled, during the look. An event that said so found the
     // slot fenced, or not yet tied to its task, and was dropped.
-    if (inspected.kind === "live" || slot.taskId !== found.slot.taskId) {
-      yield* settleIfEndedUnlocked(seen);
-    }
+    return inspected.kind === "live" || slot.taskId !== found.slot.taskId
+      ? yield* settleIfEndedUnlocked(seen)
+      : true;
   });
 
   const watchKey = ({ poolId, slotIndex, generation }: SlotRef) =>
@@ -674,12 +692,13 @@ const make = Effect.gen(function* () {
         watch.poolId,
         Effect.gen(function* () {
           const wasUnknown = (yield* readSlot(watch))?.slot.state === "UNKNOWN";
-          if (before !== undefined && inspected !== undefined) {
-            yield* applyInspectionUnlocked(before.slot, inspected);
-          }
+          const settled =
+            before === undefined ||
+            inspected === undefined ||
+            (yield* applyInspectionUnlocked(before.slot, inspected));
           const after = yield* readSlot(watch);
           if (after?.slot.state !== "UNKNOWN") {
-            endWatch(watch);
+            if (settled) endWatch(watch);
           } else if (!wasUnknown) {
             yield* emitWake(slotNotice("slot_unknown", after.snapshot, after.slot));
           }
@@ -897,7 +916,8 @@ const make = Effect.gen(function* () {
         title: renderSlotTitle(template.title, { poolId, slotIndex, generation }),
       });
       yield* applyLaunchOutcomeUnlocked({ pool, claimed, outcome, now: yield* formatNowIso });
-      yield* settleIfEndedUnlocked(claimed);
+      // One failed read must not pause a pool whose leaf has just started. The first look decides.
+      if (!(yield* settleIfEndedUnlocked(claimed))) yield* watchSlot(claimed);
       yield* followUnknownUnlocked(claimed);
     }).pipe(
       // The leaf may be running without its slot knowing, so go and look.
@@ -1445,14 +1465,16 @@ const make = Effect.gen(function* () {
 
   const onParentThreadStopped: SlotPoolService["Service"]["onParentThreadStopped"] = Effect.fn(
     "SlotPoolService.onParentThreadStopped",
-  )(function* (parentThreadId) {
+  )(function* (parentThreadId, stoppedAt) {
     const stop = ({ pool: { poolId } }: SlotPoolSnapshot) =>
       poolLocks.withLock(poolId, stopPoolUnlocked(poolId));
     yield* untilStored(
       "stop of a parent's pools",
-      store
-        .listPoolsByParentThread(parentThreadId)
-        .pipe(Effect.flatMap(Effect.forEach((pool) => untilStored("stop", stop(pool))))),
+      store.listPoolsByParentThread(parentThreadId).pipe(
+        // This may only succeed a while later, when the parent is back and has started a new pool.
+        Effect.map((pools) => pools.filter(({ pool }) => pool.createdAt <= stoppedAt)),
+        Effect.flatMap(Effect.forEach((pool) => untilStored("stop", stop(pool)))),
+      ),
     );
   });
 
@@ -1472,19 +1494,18 @@ const make = Effect.gen(function* () {
           }
           const snapshot = yield* store.getPool(initial.pool.poolId);
           if (snapshot === null || snapshot.pool.state === "drained") return;
+          const unsettled: Array<SlotRef> = [];
           for (const slot of snapshot.slots) {
             if (slot.state === "EMPTY") continue;
             const inspected = yield* launcher.inspectSlot(snapshot.pool, slot);
-            yield* applyInspectionUnlocked(slot, inspected);
-          }
-          const afterInspect = yield* store.getPool(snapshot.pool.poolId);
-          const unknown: Array<SlotPoolSlotRecord> = [];
-          for (const slot of afterInspect?.slots ?? []) {
-            if (slot.state === "UNKNOWN") unknown.push(slot);
+            const settled = yield* applyInspectionUnlocked(slot, inspected);
+            if (!settled || (yield* readSlot(slot))?.slot.state === "UNKNOWN") unsettled.push(slot);
             else watches.delete(watchKey(slot));
           }
-          yield* watchSlots(snapshot.pool.poolId, unknown);
-          // Said again in case the server stopped first; a message that arrived isn't repeated.
+          yield* watchSlots(snapshot.pool.poolId, unsettled);
+          const afterInspect = yield* store.getPool(snapshot.pool.poolId);
+          const unknown = afterInspect?.slots.filter(({ state }) => state === "UNKNOWN") ?? [];
+          // Said again in case the server stopped before these arrived.
           for (const slot of afterInspect?.slots ?? []) {
             if (afterInspect !== null && slot.state === "QUARANTINED") {
               yield* emitWake(slotNotice("slot_quarantined", afterInspect, slot));
@@ -1614,7 +1635,10 @@ const make = Effect.gen(function* () {
       }
 
       if (event.type === "thread.archived" || event.type === "thread.deleted") {
-        yield* onParentThreadStopped(event.threadId);
+        yield* onParentThreadStopped(
+          event.threadId,
+          DateTime.formatIso(event.occurredAt) as IsoDateTime,
+        );
       }
     },
   );

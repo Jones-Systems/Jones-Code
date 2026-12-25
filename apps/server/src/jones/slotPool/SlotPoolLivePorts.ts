@@ -48,6 +48,7 @@ import {
   SlotPoolLauncher,
   SlotPoolNotifier,
   type SlotPoolWakeEvent,
+  wakeEventKey,
 } from "./SlotPoolPorts.ts";
 import type {
   SlotPoolRecord,
@@ -774,11 +775,7 @@ const makeLauncher = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
     if (task !== undefined) return leafEnding(task);
-    return {
-      kind: "unconfirmed",
-      error: "The delegated leaf's saved task can't be read.",
-      lastEvidenceAt: null,
-    };
+    return yield* failure("orchestration_error", "The delegated leaf's saved task can't be read.");
   });
 
   const isThreadStopped: SlotPoolLauncher["Service"]["isThreadStopped"] = Effect.fn(
@@ -805,7 +802,6 @@ export const layerLauncher = Layer.effect(SlotPoolLauncher, makeLauncher);
 export const wakeMessageForEvent = (
   event: SlotPoolWakeEvent,
 ): {
-  readonly key: string;
   readonly summary: string;
   readonly text: string;
   readonly outcome: "failed" | "updated" | "completed";
@@ -815,7 +811,6 @@ export const wakeMessageForEvent = (
   switch (event.kind) {
     case "breaker_tripped":
       return {
-        key: `breaker:${event.poolId}:trip:${event.tripCount}`,
         summary: `Slot pool "${event.poolId}" paused by circuit breaker`,
         text: `Slot pool "${event.poolId}" entered paused_breaker: ${event.reason} (${event.countsSummary}). Inspect pool_status({ poolId: "${event.poolId}" }) and call pool_set_target with resumeBreaker: true after reviewing.`,
         outcome: "failed",
@@ -824,7 +819,6 @@ export const wakeMessageForEvent = (
       };
     case "slot_failed":
       return {
-        key: `failed:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} failed`,
         text: `Slot pool "${event.poolId}" slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}${event.childThreadId ? `, thread ${event.childThreadId}` : ""}) failed: ${event.error}. Inspect pool_status({ poolId: "${event.poolId}" }) to review failures.`,
         outcome: "failed",
@@ -833,7 +827,6 @@ export const wakeMessageForEvent = (
       };
     case "slot_needs_input":
       return {
-        key: `needs-input:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.dedupeKey}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} needs input`,
         text: `Slot pool "${event.poolId}" slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}${event.childThreadId ? `, thread ${event.childThreadId}` : ""}) is NEEDS_INPUT: ${event.detail}. Inspect pool_status({ poolId: "${event.poolId}" }).`,
         outcome: "updated",
@@ -842,7 +835,6 @@ export const wakeMessageForEvent = (
       };
     case "slot_unknown":
       return {
-        key: `unknown:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} fenced as UNKNOWN`,
         text: `Slot pool "${event.poolId}" fenced slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}) as UNKNOWN without blocking remaining slots: ${event.error}. Inspect pool_status({ poolId: "${event.poolId}" }).`,
         outcome: "updated",
@@ -851,7 +843,6 @@ export const wakeMessageForEvent = (
       };
     case "slot_quarantined":
       return {
-        key: `quarantined:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} needs you to check it`,
         text: `Slot pool "${event.poolId}" can't find out what became of the leaf in slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}): ${event.error} The slot is now QUARANTINED and stays taken, because that leaf may still be running. Check it, stop it if needed, then free the slot with pool_set_target({ poolId: "${event.poolId}", releaseQuarantined: true, slotIndex: ${event.slotIndex}, generation: ${event.generation} }).`,
         outcome: "failed",
@@ -860,7 +851,6 @@ export const wakeMessageForEvent = (
       };
     case "pool_drained":
       return {
-        key: `drained:${event.poolId}`,
         summary: `Slot pool "${event.poolId}" drained`,
         text: `Slot pool "${event.poolId}" finished draining (completed=${event.completed}, failed=${event.failed}).`,
         outcome: "completed",
@@ -873,6 +863,8 @@ export const wakeMessageForEvent = (
 const makeNotifier = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  /** How many of a message's IDs were rejected, so that a repeat doesn't ask for them all again. */
+  const rejectedIds = new Map<string, number>();
 
   const wakeParent: SlotPoolNotifier["Service"]["wakeParent"] = Effect.fn(
     "SlotPoolNotifier.wakeParent",
@@ -884,15 +876,16 @@ const makeNotifier = Effect.gen(function* () {
     if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) {
       return;
     }
+    const key = wakeEventKey(event);
     const payload = wakeMessageForEvent(event);
     const send = (rejections: number) =>
       engine.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(
-          `server:slot-pool-wake:${payload.key}${rejections === 0 ? "" : `:retry:${rejections}`}`,
+          `server:slot-pool-wake:${key}${rejections === 0 ? "" : `:retry:${rejections}`}`,
         ),
         threadId: event.parentThreadId,
-        messageId: MessageId.make(`message:slot-pool-wake:${payload.key}`),
+        messageId: MessageId.make(`message:slot-pool-wake:${key}`),
         text: payload.text,
         notification: {
           source:
@@ -915,7 +908,11 @@ const makeNotifier = Effect.gen(function* () {
       });
     // A rejection is final for its command ID, so only then is the next ID safe to use. After any
     // other failure the message may have arrived, and the same ID can't deliver it twice.
-    for (let rejections = 0; rejections < MAX_WAKE_REJECTIONS; rejections += 1) {
+    for (
+      let rejections = rejectedIds.get(key) ?? 0;
+      rejections < MAX_WAKE_REJECTIONS;
+      rejections += 1
+    ) {
       const wasRejected = yield* send(rejections).pipe(
         Effect.as(false),
         Effect.catchTags({
@@ -924,6 +921,7 @@ const makeNotifier = Effect.gen(function* () {
         Effect.mapError(notSent),
       );
       if (!wasRejected) return;
+      rejectedIds.set(key, rejections + 1);
     }
     return yield* notSent("The parent thread rejected this message every time.");
   });
