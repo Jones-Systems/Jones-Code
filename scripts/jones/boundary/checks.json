@@ -371,13 +371,14 @@
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts",
         "apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts",
-        "packages/provider-cursor/src/jones/adapterSuite.test.ts"
+        "packages/provider-cursor/src/jones/adapterSuite.test.ts",
+        "packages/provider-opencode/src/server/jones/adapterSuite.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts packages/provider-opencode/src/server/jones/retirementKeys.test.ts packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts packages/provider-cursor/src/server/adapter.test.ts",
         "vp run --filter @t3tools/provider-opencode --filter @t3tools/provider-cursor --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
-        "vp test run apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts packages/provider-cursor/src/jones/adapterSuite.test.ts --maxWorkers=1 --no-file-parallelism"
+        "vp test run apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts packages/provider-cursor/src/jones/adapterSuite.test.ts packages/provider-opencode/src/server/jones/adapterSuite.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
