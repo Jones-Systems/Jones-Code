@@ -1,10 +1,11 @@
 # Test support for rescue-laptop-update.py. Appended to the real helper's definitions, it replaces
 # only what needs macOS: the process table, open-file inspection, clonefile and LaunchServices.
+os.umask(0o022)  # The helper refuses an app that others can write to.
 RECOVERY_HEADROOM = 65536
 STARTED = int(time.time()) - 5
 trial_stopped = False
 launch_services_available = lambda: True
-stop_exact = prove_quiescence = lambda *rest: None
+stop_exact = lambda *rest: None
 process_start = lambda pid, deadline=None: ('S', '')
 process_identity = lambda pid, deadline=None: None
 
@@ -12,6 +13,13 @@ def kernel_process_sample(pid):
     if pid == 654: return {'pid': 654, 'startSec': STARTED + 1, 'startUsec': 0, 'executable': '/server'}, 456
     if pid == 456 and not trial_stopped: return {'pid': 456, 'startSec': STARTED, 'startUsec': 0, 'executable': '/app'}, 1
     raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
+
+def prove_quiescence(expected):
+    # A file named 'open' stands for an app that has the database open. The real check judges it.
+    if not (pathlib.Path(expected['home']) / 'open').exists(): return
+    listed = '\n'.join(('p456', 'cJones Code', 'f30', 'au', 'tREG', 'n' + expected['databasePath']))
+    subprocess.run = lambda *rest, **options: subprocess.CompletedProcess(rest, 0, listed, '')
+    quiescence_observation(expected)
 
 def darwin_clonefile():
     def clone(source, target, flags):

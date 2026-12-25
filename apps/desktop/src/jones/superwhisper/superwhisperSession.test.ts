@@ -367,24 +367,26 @@ interface Outcome {
   readonly failed?: ReadonlyArray<string>;
   readonly warned?: ReadonlyArray<string>;
 }
-/** Arms each thread at its time, and checks what every thread got and was told in the end. */
+/** Arms or cancels each thread at its time, and checks what every thread got and was told in the end. */
 const play = (
   dictations: ReadonlyArray<Dictation>,
-  arms: ReadonlyArray<readonly [atMs: number, threadId: string]>,
+  arms: ReadonlyArray<readonly [atMs: number, threadId: string, action?: "cancel"]>,
   { sent, failed = [], warned = [] }: Outcome,
-  { cancelAtMs = 0, sleepMs = 0, jarvisStartsMs = 0, endMs = 1_400_000 } = {},
+  { sleepMs = 0, jarvisStartsMs = 0, endMs = 1_400_000 } = {},
 ) =>
   Effect.gen(function* () {
     const session = yield* makeSession(jarvisStartsMs);
     for (const dictation of dictations) session.dictate(dictation);
     session.at(400_000, () => session.sleep(sleepMs));
-    for (const [atMs, threadId] of arms) {
+    const armIds = new Map<string, string>();
+    for (const [atMs, threadId, action] of arms) {
       yield* session.runUntil(atMs);
+      if (action === "cancel") {
+        yield* session.cancel(armIds.get(threadId)!);
+        continue;
+      }
       if (dictations[0]?.cancelled === "failed") assert.isFalse(yield* session.detects);
-      const { armId } = yield* session.arm(threadId);
-      if (cancelAtMs <= atMs) continue;
-      yield* session.runUntil(cancelAtMs);
-      yield* session.cancel(armId);
+      armIds.set(threadId, (yield* session.arm(threadId)).armId);
     }
     yield* session.runUntil(endMs);
     assert.deepEqual(session.sent, [...sent]);
@@ -448,15 +450,17 @@ describe("a simulated Superwhisper session", () => {
   );
 
   it.effect.each([
-    { name: "still empty", importAtMs: 315_000 },
-    { name: "being written", importAtMs: 340_000 },
+    { name: "still empty", importAtMs: 315_000, armedAtMs: 316_000 },
+    { name: "still empty and already held", importAtMs: 317_000, armedAtMs: 311_000 },
+    { name: "being written", importAtMs: 340_000, armedAtMs: 341_000 },
+    { name: "being transcribed", importAtMs: 371_000, armedAtMs: 372_000 },
   ])(
     "gives B the recording that is $name when A's import is still an empty folder",
-    ({ importAtMs }) => {
+    ({ importAtMs, armedAtMs }) => {
       const one = { id: "one", startMs: 0, seconds: 300, importAtMs, importEmptyMs: 3_000 };
-      const two = { id: "two", startMs: 310_000, seconds: 60 };
+      const two = { id: "two", startMs: 310_000, seconds: 60, transcribeMs: 8_000 };
       const elsewhere = { id: "elsewhere", startMs: 380_000, seconds: 20 };
-      const arms = [[1_000, "a"] as const, [importAtMs + 1_000, "b"] as const];
+      const arms = [[1_000, "a"] as const, [armedAtMs, "b"] as const];
       const sent = [["a", "one, in full"] as const, ["b", "two"] as const];
       return play([one, two, elsewhere], arms, { sent });
     },
@@ -484,22 +488,67 @@ describe("a simulated Superwhisper session", () => {
   );
 
   it.effect.each([
-    { name: "cancelled", againMs: 19_000, options: { cancelAtMs: 19_000 } },
-    { name: "expired in a pause", againMs: 200_000, pause: { atSeconds: 20, ms: 200_000 } },
+    { name: "was cancelled", after: [[19_000, "a", "cancel"] as const], by: "a", sent: "one" },
+    { name: "was cancelled", after: [[19_000, "a", "cancel"] as const], by: "b", sent: "one" },
+    { name: "expired in a pause", pauseMs: 200_000, by: "a", sent: "one" },
+    { name: "expired in a pause", pauseMs: 200_000, by: "b", sent: "next" },
   ])(
-    "takes the same recording again after its capture was $name",
-    ({ againMs, pause, options }) => {
-      const one = { id: "one", startMs: 0, seconds: 40, ...(pause && { pause }) };
+    "gives $by $sent when it is armed after a's capture $name",
+    ({ after = [], pauseMs = 0, by, sent }) => {
+      const pause = { atSeconds: 20, ms: pauseMs };
+      const one = { id: "one", startMs: 0, seconds: 40, pause };
       const next = { id: "next", startMs: 300_000, seconds: 20 };
-      const arms = [[18_000, "a"] as const, [againMs, "a"] as const];
-      return play([one, next], arms, { sent: [["a", "one"]], failed: ["a"] }, options);
+      const arms = [[18_000, "a"] as const, ...after, [pauseMs + 21_000, by] as const];
+      return play([one, next], arms, { sent: [[by, sent]], failed: ["a"] });
     },
   );
 
-  it.effect("passes over a recording that failed at once", () =>
+  it.effect.each([
+    { name: "both are armed first", arms: [[1_000, "a"] as const, [2_000, "b"] as const] },
+    { name: "a holds that folder", arms: [[9_500, "a"] as const, [12_000, "b"] as const] },
+    {
+      name: "a is cancelled and armed again",
+      arms: [
+        [9_500, "a"] as const,
+        [12_000, "b"] as const,
+        [14_000, "a", "cancel"] as const,
+        [16_000, "a"] as const,
+      ],
+      failed: ["a"],
+    },
+  ])("gives a and b their recordings after an empty folder when $name", ({ arms, failed }) => {
+    const one = { id: "one", startMs: 10_000, seconds: 180, stray: true };
+    const two = { id: "two", startMs: 200_000, seconds: 20 };
+    const sent = [["a", "one"] as const, ["b", "two"] as const];
+    return play([one, two], arms, { sent, ...(failed && { failed }) });
+  });
+
+  it.effect.each([
+    { name: "goes to the thread armed in it", at: 5, ms: 60_000, a: 40_000 },
+    { name: "goes to nobody after a timeout", at: 30, ms: 300_000, a: 170_000, b: 200_000 },
+    { name: "without files goes to nobody either", at: 5, ms: 300_000, a: 170_000, b: 295_000 },
+  ])("a paused recording $name", ({ at, ms, a, b }) => {
+    const one = { id: "one", startMs: 0, seconds: 40, pause: { atSeconds: at, ms } };
+    const two = { id: "two", startMs: 380_000, seconds: 20 };
+    if (b === undefined) return play([one, two], [[a, "a"]], { sent: [["a", "one"]] });
+    const arms = [[a, "a"] as const, [b, "b"] as const];
+    return play([one, two], arms, { sent: [["b", "two"]], failed: ["a"] });
+  });
+
+  it.effect.each([
+    { name: "tells a thread that its folder stayed empty soon after the next one", at: 1_000 },
+    { name: "passes over a folder that was empty for 22 s when the next one", at: 22_000 },
+  ])("$name appears", ({ at }) => {
+    const left = { id: "left", startMs: 0, seconds: 1, cancelled: "left" } as const;
+    const next = { id: "next", startMs: 26_000, seconds: 40 };
+    if (at > 20_000) return play([left, next], [[at, "a"]], { sent: [["a", "next"]] });
+    return play([left, next], [[at, "a"]], { sent: [], failed: ["a"] }, { endMs: 31_000 });
+  });
+
+  it.effect.each([0, 12_000])("passes over a recording that failed at once at %s ms", (startMs) =>
     play(
       [
-        { id: "broken", startMs: 0, seconds: 1, cancelled: "failed" },
+        { id: "broken", startMs, seconds: 1, cancelled: "failed" },
         { id: "mine", startMs: 20_000, seconds: 30 },
       ],
       [[10_000, "a"]],

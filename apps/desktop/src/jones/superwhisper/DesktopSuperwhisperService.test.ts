@@ -1066,13 +1066,15 @@ describe("DesktopSuperwhisperService", () => {
   it.effect("ignores unrelated files and prefers a new recording over an empty folder", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, tick } = yield* fixture();
+        const { service, homeDir, dir, writeFolder, tick } = yield* fixture();
         yield* service.arm({ target: draft("recording") });
         yield* tick();
+        // The scan that arming requested can still run, and must not see this folder empty.
         yield* Effect.promise(async () => {
-          const unrelated = NodePath.join(dir, "documents");
+          const unrelated = NodePath.join(homeDir, "documents");
           await NodeFSP.mkdir(unrelated);
           await NodeFSP.writeFile(NodePath.join(unrelated, "notes.txt"), "notes");
+          await NodeFSP.rename(unrelated, NodePath.join(dir, "documents"));
         });
         yield* tick();
         assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
@@ -1541,6 +1543,7 @@ describe("DesktopSuperwhisperService", () => {
     { outcome: "stalls", holdMs: 120_000 },
     { outcome: "is ambiguous", holdMs: 0 },
     { outcome: "takes too long", holdMs: 1_200_000 },
+    { outcome: "was half of a longer one", holdMs: 90_000 },
   ] as const)("sends the first transcript once when the retry $outcome", ({ outcome, holdMs }) =>
     run(function* () {
       let jarvis: "off" | "busy" | "ready" = "ready";
@@ -1560,6 +1563,7 @@ describe("DesktopSuperwhisperService", () => {
       if (outcome === "disappears") {
         yield* Effect.promise(() => NodeFSP.rm(NodePath.join(dir, "again"), { recursive: true }));
       }
+      if (outcome === "was half of a longer one") yield* importAudio("again", 400, "not mine");
       if (outcome === "is ambiguous") yield* importAudio("again-2", 300);
       if (holdMs > 0) yield* holdsFor(holdMs);
       else yield* outcome === "is empty" ? settle : tick();
@@ -1678,6 +1682,7 @@ describe("DesktopSuperwhisperService", () => {
     yield* service.arm({ target: thread("a") });
     yield* speak("one", 300, "first pass");
     yield* settle;
+    yield* service.arm({ target: thread("b") });
     yield* importAudio("again", 300, {
       rawResult: "final",
       modeName: "Voice",
@@ -1693,6 +1698,10 @@ describe("DesktopSuperwhisperService", () => {
       recordingStartedAtMs: Math.round(birth + 300),
       segments: [{ text: "final", startMs: 200_000, endMs: 201_000 }],
     });
+    // Written again, the import no longer looks like one, but its words were sent.
+    yield* speak("again", 300, "final");
+    yield* settle;
+    assert.deepEqual((yield* armStates(service))[1], ["armed", null]);
   });
 
   it.effect("reports no recording without a recordings folder", () =>
@@ -1721,18 +1730,30 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
-  check("takes the older of two recordings whose first files arrive in one scan", function* () {
-    const { service, startFolder, speak, settle, deliveries } = yield* fixture();
-    yield* startFolder("one");
-    const a = yield* service.arm({ target: thread("a") });
-    const b = yield* service.arm({ target: thread("b") });
-    yield* speak("one", 10, "one");
-    yield* speak("two", 10, "two");
-    yield* settle;
-    yield* settle;
-    assert.deepEqual(deliveries(), [
-      [a.target, "one"],
-      [b.target, "two"],
-    ]);
-  });
+  it.effect.each([
+    { older: "one", newer: "two" },
+    { older: "two", newer: "one" },
+  ])(
+    "takes the older of two recordings whose first files arrive in one scan ($older, then $newer)",
+    ({ older, newer }) =>
+      run(function* () {
+        const { service, dir, speak, settle, deliveries } = yield* fixture();
+        // Hidden until both are there, so that no scan can see only one of them.
+        yield* speak(`.${older}`, 10, "older");
+        const a = yield* service.arm({ target: thread("a") });
+        const b = yield* service.arm({ target: thread("b") });
+        yield* speak(`.${newer}`, 10, "newer");
+        yield* Effect.promise(async () => {
+          for (const id of [older, newer]) {
+            await NodeFSP.rename(NodePath.join(dir, `.${id}`), NodePath.join(dir, id));
+          }
+        });
+        yield* settle;
+        yield* settle;
+        assert.deepEqual(deliveries(), [
+          [a.target, "older"],
+          [b.target, "newer"],
+        ]);
+      }),
+  );
 });

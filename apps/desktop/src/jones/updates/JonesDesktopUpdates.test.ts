@@ -89,6 +89,31 @@ function claimedPreparation(home: string, transactionId: unknown): string {
   });
 }
 
+/** Records under their final name before their content is there: a power cut would leave them so. */
+async function watchUnfinishedRecords(home: string) {
+  const probe = await NodeFSP.open(home, "r");
+  const files: NodeFSP.FileHandle = Object.getPrototypeOf(probe);
+  await probe.close();
+  const written: string[] = [];
+  const unfinished: string[] = [];
+  const writeFile = files.writeFile;
+  const spy = vi.spyOn(files, "writeFile").mockImplementation(async function (
+    this: NodeFSP.FileHandle,
+    ...args
+  ) {
+    const root = NodePath.join(home, "runtime");
+    for (const name of await NodeFSP.readdir(root, { recursive: true })) {
+      const info = await NodeFSP.lstat(NodePath.join(root, name));
+      if (!info.isFile() || info.size > 0) continue;
+      const [record, scratch] = NodePath.basename(name).split(/\.(?=[0-9a-f]{32}$)/);
+      written.push(record!);
+      if (scratch === undefined) unfinished.push(name);
+    }
+    return writeFile.apply(this, args);
+  });
+  return { written, unfinished, stop: () => spy.mockRestore() };
+}
+
 const fixtures = new Set<string>();
 async function cleanupFixture(root: string): Promise<void> {
   await NodeFSP.rm(root, { recursive: true, force: true });
@@ -968,6 +993,7 @@ describe("Jones desktop updates", () => {
       const nativeSpawn = vi.mocked(NodeChildProcess.spawn);
       const preflight = vi.mocked(preflightJonesCandidateStartupGate);
       const states: DesktopUpdateState[] = [];
+      const records = await watchUnfinishedRecords(f.home);
       let transactionId = "";
       try {
         const controller = new JonesDesktopUpdateController({
@@ -1103,7 +1129,12 @@ describe("Jones desktop updates", () => {
             "continuation.json",
           ),
         );
+        expect(records.written).toEqual(
+          expect.arrayContaining(["prepare-request.json", "activation-request.json"]),
+        );
+        expect(records.unfinished).toEqual([]);
       } finally {
+        records.stop();
         preflight.mockReset();
         nativeCommand.mockReset();
         nativeSpawn.mockReset();
@@ -2074,6 +2105,7 @@ describe("Jones desktop updates", () => {
       const nativeCommand = vi.mocked(NodeChildProcess.execFile);
       const preflight = vi.mocked(preflightJonesCandidateStartupGate);
       const proofs = [{ pid: 4242, identity: "Sun Oct 18 10:00:00 2026 Jones Code" }];
+      const records = await watchUnfinishedRecords(f.home);
       let transactionId = "";
       let request: unknown;
       try {
@@ -2188,7 +2220,10 @@ describe("Jones desktop updates", () => {
           expect(controller.state.message).toContain("Install can be retried");
         }
         expect(await NodeFSP.readFile(f.databasePath, "utf8")).toBe("live-state");
+        expect(records.written).toContain("prepare-failure.json");
+        expect(records.unfinished).toEqual([]);
       } finally {
+        records.stop();
         preflight.mockReset();
         nativeCommand.mockReset();
         await f.cleanup();
@@ -2719,6 +2754,20 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
     };
     const ready = { owner, backendPid: 4242, run: {} };
     const readiness = vi.fn(async () => ready);
+    // The app was stopped just after it had finished each of these, before it dropped the name
+    // that it wrote them under.
+    const updates = NodePath.join(f.home, "runtime", "jones-updates");
+    const staging = NodePath.join(updates, "staging");
+    const [staged] = await NodeFSP.readdir(staging);
+    const [helper] = (await NodeFSP.readdir(updates)).filter((name) =>
+      name.startsWith("activate-v1-"),
+    );
+    const published = [
+      f.controller.manifestPath,
+      NodePath.join(staging, staged!),
+      NodePath.join(updates, helper!),
+    ];
+    for (const file of published) await NodeFSP.link(file, `${file}.${"a".repeat(32)}`);
     const controller = new JonesDesktopUpdateController({
       ...f.options,
       ordinaryRecoveryReadiness: readiness,
@@ -2792,6 +2841,7 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
       activeSource: f.active.sourceSha,
       activeTree: f.active.sourceTree,
     });
+    for (const file of published) expect((await NodeFSP.lstat(file)).nlink).toBe(1);
     status = "refused";
     expect((await inspect()).startupInspectionComplete).toBeUndefined();
     status = "settled";

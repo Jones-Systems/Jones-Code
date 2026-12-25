@@ -13,6 +13,7 @@ import { carryDisplacedCustomAnswerIntoPrompt } from "../../pendingUserInput";
 import { usePendingUserInputAnswers } from "../../questionAttachments";
 import { setPendingUserInputCustomAnswer } from "../questionAnswer/pendingAnswers";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
+import { recordDeliveryStep } from "./captureRecords";
 import {
   finishQuestionFill,
   readQuestionAnswers,
@@ -23,6 +24,11 @@ import { finishInPopout } from "./questionCaptureRelay";
 import { questionMarksForArm } from "./questionCaptures";
 import { settleQuestionCapture } from "./questionMarks";
 import { splitTranscript } from "./splitTranscript";
+import {
+  archivedThreadText,
+  deletedThreadText,
+  interruptedSendText,
+} from "./superwhisperPresentation";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 import { useSuperwhisperStore } from "./superwhisperStore";
 
@@ -51,7 +57,7 @@ export async function deliverQuestionTranscript(
 
   const fill = await withPendingQuestionRequest(
     target,
-    ({ ref, request, loaded }): QuestionFill | null => {
+    ({ ref, request, loaded, removed }): QuestionFill | null => {
       if (recorder.isDeliveryBlocked(delivery)) return null;
       const warn = (title: string, description?: string) =>
         toastManager.add(
@@ -60,7 +66,7 @@ export async function deliverQuestionTranscript(
             title,
             description,
             router,
-            target: ref,
+            target: removed ? null : ref,
             fallbackLabel: target.label,
           }),
         );
@@ -73,6 +79,10 @@ export async function deliverQuestionTranscript(
           m(msg("Couldn't send Superwhisper recording")),
           m(msg("No message was sent. The recording is still available in Superwhisper.")),
         );
+        return null;
+      }
+      if (removed === "deleted") {
+        warn(...deletedThreadText());
         return null;
       }
       // After a reload the desktop repeats a delivery whose receipt it never saw.
@@ -110,7 +120,10 @@ export async function deliverQuestionTranscript(
         // Every part, in order, is the whole recording once the questions are gone.
         unplaced.add(delivery.text);
       }
-      if (unplaced.size > 0 && !replayed) {
+      if (replayed && !answerable) {
+        // Its answer may have been sent, or the question may have gone without it.
+        warn(...interruptedSendText());
+      } else if (unplaced.size > 0 && !replayed) {
         const drafts = useComposerDraftStore.getState();
         drafts.setPrompt(
           ref,
@@ -122,14 +135,17 @@ export async function deliverQuestionTranscript(
         flushComposerDraftStorage();
         warn(
           m(msg("Superwhisper recording kept in draft")),
-          answerable
-            ? m(msg("A question it was for doesn't take a written answer."))
-            : loaded
-              ? m(msg("The question is no longer waiting for an answer."))
-              : m(msg("The question couldn't be loaded.")),
+          removed
+            ? archivedThreadText()
+            : answerable
+              ? m(msg("A question it was for doesn't take a written answer."))
+              : loaded
+                ? m(msg("The question is no longer waiting for an answer."))
+                : m(msg("The question couldn't be loaded.")),
         );
       }
       recorder.recordAutoSentFolder(folderId, deliveryId);
+      recordDeliveryStep(delivery, "sending");
       return Object.keys(answers).length === 0
         ? null
         : {
