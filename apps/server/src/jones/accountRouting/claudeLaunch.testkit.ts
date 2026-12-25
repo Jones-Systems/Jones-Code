@@ -20,7 +20,7 @@ import * as RoutingControl from "./AccountRoutingControlService.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
 import { registerFamilyAdapter } from "./accountObservation.ts";
-import type { AccountAllowance } from "./policy.ts";
+import type { AccountAllowance, ObservedPaidSafety } from "./policy.ts";
 import { layer as policyLayer, RoutingPolicyStore } from "./routingPolicyStore.ts";
 import { selectAutoAccount } from "./selectAutoAccount.ts";
 
@@ -29,6 +29,7 @@ export const claudeLaunchFixture = (
   model: string,
   allowance: () => AccountAllowance = () => ({ status: "eligible", weekly: [] }),
   identities: readonly string[] = ["fixture"],
+  billingSafety: () => ObservedPaidSafety = () => ({ status: "verified_off" }),
 ) => {
   const instanceId = ProviderInstanceId.make("claudeAgent");
   const driver = ProviderDriverKind.make("claudeAgent");
@@ -89,7 +90,7 @@ export const claudeLaunchFixture = (
           accountIdentity,
           models: provider.models,
           allowance,
-          billingSafety: () => ({ status: "verified_off" as const }),
+          billingSafety,
         }),
     });
     return instance;

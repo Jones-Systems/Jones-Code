@@ -105,10 +105,10 @@ function boundAccountStaleness(
   const bound = observed.members.find((candidate) => candidate.instanceId === instanceId);
   if (bound && bound.accountIdentityDigest !== boundKey) return true;
   if (evaluation.billingDrops.has(instanceId)) {
-    // An unsupported wrapper needs a current attestation. A failed usage
-    // read also blocks new launches, but says nothing about a running worker.
+    // A paid-on account returned above. A failed usage read also blocks new
+    // launches, but says nothing about a running worker.
     const billing = evaluation.billingSafety.find((row) => row.instanceId === instanceId);
-    return billing?.attestationAllowed ? true : undefined;
+    return billing?.decision === "reported_limited" ? true : undefined;
   }
   // An alias can supply allowance for selection, but cannot complete the
   // running instance's missing probe. Only a verified winner settles identity.
@@ -231,7 +231,17 @@ const make = Effect.gen(function* () {
     );
     return {
       ...provenance,
-      ...(observed.family === "claudeAgent" ? { billingSafety: evaluation.billingSafety } : {}),
+      ...(observed.family === "claudeAgent"
+        ? {
+            // Clients that predate `decision` read these two fields. Neither may ask for an
+            // attestation, which this server never needs.
+            billingSafety: evaluation.billingSafety.map((row) => ({
+              ...row,
+              status: row.decision === "reported_off" ? ("verified_off" as const) : row.status,
+              attestationAllowed: false,
+            })),
+          }
+        : {}),
       ...(candidateDrops.length > 0 ? { candidateDrops } : {}),
       preferredAccounts: evaluation.preferredAccounts,
       candidates,
@@ -355,7 +365,8 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable));
         const now = yield* Clock.currentTimeMillis;
         issuedAt = now;
-        const billing = billingSnapshot(observed.billingObservations, now);
+        const reported = yield* store.billing.read(now).pipe(Effect.mapError(unavailable));
+        const billing = billingSnapshot(observed.billingObservations, now, reported);
         if (
           observed.deadlineReached ||
           !billing.some(

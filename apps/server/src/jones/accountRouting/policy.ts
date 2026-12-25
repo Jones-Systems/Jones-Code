@@ -1,3 +1,4 @@
+import type { AccountRoutingPreview } from "@t3tools/contracts/jones/accountRouting";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 const ACCOUNT_EVIDENCE_MAX_AGE_MS = 120_000;
@@ -10,24 +11,36 @@ export interface FamilyRoutingTraits {
   readonly requiresPaidSafety?: boolean;
 }
 
-export type PaidSafety = "verified_off" | "owner_attested_off" | "unknown" | "on";
+/** Extra usage as Claude reported it on a turn. "limited" is on, but out of credits or at a cap. */
+export type ReportedBilling = "off" | "on" | "limited";
+
+export type PaidSafety = NonNullable<
+  NonNullable<(typeof AccountRoutingPreview.Type)["billingSafety"]>[number]["decision"]
+>;
+
+/** `attestationAllowed` marks a verified launcher that cannot report billing at all. */
 export type ObservedPaidSafety =
   | { readonly status: "verified_off" | "on" }
   | { readonly status: "unknown"; readonly attestationAllowed: boolean };
 
-export function paidSafetyStatus(
-  observation: ObservedPaidSafety,
-  hasActiveOwnerAttestation: boolean,
+/**
+ * The one billing decision for an account. Selection, preview, the check before a prompt and the
+ * running-worker check all use it, so none can refuse a launch that another admitted.
+ */
+export function paidSafety(
+  observed: ObservedPaidSafety,
+  reported: ReportedBilling | undefined,
 ): PaidSafety {
-  return observation.status === "unknown" &&
-    observation.attestationAllowed &&
-    hasActiveOwnerAttestation
-    ? "owner_attested_off"
-    : observation.status;
+  if (reported === "on") return "on";
+  if (observed.status !== "unknown") return observed.status;
+  if (reported === "off") return "reported_off";
+  if (reported === "limited") return "reported_limited";
+  // The first turn on a launcher that cannot report billing supplies the reading.
+  return observed.attestationAllowed ? "unreported" : "unknown";
 }
 
-export const isPaidSafetyOff = (status: PaidSafety) =>
-  status === "verified_off" || status === "owner_attested_off";
+export const admitsPaidSafety = (safety: PaidSafety) =>
+  safety === "verified_off" || safety === "reported_off" || safety === "unreported";
 
 export interface AllowanceWindow {
   readonly usedPercent: number;

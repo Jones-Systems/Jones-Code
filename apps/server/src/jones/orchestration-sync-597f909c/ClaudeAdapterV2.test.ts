@@ -28,12 +28,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { claudeLaunchFixture } from "../accountRouting/claudeLaunch.testkit.ts";
+import * as ClaudeBilling from "../accountRouting/claudeBilling.ts";
 import { selectAutoAccount } from "../accountRouting/selectAutoAccount.ts";
 import * as ClaudeFleet from "../accountRouting/claudeFleetIdentity.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { reactiveAccountLimit, rejection } from "../accountRouting/reactiveAccountLimits.ts";
 import reactiveMigration from "../persistence/Migrations/201_JonesReactiveAccountLimits.ts";
 import { availableRoutingPolicyStore } from "../accountRouting/routingPolicyStore.ts";
+import billingMigration from "../persistence/Migrations/212_JonesClaudeBillingReadings.ts";
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import {
   CommandId,
@@ -1840,6 +1842,93 @@ describe("ClaudeAdapter background wake turns", () => {
       return { home, environment, initialAccount, identity, path };
     });
 
+    /** The adapter saves readings beside the turn, so take each one once its row is written. */
+    const savedBillingReadings = Effect.gen(function* () {
+      const saved = yield* Queue.unbounded<ClaudeBilling.ClaudeBillingReading>();
+      const makeStore = ClaudeBilling.makeClaudeBillingStore;
+      const spy = vi
+        .spyOn(ClaudeBilling, "makeClaudeBillingStore")
+        .mockImplementation((sql, tables) => {
+          const store = makeStore(sql, tables);
+          return {
+            ...store,
+            record: (reading) =>
+              store.record(reading).pipe(Effect.tap(() => Queue.offer(saved, reading))),
+          };
+        });
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      return saved;
+    });
+
+    it.effect.each(["signed-in account", "fleet launcher"] as const)(
+      "learns extra usage from a pinned %s during and between turns",
+      (launcher) =>
+        Effect.gen(function* () {
+          const { home, environment, initialAccount, identity, path } = yield* boundClaudeHome;
+          yield* billingMigration;
+          const saved = yield* savedBillingReadings;
+          // Tests in this suite share one clock.
+          const start = yield* Clock.currentTimeMillis;
+          const store = (yield* availableRoutingPolicyStore)!;
+          const digest = accountIdentityDigest("claudeAgent", identity);
+          const fleet = vi
+            .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
+            .mockReturnValue(Effect.succeed({}));
+          yield* Effect.addFinalizer(() => Effect.sync(() => fleet.mockRestore()));
+          const harness = yield* makeWakeHarnessWithOptions({
+            environment,
+            // A setup token names no email, organization or plan.
+            initialAccount: launcher === "fleet launcher" ? {} : initialAccount,
+            settings: {
+              ...DEFAULT_CLAUDE_SETTINGS,
+              ...(launcher === "fleet launcher" && {
+                binaryPath: path.join(home, "claude-fleet-default"),
+              }),
+            },
+            usageAccess: Effect.succeed(true),
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          );
+          const report = (uuid: string, info: Partial<ClaudeSdk.SDKRateLimitInfo>) =>
+            harness.offerAndWait({
+              type: "rate_limit_event",
+              session_id: WAKE_NATIVE_SESSION,
+              uuid: `00000000-0000-4000-8000-000000000${uuid}`,
+              rate_limit_info: { status: "allowed", rateLimitType: "five_hour", ...info },
+            });
+          const turn = yield* turnFor(harness);
+          yield* harness.runtime.startTurn({
+            ...turn,
+            runtimePolicy: { ...turn.runtimePolicy, cwd: home },
+          });
+          yield* report("801", {
+            overageStatus: "rejected",
+            overageDisabledReason: "org_level_disabled",
+            isUsingOverage: false,
+          });
+          assert.deepEqual(yield* Queue.take(saved), {
+            accountKey: digest,
+            state: "off",
+            observedAt: start,
+          });
+          assert.deepEqual([...(yield* store.billing.read(start))], [[digest, "off"]]);
+          yield* harness.offerAndWait(turnOneResult);
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+
+          yield* TestClock.adjust("1 second");
+          yield* report("802", { overageStatus: "allowed", isUsingOverage: false });
+          assert.deepEqual(yield* Queue.take(saved), {
+            accountKey: digest,
+            state: "on",
+            observedAt: start + 1_000,
+          });
+          assert.deepEqual([...(yield* store.billing.read(start + 1_000))], [[digest, "on"]]);
+          // A fleet token cannot change while Claude runs. A login can, so it is read again.
+          assert.equal(fleet.mock.calls.length, launcher === "fleet launcher" ? 1 : 0);
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+
     it.effect.each([
       "reactive",
       "companion",
@@ -2265,24 +2354,9 @@ describe("ClaudeAdapter background wake turns", () => {
           )!;
           const digest = accountIdentityDigest("claudeAgent", identity);
           yield* routingMigration;
+          yield* billingMigration;
+          const saved = yield* savedBillingReadings;
           const store = (yield* availableRoutingPolicyStore)!;
-          const issued = yield* DateTime.now;
-          const policy = {
-            schemaVersion: 1,
-            family: ClaudeAdapter.CLAUDE_PROVIDER,
-            agentPins: "honor",
-            exclude: [],
-            rules: [],
-            billingSafetyAttestations: [
-              {
-                accountKey: digest,
-                paidSafety: "owner_attested_off",
-                issuedAt: DateTime.formatIso(issued),
-                expiresAt: DateTime.formatIso(DateTime.add(issued, { days: 1 })),
-              },
-            ],
-          } as const;
-          yield* store.save(policy, 0, DateTime.toEpochMillis(issued));
           let observedOrganization = initialAccount.organization;
           let accountChecks = 0;
           let allowanceChecks = 0;
@@ -2428,7 +2502,15 @@ describe("ClaudeAdapter background wake turns", () => {
               status: "rejected",
               resetsAt: resetSeconds,
               rateLimitType: "five_hour",
+              overageStatus: "rejected",
+              overageDisabledReason: "org_level_disabled",
+              isUsingOverage: false,
             },
+          });
+          assert.deepEqual(yield* Queue.take(saved), {
+            accountKey: digest,
+            state: "off",
+            observedAt: now,
           });
           assert.deepEqual(reactiveAccountLimit(ClaudeAdapter.CLAUDE_PROVIDER, digest, now), {
             status: "blocked",
@@ -2441,13 +2523,16 @@ describe("ClaudeAdapter background wake turns", () => {
             makeResultFrame({ uuid: "auto-limit-terminal", result: "Limit" }),
           );
           yield* Queue.take(harness.terminalReceipts);
-          yield* store.save({ ...policy, billingSafetyAttestations: [] }, 1, now);
-          const revoked = yield* startAuto(10).pipe(Effect.flip);
-          assert.equal(revoked._tag, "ProviderAdapterTurnStartError");
-          if (revoked._tag === "ProviderAdapterTurnStartError") {
-            assert.isTrue(revoked.refusedBeforePrompt);
-            assert.propertyVal(revoked.cause, "method", "verifyAutoAllowance");
+          yield* store.billing.record({ accountKey: digest, state: "on", observedAt: now });
+          const paid = yield* startAuto(10).pipe(Effect.flip);
+          assert.equal(paid._tag, "ProviderAdapterTurnStartError");
+          if (paid._tag === "ProviderAdapterTurnStartError") {
+            assert.isTrue(paid.refusedBeforePrompt);
+            assert.propertyVal(paid.cause, "method", "verifyAutoAllowance");
           }
+          const paidMessage = makeProviderFailure({ cause: paid }).message;
+          assert.include(paidMessage, "Claude reports paid extra usage on");
+          assert.include(paidMessage, "Start a new thread on a specific Claude account.");
           assert.lengthOf(harness.offeredMessages, 3);
 
           yield* reactiveMigration;

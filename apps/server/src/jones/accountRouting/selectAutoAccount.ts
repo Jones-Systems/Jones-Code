@@ -467,11 +467,16 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
           .pipe(Effect.mapError(verificationUnavailable))
       : transientLimits(observed.family, now);
   const activeLimits = reconciledLimits(limits, evaluationInput.candidates, now);
+  const reportedBilling =
+    live || !store || !observed.traits.requiresPaidSafety
+      ? undefined
+      : yield* store.billing.read(now).pipe(Effect.mapError(verificationUnavailable));
   const evaluation =
     live ??
     evaluateRoutingPolicy({
       ...evaluationInput,
       limits: activeLimits,
+      ...(reportedBilling === undefined ? {} : { reportedBilling }),
       ...(persisted === undefined ? {} : persisted),
       now,
     });
@@ -530,8 +535,8 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
         code: "no_verified_account",
         reason: unverified ? "billing_unverifiable" : "paid_usage_enabled",
         message: unverified
-          ? "Claude Auto could not confirm that extra usage is off for an eligible subscription. Check the account's extra usage setting. If the launcher cannot report it, Auto requires a current owner attestation for that account."
-          : "Claude Auto excluded the eligible subscriptions because paid extra usage is enabled. Check the account's extra usage setting before retrying.",
+          ? "Claude Auto could not read whether paid extra usage is off for an eligible subscription. Retry, or select a specific Claude account."
+          : "Claude Auto excluded the eligible subscriptions because paid extra usage is enabled. Select a specific Claude account, or retry after Claude reports extra usage off.",
       });
     }
     return yield* new AccountAutoRoutingError({

@@ -12,6 +12,7 @@ import {
   makeJonesTablePresence,
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
+import { makeClaudeBillingStore } from "./claudeBilling.ts";
 import { makeReactiveLimitStore, reconciledLimits } from "./reactiveAccountLimits.ts";
 import type { FamilyRoutingTraits } from "./policy.ts";
 import {
@@ -22,7 +23,6 @@ import {
   reroutesAgentPins,
   validateRoutingPolicy,
   type AccountRoutingRule,
-  hasActiveBillingAttestation,
   type PhaseAccountLatch,
   type RoutingCandidate,
   type BillingObservation,
@@ -88,6 +88,7 @@ function samePhaseProgress(previous: AccountRoutingRule, next: AccountRoutingRul
 
 export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTablePresence) => {
   const limits = makeReactiveLimitStore(sql, tables);
+  const billing = makeClaudeBillingStore(sql, tables);
   const available = tables("jones_account_routing_policies");
 
   const readPolicy = Effect.fn("RoutingPolicyStore.readPolicy")(function* (
@@ -235,14 +236,6 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { policy: saved.policy, latches: yield* readLatches(family) };
   }, sql.withTransaction);
 
-  const hasClaudeBillingAttestation = Effect.fn("RoutingPolicyStore.hasClaudeBillingAttestation")(
-    function* (accountKey: string) {
-      if (!(yield* available)) return false;
-      const saved = yield* readPolicy(ProviderDriverKind.make("claudeAgent"));
-      return hasActiveBillingAttestation(saved?.policy, accountKey, yield* Clock.currentTimeMillis);
-    },
-  );
-
   const evaluate = Effect.fn("RoutingPolicyStore.evaluate")(function* (input: {
     readonly family: ProviderDriverKind;
     readonly traits?: FamilyRoutingTraits;
@@ -265,6 +258,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     const evaluation = evaluateRoutingPolicy({
       ...input,
       limits: active,
+      ...(input.traits?.requiresPaidSafety ? { reportedBilling: yield* billing.read(now) } : {}),
       ...(saved ? { policy: saved.policy, latches: yield* readLatches(input.family) } : {}),
       now,
     });
@@ -292,7 +286,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { ...evaluation, policyRevision: saved.policy.revision, familyEpoch: epoch };
   }, sql.withTransaction);
 
-  return { limits, read, readEpoch, peek, save, rearm, evaluate, hasClaudeBillingAttestation };
+  return { limits, billing, read, readEpoch, peek, save, rearm, evaluate };
 };
 
 export class RoutingPolicyStore extends Context.Service<

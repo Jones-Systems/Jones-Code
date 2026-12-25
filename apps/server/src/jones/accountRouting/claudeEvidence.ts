@@ -31,9 +31,9 @@ import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/cl
 import {
   claudeAllowance,
   currentObservation,
-  isPaidSafetyOff,
+  admitsPaidSafety,
   isReportedUsagePercent,
-  paidSafetyStatus,
+  paidSafety,
   readRoutingEvidence,
   withRoutingEvidence,
   type AllowanceWindow,
@@ -41,6 +41,7 @@ import {
   type ObservedPaidSafety,
 } from "./policy.ts";
 
+import type { ReportedBillingByAccount } from "./claudeBilling.ts";
 import { matchingLimit, reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
 import type { RoutingPolicyStore } from "./routingPolicyStore.ts";
 import { timestamp as routingTimestamp } from "./routingPolicy.ts";
@@ -452,6 +453,16 @@ interface ClaudeAutoGuard {
   readonly store: RoutingPolicyStore["Service"] | undefined;
 }
 
+/** Undefined when saved readings exist but cannot be read, so a veto cannot be ruled out. */
+const readReportedBilling = Effect.fn("AccountRouting.readReportedBilling")(function* (
+  store: ClaudeAutoGuard["store"],
+) {
+  if (store === undefined) return new Map() as ReportedBillingByAccount;
+  return yield* store.billing
+    .read(yield* Clock.currentTimeMillis)
+    .pipe(Effect.orElseSucceed(() => undefined));
+});
+
 export const claudeAutoAllowanceRefusal = Effect.fn("AccountRouting.claudeAutoAllowanceRefusal")(
   function* (
     input: ClaudeAutoGuard & {
@@ -465,16 +476,12 @@ export const claudeAutoAllowanceRefusal = Effect.fn("AccountRouting.claudeAutoAl
     if (!(yield* usageAccess)) return "usage_access" as const;
     const usage = yield* input.readUsage ?? Effect.undefined;
     if (!(yield* usageAccess)) return "usage_access" as const;
-    const observed = claudeObservedPaidSafety(usage);
-    const ownerAttested =
-      observed.status === "unknown" &&
-      observed.attestationAllowed &&
-      (yield* (
-        store?.hasClaudeBillingAttestation(digest).pipe(Effect.orElseSucceed(() => false)) ??
-        Effect.succeed(false)
-      ));
-    if (veto === "paid_on" || !isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested)))
-      return "billing" as const;
+    const reported = yield* readReportedBilling(store);
+    if (reported === undefined) return "billing" as const;
+    const safety = paidSafety(claudeObservedPaidSafety(usage), reported.get(digest));
+    if (veto === "paid_on" || safety === "on" || safety === "reported_limited")
+      return "paid_on" as const;
+    if (!admitsPaidSafety(safety)) return "billing" as const;
     if (veto === "exhausted") return "exhausted" as const;
 
     return yield* claudeAutoOfferRefusal(input);
@@ -493,6 +500,11 @@ export const claudeAutoOfferRefusal = Effect.fn("AccountRouting.claudeAutoOfferR
       : transientLimits(family, now);
     if (!(yield* usageAccess)) return "usage_access" as const;
     if (!limits) return "limits_unavailable" as const;
+    // Another session can report paid usage on after this one's native check.
+    const reported = yield* readReportedBilling(store);
+    if (reported === undefined) return "billing" as const;
+    if (!admitsPaidSafety(paidSafety({ status: "verified_off" }, reported.get(digest))))
+      return "paid_on" as const;
     if (
       matchingLimit(reconciledLimits(limits, [], now), {
         accountIdentityDigest: digest,

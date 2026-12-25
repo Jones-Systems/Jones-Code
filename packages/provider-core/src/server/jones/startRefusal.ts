@@ -74,8 +74,10 @@ export function claudeAutoAllowanceMessage(reason: unknown): string {
       return "The selected Claude subscription has reached a usage limit for this model. The prompt was not sent. Retry after the limit resets or start a new Auto session.";
     case "limits_unavailable":
       return "Claude Auto could not verify the current subscription limits. The prompt was not sent. Try again later.";
+    case "paid_on":
+      return "Claude reports paid extra usage on for this subscription, so Claude Auto held this turn. The prompt was not sent. Start a new thread on a specific Claude account.";
     default:
-      return "Claude Auto paused this turn because it could not confirm that extra usage is disabled. Check the subscription's extra usage setting, then retry.";
+      return "Claude Auto could not read whether paid extra usage is off for this subscription. The prompt was not sent. Retry the turn, or start a new thread on a specific Claude account.";
   }
 }
 
