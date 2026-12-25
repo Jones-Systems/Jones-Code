@@ -171,8 +171,8 @@ export const WorktreePublishResult = Schema.Struct({
   fenceId: Schema.NullOr(safeId),
   fenceGeneration: Schema.NullOr(count),
   /**
-   * Set when another branch of the remote changed during the push and the remote cannot refuse a
-   * push for that, so it may have received commits the review did not show.
+   * Set when the remote may have received commits the review did not show: a branch that held them
+   * was gone after the push, or that could not be compared.
    */
   mayHoldUnreviewedCommits: Schema.optionalKey(Schema.Boolean),
 });
