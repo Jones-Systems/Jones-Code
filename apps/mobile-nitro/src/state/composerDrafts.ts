@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   ForwardCompatibleArray,
   EnvironmentId,
@@ -28,13 +29,16 @@ import * as Schema from "effect/Schema";
 
 import {
   draftFilesAtom,
+  dropDraftFiles,
   readDraftFiles,
   restoreDraftFiles,
 } from "../jones/savedDrafts/draftFiles.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { dropCarriedReviewComments, flushReviewComments } from "./reviewComments.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import { readSavedComputers } from "../connection/storage.ts";
 
 /**
  * apps/mobile's composer drafts: unsent text and the context records its mention chips name, kept
@@ -149,15 +153,11 @@ const unsentMessages = new Set<{
 /** Files that left a draft, by path, until a save deletes them. */
 const discarded = new Map<string, DraftFile>();
 
-/** Environments removed since the launch. A first read after that must not bring their drafts back. */
-const removedEnvironments = new Set<EnvironmentId>();
-const isRemoved = (key: string) =>
-  [...removedEnvironments].some((environmentId) => key.startsWith(`${environmentId}:`));
-
 // Drafts no composer can show. They are written back as they were read.
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
 let loading: Promise<boolean> | undefined;
-let writes: Promise<void> = Promise.resolve();
+/** Whether the last save reached the disk, once it ends. */
+let writes: Promise<boolean> = Promise.resolve(true);
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** Whether the last save failed, so the next flush saves again without an edit. */
 let unsaved = false;
@@ -174,16 +174,48 @@ function mergeNewChatPicks(
   };
 }
 
-/** Drops the unreadable drafts of removed environments and returns their files. */
-function dropUnreadableDrafts(): ReadonlyArray<DraftFile> {
+/** Drops the drafts `isGone` names, also those no composer can show. The next save deletes their files. */
+function dropDrafts(isGone: (key: string) => boolean): boolean {
   const files: DraftFile[] = [];
+  let dropped = false;
   unreadableDrafts = unreadableDrafts.filter(({ key, draft }) => {
-    if (!isRemoved(key)) return true;
+    if (!isGone(key)) return true;
     const read = Option.getOrUndefined(decodeUnreadableFiles(draft));
     files.push(...(read?.attachments ?? []), ...(read?.newChatPicks?.attachments ?? []));
+    dropped = true;
     return false;
   });
-  return files;
+  for (const message of unsentMessages) {
+    if (!isGone(message.key)) continue;
+    files.push(...message.attachments);
+    unsentMessages.delete(message);
+    dropped = true;
+  }
+  const current = appAtomRegistry.get(state);
+  const drafts = { ...current.drafts };
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (!isGone(key)) continue;
+    // A failed outbox read can leave cached files outside the live attachment map.
+    files.push(...(draft.newChatPicks?.attachments ?? []));
+    delete drafts[key];
+    dropped = true;
+  }
+  const live = dropDraftFiles(isGone);
+  files.push(...live);
+  if (!dropped && live.length === 0) return false;
+  appAtomRegistry.set(state, { ...current, drafts });
+  for (const file of files) discarded.set(file.path, file);
+  return true;
+}
+
+/**
+ * Only a paired computer has drafts. This runs when they are read and before each save, so neither
+ * an app closed during a removal nor work that ends after one brings a draft back.
+ */
+function dropRemovedComputers(): boolean {
+  const paired = readSavedComputers();
+  if (paired === null) return false;
+  return dropDrafts((key) => ![...paired].some((id) => key.startsWith(`${id}:`)));
 }
 
 /** Resolves false when the file could not be read; the next call reads it again. */
@@ -198,15 +230,7 @@ function load(): Promise<boolean> {
       if (document?._tag === "Some") {
         const read = readSavedDrafts(document.value, decodeDraft);
         unreadableDrafts = read.unreadableDrafts;
-        droppedFiles.push(...dropUnreadableDrafts());
         for (const [key, draft] of read.drafts) {
-          if (isRemoved(key)) {
-            droppedFiles.push(
-              ...(draft.attachments ?? []),
-              ...(draft.newChatPicks?.attachments ?? []),
-            );
-            continue;
-          }
           const records = draft.context?.records ?? [];
           const existing = saved[key];
           const newChat = existing?.newChat ?? draft.newChat;
@@ -263,8 +287,13 @@ function load(): Promise<boolean> {
       Atom.batch(() => {
         restoreDraftFiles(savedFiles);
         appAtomRegistry.set(state, { drafts, ready: true });
+        if (dropRemovedComputers()) scheduleSave();
       });
       discardDraftFiles(droppedFiles);
+      for (const [key, { records }] of Object.entries(appAtomRegistry.get(state).drafts)) {
+        const ref = parseScopedThreadKey(draftThreadKey(key));
+        if (ref) void dropCarriedReviewComments(ref, records);
+      }
       return true;
     })
     .catch(() => {
@@ -280,6 +309,9 @@ function save() {
     .then(load)
     .then(async (read) => {
       if (!read) throw new Error("The saved drafts could not be read.");
+      // Review comments a failed send gave back are saved before the draft stops carrying them.
+      if (!(await flushReviewComments())) throw new Error("The comments could not be saved.");
+      dropRemovedComputers();
       const current = { ...appAtomRegistry.get(state).drafts };
       const files = new Map(
         Object.entries(appAtomRegistry.get(draftFilesAtom)).flatMap(([key, { attachments }]) =>
@@ -330,10 +362,12 @@ function save() {
       await t3Platform().writeCacheFile(DRAFTS_FILE, document);
       unsaved = false;
       deleteDiscardedFiles(document);
+      return true;
     })
     // The draft stays in memory; the next edit or flush writes again.
     .catch(() => {
       unsaved = true;
+      return false;
     });
 }
 
@@ -367,8 +401,11 @@ export function scheduleSave() {
   }, SAVE_DELAY_MS);
 }
 
-/** Writes a pending save now, before the OS can suspend the app ahead of its timer. */
-export function flushComposerDrafts(): Promise<void> {
+/**
+ * Writes a pending save now, before the OS can suspend the app ahead of its timer. Resolves
+ * whether the drafts are on disk, which a message must be before it is sent.
+ */
+export function flushComposerDrafts(): Promise<boolean> {
   if (timer !== undefined || unsaved) {
     clearTimeout(timer);
     timer = undefined;
@@ -492,23 +529,9 @@ export function moveComposerDraft(from: string, to: string): void {
 
 // A removed environment's drafts go with it, its threads' and their queued edits'.
 clearWhenEnvironmentRemoved(async (environmentId) => {
-  removedEnvironments.add(environmentId);
   await load();
-  for (const message of unsentMessages) {
-    if (message.key.startsWith(`${environmentId}:`)) unsentMessages.delete(message);
-  }
-  const current = appAtomRegistry.get(state);
-  const drafts = { ...current.drafts };
-  const files = [...dropUnreadableDrafts()];
-  for (const [key, draft] of Object.entries(drafts)) {
-    if (!key.startsWith(`${environmentId}:`)) continue;
-    // A failed outbox read can leave cached files outside the live attachment map.
-    files.push(...(draft.newChatPicks?.attachments ?? []));
-    delete drafts[key];
-  }
-  appAtomRegistry.set(state, { ...current, drafts });
-  scheduleSave();
-  discardDraftFiles(files);
+  if (dropDrafts((key) => key.startsWith(`${environmentId}:`))) scheduleSave();
+  await flushComposerDrafts();
 });
 
 function putAhead(

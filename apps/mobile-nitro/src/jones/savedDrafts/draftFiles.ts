@@ -47,3 +47,14 @@ export function restoreDraftFiles(saved: ReadonlyMap<string, Files>): void {
   appAtomRegistry.set(uncheckedDraftKeysAtom, new Set(saved.keys()));
   appAtomRegistry.set(draftFilesAtom, drafts);
 }
+
+/** Takes the files out of the drafts `isGone` names, and returns them. */
+export function dropDraftFiles(isGone: (key: string) => boolean): Files {
+  const drafts = Object.entries(appAtomRegistry.get(draftFilesAtom));
+  const gone = drafts.filter(([key]) => isGone(key));
+  if (gone.length > 0) {
+    const kept = drafts.filter(([key]) => !isGone(key));
+    appAtomRegistry.set(draftFilesAtom, Object.fromEntries(kept));
+  }
+  return gone.flatMap(([, { attachments }]) => attachments);
+}

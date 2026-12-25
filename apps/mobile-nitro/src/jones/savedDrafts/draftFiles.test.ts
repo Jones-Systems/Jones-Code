@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- The phone's native modules, file store and connection are replaced; both draft stores are real. */
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
-import { CommandId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -13,14 +13,22 @@ const disk = vi.hoisted(() => ({
   savedAtRemoval: [] as string[],
   beforeRead: Promise.resolve(),
   duringWrite: () => {},
-  full: false,
+  /** True for a full disk, or the one file that cannot be written. */
+  full: false as boolean | string,
   ids: 0,
+  /** The computers the saved connections list, or null while those cannot be read. */
+  paired: ["env", "other"] as string[] | null,
 }));
 const onEnvironmentRemoved = vi.hoisted(
   () => [] as Array<(environmentId: string) => void | Promise<void>>,
 );
 
-vi.mock("app-t3uikit", () => ({ T3UIKit: vi.fn() }));
+const picker = vi.hoisted(() => ({ importAttachmentFiles: vi.fn() }));
+vi.mock("app-t3uikit", () => ({
+  T3UIKit: function T3UIKit() {
+    return picker;
+  },
+}));
 vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
 vi.mock("../../ui/uikit.ts", () => ({ showAlert: async () => {} }));
 vi.mock("../../i18n/messages.ts", () => ({ m: String }));
@@ -29,15 +37,18 @@ vi.mock("../../connection/environmentOwnedData.ts", () => ({
   clearWhenEnvironmentRemoved: (clear: (typeof onEnvironmentRemoved)[number]) =>
     void onEnvironmentRemoved.push(clear),
 }));
+vi.mock("../../connection/storage.ts", () => ({
+  readSavedComputers: () => disk.paired && new Set(disk.paired),
+}));
 vi.mock("../../platform/native.ts", () => ({
-  randomUUID: () => `id-${(disk.ids += 1)}`,
+  randomUUID: () => `00000000-0000-4000-8000-${String((disk.ids += 1)).padStart(12, "0")}`,
   t3Platform: () => ({
     readCacheFile: async (path: string) => {
       await disk.beforeRead;
       return disk.files.get(path);
     },
     writeCacheFile: async (path: string, contents: string) => {
-      if (disk.full) throw new Error("The disk is full.");
+      if (disk.full === true || disk.full === path) throw new Error("The disk is full.");
       disk.duringWrite();
       disk.files.set(path, contents);
     },
@@ -93,7 +104,7 @@ const photo = (id: string) => ({
 await import("../../state/composerAttachments.ts");
 
 /** Ends each launch's waiting save, which would otherwise write into the next test. */
-const launched: Array<() => Promise<void>> = [];
+const launched: Array<() => Promise<unknown>> = [];
 
 /** The draft stores as a fresh launch of the app sees them, before the saved drafts are read. */
 async function start() {
@@ -102,14 +113,16 @@ async function start() {
   const drafts = await import("../../state/composerDrafts.ts");
   const attachments = await import("../../state/composerAttachments.ts");
   const files = await import("./draftFiles.ts");
+  const comments = await import("../../state/reviewComments.ts");
   const { sendKeptMessage } = await import("./sendKeptMessage.ts");
   launched.push(drafts.flushComposerDrafts);
-  return { ...drafts, ...attachments, ...files, sendKeptMessage };
+  return { ...drafts, ...attachments, ...files, ...comments, sendKeptMessage };
 }
 
 async function launch() {
   const app = await start();
   await app.waitForComposerDraftsLoaded();
+  await app.waitForReviewCommentsLoaded();
   return app;
 }
 
@@ -126,6 +139,7 @@ beforeEach(async () => {
   disk.beforeRead = Promise.resolve();
   disk.duringWrite = () => {};
   disk.full = false;
+  disk.paired = ["env", "other"];
 });
 
 it("shows a thread draft's photos again after the app was closed", async () => {
@@ -341,7 +355,7 @@ it("forgets the drafts of a removed computer also when they could not be read th
   });
   disk.beforeRead = Promise.reject(new Error("The phone is locked."));
   const app = await start();
-  for (const clear of onEnvironmentRemoved) await clear("env");
+  await removeComputer();
 
   disk.beforeRead = Promise.resolve();
   await app.waitForComposerDraftsLoaded();
@@ -444,4 +458,175 @@ it("sends under the same ID again unless the server refused the message", async 
   app.restoreComposerDraft(key, look.text, [], lost.unanswered);
   expect(app.readComposerDraft(key).unanswered).toBeDefined();
   expect(refused.unanswered).toBeUndefined();
+});
+
+it("does not send a message it could not save first", async () => {
+  const app = await launch();
+  const send = vi.fn(async (_id: string) => null);
+  disk.full = true;
+
+  const unsaved = await app.sendKeptMessage(look, undefined, send);
+
+  expect(unsaved.saved).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+
+  disk.full = false;
+  const saved = await app.sendKeptMessage(look, unsaved.unanswered, send);
+
+  expect(saved.saved).toBe(true);
+  expect(send).toHaveBeenCalledWith(unsaved.unanswered?.id);
+});
+
+const thread = { environmentId, threadId: ThreadId.make("thread") };
+const comment = {
+  sectionId: "git:working-tree",
+  sectionTitle: "Working tree",
+  filePath: "src/main.ts",
+  startIndex: 0,
+  endIndex: 0,
+  lines: [
+    {
+      change: "add" as const,
+      oldLineNumber: null,
+      newLineNumber: 7,
+      oldPosition: 7,
+      newPosition: 7,
+      content: "const retryLimit = 4;",
+    },
+  ],
+};
+
+/** The phone with a saved review comment, which `send` puts in a message with "Look at this". */
+async function withComment() {
+  const app = await launch();
+  app.addReviewComment(thread, comment, "Why four?");
+  await vi.waitFor(() => expect(disk.files.get("review-comments.json")).toContain("Why four?"));
+  const comments = app.prepareReviewComments(thread, look.text);
+  const send = (answer: () => Promise<null>) =>
+    app.sendKeptMessage(
+      { ...look, text: comments.text, context: comments.context! },
+      undefined,
+      answer,
+      comments.take,
+    );
+  return { app, comments, send };
+}
+
+/** How often the phone still has the comment, in the draft's text and beside it. */
+async function commentsAfterRestart() {
+  const app = await launch();
+  await vi.waitFor(() => expect(app.readPendingReviewComments(thread).length).toBeLessThan(2));
+  const inDraft = app
+    .readComposerDraft(key)
+    .records.filter((record) => JSON.stringify(record).includes("Why four?"));
+  await app.flushReviewComments();
+  return { inDraft: inDraft.length, beside: app.readPendingReviewComments(thread).length };
+}
+
+it("keeps a review comment while the message that takes it cannot be saved", async () => {
+  const { send } = await withComment();
+  disk.full = "composer-drafts.json";
+
+  expect((await send(async () => null)).saved).toBe(false);
+
+  expect(await commentsAfterRestart()).toEqual({ inDraft: 0, beside: 1 });
+});
+
+it("has a sent review comment once when only the message could be saved", async () => {
+  const { send } = await withComment();
+  disk.full = "review-comments.json";
+  void send(() => new Promise<null>(() => {}));
+  await vi.waitFor(() => expect(disk.files.get("composer-drafts.json")).toContain("Why four?"));
+
+  expect(await commentsAfterRestart()).toEqual({ inDraft: 1, beside: 0 });
+});
+
+it("keeps a review comment a failed send gave back while it cannot be saved", async () => {
+  const { app, comments, send } = await withComment();
+  const { answered } = await send(async () => null);
+  await app.flushReviewComments();
+  disk.full = "review-comments.json";
+
+  answered();
+  app.restoreComposerDraft(key, look.text, []);
+  comments.restore();
+  await app.flushComposerDrafts();
+
+  expect(await commentsAfterRestart()).toEqual({ inDraft: 1, beside: 0 });
+});
+
+/** Removes the computer; the app is closed before anything it saves later. */
+async function removeComputer() {
+  disk.paired = ["other"];
+  await Promise.all(onEnvironmentRemoved.map((clear) => clear("env")));
+}
+
+it("forgets a removed computer's text when the app closes right after", async () => {
+  save({ [key]: { text: "Old", attachments: [] } });
+  await launch();
+
+  await removeComputer();
+
+  expect(disk.files.get("composer-drafts.json")).not.toContain("Old");
+});
+
+it("forgets what a removed computer left when the app closed before it was cleared", async () => {
+  const { app } = await withComment();
+  app.setComposerDraftText(key, "Old");
+  app.setComposerDraftText("other:thread", "Keep");
+  app.restoreDraftAttachments(key, environmentId, [photo("old")]);
+  await app.flushComposerDrafts();
+  disk.paired = ["other"];
+
+  const after = await launch();
+  expect(after.readComposerDraft(key).text).toBe("");
+  expect(after.readDraftAttachments(key)).toEqual([]);
+  expect(after.readPendingReviewComments(thread)).toEqual([]);
+  expect(after.readComposerDraft("other:thread").text).toBe("Keep");
+  await vi.waitFor(() => expect(disk.removed).toEqual([photo("old").path]));
+  expect(disk.files.get("composer-drafts.json")).not.toContain("Old");
+  expect(disk.files.get("review-comments.json")).not.toContain("Why four?");
+});
+
+it("keeps every draft while the saved computers cannot be read", async () => {
+  save({ [key]: { text: "Keep", attachments: [photo("kept")] } });
+  disk.paired = null;
+
+  const app = await launch();
+  app.setComposerDraftText("other:thread", "Typed");
+  await app.flushComposerDrafts();
+
+  expect((await launch()).readComposerDraft(key).text).toBe("Keep");
+  expect(disk.removed).toEqual([]);
+});
+
+it("does not take a photo that finishes importing after its computer was removed", async () => {
+  const app = await launch();
+  const copied = Promise.withResolvers<{ attachments: object[]; failedNames: string[] }>();
+  picker.importAttachmentFiles.mockReturnValueOnce(copied.promise);
+  const importing = app.addSharedAttachmentFiles({ key, environmentId, fileURLs: ["file://p"] });
+
+  await removeComputer();
+  // Paired again before the copy ends, so only the canceled import keeps the photo out.
+  disk.paired = ["env", "other"];
+  copied.resolve({ attachments: [photo("late")], failedNames: [] });
+  await importing;
+
+  expect(app.readDraftAttachments(key)).toEqual([]);
+  await vi.waitFor(() => expect(disk.removed).toEqual([photo("late").path]));
+});
+
+it("does not keep what late work adds for a removed computer", async () => {
+  const app = await launch();
+  await removeComputer();
+
+  // A recording that was still being saved, and a send that still waited for its answer.
+  app.restoreDraftAttachments(key, environmentId, [photo("late")]);
+  app.restoreComposerDraft(key, "Late", []);
+  await app.flushComposerDrafts();
+
+  expect(app.readDraftAttachments(key)).toEqual([]);
+  expect(app.readComposerDraft(key).text).toBe("");
+  await vi.waitFor(() => expect(disk.removed).toEqual([photo("late").path]));
+  expect(disk.files.get("composer-drafts.json")).not.toContain("Late");
 });

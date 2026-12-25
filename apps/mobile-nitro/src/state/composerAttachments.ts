@@ -63,7 +63,6 @@ import {
   readComposerDraft,
   scheduleSave,
   setNewChatTarget,
-  waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { environmentPresentations } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
@@ -100,6 +99,8 @@ export const draftAttachmentsAtom = Atom.family((key: string) =>
 );
 // A canceled edit and its replacement can use the same key while native copies are still running.
 const pendingImportsAtom = Atom.family((_key: string) => Atom.make<ReadonlyArray<symbol>>([]));
+/** The drafts that have pending imports, which may hold nothing else yet. */
+const importingKeys = new Set<string>();
 
 // A picker can dismiss before its files have been copied into the draft.
 function trackImport<Input extends { readonly key: string }, Result>(
@@ -109,11 +110,13 @@ function trackImport<Input extends { readonly key: string }, Result>(
     const pending = pendingImportsAtom(input.key);
     const release = appAtomRegistry.mount(pending);
     const id = Symbol();
+    importingKeys.add(input.key);
     appAtomRegistry.update(pending, (ids) => [...ids, id]);
     try {
       return await run(input, () => appAtomRegistry.get(pending).includes(id));
     } finally {
       appAtomRegistry.update(pending, (ids) => ids.filter((other) => other !== id));
+      if (appAtomRegistry.get(pending).length === 0) importingKeys.delete(input.key);
       release();
     }
   };
@@ -423,11 +426,10 @@ export function clearDraftAttachments(key: string, environmentId: EnvironmentId)
   discardDraftFiles(attachments);
 }
 
-// A removed environment's draft attachments and their files go with it.
-clearWhenEnvironmentRemoved(async (environmentId) => {
-  await waitForComposerDraftsLoaded();
-  for (const [key, draft] of Object.entries(appAtomRegistry.get(draftsAtom))) {
-    if (draft.environmentId === environmentId) clearDraftAttachments(key, environmentId);
+// A removed environment's running imports end with it. composerDrafts.ts drops its drafts' files.
+clearWhenEnvironmentRemoved((environmentId) => {
+  for (const key of importingKeys) {
+    if (key.startsWith(`${environmentId}:`)) appAtomRegistry.set(pendingImportsAtom(key), []);
   }
 });
 

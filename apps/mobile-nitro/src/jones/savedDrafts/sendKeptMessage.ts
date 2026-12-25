@@ -22,9 +22,14 @@ const wasRefused = (result: AtomCommandResult<unknown, unknown> | null) =>
   !isAtomCommandOutcomeUnknown(result) &&
   isDispatchError(squashAtomCommandFailure(result));
 
+/** Why a message stayed in the composer: nothing is sent that a restart could not find again. */
+export const MESSAGE_NOT_SAVED =
+  "Message not sent because this phone couldn't save it. Free up some storage, then try again.";
+
 /**
  * Sends a thread's message while the saved drafts keep it, until `answered` is called. `earlier` is
  * the draft's own unanswered send: the same message leaves under the same ID, so it arrives once.
+ * `onSaved` lets go of what the saved message now carries. Nothing is sent when it was not saved.
  */
 export async function sendKeptMessage<Result extends AtomCommandResult<unknown, unknown> | null>(
   message: Omit<Parameters<typeof sideChatTurnKey>[0], "draftAttachments"> & {
@@ -33,6 +38,7 @@ export async function sendKeptMessage<Result extends AtomCommandResult<unknown, 
   },
   earlier: UnansweredSend | undefined,
   send: (sendId: string) => Promise<Result>,
+  onSaved = () => {},
 ) {
   const content = sideChatTurnKey(message);
   const unanswered = earlier?.content === content ? earlier : { id: randomUUID(), content };
@@ -40,7 +46,13 @@ export async function sendKeptMessage<Result extends AtomCommandResult<unknown, 
   const records = context?.records ?? [];
   const answered = keepUnsentMessage(draftKey, text, records, draftAttachments, unanswered);
   // Saved before it leaves, so a restart finds the message with its ID.
-  await flushComposerDrafts();
+  if (!(await flushComposerDrafts())) return { saved: false as const, answered, unanswered };
+  onSaved();
   const result = await send(unanswered.id);
-  return { result, answered, unanswered: wasRefused(result) ? undefined : unanswered };
+  return {
+    saved: true as const,
+    result,
+    answered,
+    unanswered: wasRefused(result) ? undefined : unanswered,
+  };
 }
