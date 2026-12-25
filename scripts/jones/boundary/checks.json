@@ -8190,6 +8190,18 @@
       ]
     },
     {
+      "id": "jones-database-log-disk-warning",
+      "tests": [
+        "apps/server/src/resourceTelemetry/HostResources.test.ts",
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/server/src/resourceTelemetry/HostResources.test.ts",
+        "vp test run apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-slow-span-log",
       "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
       "commands": [
