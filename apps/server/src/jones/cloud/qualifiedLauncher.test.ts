@@ -293,7 +293,9 @@ async function runScenario(
     readonly recoveryIO?: NonNullable<ConstructorParameters<typeof Launcher>[2]>["recoveryIO"];
     readonly preparedTimeoutMs?: number;
     readonly applyTrialMigration?: boolean;
-    readonly launcherHandoff?: "accept" | "defer" | "corrupt";
+    readonly launcherHandoff?: "accept" | "defer" | "corrupt" | "replaced";
+    /** A launcher build older than the active one, as adoption or a missed handoff leaves it. */
+    readonly olderLauncher?: string;
     readonly handoffResume?: "healthy" | "silent";
     /** The scenario stops the launcher itself, so its run resolves instead of failing. */
     readonly stoppedByTest?: true;
@@ -494,6 +496,10 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       const executable = ${JSON.stringify(NodePath.join(base, "runtime", "versions", target, "t3"))};
       writeFileSync(executable, readFileSync(executable, "utf8") + "// corrupted after commit");
     }
+    if (${JSON.stringify(options.launcherHandoff === "replaced")}) {
+      const file = ${JSON.stringify(NodePath.join(base, "runtime", "versions", baseline, QUALIFIED_RUNTIME_RECEIPT))};
+      writeFileSync(file, JSON.stringify({...JSON.parse(readFileSync(file, "utf8")), sourceSha:${JSON.stringify("7".repeat(40))}}));
+    }
 
     if (${JSON.stringify(mode)} === "commit-then-rollback") {
       const NodeAssert = await import("node:assert/strict");
@@ -645,6 +651,22 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       { mode: 0o600 },
     );
     await NodeFSP.writeFile(NodePath.join(active, ".install-complete"), baseline);
+    if (options.olderLauncher !== undefined) {
+      const older = NodePath.join(base, "runtime", "versions", options.olderLauncher);
+      await NodeFSP.mkdir(older, { mode: 0o700 });
+      await NodeFSP.writeFile(NodePath.join(older, "t3"), child + "\n// older\n", { mode: 0o755 });
+      await NodeFSP.writeFile(
+        NodePath.join(older, QUALIFIED_RUNTIME_RECEIPT),
+        JSON.stringify({
+          ...metadata,
+          version: options.olderLauncher,
+          sourceSha: "7".repeat(40),
+          payloadSha256: await qualifiedPayloadDigest(older),
+        }),
+        { mode: 0o600 },
+      );
+      await NodeFSP.writeFile(NodePath.join(older, ".install-complete"), options.olderLauncher);
+    }
     const { protocol: _protocol, ...candidate } = metadata;
     const artifact = {
       ...candidate,
@@ -751,8 +773,13 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       ...(previousUpdate === undefined ? {} : { update: previousUpdate }),
     });
     await options.beforeLaunch?.(base, staged);
+    const launcherVersion = options.olderLauncher ?? baseline;
     if (options.launcherHandoff !== undefined)
-      await bootstrapLauncherPointer(base, baseline, "[Service]\nExecStart=synthetic-retained\n");
+      await bootstrapLauncherPointer(
+        base,
+        launcherVersion,
+        "[Service]\nExecStart=synthetic-retained\n",
+      );
     let reservations = 0;
     let preparedRead = 0;
     const preparedClock = options.preparedClock;
@@ -771,7 +798,7 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       ...(options.launcherHandoff === undefined
         ? {}
         : {
-            launcherVersion: baseline,
+            launcherVersion,
             handoffProcessesQuiet: async () => options.launcherHandoff !== "defer",
           }),
       ...(options.startupGateProtocol === "missing" ? {} : { startupGateProtocol: 1 as const }),
@@ -3807,7 +3834,13 @@ it.each(["once", "during every copy"] as const)(
 );
 
 it("hands off a committed qualified child only after actual-ready IPC and defers manager descendants", async () => {
-  for (const mode of ["accept", "defer", "corrupt"] as const) {
+  for (const [mode, olderLauncher] of [
+    ["accept"],
+    ["accept", "0.0.0-preview.20261002.98"],
+    ["defer"],
+    ["corrupt"],
+    ["replaced"],
+  ] as const) {
     let observed: Launcher | undefined;
     await runScenario(
       "commit",
@@ -3816,7 +3849,7 @@ it("hands off a committed qualified child only after actual-ready IPC and defers
         assert.equal(state.activeVersion, target);
         assert.equal(state.update?.status, "committed");
         const pointer = await readLauncherPointer(base);
-        assert.equal(pointer?.currentVersion, baseline);
+        assert.equal(pointer?.currentVersion, olderLauncher ?? baseline);
         if (mode === "accept") {
           assert.isUndefined(failure);
           assert.equal(observed?.exitCode, 75);
@@ -3840,7 +3873,11 @@ it("hands off a committed qualified child only after actual-ready IPC and defers
       (launcher) => {
         observed = launcher;
       },
-      { advanceHandoff: true, launcherHandoff: mode },
+      {
+        advanceHandoff: true,
+        launcherHandoff: mode,
+        ...(olderLauncher === undefined ? {} : { olderLauncher }),
+      },
     );
   }
 });

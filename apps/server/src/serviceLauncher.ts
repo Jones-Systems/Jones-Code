@@ -3344,8 +3344,11 @@ export class Launcher {
         undefined,
         this.#digestOptions(update.id, "full", "launcher-activation"),
       );
+      const { activeVersion, activeSourceSha } = update.qualified.binding;
       if (
-        retained.sourceSha !== update.qualified.binding.activeSourceSha ||
+        // The update recorded only the build it replaced. A launcher from another build, which
+        // adoption or a missed handoff leaves, is proved by its own receipt alone.
+        (pointer.currentVersion === activeVersion && retained.sourceSha !== activeSourceSha) ||
         JSON.stringify(selected) !== JSON.stringify(update.qualified.receipt)
       )
         throw new Error("Launcher handoff qualified runtime identity differs.");
