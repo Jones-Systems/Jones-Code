@@ -1020,13 +1020,34 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("stops running turns on an external server when the session closes", () =>
-    Effect.gen(function* () {
-      const { thread } = yield* openResumed([...promptSeq(), ...interruptSeq()], {
-        external: true,
-      });
-      yield* thread.startTurn("hi");
-    }),
+  it.effect.each([false, true])(
+    "stops running turns on an external server when the session closes (refused=%s)",
+    (refused) =>
+      Effect.gen(function* () {
+        const { thread, session } = yield* openResumed(
+          [
+            ...promptSeq(),
+            ...(refused
+              ? req(
+                  "session.interrupt",
+                  { sessionID: SESSION },
+                  {
+                    status: 404,
+                    body: {
+                      _tag: "SessionNotFoundError",
+                      sessionID: SESSION,
+                      message: "synthetic refusal",
+                    },
+                  },
+                )
+              : interruptSeq()),
+          ],
+          { external: true },
+        );
+        yield* thread.startTurn("hi");
+        // Jones: the close succeeds either way, so it cannot vouch for the turn.
+        assert.isNotTrue(session.closeProvesNativeExit);
+      }),
   );
 
   it.effect.each([false, "failed", "burst", "thread", "poll", "stream"] as const)(

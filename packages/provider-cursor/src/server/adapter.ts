@@ -4280,6 +4280,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               : undefined,
           eventOriginMode: "captured",
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          closeProvesNativeExit: true,
           get awaitLateRetirement() {
             return openUnknown !== undefined || retirementUnprovable ? undefined : lateRetirement;
           },

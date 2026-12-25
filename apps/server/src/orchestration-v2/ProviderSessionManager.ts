@@ -415,6 +415,12 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly runtimeGeneration: string | undefined;
   }) => Effect.Effect<boolean>;
+  /** Jones: true only once the exact runtime generation closed with proof that its work ended. */
+  readonly proveThreadWriterEnded?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
+    readonly runtimeGeneration: string | undefined;
+  }) => Effect.Effect<boolean>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -1151,7 +1157,7 @@ export const layerWithOptions = (
               const generation = String(
                 yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               );
-              writerPresence.issue(generation);
+              writerPresence.issue(generation, owner);
               reservations.set(generation, {
                 previous: launchPredecessors(rows.providerThreads, {
                   threadId,
@@ -3069,9 +3075,14 @@ export const layerWithOptions = (
           const owner = lifecycleOwners.get(scope);
           if (owner !== undefined) owner.active = false;
           // Late successful native completion drains the captured handles only.
-          const retired = retirements
-            .completeScope(scope)
-            .pipe(Effect.andThen(dutyRelease.drained([scope])));
+          const retired = retirements.completeScope(scope).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (owner !== undefined) writerPresence.closed(owner);
+              }),
+            ),
+            Effect.andThen(dutyRelease.drained([scope])),
+          );
           return Scope.close(scope, Exit.void).pipe(
             Effect.tap(() => retired),
             // Jones: a failed close keeps the writer fence until its processes provably exited.
@@ -7508,6 +7519,17 @@ export const layerWithOptions = (
                 runtime: entry?.runtime,
               });
             }),
+          ),
+        proveThreadWriterEnded: (input) =>
+          Ref.get(sessions).pipe(
+            Effect.map((entries) =>
+              writerPresence.provablyEnded({
+                threadId: input.threadId,
+                runtimeGeneration: input.runtimeGeneration,
+                retirementPending: retirements.pendingForThread(input.threadId),
+                runtime: entries.get(sessionKey(input.providerSessionId))?.runtime,
+              }),
+            ),
           ),
         captureCurrentThreadRuntimeStop,
         reconcileThreadBindingPublication,

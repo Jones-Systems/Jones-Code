@@ -64,6 +64,8 @@ export interface RestartAdapterState {
   readonly rejectSelection?: boolean;
   readonly handoffSelection?: boolean;
   readonly failInterrupt?: boolean;
+  /** Closing succeeds without evidence that native work ended, as on an external server. */
+  readonly closeWithoutProof?: boolean;
   readonly openGate?: {
     readonly entered: Deferred.Deferred<void>;
     readonly release: Deferred.Deferred<void>;
@@ -224,6 +226,9 @@ export function makeRestartAdapter(
         driver,
         providerSessionId: sessionInput.providerSessionId,
         providerSession,
+        get closeProvesNativeExit() {
+          return Ref.getUnsafe(state).closeWithoutProof !== true;
+        },
         events: Stream.fromQueue(events),
         ensureThread: Effect.fn("ThreadConfigurationTest.ensureThread")(function* (threadInput) {
           const createdAt = yield* DateTime.now;

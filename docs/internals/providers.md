@@ -125,6 +125,20 @@ background work that close was holding. The next run waits for that
 closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 
+A failed restart holds its thread. Only proof about that exact runtime frees it:
+a recorded Stop, a retirement receipt, or its adapter's proof that the generation
+closed. If the interrupt is what failed, the old turn's own recorded end also
+frees it. Each later start looks for all of these again, whatever the hold
+captured. Elapsed time, a closed session alone or proof for another runtime
+frees nothing.
+
+A closed session is proof only when its adapter sets `closeProvesNativeExit`,
+which promises that a turn still running makes the close fail. Only Cursor sets
+it, because its worker reports how the run ended. Codex and Claude see only the
+exit of the command they started, and a launcher can exit before its child. ACP,
+Pi, Muse and OpenCode only log a failed kill or abort. Their held threads need a
+persisted end of the turn, a retirement receipt or Stop.
+
 A switch that opens a new conversation from the transcript shares no native
 history with the previous writer, so it needs proof only that the thread is
 detached from that writer. If the destination's shared Codex process refuses
