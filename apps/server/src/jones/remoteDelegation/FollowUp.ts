@@ -246,15 +246,17 @@ export const make = Effect.gen(function* () {
       const { label, send, request } = intent.envelope;
       const unconfirmed = `The link to ${label} was removed or replaced before it confirmed this follow-up, so whether it arrived there is unconfirmed. It was not sent again. Read thread ${String(send.arguments.threadId)} there to check.`;
       const port = yield* owner();
-      yield* port.inParentTransaction(
+      const ended = yield* port.inParentTransaction(
         request.parentThreadId,
         Effect.gen(function* () {
           const current = yield* store.get(intent.commandId);
-          if (current?.status === "pending" && current.launched === null)
-            yield* finishReservation(current, unconfirmed, "failed");
+          // The reply can still have been saved, or the task ended, a moment ago.
+          if (current?.status !== "pending" || current.launched !== null) return false;
+          yield* finishReservation(current, unconfirmed, "failed");
+          return true;
         }),
       );
-      return yield* denied(unconfirmed);
+      return yield* ended ? denied(unconfirmed) : pending();
     }
     const capture = intent.envelope.send;
     const capabilities = yield* peers.call({
