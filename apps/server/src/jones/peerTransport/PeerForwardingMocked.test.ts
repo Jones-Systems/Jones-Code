@@ -806,6 +806,17 @@ it.effect("runs any tool that takes a linked environment there", () =>
       });
       expect(archived.isError).toBe(false);
       expect((yield* Ref.get(seen)).stops).toEqual([`thread.archive ${boxThread}`]);
+      // The peer's own refusal shows that ownerSelected reached it.
+      const misused = yield* a.call("thread:laptop-full", "t3_thread_organize", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        action: "archive",
+        ownerSelected: true,
+      });
+      expect(failureOf(misused)).toMatchObject({
+        code: "invalid_request",
+        message: "ownerSelected applies only to action settle.",
+      });
       // A cursorless read from here gets the newest page there, as it does locally.
       const read = yield* a.call("thread:laptop-full", "t3_thread_read", {
         environmentId: box.environmentId,
