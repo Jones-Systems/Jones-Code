@@ -11,6 +11,7 @@ import * as UrlParams from "effect/http/UrlParams";
 import { describe, expect, it } from "vite-plus/test";
 
 import * as ClaudeResetCredits from "./claudeResetCredits.ts";
+import { chooseClaudeReset } from "../jones/provider/claudeResetChoice.ts";
 
 const NOW = Date.parse("2026-09-22T12:00:00.000Z");
 const grant = (overrides: Record<string, unknown>) => ({
@@ -71,6 +72,42 @@ describe("claudeResetCreditsToContract", () => {
       ["fable_a", "Fable reset", 2],
     ]);
     expect(credits).toMatchObject({ availableCount: 4, nextCreditId: "weekly_a" });
+  });
+});
+
+describe("chooseClaudeReset", () => {
+  const option = (creditId: string, label: string) => ({
+    creditId,
+    label,
+    description: label,
+    availableCount: 1,
+  });
+  const both = {
+    availableCount: 2,
+    nextCreditId: "weekly_b",
+    options: [option("session_a", "5-hour reset"), option("weekly_b", "Weekly reset")],
+  };
+  const weeklyOnly = { ...both, availableCount: 1, options: [option("weekly_b", "Weekly reset")] };
+
+  it.each([
+    ["the next one when nothing is waiting", both, undefined, undefined, "weekly_b"],
+    ["the picked one when nothing is waiting", both, "session_a", undefined, "session_a"],
+    ["nothing for one that is not offered", weeklyOnly, "session_a", undefined, undefined],
+    ["the unanswered one again when none is picked", both, undefined, "session_a", "session_a"],
+    ["the unanswered one again when it is gone", weeklyOnly, "session_a", "session_a", "session_a"],
+    [
+      "the unanswered one, not the next, on a bare retry",
+      weeklyOnly,
+      undefined,
+      "session_a",
+      "session_a",
+    ],
+    ["another once the unanswered one is gone", weeklyOnly, "weekly_b", "session_a", "weekly_b"],
+    ["nothing while the offers are unknown", undefined, "weekly_b", "session_a", undefined],
+  ])("claims %s", (_name, credits, requested, unanswered, creditId) => {
+    expect(chooseClaudeReset(credits, requested, unanswered)).toEqual(
+      creditId === undefined ? undefined : { creditId },
+    );
   });
 });
 

@@ -5,9 +5,14 @@
     "apps/server/src/jones/mcp/providerUsageLimits/consumeResetCredit.ts",
     "apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts",
     "apps/server/src/jones/mcp/providerUsageLimits/handlers.ts",
-    "apps/server/src/jones/mcp/providerUsageLimits/tools.ts"
+    "apps/server/src/jones/mcp/providerUsageLimits/tools.ts",
+    "apps/server/src/jones/provider/claudeResetChoice.ts"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/server/src/provider/claudeResetCredits.test.ts",
+    "apps/server/src/provider/claudeResetCredits.ts",
+    "apps/server/src/provider/resetCreditCoordinator.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
@@ -25,6 +30,14 @@
     {
       "from": "apps/server/src/ws.ts",
       "to": "apps/server/src/jones/mcp/providerUsageLimits/consumeResetCredit.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+      "to": "apps/server/src/jones/provider/claudeResetChoice.ts"
+    },
+    {
+      "from": "apps/server/src/provider/claudeResetCredits.test.ts",
+      "to": "apps/server/src/jones/provider/claudeResetChoice.ts"
     }
   ]
 }

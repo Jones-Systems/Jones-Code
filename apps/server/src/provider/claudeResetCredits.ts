@@ -72,29 +72,35 @@ const RESET_CREDIT_FAILURES = {
   unconfirmed:
     "Claude could not confirm the reset. If you are still limited in a moment, try again.",
   requestFailed: "Claude could not redeem the reset.",
+  earlierUnanswered: "Claude has not confirmed the reset you used first. Try that one again.",
 } as const;
 
-class ClaudeResetCreditError extends Schema.TaggedError<ClaudeResetCreditError>()(
+export class ClaudeResetCreditError extends Schema.TaggedError<ClaudeResetCreditError>()(
   "ClaudeResetCreditError",
   {
     reason: Schema.Literals(
       Object.keys(RESET_CREDIT_FAILURES) as Array<keyof typeof RESET_CREDIT_FAILURES>,
     ),
+    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return RESET_CREDIT_FAILURES[this.reason];
+    return this.detail ?? RESET_CREDIT_FAILURES[this.reason];
   }
 }
 
 const isClaudeResetCreditError = Schema.is(ClaudeResetCreditError);
 
-/** Retry unanswered or unconfirmed claims with the same request ID. */
-export const isSettledClaudeResetCreditFailure = (error: unknown) =>
+/**
+ * Retry unanswered or unconfirmed claims with the same request ID. A cooldown is Claude's answer
+ * to the claim. Any other refusal is only about this attempt, so it settles nothing when an
+ * earlier one went unanswered.
+ */
+export const isSettledClaudeResetCreditFailure = (error: unknown, unansweredBefore = false) =>
   isClaudeResetCreditError(error) &&
-  error.reason !== "requestFailed" &&
-  error.reason !== "unconfirmed";
+  (error.reason === "coolingDown" ||
+    (!unansweredBefore && error.reason !== "requestFailed" && error.reason !== "unconfirmed"));
 
 const isFutureTimestamp = (value: string, nowMs: number) => {
   if (!COMPLETE_TIMESTAMP.test(value)) return false;

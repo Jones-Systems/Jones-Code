@@ -87,6 +87,10 @@ const layerTestHttpClient = Layer.succeed(
   ),
 );
 
+const decodeClaudeResetClaim = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ grant_id: Schema.String, request_id: Schema.String })),
+);
+
 // The mock CLIs from makeTildeProviderFixtures are scripts Windows cannot execute.
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
 
@@ -835,7 +839,49 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  const makeClaudeResetRegistry = (usageAccess: "allowed" | undefined) =>
+  /** A fake account: like Claude, it answers a repeated request ID with its first answer. */
+  const makeClaudeResetAccount = (
+    grants: ReadonlyArray<{
+      readonly id: string;
+      readonly clears: ReadonlyArray<string>;
+      readonly resets: number;
+    }>,
+  ) => {
+    const claims: Array<{ readonly grantId: string; readonly requestId: string }> = [];
+    const spent = new Map<string, string>();
+    const left = (grant: (typeof grants)[number]) =>
+      grant.resets - [...spent.values()].filter((grantId) => grantId === grant.id).length;
+    return {
+      claims,
+      spent: () => [...spent.values()],
+      usage: () => {
+        const usable = grants.filter((grant) => left(grant) > 0);
+        return {
+          eligible: true,
+          next_grant_id: usable[0]?.id ?? null,
+          grants: usable.map((grant) => ({
+            id: grant.id,
+            clears: grant.clears,
+            resets_left: left(grant),
+            usable_now: true,
+          })),
+        };
+      },
+      claim: (grantId: string, requestId: string) => {
+        claims.push({ grantId, requestId });
+        if (!spent.has(requestId)) spent.set(requestId, grantId);
+        return Response.json({ result: "reset" });
+      },
+    };
+  };
+
+  const makeClaudeResetRegistry = (
+    usageAccess: "allowed" | undefined,
+    account?: {
+      readonly usage: () => unknown;
+      readonly claim: (grantId: string, requestId: string) => Response;
+    },
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -857,7 +903,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             return HttpClientResponse.fromWeb(
               request,
               Response.json({
-                cedar_ember: {
+                cedar_ember: account?.usage() ?? {
                   eligible: true,
                   next_grant_id: "grant_a",
                   grants: [{ id: "grant_a", resets_left: 1, usable_now: true }],
@@ -866,11 +912,22 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             );
           }
           if (request.url.endsWith("/reset_rate_limits")) {
-            yield* fs.writeFileString(marker, "redeemed").pipe(Effect.orDie);
+            yield* fs.writeFileString(marker, "redeemed");
+            if (account !== undefined) {
+              const body =
+                request.body._tag === "Uint8Array"
+                  ? new TextDecoder().decode(request.body.body)
+                  : "";
+              const claim = yield* decodeClaudeResetClaim(body);
+              return HttpClientResponse.fromWeb(
+                request,
+                account.claim(claim.grant_id, claim.request_id),
+              );
+            }
             return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
           }
           return HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }));
-        }),
+        }).pipe(Effect.orDie),
       );
       const instanceId = ProviderInstanceId.make("claude_reset");
       const entry: ProviderInstanceConfig = {
@@ -937,6 +994,76 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provide(layerTest),
     ),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "waits for the first reset's answer before it uses a different one",
+    () =>
+      Effect.gen(function* () {
+        const account = makeClaudeResetAccount([
+          { id: "session_a", clears: ["five_hour"], resets: 1 },
+          { id: "weekly_b", clears: ["seven_day"], resets: 1 },
+        ]);
+        let answered = false;
+        const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed", {
+          ...account,
+          claim: (grantId, requestId) => {
+            const answer = account.claim(grantId, requestId);
+            // The first reset goes through, but its answer never arrives.
+            return answered ? answer : new Response(null, { status: 504 });
+          },
+        });
+        const instance = yield* registry.getInstance(instanceId);
+        yield* instance!.snapshot.refresh;
+        const use = (creditId: string) =>
+          instance!.consumeResetCredit!(creditId).pipe(Effect.result);
+
+        expect(yield* use("session_a")).toMatchObject({ _tag: "Failure" });
+        answered = true;
+        expect(yield* use("weekly_b")).toMatchObject({
+          _tag: "Failure",
+          failure: { detail: expect.stringContaining("5-hour reset") },
+        });
+        expect(account.spent()).toEqual(["session_a"]);
+
+        expect(yield* use("session_a")).toMatchObject({ _tag: "Success", success: "reset" });
+        expect(account.spent()).toEqual(["session_a"]);
+        expect(yield* use("weekly_b")).toMatchObject({ _tag: "Success", success: "reset" });
+        expect(account.spent()).toEqual(["session_a", "weekly_b"]);
+        expect(account.claims.map((claim) => claim.grantId)).toEqual([
+          "session_a",
+          "session_a",
+          "weekly_b",
+        ]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "spends one reset when a retry is rate limited after a lost answer",
+    () =>
+      Effect.gen(function* () {
+        const account = makeClaudeResetAccount([
+          { id: "session_a", clears: ["five_hour"], resets: 2 },
+        ]);
+        let attempt = 0;
+        const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed", {
+          ...account,
+          claim: (grantId, requestId) => {
+            attempt += 1;
+            if (attempt === 2) return new Response(null, { status: 429 });
+            const answer = account.claim(grantId, requestId);
+            return attempt === 1 ? new Response(null, { status: 504 }) : answer;
+          },
+        });
+        const instance = yield* registry.getInstance(instanceId);
+        yield* instance!.snapshot.refresh;
+        const use = instance!.consumeResetCredit!("session_a").pipe(Effect.result);
+
+        expect(yield* use).toMatchObject({ _tag: "Failure" });
+        expect(yield* use).toMatchObject({ _tag: "Failure" });
+        expect(yield* use).toMatchObject({ _tag: "Success", success: "reset" });
+        expect(account.spent()).toEqual(["session_a"]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (

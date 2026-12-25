@@ -10,19 +10,33 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
+interface PendingRedemption {
+  readonly key: string;
+  readonly creditId: string | undefined;
+}
+
 interface AccountRedemptionState {
   readonly lock: Semaphore.Semaphore;
-  readonly pendingKey: Ref.Ref<string | null>;
+  readonly pending: Ref.Ref<PendingRedemption | null>;
 }
 
 export class ResetCreditCoordinator extends Context.Service<
   ResetCreditCoordinator,
   {
-    /** Reuse the idempotency key until an outcome or settled failure; timeouts keep it for retry. */
+    /**
+     * Reuse the idempotency key until an outcome or settled failure; timeouts keep it for retry.
+     * `isSettled` also hears whether an earlier attempt with this key went unanswered. An account
+     * with several credits passes `pickCredit`, which hears whose request is still unanswered: a
+     * different credit gets its own key, and undefined means there is no credit to redeem.
+     */
     readonly redeem: <E, R>(
       accountKey: string,
-      consume: (idempotencyKey: string) => Effect.Effect<ProviderConsumeResetCreditOutcome, E, R>,
-      isSettled?: (error: E) => boolean,
+      consume: (
+        idempotencyKey: string,
+        creditId: string | undefined,
+      ) => Effect.Effect<ProviderConsumeResetCreditOutcome, E, R>,
+      isSettled?: (error: E, unansweredBefore: boolean) => boolean,
+      pickCredit?: (unanswered: string | undefined) => Effect.Effect<string | undefined, E, R>,
     ) => Effect.Effect<ProviderConsumeResetCreditOutcome, E | PlatformError.PlatformError, R>;
   }
 >()("t3/provider/resetCreditCoordinator") {}
@@ -38,7 +52,7 @@ export const make = Effect.gen(function* () {
     if (existing) return existing;
     const candidate = {
       lock: yield* Semaphore.make(1),
-      pendingKey: yield* Ref.make<string | null>(null),
+      pending: yield* Ref.make<PendingRedemption | null>(null),
     };
     return yield* Ref.modify(statesRef, (states) => {
       const current = states.get(accountKey);
@@ -51,19 +65,25 @@ export const make = Effect.gen(function* () {
 
   const redeem: ResetCreditCoordinator["Service"]["redeem"] = Effect.fn(
     "resetCreditCoordinator.redeem",
-  )(function* (accountKey, consume, isSettled) {
+  )(function* (accountKey, consume, isSettled, pickCredit) {
     const state = yield* stateFor(accountKey);
     return yield* state.lock.withPermits(1)(
       Effect.gen(function* () {
-        const existing = yield* Ref.get(state.pendingKey);
-        const idempotencyKey = existing ?? (yield* random.uuidV4());
-        yield* Ref.set(state.pendingKey, idempotencyKey);
-        const outcome = yield* consume(idempotencyKey).pipe(
+        // Every answer clears this, so a value left here belongs to an unanswered request.
+        const unanswered = yield* Ref.get(state.pending);
+        const creditId = pickCredit
+          ? yield* pickCredit(unanswered?.creditId)
+          : unanswered?.creditId;
+        if (pickCredit && creditId === undefined) return "noCredit" as const;
+        const retried = unanswered?.creditId === creditId ? unanswered : null;
+        const pending = retried ?? { key: yield* random.uuidV4(), creditId };
+        yield* Ref.set(state.pending, pending);
+        const outcome = yield* consume(pending.key, creditId).pipe(
           Effect.tapError((error) =>
-            isSettled?.(error) ? Ref.set(state.pendingKey, null) : Effect.void,
+            isSettled?.(error, retried !== null) ? Ref.set(state.pending, null) : Effect.void,
           ),
         );
-        yield* Ref.set(state.pendingKey, null);
+        yield* Ref.set(state.pending, null);
         return outcome;
       }),
     );

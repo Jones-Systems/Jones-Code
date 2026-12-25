@@ -33,6 +33,7 @@ import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
 import { makeClaudeCompanionUsage } from "../../jones/provider/claudeCompanionUsage.ts";
+import { chooseClaudeReset } from "../../jones/provider/claudeResetChoice.ts";
 import { checkClaudeUsageLimits } from "../../jones/provider/claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "../../jones/provider/claudeUsageProbe.full.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
@@ -390,27 +391,31 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       "ClaudeDriver.consumeResetCredit",
     )(
       function* (creditId) {
-        const current = yield* snapshot.getSnapshot;
-        const credits = current.usageLimits?.resetCredits;
-        const grantId =
-          creditId === undefined
-            ? credits?.nextCreditId
-            : credits?.options?.some((option) => option.creditId === creditId)
-              ? creditId
-              : undefined;
-        if (!grantId || !current.version) return "noCredit" as const;
-        const version = current.version;
+        const { version } = yield* snapshot.getSnapshot;
+        if (!version) return "noCredit" as const;
+        // Another account signed in to this directory has its own credits and requests.
+        const organization = yield* ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath);
         return yield* resetCreditCoordinator.redeem(
-          configDir,
-          (requestId) =>
+          `${configDir}\0${organization ?? ""}`,
+          (requestId, grantId) =>
             ClaudeResetCredits.consumeClaudeResetCredit({
               configDir,
               accountConfigPath,
               version,
-              grantId,
+              grantId: grantId ?? "",
               requestId,
             }),
           ClaudeResetCredits.isSettledClaudeResetCreditFailure,
+          Effect.fnUntraced(function* (unanswered) {
+            const { usageLimits } = yield* snapshot.getSnapshot;
+            const choice = chooseClaudeReset(usageLimits?.resetCredits, creditId, unanswered);
+            if (choice !== undefined && "refused" in choice)
+              return yield* new ClaudeResetCredits.ClaudeResetCreditError({
+                reason: "earlierUnanswered",
+                detail: choice.refused,
+              });
+            return choice?.creditId;
+          }),
         );
       },
       Effect.provideService(HttpClient.HttpClient, httpClient),
