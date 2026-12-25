@@ -6,6 +6,7 @@ import {
   resolveJarvisDispatcherStage,
   resolveJarvisPillState,
   type JarvisControlRequest,
+  type JarvisControlResult,
   type JarvisDispatcherTarget,
   type JarvisStatusSnapshot,
 } from "@t3tools/contracts/jones/jarvisStatus";
@@ -96,6 +97,60 @@ function describeJarvisStatus(
     case "off":
     case null:
       return null;
+  }
+}
+
+/** Says what became of one Missed Me click. The heard phrases go to this toast and nowhere else. */
+function showMissedReportToast(result: JarvisControlResult | null, gt: ReturnType<typeof useGT>) {
+  const report = result?.missedReport;
+  if (result?.ok && report) {
+    const phrases = report.heard.map((text) => `“${text}”`).join(", ");
+    toastManager.add({
+      type: "success",
+      title:
+        report.seconds === 120
+          ? gt`Saved the last 2 minutes`
+          : gt`${plural(
+              { count: report.seconds },
+              {
+                one: part`Saved the last ${{ count: report.seconds }} second`,
+                other: part`Saved the last ${{ count: report.seconds }} seconds`,
+              },
+            )}`,
+      description: phrases
+        ? gt`Jarvis heard: ${{ phrases }}`
+        : gt`Jarvis didn't hear anything close to a start phrase`,
+    });
+    return;
+  }
+  switch (result?.missedReason) {
+    case "history_off":
+      toastManager.add({
+        type: "warning",
+        title: gt`Nothing was saved`,
+        description: gt`Jarvis debug history is turned off.`,
+      });
+      return;
+    case "nothing_recorded":
+      toastManager.add({
+        type: "warning",
+        title: gt`Nothing was saved`,
+        description: gt`Jarvis has no recent audio to keep.`,
+      });
+      return;
+    case "storage_full":
+      toastManager.add({
+        type: "warning",
+        title: gt`Nothing was saved`,
+        description: gt`Jarvis is out of storage space for reports.`,
+      });
+      return;
+    case undefined:
+      toastManager.add({
+        type: "warning",
+        title: gt`Could not confirm the report`,
+        description: gt`Jarvis may or may not have saved it.`,
+      });
   }
 }
 
@@ -210,15 +265,18 @@ export function RunningAgentsPill({
   async function runControl(request: JarvisControlRequest) {
     if (controlPending) return;
     setControlPending(true);
-    let ok = false;
+    let result: JarvisControlResult | null = null;
     try {
-      const result = await runDesktopJarvisControl(request);
-      ok = result?.ok === true;
+      result = await runDesktopJarvisControl(request);
     } catch {
-      ok = false;
+      result = null;
     }
     setControlPending(false);
-    if (!ok) toastManager.add({ type: "error", title: gt`Jarvis control failed` });
+    if (request.action === "report_missed") {
+      showMissedReportToast(result, gt);
+      return;
+    }
+    if (!result?.ok) toastManager.add({ type: "error", title: gt`Jarvis control failed` });
   }
 
   const known = summary.knownMachineCount > 0;
@@ -467,7 +525,7 @@ function ConnectedJarvisMenuItems({
   onControl: (request: JarvisControlRequest) => Promise<void>;
 }) {
   const gt = useGT();
-  const { captureState, activeCaptureId } = status;
+  const { captureState, activeCaptureId, missedReportAvailable } = status;
   const canPause =
     captureState === "ready" ||
     captureState === "busy" ||
@@ -476,6 +534,14 @@ function ConnectedJarvisMenuItems({
   const canResume = captureState === "muted" || captureState === "held" || captureState === "off";
   return (
     <>
+      {missedReportAvailable !== undefined ? (
+        <MenuItem
+          disabled={pending || !missedReportAvailable}
+          onClick={() => void onControl({ action: "report_missed" })}
+        >
+          {gt`Missed Me`}
+        </MenuItem>
+      ) : null}
       {canPause ? (
         <MenuItem disabled={pending} onClick={() => void onControl({ action: "pause" })}>
           {gt`Pause Jarvis`}

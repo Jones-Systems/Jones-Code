@@ -354,6 +354,7 @@ const RPC_AGGREGATES = {
   "threadChecklist.setTitle": "threadChecklist",
   "threadChecklist.clear": "threadChecklist",
   "threadChecklist.create": "threadChecklist",
+  "preview.setPrivateSignIn": "preview",
   "sidebarProfiles.subscribe": "sidebarProfiles",
   "sidebarProfiles.put": "sidebarProfiles",
   "workstreamsPersonal.subscribe": "workstreamsPersonal",

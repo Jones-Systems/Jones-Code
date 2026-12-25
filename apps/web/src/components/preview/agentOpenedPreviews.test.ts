@@ -20,6 +20,7 @@ import {
   setActivePreviewTab,
   type ThreadPreviewState,
 } from "../../previewStateStore";
+import { showBackgroundAgentTabOr } from "../../jones/previewHandoff/agentTabs";
 import { hostRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import {
   applyDeviceSnapshot,
@@ -131,6 +132,53 @@ describe("applyDeviceSnapshot", () => {
   });
 });
 
+describe("showBackgroundAgentTabOr", () => {
+  const agentTab = (tabId: string, updatedAt: string): PreviewSessionSnapshot => ({
+    threadId: "thread-1",
+    tabId,
+    navStatus: { _tag: "Success", url: "http://localhost:5173/", title: "Form" },
+    canGoBack: false,
+    canGoForward: false,
+    updatedAt,
+    runtime: "server",
+    automationOwner: "agent",
+    reveal: false,
+  });
+  const press = () => {
+    const openBlank = vi.fn();
+    showBackgroundAgentTabOr(ref, openBlank);
+    return openBlank;
+  };
+  const activeSurfaceId = () =>
+    useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId;
+
+  it("shows the hidden tabs an agent works in, latest first, and then opens a blank one", () => {
+    setup();
+    const sessions = [
+      agentTab("tab_new", "2026-01-02T00:00:00.000Z"),
+      agentTab("tab_old", "2026-01-01T00:00:00.000Z"),
+    ];
+    const listed = { sessions, serverEpoch: "epoch", revision: 1 };
+    reconcilePreviewServerSessions(ref, listed);
+    for (const tabId of ["tab_new", "tab_old"]) {
+      expect(press()).not.toHaveBeenCalled();
+      expect(activeSurfaceId()).toBe(`browser:${tabId}`);
+    }
+    // The tab stays in the panel although the agent still keeps it hidden.
+    followPreviewSessions(ref, readThreadPreviewState(ref));
+    expect(activeSurfaceId()).toBe("browser:tab_old");
+    expect(press()).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the thread's tabs before it opens a blank one", () => {
+    setup();
+    const openBlank = press();
+    expect(openBlank).not.toHaveBeenCalled();
+    reconcilePreviewServerSessions(ref, { sessions: [], serverEpoch: "epoch", revision: 1 });
+    expect(openBlank).toHaveBeenCalledOnce();
+  });
+});
+
 describe("floatPanelSurfaceOnClose", () => {
   const browser = browserMiniPlayerSource("tab_panel");
   const previewState = {
@@ -210,6 +258,30 @@ describe("revealServerTabs", () => {
     expect(floatingTabId()).toBeNull();
     revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
     expect(floatingTabId()).toBe("tab_forced");
+  });
+
+  it("shows a popup in the panel or float that shows its opener", () => {
+    setup();
+    const popup = (tabId: string, openerTabId: string) => ({ ...tab(tabId, true), openerTabId });
+    const reveal = (session: PreviewSessionSnapshot) =>
+      revealServerTabs(ref, [session], { autoShowFloatingPreview: true });
+    useRightPanelStore.getState().openBrowser(ref, "tab_opener");
+    reveal(popup("tab_popup", "tab_opener"));
+    reveal(popup("tab_nested", "tab_popup"));
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
+      "browser:tab_nested",
+    );
+    expect(floatingTabId()).toBeNull();
+
+    // A parent's chat can float its child's tab, and the child's popup then replaces it there.
+    const parentRef = scopeThreadRef(ref.environmentId, ThreadId.make("parent"));
+    const floats = usePreviewMiniPlayerStore.getState();
+    floats.open(parentRef, browserMiniPlayerSource("tab_child", ref.threadId));
+    reveal(popup("tab_child_popup", "tab_child"));
+    expect(
+      usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(parentRef)]?.source,
+    ).toEqual(browserMiniPlayerSource("tab_child_popup", ref.threadId));
+    expect(floatingTabId()).toBeNull();
   });
 
   it("floats a revealed tab that is only in the closed panel", () => {

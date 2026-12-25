@@ -2308,7 +2308,6 @@ describe("one-time automatic Laptop install", () => {
     "missing-preflight",
     "expired",
     "first-install",
-    "clone-only",
     "review-refused",
   ] as const)("holds %s for manual review without retrying on read or restart", async (failure) => {
     const f = setup();
@@ -2325,19 +2324,10 @@ describe("one-time automatic Laptop install", () => {
       f.controller.recoveryPreflight.mockRejectedValueOnce(new Error("/private/path"));
     if (failure === "review-refused")
       f.controller.validateRecoveryReview.mockRejectedValueOnce(new Error("/private/path"));
-    if (failure === "first-install" || failure === "clone-only" || failure === "expired")
+    if (failure === "first-install" || failure === "expired")
       f.controller.recoveryPreflight.mockImplementationOnce(async (binding) => ({
         ...full(binding),
-        ...(failure === "first-install"
-          ? { firstInstall: true }
-          : failure === "expired"
-            ? { expiresAt: timestamp }
-            : {
-                policies: {
-                  cloneOrCopy: { admissible: false },
-                  cloneRequired: { admissible: true },
-                },
-              }),
+        ...(failure === "first-install" ? { firstInstall: true } : { expiresAt: timestamp }),
       }));
     await f.coordinator.request(failure === "missing-artifact" ? { ...start, target } : start);
     if (failure === "generation") f.setEvidence({ activeGeneration: "changed" });
@@ -2369,6 +2359,61 @@ describe("one-time automatic Laptop install", () => {
     await createInstallPlanCoordinator(f.options).request({ type: "read" });
     expect(f.current().laptop.operations).toHaveLength(1);
     expect(f.controller.recoveryPreflight).toHaveBeenCalledTimes(calls);
+    expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
+  it("installs once with a required clone when only a proved clone fits", async () => {
+    const f = setup();
+    const dispatched = Promise.withResolvers<void>();
+    f.controller.recoveryPreflight.mockImplementationOnce(async (binding) => ({
+      ...full(binding),
+      clone: { status: "proved" },
+      policies: { cloneOrCopy: { admissible: false }, cloneRequired: { admissible: true } },
+    }));
+    f.controller.install.mockImplementationOnce(async () => {
+      dispatched.resolve();
+      return { accepted: true, completed: false, failed: false };
+    });
+    await f.coordinator.request(start);
+    f.release.resolve();
+    // A hold settles the race too, so a regression fails on the assertions instead of hanging.
+    await Promise.race([dispatched.promise, f.held.promise]);
+    const recovery = { policy: "clone-required", preflightId: id(91) };
+    const { laptop: saved } = f.current();
+    expect(saved.autoInstallHold).toBeUndefined();
+    expect(saved.operations).toHaveLength(2);
+    expect(saved.operations[1]).toMatchObject({ step: "install", review: { recovery } });
+    expect(f.controller.validateRecoveryReview).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      recovery,
+    );
+    expect(f.controller.install).toHaveBeenCalledExactlyOnceWith(
+      "stage",
+      undefined,
+      expect.objectContaining({ recovery }),
+    );
+  });
+
+  it.each([
+    ["the clone is unproved", "unknown", true],
+    ["neither backup fits", "proved", false],
+  ] as const)("holds for space when %s", async (_name, status, cloneAdmissible) => {
+    const f = setup();
+    f.controller.recoveryPreflight.mockImplementationOnce(async (binding) => ({
+      ...full(binding),
+      clone: { status, reason: "/private/path" },
+      policies: {
+        cloneOrCopy: { admissible: false, reason: "/private/path" },
+        cloneRequired: { admissible: cloneAdmissible, reason: "/private/path" },
+      },
+    }));
+    await f.coordinator.request(start);
+    f.release.resolve();
+    await f.held.promise;
+    expect(f.current().laptop.autoInstallHold).toMatch(/enough free space.*install manually/);
+    expect(f.current().laptop.autoInstallHold).not.toContain("/private/path");
+    expect(f.current().laptop.autoInstall).not.toBe(true);
+    expect(f.current().laptop.operations).toHaveLength(1);
     expect(f.controller.install).not.toHaveBeenCalled();
   });
 

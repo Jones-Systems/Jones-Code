@@ -535,8 +535,9 @@ it.effect(
           [200, "WorkstreamDescriptions"],
           [201, "ReactiveAccountLimits"],
           [202, "SidebarProfiles"],
-          [203, "RestartHolds"],
-          [204, "RestartHoldReleases"],
+          [205, "RemoteDelegationKeyIndexes"],
+          [209, "RestartHolds"],
+          [210, "RestartHoldReleases"],
         ],
       );
       assert.deepStrictEqual(
@@ -557,6 +558,31 @@ it.effect(
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* readLedger, after);
     }).pipe(Effect.provide(memory)),
+);
+
+it.effect("a database already at 205 starts and gains the restart-hold tables once", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const released205 = jonesMigrationEntries.filter(([id]) => id <= 205);
+    assert.strictEqual(released205.at(-1)?.[0], 205);
+    yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+    yield* runJonesMigrations(released205);
+    const ledger = yield* readLedger;
+    // An unlimited run is what a starting server does.
+    yield* runMigrations();
+    const after = yield* readLedger;
+    assert.deepStrictEqual(after.slice(0, ledger.length), ledger);
+    const added = [
+      [209, "RestartHolds", "jones_restart_holds"],
+      [210, "RestartHoldReleases", "jones_restart_hold_releases"],
+    ] as const;
+    for (const [id, name, table] of added) {
+      assert.isTrue(after.some((row) => row.migration_id === id && row.name === name));
+      assert.deepStrictEqual(yield* sql.unsafe(`SELECT * FROM ${table}`), []);
+    }
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* readLedger, after);
+  }).pipe(Effect.provide(memory)),
 );
 
 it.effect("rejects a future ledger gap instead of skipping a pending lower registered ID", () =>
@@ -821,8 +847,9 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [200, "WorkstreamDescriptions"],
       [201, "ReactiveAccountLimits"],
       [202, "SidebarProfiles"],
-      [203, "RestartHolds"],
-      [204, "RestartHoldReleases"],
+      [205, "RemoteDelegationKeyIndexes"],
+      [209, "RestartHolds"],
+      [210, "RestartHoldReleases"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
