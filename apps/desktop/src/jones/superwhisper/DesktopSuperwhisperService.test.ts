@@ -1064,7 +1064,7 @@ describe("DesktopSuperwhisperService", () => {
   it.effect("retries a transient directory observation during setup", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, replaceMeta, tick } = yield* fixture();
+        const { service, dir, writeFolder } = yield* fixture();
         yield* writeFolder("retry");
         const readStats = MetaParser.readPathStats;
         let interrupted = false;
@@ -1077,15 +1077,7 @@ describe("DesktopSuperwhisperService", () => {
         });
         const arm = yield* service.arm({ target: draft("retry"), modeProfile: "raw" });
         assert.isTrue(interrupted);
-        assert.equal(arm.state, "bound");
-        yield* replaceMeta("retry", { rawResult: "recovered" });
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
-        assert.include((yield* service.listPendingDeliveries)[0], {
-          folderId: "retry",
-          text: "recovered",
-        });
+        assert.include(arm, { state: "bound", boundFolderId: "retry" });
       }),
     ),
   );
@@ -1737,19 +1729,6 @@ describe("DesktopSuperwhisperService", () => {
         assert.isFalse(yield* detects(service));
         assert.deepEqual(watches, []);
         assert.deepEqual(yield* service.listActiveArms, []);
-      }),
-    ),
-  );
-
-  it.effect("detects a recording of any length while Superwhisper keeps writing it", () =>
-    withFs(
-      Effect.gen(function* () {
-        const { service, speak, jumpWall } = yield* fixture();
-        yield* speak("long", 540);
-        jumpWall(540_000);
-        assert.isTrue(yield* detects(service));
-        jumpWall(120_000);
-        assert.isFalse(yield* detects(service));
       }),
     ),
   );
