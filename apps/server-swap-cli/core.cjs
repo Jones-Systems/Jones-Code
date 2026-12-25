@@ -90,8 +90,7 @@ function journal(p) {
   );
   return state;
 }
-const readOwner = (file) =>
-  readRecord(file, ["schema", "id", "planDigest", "transactionDir", "status"]);
+const readOwner = (file) => readRecord(file, ["schema", "id", "transactionDir", "status"]);
 function save(p, state, patch) {
   Object.assign(state, patch, { updatedAt: new Date().toISOString() });
   F.writeJson(journalPath(p), state);

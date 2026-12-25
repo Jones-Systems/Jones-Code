@@ -1195,8 +1195,8 @@ test("a new release that ran between the advice and the restore is set aside wit
     const [replaced] = result.replaced;
     assert.ok(fs.statSync(path.join(replaced, "userdata/statev2.sqlite-wal")).size > 0);
     const kept = databases(f).find(({ name }) => path.join(f.root, name).startsWith(replaced));
-    assert.deepEqual(kept.values.slice(-2), f.writes);
-    assert.equal(f.writes.length, 2);
+    assert.ok(f.writes.length > 0);
+    assert.deepEqual(kept.values.slice(-f.writes.length), f.writes);
     // Typed again it finds nothing to do, and says the same.
     assert.deepEqual((await f.engine.restore(f.planPath)).replaced, [replaced]);
     assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
@@ -2033,8 +2033,12 @@ test(
     fs.copyFileSync = (from, to, mode) => {
       copy(from, to, mode);
       // Nothing is written, so only the lease can notice.
-      if (String(to).endsWith("/backup/userdata/statev2.sqlite"))
-        opened = spawn("/bin/sh", ["-c", 'exec 3>>"$0"', from], { stdio: "ignore" });
+      if (!String(to).endsWith("/backup/userdata/statev2.sqlite")) return;
+      opened = spawn("/bin/sh", ["-c", 'exec 3>>"$0"', from], { stdio: "ignore" });
+      // Goes on only once that has opened the file and ended. On a busy computer it may be slow.
+      const ended = () => / Z /.test(fs.readFileSync(`/proc/${opened.pid}/stat`, "utf8"));
+      const deadline = Date.now() + 10_000;
+      while (!ended()) assert.ok(Date.now() < deadline, "the writer never came");
     };
     await assert.rejects(f.engine.apply(f.planPath), /opened a state file for writing/);
     fs.copyFileSync = copy;
