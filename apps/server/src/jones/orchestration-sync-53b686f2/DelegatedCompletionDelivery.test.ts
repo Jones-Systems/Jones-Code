@@ -2667,7 +2667,7 @@ const claudeUsageLimitMessage =
   "Claude usage limit reached. Send the message again once the limit resets.";
 
 /** A delegated child fails on a usage limit with a reset time; returns what its parent is told. */
-const limitedChildResult = (name: string) =>
+const limitedChildResult = (name: string, pendingRequest = false) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const eventSink = yield* EventSink.EventSinkV2;
@@ -2709,6 +2709,28 @@ const limitedChildResult = (name: string) =>
           occurredAt: now,
           payload: { ...childRun, status: "failed", completedAt: now },
         },
+        ...(pendingRequest
+          ? [
+              {
+                id: EventId.make(`event:${name}-child-question`),
+                type: "runtime-request.updated" as const,
+                threadId: child.childThreadId,
+                runId: childRun.id,
+                occurredAt: now,
+                payload: {
+                  id: RuntimeRequestId.make(`request:${name}-child`),
+                  nodeId: NodeId.make(`node:${name}-child-question`),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input" as const,
+                  status: "pending" as const,
+                  responseCapability: { type: "message" as const },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ]
+          : []),
         {
           id: EventId.make(`event:${name}-child-error`),
           type: "turn-item.updated",
@@ -2745,7 +2767,7 @@ const limitedChildResult = (name: string) =>
     const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
       (row) => row.id === child.taskId,
     );
-    return { resetAt, result: task?.result };
+    return { childThreadId: child.childThreadId, resetAt, result: task?.result };
   });
 
 it.layer(layerTestWithSettings({ autoResumeLimitedThreads: true }))(
@@ -2759,6 +2781,29 @@ it.layer(layerTestWithSettings({ autoResumeLimitedThreads: true }))(
           `Claude usage limit reached.\n\nThis task resumes automatically after ${resetAt} and will report again; do not re-send or re-delegate.`,
         );
       }),
+    );
+
+    it.effect(
+      "a usage-limited child with an open question names it, because nothing is armed",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const armCommand = (threadId: ThreadId) =>
+            Effect.gen(function* () {
+              const { threads } = yield* orchestrator.getShellSnapshot();
+              const child = threads.find((thread) => thread.id === threadId);
+              assert.isDefined(child);
+              return limitRecoveryCommand(child, true, DateTime.toEpochMillis(yield* DateTime.now));
+            });
+          const free = yield* limitedChildResult("limit-free");
+          assert.equal((yield* armCommand(free.childThreadId))?.type, "thread.metadata.update");
+          const asking = yield* limitedChildResult("limit-asking", true);
+          assert.isNull(yield* armCommand(asking.childThreadId));
+          assert.equal(
+            asking.result,
+            `Claude usage limit reached.\n\nThis task does not resume by itself yet: a request in its thread is still waiting for an answer. Once that is answered, it can continue after ${asking.resetAt}. Get the request answered; do not re-send or re-delegate.`,
+          );
+        }),
     );
   },
 );
