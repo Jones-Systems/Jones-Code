@@ -131,7 +131,6 @@ const FULL_MAIN_JOBS = [
   "build",
   "test_web",
   "test_server",
-  "transfer-report",
   "test_desktop",
   "test_mobile",
   "test_client_runtime",
@@ -189,7 +188,7 @@ test("an exact-tree replay on a push selects out every full suite and nothing el
       replayAll(results);
       results.linux_changes.outputs.test_server = "true";
     }).sort(),
-    ["test_server", "transfer-report"],
+    ["test_server"],
   );
   assert.ok(
     onEvent("push", "true", (results) => {
@@ -418,10 +417,22 @@ test("the workflow classifies main replay in Linux Changes and records the quali
   const required = names.indexOf("Require selected jobs to pass");
   assert.deepEqual(names.slice(required), [
     "Require selected jobs to pass",
+    "Require transfer measurements",
     "Record the qualified pull request tree",
     "Upload the qualified pull request tree",
   ]);
-  // The marker steps follow a passing check-results step, and no later step can fail Check.
+  // A missing measurement artifact fails Check before the marker exists. The step runs whenever
+  // the server shards were selected, and only after check-results accepted them.
+  const transfer = step(jobs.check, "Require transfer measurements");
+  assert.match(
+    transfer,
+    /^ +if: \$\{\{ needs\.linux_changes\.outputs\.test_server != 'false' \}\}$/m,
+  );
+  assert.match(transfer, /uses: actions\/download-artifact@[0-9a-f]{40} # v\d+$/m);
+  assert.match(transfer, /^ +name: thread-transfer-results$/m);
+  assert.doesNotMatch(transfer, /continue-on-error/);
+  assert.match(jobs.test_server, /^ +name: thread-transfer-results$/m);
+  // The marker steps follow those passing steps, and no later step can fail Check.
   const record = step(jobs.check, "Record the qualified pull request tree");
   assert.match(record, /id: tested_tree/);
   assert.match(record, /^ +continue-on-error: true$/m);
