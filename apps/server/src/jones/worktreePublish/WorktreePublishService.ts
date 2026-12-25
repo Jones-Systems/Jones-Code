@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { WORKTREE_PUBLISH_OUTCOME_UNKNOWN } from "@t3tools/contracts/jones/worktreePublish";
 import type {
   WorktreePublishActiveConsumer,
   WorktreePublishDecision,
@@ -480,7 +481,8 @@ const make = Effect.gen(function* () {
       readonly stored: StoredWorktreePublishRequest;
       readonly decision: Exclude<WorktreePublishDecision, "deny">;
       readonly decidedBy: "owner" | "policy";
-      readonly expectedBindingDigest?: string | undefined;
+      /** What was approved; undefined when an older client did not say. */
+      readonly expectedBindingDigest: string | undefined;
       readonly approvedUntrackedPaths: readonly string[];
     }): Effect.fn.Return<WorktreePublishOwnerDecideResult, WorktreePublishError> {
       return yield* executeGate.withPermits(1)(
@@ -504,11 +506,8 @@ const make = Effect.gen(function* () {
           const { resolved, inspection } = yield* runPreflightForStored(latest);
           const { preflight } = inspection;
 
-          // TOCTOU binding digest verification for owner approvals
-          if (
-            input.expectedBindingDigest !== undefined &&
-            preflight.bindingDigest !== input.expectedBindingDigest
-          ) {
+          // Every approval names the review it is for. Anything else gets the current one back.
+          if (preflight.bindingDigest !== input.expectedBindingDigest) {
             const refreshed = yield* store
               .savePreflight({
                 requestId: latest.item.requestId,
@@ -659,6 +658,7 @@ const make = Effect.gen(function* () {
           const fence = claim.fence;
 
           const publishedAt = DateTime.formatIso(yield* DateTime.now);
+          let snapshotRecorded = false;
           const pushAttempt = yield* Effect.result(
             Effect.tryPromise({
               try: async (): Promise<WorktreePublishResult> => {
@@ -672,10 +672,10 @@ const make = Effect.gen(function* () {
                     defaultBranch: inspection.defaultBranch,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
+                    content: inspection.content,
                     approvedUntrackedPaths: validatedUntracked,
-                    expectedFileStats: inspection.fileStatFingerprints,
                     // Recovery needs it when this server stops before the push is recorded.
-                    beforePush: (wip) => {
+                    beforePush: async (wip) => {
                       result = {
                         repository: destination.repositoryFingerprint,
                         remoteName: destination.remoteName,
@@ -688,15 +688,21 @@ const make = Effect.gen(function* () {
                         workingCommit: wip.workingCommit,
                         mode: "wip_snapshot",
                         ownership: "origin",
-                        omissionCounts: wip.omissionCounts,
-                        includedUntrackedCount: wip.includedUntrackedCount,
+                        omissionCounts: inspection.content.omissionCounts,
+                        includedUntrackedCount: validatedUntracked.length,
                         publishedAt,
                         fenceId: null,
                         fenceGeneration: null,
                       };
-                      return runPromise(
+                      snapshotRecorded = await runPromise(
                         store.recordSentSnapshot({ requestId: latest.item.requestId, result }),
                       );
+                      if (!snapshotRecorded) {
+                        throw new WorktreePublishGitError(
+                          "publish_already_settled",
+                          "The request was settled elsewhere before its snapshot was sent. Nothing was sent.",
+                        );
+                      }
                     },
                   });
                   return result!;
@@ -730,15 +736,18 @@ const make = Effect.gen(function* () {
                   fenceGeneration: null,
                 };
               },
-              // An unexpected failure cannot say whether a branch was sent. A snapshot push reports
-              // that itself; anything else went wrong before it.
+              // An unexpected failure cannot say whether anything was sent, except before a snapshot
+              // was recorded.
               catch: (cause) =>
                 cause instanceof WorktreePublishGitError
                   ? cause
                   : new WorktreePublishGitError(
                       "git_push_failed",
                       cause instanceof Error ? cause.message : "Git push failed.",
-                      { remoteOutcome: publishesBranch ? "unknown" : "unchanged" },
+                      {
+                        remoteOutcome:
+                          publishesBranch || snapshotRecorded ? "unknown" : "unchanged",
+                      },
                     ),
             }),
           );
@@ -1103,6 +1112,31 @@ const make = Effect.gen(function* () {
     return found.item;
   });
 
+  /**
+   * Lets the owner end a request whose outcome recovery cannot read. Holding the execute gate waits
+   * for a push that is still running here, which then settles the request itself.
+   */
+  const closeInterruptedRequest = Effect.fn("WorktreePublish.closeInterruptedRequest")(
+    function* (requestId: string) {
+      const latest = yield* store.findById(requestId);
+      if (latest?.item.status !== "executing") {
+        return yield* new WorktreePublishError({
+          code: "conflict",
+          reason: `Publish request is already ${latest?.item.status ?? "gone"}.`,
+        });
+      }
+      const fence = yield* store.findFenceByRequestId(requestId);
+      const closed = yield* store.finalizeFailedExecution({
+        requestId,
+        failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
+        fenceId: fence?.fenceId ?? null,
+      });
+      return { item: (closed ?? latest).item, stale: false };
+    },
+    executeGate.withPermits(1),
+    Effect.mapError((error) => (error._tag === "WorktreePublishError" ? error : mapSqlError())),
+  );
+
   const decideOwnerRequest: WorktreePublish["Service"]["decideOwnerRequest"] = Effect.fn(
     "WorktreePublish.decideOwnerRequest",
   )(function* (requestId, input) {
@@ -1113,6 +1147,9 @@ const make = Effect.gen(function* () {
         code: "not_found",
         reason: "Publish request not found.",
       });
+    }
+    if (input.decision === "deny" && found.item.status === "executing") {
+      return yield* closeInterruptedRequest(requestId);
     }
     if (found.item.status !== "pending") {
       return yield* new WorktreePublishError({
@@ -1325,15 +1362,17 @@ const make = Effect.gen(function* () {
       }
       const fence = yield* store.findFenceByRequestId(requestId).pipe(Effect.mapError(mapSqlError));
       const { sentSnapshot } = stored;
-      // An execution records its destination first and a snapshot right before sending it.
-      const sentNothing =
-        stored.item.decision === "push_wip_snapshot" &&
-        stored.destinationFingerprint !== null &&
-        sentSnapshot === null;
-      // Settle the push if the remote already has the branch's pinned commit or the snapshot.
+      const isSnapshot = stored.item.decision === "push_wip_snapshot";
+      // Settle the push if the remote already has the branch's pinned commit or the snapshot. An
+      // older server recorded no snapshot, or no destination; what it sent stays unknown.
       const pf = stored.item.preflight;
+      let failureCode: string =
+        isSnapshot && sentSnapshot === null
+          ? "interrupted_during_publish"
+          : WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
       if (
-        !sentNothing &&
+        (!isSnapshot || sentSnapshot) &&
+        stored.destinationFingerprint !== null &&
         pf !== null &&
         pf.remoteName !== null &&
         pf.branch !== null &&
@@ -1364,7 +1403,7 @@ const make = Effect.gen(function* () {
             "the remote branch could not be read, or nothing proves the remote still pushes where it did.",
           );
         }
-        if (remote === "matches" && sentSnapshot !== null) {
+        if (remote === "matches" && sentSnapshot) {
           yield* store
             .markPublished({ requestId, result: sentSnapshot })
             .pipe(Effect.mapError(mapSqlError));
@@ -1429,13 +1468,14 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(mapSqlError));
           return;
         }
+        failureCode = "interrupted_during_publish";
       }
-      // The remote is readable and lacks the commit, or nothing was sent: abort any preparing
-      // fence and fail the request together.
+      // The remote is readable and lacks the commit, nothing was sent, or nothing can ever tell:
+      // abort any preparing fence and settle the request together.
       yield* store
         .finalizeFailedExecution({
           requestId,
-          failureCode: "interrupted_during_publish",
+          failureCode,
           fenceId: fence?.fenceId ?? null,
         })
         .pipe(Effect.mapError(mapSqlError));

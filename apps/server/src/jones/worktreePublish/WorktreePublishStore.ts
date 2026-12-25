@@ -31,7 +31,7 @@ const preflightJson = Schema.fromJsonString(WorktreePublishPreflight);
 // Kept beside the claimed preflight and read only by recovery; clients never see it.
 const executionEvidence = {
   destinationFingerprint: Schema.optionalKey(Schema.String),
-  sentSnapshot: Schema.optionalKey(WorktreePublishResult),
+  sentSnapshot: Schema.optionalKey(Schema.NullOr(WorktreePublishResult)),
 };
 const executionEvidenceJson = Schema.fromJsonString(Schema.Struct(executionEvidence));
 const claimedPreflightJson = Schema.fromJsonString(
@@ -139,8 +139,11 @@ export interface StoredWorktreePublishRequest {
   readonly scratchPath: string | null;
   /** The repository an execution pushes to; null before one starts, and for older executions. */
   readonly destinationFingerprint: string | null;
-  /** The result of a snapshot push, saved right before it is sent; null when none was sent. */
-  readonly sentSnapshot: WorktreePublishResult | null;
+  /**
+   * The result of a snapshot push, saved right before it is sent. Null when nothing was sent yet;
+   * undefined for an execution of an older server, which did not record it.
+   */
+  readonly sentSnapshot: WorktreePublishResult | null | undefined;
 }
 
 function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
@@ -185,7 +188,7 @@ function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
     policyRevision: row.policy_revision,
     scratchPath: row.scratch_path,
     destinationFingerprint: evidence.destinationFingerprint ?? null,
-    sentSnapshot: evidence.sentSnapshot ?? null,
+    sentSnapshot: evidence.sentSnapshot,
   };
 }
 
@@ -561,7 +564,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
       ...input.preflight,
       ...(input.destinationFingerprint === undefined
         ? {}
-        : { destinationFingerprint: input.destinationFingerprint }),
+        : { destinationFingerprint: input.destinationFingerprint, sentSnapshot: null }),
     });
     const fenceInput = input.fence;
     const fencedBranch = input.fencedBranch ?? fenceInput;
@@ -615,18 +618,25 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return outcome;
   });
 
+  /** False when the request is no longer executing. Its snapshot must not be sent then. */
   const recordSentSnapshot = Effect.fn("WorktreePublishStore.recordSentSnapshot")(
     function* (input: { readonly requestId: string; readonly result: WorktreePublishResult }) {
-      yield* sql`
+      const rows = yield* sql`
         UPDATE jones_worktree_publish_requests
         SET preflight_json = json_set(
           preflight_json, '$.sentSnapshot', json(${encodeResult(input.result)})
         )
         WHERE request_id = ${input.requestId} AND status = 'executing'
+        RETURNING request_id
       `;
+      return rows.length === 1;
     },
   );
 
+  /**
+   * Records a publication that the remote confirmed. That outweighs a failure which another server
+   * on this database, or the owner, recorded while the push was still on its way.
+   */
   const markPublished = Effect.fn("WorktreePublishStore.markPublished")(function* (input: {
     readonly requestId: string;
     readonly result: WorktreePublishResult;
@@ -642,7 +652,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
           revision = revision + 1,
           updated_at = ${now},
           terminal_at = ${now}
-      WHERE request_id = ${input.requestId} AND status = 'executing'
+      WHERE request_id = ${input.requestId} AND status IN ('executing', 'failed')
     `;
     bumpChange();
     return yield* findById(input.requestId);
