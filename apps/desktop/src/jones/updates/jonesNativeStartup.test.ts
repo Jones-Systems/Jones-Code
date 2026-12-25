@@ -229,20 +229,27 @@ it.each(refusalCodes)("reports %s before stderr and exit without opening state",
     },
   });
   expect(calls).toEqual(["dialog", "stderr", "exit"]);
-  if (code !== "transaction-settleable") {
-    let attempts = 0;
-    expect(() =>
-      recoverJonesNativeStartup(
-        () => {
-          throw failure;
-        },
-        () => {
-          attempts++;
-        },
-      ),
-    ).toThrow(failure);
-    expect(attempts).toBe(0);
-  }
+  // The helper gets one try at refusals that can hide an unchanged install; its own refusal
+  // replaces the code's message only where startup had promised a settlement.
+  let attempts = 0;
+  expect(() =>
+    recoverJonesNativeStartup(
+      () => {
+        throw failure;
+      },
+      () => {
+        attempts++;
+        throw new Error("not proved");
+      },
+    ),
+  ).toThrow(code === "transaction-settleable" ? "not proved" : failure);
+  const provable = [
+    "transaction-settleable",
+    "transaction-unsettled",
+    "unstarted-activation",
+    "ownership-unknown",
+  ];
+  expect(attempts).toBe(provable.includes(code) ? 1 : 0);
 });
 
 it("exits even if both refusal output channels fail", () => {
@@ -265,7 +272,10 @@ it("exits even if both refusal output channels fail", () => {
 });
 
 async function settlementFixture(body: (home: string) => Promise<void>) {
-  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-startup-settle-"));
+  // The helper refuses an app below a folder named tmp.
+  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const root = await NodeFSP.mkdtemp(NodePath.join(parent, "startup-settle-"));
   let failure: unknown;
   try {
     const home = await NodeFSP.realpath(root);
@@ -635,6 +645,131 @@ finally:
       },
       "com.jonessystems.jonescode",
     ),
+);
+
+// The helper's settlement needs nothing from macOS, so other computers only change its platform name.
+const helperPlatform =
+  nativePlatform === "darwin"
+    ? ""
+    : `
+  const childProcess = process.getBuiltinModule('node:child_process');
+  const spawnSync = childProcess.spawnSync;
+  const shim = "import runpy, shutil, sqlite3, subprocess, sys, uuid; sys.platform = 'darwin'; " +
+    "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
+  childProcess.spawnSync = (command, args, options) =>
+    spawnSync(command, ['-c', shim, ...args], options);
+  process.getBuiltinModule('node:module').syncBuiltinESMExports();
+`;
+const startApp =
+  helperPlatform +
+  `
+  m.holdJonesDesktopNativeWriterFence({ ...input, platform: 'darwin' });
+  assert.equal(typeof m.currentJonesDesktopOwner(), 'function');
+  assert.deepEqual(opened, []);
+`;
+
+it.each(["intent-only", "intent", "preparing", "quiescent"])(
+  "starts again after a Clone update was cut off in %s",
+  async (phase) =>
+    interruptedStartupFixture(phase, async ({ directory, journal, run }) => {
+      const path = NodePath.join(directory, "intent.json");
+      const intent = {
+        ...JSON.parse(await NodeFSP.readFile(path, "utf8")),
+        stateRecovery: "clone-required",
+      };
+      await NodeFSP.writeFile(path, JSON.stringify(intent));
+      if (phase !== "intent-only")
+        await NodeFSP.writeFile(journal, JSON.stringify({ intent, phase }));
+      const result = run(startApp);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(await NodeFSP.readFile(journal, "utf8")).phase).toBe("rolled-back");
+    }),
+);
+
+it.each(["prepare-intent.json", "prepare-dispatched.json", "another Jones Code is open"])(
+  "handles an app that stopped while preparing an update: %s",
+  async (last) =>
+    interruptedStartupFixture("intent-only", async ({ home, directory, transactionId, run }) => {
+      await NodeFSP.rm(NodePath.join(directory, "intent.json"));
+      const updates = NodePath.join(home, "runtime", "jones-updates");
+      const active = JSON.parse(
+        await NodeFSP.readFile(NodePath.join(home, "runtime", "jones-active-install.json"), "utf8"),
+      );
+      const hash = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
+      const write = async (path: string, value: unknown) => {
+        await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+        await NodeFSP.writeFile(path, JSON.stringify(value), { mode: 0o600 });
+      };
+      const stagedHandle = "d".repeat(64);
+      const selectionPath = NodePath.join(
+        updates,
+        "staging",
+        active.sourceSha + "-" + transactionId + ".json",
+      );
+      const selection = {
+        schema: 1,
+        source: "jones-actions",
+        home,
+        profile: active.profile,
+        currentVersion: active.version,
+        installedSource: active.sourceSha,
+        active,
+        app: { handle: stagedHandle },
+      };
+      await write(selectionPath, selection);
+      const selectionSha256 = hash(JSON.stringify(selection));
+      await write(
+        NodePath.join(
+          updates,
+          "attempt-selections",
+          hash(selectionPath + "\n" + selectionSha256) + ".json",
+        ),
+        {
+          protocol: 1,
+          transactionId,
+          stagedHandle,
+          selectionPath,
+          selectionSha256,
+          expected: active,
+        },
+      );
+      const claim = {
+        protocol: 1,
+        preparationClaimProtocol: 3,
+        stagedHandle,
+        transactionId,
+        selectionPath,
+        selectionSha256,
+        home,
+        databasePath: active.databasePath,
+        profile: active.profile,
+        environmentId: active.environmentId,
+      };
+      await write(NodePath.join(directory, "prepare-intent.json"), claim);
+      if (last === "prepare-dispatched.json") await write(NodePath.join(directory, last), claim);
+      if (last === "another Jones Code is open") {
+        const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+        const owner = new DatabaseSync(
+          NodePath.join(home, "runtime", "jones-desktop-owner.sqlite"),
+        );
+        try {
+          owner.exec("CREATE TABLE owner (id); BEGIN EXCLUSIVE");
+          const result = run(startApp);
+          expect(result.stderr).toContain("Unknown native transaction requires reconciliation.");
+          expect(result.status).toBe(1);
+          expect(await NodeFSP.readdir(directory)).toEqual(["prepare-intent.json"]);
+        } finally {
+          owner.close();
+        }
+        return;
+      }
+      const result = run(startApp);
+      expect(result.status, result.stderr).toBe(0);
+      await expect(NodeFSP.lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(
+        await NodeFSP.readdir(NodePath.join(updates, "retired-preparations", transactionId)),
+      ).toContain("prepare-intent.json");
+    }),
 );
 
 it("materializes the current embedded helper exclusively and bounds its exact invocation", async () =>

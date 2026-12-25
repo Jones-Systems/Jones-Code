@@ -418,7 +418,6 @@ describe("mobile preferences state", () => {
 
 describe("while the saved preferences cannot be read", () => {
   const settings = { baseFontSize: 17, codeWordBreak: true, navigationTabOrder: ["usage"] };
-  const fallbackKey = "t3code.preferences.fallback";
 
   /** One phone's storage. Each `launch` is a new store over it. */
   function makePhone() {
@@ -482,7 +481,7 @@ describe("while the saved preferences cannot be read", () => {
 
       expect(yield* launch(load)).toEqual({ ...settings, ...changes });
       expect(JSON.parse(phone.stored?.payload ?? "")).toEqual({ ...settings, ...changes });
-      expect(phone.secure.has(fallbackKey)).toBe(false);
+      expect([...phone.secure.keys()]).toEqual([]);
     }),
   );
 

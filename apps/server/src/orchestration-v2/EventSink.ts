@@ -60,6 +60,7 @@ import {
   makeUsageLimitRecoveryTransaction,
   type UsageLimitClaim,
 } from "../jones/usageLimitRecovery/Transaction.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import { captureNativeProviderSettlementProof } from "../jones/workstreams/nativeProvider/settlementProof.ts";
 import type { TaskContinuationCommitContext } from "../jones/taskContinuation/commitContext.ts";
 import type { ProviderConversationReselectionCommitContext } from "../jones/runtime/ProviderConversationReselection.ts";
@@ -2682,7 +2683,11 @@ const layerBase: Layer.Layer<
               (steerSource !== undefined &&
                 ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
                   (yield* runtimeStops.hasAttributedRunStop(input.threadId, steerSource)) ||
-                  (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
+                  // Jones: a workspace change is not a Stop. Planning decides what it drops.
+                  (yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+                    turnItemTypes: ["run_interrupt_request"],
+                    turnItemRunIds: [steerSource],
+                  })).turnItems.some(WorkspaceInterrupt.isStopRequest)))
             );
           });
           const prDecision =

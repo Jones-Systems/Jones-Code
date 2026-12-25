@@ -1,4 +1,9 @@
-export { KIRO_PROVIDER, makeKiroAdapter, type KiroAdapterOptions } from "./server/adapter.ts";
+export {
+  KIRO_PROVIDER,
+  makeKiroAdapter,
+  makeKiroSteeringNoteFilter,
+  type KiroAdapterOptions,
+} from "./server/adapter.ts";
 export {
   kiroApprovalOptions,
   kiroAutopilotValue,

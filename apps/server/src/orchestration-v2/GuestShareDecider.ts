@@ -35,6 +35,7 @@ export const GUEST_FAILURE = {
   used: "This guest link was already used.",
   busy: "Wait for the owner to answer your earlier messages.",
   filesBusy: "Wait for the owner to answer your earlier messages before you attach more files.",
+  alreadyArrived: "This message already arrived.",
 } as const;
 
 const isExpired = (share: ThreadGuestShare, now: DateTime.Utc) =>
@@ -154,6 +155,10 @@ export function decideGuestShareCommand(input: {
         isExpired(share, now)
       ) {
         return Result.fail(GUEST_FAILURE.inactive);
+      }
+      // A page that lost the answer sends its message again, maybe while the first is on its way.
+      if (share.messages.some((message) => message.id === command.guestMessageId)) {
+        return Result.fail(GUEST_FAILURE.alreadyArrived);
       }
       if (
         share.messages.filter((message) => message.status === "pending").length >=

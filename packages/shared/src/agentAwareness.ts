@@ -59,6 +59,28 @@ export function requestOutlivesRun(
 }
 
 /**
+ * The background task that last began waiting on the user. The newest mark wins, ties by task id,
+ * so roster order never changes the wait. The mark time is in the id so a re-mark alerts again;
+ * undated marks keep their older id.
+ */
+export function newestUserActionMark(
+  tasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"],
+): { readonly id: string; readonly at: string | null } | null {
+  let task: { readonly taskId: string; readonly at: string } | null = null;
+  for (const candidate of tasks ?? []) {
+    if (candidate.needsUserAction !== true) continue;
+    const at = candidate.needsUserActionAt ?? "";
+    if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
+      task = { taskId: candidate.taskId, at };
+    }
+  }
+  if (task === null) return null;
+  return task.at === ""
+    ? { id: `background:${task.taskId}`, at: null }
+    : { id: `background:${task.taskId}@${task.at}`, at: task.at };
+}
+
+/**
  * What a T3 subagent or side chat waits on the user for, keyed so each wait alerts once. The
  * coordinator answers child questions, but not user-only cards. A wait only the user can end
  * has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
@@ -88,21 +110,8 @@ export function subagentUserWait(
   ) {
     return { id: request.id, waitsForInput: request.kind === "user_input" };
   }
-  // The newest mark wins, ties by task id, so roster order never changes the wait. The mark time
-  // is in the id so a re-mark alerts again; undated marks keep their older id.
-  let task: { readonly taskId: string; readonly at: string } | null = null;
-  for (const candidate of thread.pendingBackgroundTasks ?? []) {
-    if (candidate.needsUserAction !== true) continue;
-    const at = candidate.needsUserActionAt ?? "";
-    if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
-      task = { taskId: candidate.taskId, at };
-    }
-  }
-  if (task === null) return null;
-  return {
-    id: task.at === "" ? `background:${task.taskId}` : `background:${task.taskId}@${task.at}`,
-    waitsForInput: true,
-  };
+  const mark = newestUserActionMark(thread.pendingBackgroundTasks);
+  return mark === null ? null : { id: mark.id, waitsForInput: true };
 }
 
 export interface AgentAwarenessState {

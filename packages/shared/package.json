@@ -238,6 +238,10 @@
       "types": "./src/jones/nativeWriterFence.ts",
       "import": "./src/jones/nativeWriterFence.ts"
     },
+    "./jones/providerInstanceOrder": {
+      "types": "./src/jones/providerInstanceOrder.ts",
+      "import": "./src/jones/providerInstanceOrder.ts"
+    },
     "./jones/pinOrder": {
       "types": "./src/jones/pinOrder.ts",
       "import": "./src/jones/pinOrder.ts"
