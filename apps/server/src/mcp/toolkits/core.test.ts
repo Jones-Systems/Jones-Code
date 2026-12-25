@@ -787,12 +787,13 @@ it.effect(
   },
 );
 
+const searchedProjects: Array<string | undefined> = [];
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const search = (invocation: McpInvocationContext.McpInvocationScope) =>
+    const search = (invocation: McpInvocationContext.McpInvocationScope, extra = {}) =>
       server
-        .callTool({ name: "t3_thread_search", arguments: { query: "release notes" } })
+        .callTool({ name: "t3_thread_search", arguments: { query: "release notes", ...extra } })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
@@ -807,6 +808,11 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     const fromClient = yield* search(clientScope("auto"));
     expect(fromClient.structuredContent).toMatchObject({ currentThreadId: null });
 
+    // Jones: a thread searches its own project unless it asks for all of them.
+    yield* search(scope, { allProjects: true });
+    yield* search(scope, { allProjects: true, projectId: "named-project" });
+    expect(searchedProjects).toEqual(["project:mcp-test", undefined, undefined, "named-project"]);
+
     // A linked environment on an older version answers without the field.
     const fromOlderPeer = yield* decodeThreadSearchResult({ matches: [] });
     expect(fromOlderPeer).toEqual({ matches: [] });
@@ -815,16 +821,19 @@ it.effect("search names the calling thread, so an agent can tell its own match a
       layerThreadServer({
         seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
         wrapThreadSearch: () => ({
-          searchThreads: () =>
-            Effect.succeed({
-              matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
-                threadId: id,
-                projectId: ProjectId.make("project:mcp-test"),
-                title: "Release notes",
-                source: "title" as const,
-                snippet: "",
-                messageCreatedAt: null,
-              })),
+          searchThreads: ({ projectId }) =>
+            Effect.sync(() => {
+              searchedProjects.push(projectId);
+              return {
+                matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
+                  threadId: id,
+                  projectId: ProjectId.make("project:mcp-test"),
+                  title: "Release notes",
+                  source: "title" as const,
+                  snippet: "",
+                  messageCreatedAt: null,
+                })),
+              };
             }),
         }),
       }),
