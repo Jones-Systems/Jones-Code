@@ -1617,10 +1617,11 @@ it.effect(
 );
 
 it.effect(
-  "wakes only lanes with ready pending work on the settled thread plus turns for turns/stops",
+  "wakes only lanes with pending work on the settled thread plus turns for turns/stops",
   () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sql = yield* SqlClient.SqlClient;
       const takeQueuedWake = (lane: EffectOutbox.EffectLane) =>
         Effect.gen(function* () {
           const fiber = yield* outbox
@@ -1790,5 +1791,115 @@ it.effect(
         }),
       );
       assert.deepEqual(yield* drainWakes(), ["housekeeping"]);
+
+      // 7. Settling an effect wakes the lane of a same-thread pending effect whose
+      // available_at is still in the future so that lane recomputes nextClaimableAt.
+      const futureThread = ThreadId.make("thread:wake-future");
+      const futureAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 5 }));
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-future-1",
+          commandId: CommandId.make("command:wake-future-1"),
+          threadId: futureThread,
+          request: { type: "terminal.cleanup" },
+        },
+        {
+          id: "effect:wake-future-2",
+          commandId: CommandId.make("command:wake-future-2"),
+          threadId: futureThread,
+          request: {
+            type: "provider-session.detach",
+            providerSessionId: ProviderSessionId.make("session:wake-future"),
+          },
+        },
+      ]);
+      yield* sql`
+        UPDATE orchestration_v2_effect_outbox
+        SET available_at = ${futureAt}
+        WHERE effect_id = 'effect:wake-future-2'
+      `;
+      const futureClaim = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "housekeeping" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(
+        yield* outbox.succeed({
+          effectId: futureClaim.id,
+          workerId: "w",
+          claim: futureClaim,
+        }),
+      );
+      assert.deepEqual(yield* drainWakes(), ["control"]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect(
+  "wakes a lane worker to recompute nextClaimableAt when a same-thread running effect settles ahead of a delayed pending effect",
+  () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sql = yield* SqlClient.SqlClient;
+      const key = "outbox-delayed-cross-lane-wakeup";
+      const threadId = ThreadId.make(`thread:${key}`);
+      const captureStarted = yield* Deferred.make<void>();
+      const releaseCapture = yield* Deferred.make<void>();
+      const detachStarted = yield* Deferred.make<void>();
+
+      const layerWorker = makeWorkerLayer("delayed-cross-lane-wakeup-worker", outbox, (effect) =>
+        effect.request.type === "checkpoint.capture"
+          ? Deferred.succeed(captureStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseCapture)),
+            )
+          : Deferred.succeed(detachStarted, undefined).pipe(Effect.asVoid),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* EffectWorker.runDaemonWithOptions({
+          livenessPollIntervalMs: 10_000_000,
+        }).pipe(Effect.forkScoped);
+
+        const futureAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 5 }));
+        const detachEffectId = `effect:${key}:detach`;
+        yield* outbox.enqueue([
+          {
+            id: `effect:${key}:capture`,
+            commandId: CommandId.make(`command:${key}:capture`),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: RunId.make(`run:${key}:capture`),
+              scopeId: CheckpointScopeId.make(`scope:${key}`),
+            },
+          },
+          {
+            id: detachEffectId,
+            commandId: CommandId.make(`command:${key}:detach`),
+            threadId,
+            request: {
+              type: "provider-session.detach",
+              providerSessionId: ProviderSessionId.make(`session:${key}`),
+            },
+          },
+        ]);
+        yield* sql`
+          UPDATE orchestration_v2_effect_outbox
+          SET available_at = ${futureAt}
+          WHERE effect_id = ${detachEffectId}
+        `;
+        yield* outbox.notifyAvailable(["housekeeping", "control"]);
+
+        yield* Deferred.await(captureStarted);
+        // Control lane polled while capture was running, saw no claimable deadline,
+        // and parked on livenessPollIntervalMs (10,000s).
+        yield* Deferred.succeed(releaseCapture, undefined);
+        yield* outbox.awaitSettled(`effect:${key}:capture`);
+
+        // Settling capture must wake control so it recomputes nextClaimableAt (+5s)
+        // instead of stalling until the 10,000s liveness poll.
+        yield* TestClock.adjust(Duration.seconds(5));
+        yield* Deferred.await(detachStarted);
+        yield* outbox.awaitSettled(detachEffectId);
+        assert.equal(Option.getOrThrow(yield* outbox.get(detachEffectId)).status, "succeeded");
+      }).pipe(Effect.provide(layerWorker), Effect.scoped);
+    }).pipe(Effect.provide(layer)),
 );

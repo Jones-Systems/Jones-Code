@@ -428,6 +428,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       titles: yield* Queue.dropping<void>(64),
       housekeeping: yield* Queue.dropping<void>(64),
     } satisfies Record<EffectLane, Queue.Queue<void>>;
+    let hasLaneConsumers = false;
     const completionChanges = yield* PubSub.sliding<void>(64);
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
@@ -490,35 +491,52 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         discard: true,
       });
     };
-    const pendingLanesForThread = (
-      threadId: string,
+    const lanesFromPendingRows = (
+      rows: ReadonlyArray<{ readonly effect_type: string }>,
       settledEffectType: string,
-      availableBefore: string,
-      includeSettledLane = false,
-    ) =>
+    ): ReadonlyArray<EffectLane> => {
+      const lanes = new Set<EffectLane>(rows.map((row) => laneForEffectType(row.effect_type)));
+      const settledLane = laneForEffectType(settledEffectType);
+      // Settling a turns effect frees capacityQueue/delegateFilter slots on other threads,
+      // and settling an ancestor delegated-tasks stop unblocks child restart continuations.
+      if (
+        settledLane === "turns" ||
+        settledEffectType === "delegated-tasks.stop" ||
+        settledEffectType === "delegated-tasks.stop-owned"
+      ) {
+        lanes.add("turns");
+      }
+      return Array.from(lanes);
+    };
+    const pendingLanesForThread = (threadId: string, settledEffectType: string) =>
       sql<{ readonly effect_type: string }>`
         SELECT DISTINCT effect_type
         FROM orchestration_v2_effect_outbox
         WHERE thread_id = ${threadId}
           AND status = 'pending'
-          AND available_at <= ${availableBefore}
-      `.pipe(
-        Effect.map((rows) => {
-          const lanes = new Set<EffectLane>(rows.map((row) => laneForEffectType(row.effect_type)));
-          const settledLane = laneForEffectType(settledEffectType);
-          if (includeSettledLane) lanes.add(settledLane);
-          // Settling a turns effect frees capacityQueue/delegateFilter slots on other threads,
-          // and settling an ancestor delegated-tasks stop unblocks child restart continuations.
-          if (
-            settledLane === "turns" ||
-            settledEffectType === "delegated-tasks.stop" ||
-            settledEffectType === "delegated-tasks.stop-owned"
-          ) {
-            lanes.add("turns");
-          }
-          return Array.from(lanes);
-        }),
-      );
+      `.pipe(Effect.map((rows) => lanesFromPendingRows(rows, settledEffectType)));
+    const pendingLanesForEffect = (effectId: string, settledEffectType: string) =>
+      sql<{ readonly effect_type: string }>`
+        SELECT DISTINCT effect_type
+        FROM orchestration_v2_effect_outbox
+        WHERE thread_id = (
+          SELECT thread_id
+          FROM orchestration_v2_effect_outbox
+          WHERE effect_id = ${effectId}
+        )
+          AND status = 'pending'
+      `.pipe(Effect.map((rows) => lanesFromPendingRows(rows, settledEffectType)));
+    const lanePredicate = (lane?: EffectLane) =>
+      lane === undefined
+        ? sql`1 = 1`
+        : lane === "housekeeping"
+          ? // Also claims types this build does not know (after a downgrade) so they fail as unreadable.
+            sql`candidate.effect_type NOT IN ${sql.in(
+              EFFECT_LANES.filter((other) => other !== lane).flatMap(
+                (other) => EFFECT_TYPES_BY_LANE[other],
+              ),
+            )}`
+          : sql`candidate.effect_type IN ${sql.in(EFFECT_TYPES_BY_LANE[lane])}`;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       excluded: readonly string[],
@@ -608,18 +626,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               )`
             : sql`1 = 1`
         }
-        AND ${
-          lane === undefined
-            ? sql`1 = 1`
-            : lane === "housekeeping"
-              ? // Also claims types this build does not know (after a downgrade) so they fail as unreadable.
-                sql`candidate.effect_type NOT IN ${sql.in(
-                  EFFECT_LANES.filter((other) => other !== lane).flatMap(
-                    (other) => EFFECT_TYPES_BY_LANE[other],
-                  ),
-                )}`
-              : sql`candidate.effect_type IN ${sql.in(EFFECT_TYPES_BY_LANE[lane])}`
-        }
+        AND ${lanePredicate(lane)}
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
@@ -782,7 +789,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       notifyAvailable,
-      awaitAvailable: (lane) => Queue.take(available[lane]),
+      awaitAvailable: (lane) =>
+        Effect.suspend(() => {
+          hasLaneConsumers = true;
+          return Queue.take(available[lane]);
+        }),
       listByCommandId: (commandId) =>
         sql<EffectRow>`
           SELECT *
@@ -1210,11 +1221,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 : recoveryStartDenial.withClaimTransaction(claim, settleDenied)
             ).pipe(Effect.withTracerEnabled(false));
           // Idle polls read on a reader without taking the global SQLite writer lock.
+          // Keep the pre-check lightweight so active claims run the full eligibility
+          // query once inside the writer transaction rather than twice.
           if (Option.isNone(yield* Effect.serviceOption(sql.transactionService))) {
-            const candidate = yield* chooseStatement.pipe(
-              NodeSqliteClient.readOnly,
-              Effect.withTracerEnabled(false),
-            );
+            const excluded = lane === "control" ? [] : capacityQueue.snapshot(now).excluded;
+            const candidate = yield* sql`
+              SELECT 1
+              FROM orchestration_v2_effect_outbox AS candidate
+              WHERE candidate.status = 'pending'
+                AND candidate.available_at <= ${nowIso}
+                ${excluded.length === 0 ? sql`` : sql`AND candidate.effect_id NOT IN ${sql.in(excluded)}`}
+                AND NOT (candidate.effect_type = 'provider-runtime.continue'
+                  AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
+                AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
+                AND ${lanePredicate(lane)}
+              LIMIT 1
+            `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
             if (candidate.length === 0) return Option.none();
           }
           while (true) {
@@ -1425,7 +1447,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             guardedRows(sql`orchestration_v2_effect_outbox.thread_id`, (allowed) =>
               Effect.gen(function* () {
                 const rows = yield* sql<{
-                  readonly thread_id: string;
                   readonly effect_type: string;
                   readonly command_id: CommandId;
                 }>`
@@ -1442,14 +1463,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${capturedClaim(claim)}
               AND ${guard}
               AND ${allowed}
-            RETURNING thread_id, effect_type, command_id
+            RETURNING effect_type, command_id
           `;
                 const row = rows[0];
                 if (row === undefined)
                   return { matched: false as const, lanes: [] as ReadonlyArray<EffectLane> };
                 if (isTaskStopEffect(row.effect_type))
                   yield* scopedStops.confirmEffect(row.command_id);
-                const lanes = yield* pendingLanesForThread(row.thread_id, row.effect_type, now);
+                const lanes =
+                  claim !== undefined
+                    ? yield* pendingLanesForThread(claim.threadId, row.effect_type)
+                    : hasLaneConsumers
+                      ? yield* pendingLanesForEffect(effectId, row.effect_type)
+                      : EFFECT_LANES;
                 return { matched: true as const, lanes };
               }),
             );
@@ -1530,7 +1556,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 const rows = yield* sql<{
                   readonly thread_id: string;
                   readonly effect_type: string;
-                  readonly status: string;
                 }>`
             UPDATE orchestration_v2_effect_outbox
             SET
@@ -1544,17 +1569,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
               AND ${allowed}
               AND ${capturedClaim(claim)}
-            RETURNING thread_id, effect_type, status
+            RETURNING thread_id, effect_type
           `;
                 const row = rows[0];
                 if (row === undefined)
                   return { matched: false as const, lanes: [] as ReadonlyArray<EffectLane> };
-                const lanes = yield* pendingLanesForThread(
-                  row.thread_id,
-                  row.effect_type,
-                  nowIso,
-                  row.status === "pending",
-                );
+                const lanes = yield* pendingLanesForThread(row.thread_id, row.effect_type);
                 return { matched: true as const, lanes };
               }),
           );
@@ -1652,7 +1672,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 const row = rows[0];
                 if (row === undefined)
                   return { matched: false as const, lanes: [] as ReadonlyArray<EffectLane> };
-                const lanes = yield* pendingLanesForThread(row.thread_id, row.effect_type, now);
+                const lanes = yield* pendingLanesForThread(row.thread_id, row.effect_type);
                 return { matched: true as const, lanes };
               }),
           );
