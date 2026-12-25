@@ -215,6 +215,7 @@ export function ServerBrowserSurface(props: {
   readonly onPopup?: (tabId: string) => void;
   readonly className?: string;
   readonly pdfUrl?: string | null;
+  readonly privateSignIn?: boolean;
   readonly ref?: Ref<ServerBrowserHandle>;
 }) {
   const {
@@ -231,6 +232,7 @@ export function ServerBrowserSurface(props: {
     onPopup,
     className,
     pdfUrl = null,
+    privateSignIn = false,
     ref,
   } = props;
   const gt = useGT();
@@ -1042,7 +1044,8 @@ export function ServerBrowserSurface(props: {
         <span role="status" className="text-xs text-muted-foreground">
           {previewStreamControlLabel(control, resolve)}
         </span>
-        {control?.canOperate ? (
+        {/* Jones: ending private sign-in has its own button, which also releases control. */}
+        {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
           <Button
             variant="outline"
             size="xs"

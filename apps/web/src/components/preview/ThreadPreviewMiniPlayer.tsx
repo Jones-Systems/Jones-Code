@@ -74,6 +74,7 @@ import {
   useStreamedSourceSize,
 } from "./threadPreviewMiniPlayerState";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { PrivateSignInBar } from "~/jones/previewPrivacy/PrivateSignInBar";
 
 interface Props {
   readonly threadRef: ScopedThreadRef;
@@ -216,9 +217,14 @@ function BrowserMiniPlayer({
       {(frame) =>
         serverTab ? (
           <div
-            className="pointer-events-auto absolute inset-0 overflow-hidden rounded-[inherit]"
+            className="pointer-events-auto absolute inset-0 flex flex-col overflow-hidden rounded-[inherit]"
             style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
           >
+            <PrivateSignInBar
+              threadRef={threadRef}
+              snapshot={snapshot}
+              className="visible z-20 bg-background"
+            />
             <ServerBrowserSurface
               ref={serverSurfaceRef}
               environmentId={threadRef.environmentId}
@@ -226,6 +232,7 @@ function BrowserMiniPlayer({
               tabId={tabId}
               pdfUrl={pdfUrl}
               visible
+              privateSignIn={snapshot.privateSignIn === true}
               followSize={false}
               controlPosition="bottom"
               onViewport={(viewport) =>
@@ -248,11 +255,16 @@ function BrowserMiniPlayer({
                     )
                   : showPreviewPopup(threadRef, popupTabId, "floating")
               }
-              className="size-full"
+              className="min-h-0 w-full flex-1"
             />
           </div>
         ) : (
           <>
+            <PrivateSignInBar
+              threadRef={threadRef}
+              snapshot={snapshot}
+              className="pointer-events-auto absolute inset-x-0 bottom-0 z-[49] border-t border-b-0 bg-background"
+            />
             <BrowserSurfaceSlot
               tabId={runtimeTabId}
               visible={Boolean(desktopOverlay?.hasWebContents) && !loadFailed}
