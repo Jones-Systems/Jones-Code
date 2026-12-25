@@ -4290,7 +4290,6 @@
         "apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts",
         "apps/server/src/jones/peerTransport/LinkedRequestContext.http.test.ts",
         "apps/server/src/jones/peerTransport/RequestContextSender.test.ts",
-        "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts"
       ],
       "commands": [
@@ -4299,7 +4298,7 @@
         "vp run --filter t3 typecheck",
         "knip --workspace apps/server --exports --preprocessor ./scripts/knip-schemas.ts --no-config-hints",
         "node scripts/jones/check-boundary.ts --strict",
-        "vp test run apps/server/src/jones/peerTransport/RequestContextSender.test.ts apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts apps/server/src/peer/PeerForwarding.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/peerTransport/RequestContextSender.test.ts apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts apps/server/src/peer/PeerForwarding.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -8327,14 +8326,14 @@
     {
       "id": "jones-browser-engine",
       "tests": [
-        "apps/server/src/jones/browserEngine/EngineContexts.test.ts",
+        "apps/server/src/preview/ServerBrowserContexts.test.ts",
         "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
         "apps/server/src/preview/Manager.test.ts",
         "apps/server/src/policy/ManagedPolicy.test.ts",
         "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/browserEngine/EngineContexts.test.ts apps/server/src/preview/Manager.test.ts apps/server/src/policy/ManagedPolicy.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/preview/ServerBrowserContexts.test.ts apps/server/src/preview/Manager.test.ts apps/server/src/policy/ManagedPolicy.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
