@@ -252,9 +252,11 @@ it.each([
       { ...questioned, [removal]: true },
     ]);
     const shared = { environmentId: ENVIRONMENT_ID, label: removed.title };
+    // Its question still waits for an answer on the server.
+    const question = { requestId: questioned.runtimeRequests![0]!.id, questionId: "q-1" };
     const targets = [
       { kind: "thread", threadId: removed.id, ...shared },
-      { kind: "question", threadId: questioned.id, requestId: "r", questionId: "q-1", ...shared },
+      { kind: "question", threadId: questioned.id, ...question, ...shared },
     ] as const;
     for (const target of targets) {
       const delivery = {

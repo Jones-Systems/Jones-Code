@@ -18,7 +18,7 @@ import { bridgeFixture } from "./superwhisperTestFixtures";
 const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
 const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, sent, visible } = enter;
 const clickedButton = /^A button had focus, so Enter did nothing\./;
-const alreadyRecording = /^This thread already has a recording\. Once its transcript arrives/;
+const alreadyRecording = /^This thread already has a recording\. It can take another once/;
 const failing = () => vi.fn<enter.Detect>(async () => Promise.reject(new Error("Unreadable")));
 const stalling = () => vi.fn<enter.Detect>(() => new Promise(() => {}));
 
@@ -177,6 +177,48 @@ it("once the recording has ended, Enter presses a clicked button and never resum
   await pressEnter();
   await visible(button("Clicked 2"));
   expect(enter.state()).toMatchObject({ sent: [], notices: 0 });
+});
+
+const beside: enter.Go = (app) => app.clickBeside();
+/** The open thread attached the recording that has stopped. */
+const besideOwn: enter.Go = async (app) => {
+  await inComposer();
+  await pressEnter();
+  await visible(enter.waiting());
+  await advance("bound");
+  await app.clickBeside();
+};
+it.each<[string, FakeThread, enter.Go, enter.Detect, string[], string, number]>([
+  ["records for the thread", newThread(), beside, enter.stopped(), ["thread"], "Clicked 1", 0],
+  [
+    "records for its question",
+    newThread(single(1)),
+    beside,
+    enter.stopped(),
+    ["q-1"],
+    "Clicked 1",
+    0,
+  ],
+  ["presses it", newThread(), beside, enter.stopped(true), [], "Clicked 2", 0],
+  ["presses it", newThread(), besideOwn, enter.stopped(true), ["thread"], "Clicked 2", 0],
+  ["does nothing", newThread(), besideOwn, enter.recording(), ["thread"], "Clicked 1", 1],
+])(
+  "Enter on a clicked button %s once the recording has stopped",
+  async (_does, thread, go, detect, arms, clicked, notices) => {
+    await using app = await openRecording([thread], detect);
+    await go(app);
+    await pressEnter();
+    await visible(button(clicked));
+    await vi.waitFor(() => expect(enter.state()).toMatchObject({ sent: [], notices }));
+    await app.armed(...arms);
+    await enter.settle();
+    await visible(button(clicked));
+  },
+);
+
+it("Enter on another thread's option in the dock never records once the recording has stopped", async () => {
+  await using app = await openMousePlace(mousePlaces[3], enter.stopped());
+  await enter.expectEnter(app, [], { notice: clickedButton });
 });
 
 const toSend = () =>

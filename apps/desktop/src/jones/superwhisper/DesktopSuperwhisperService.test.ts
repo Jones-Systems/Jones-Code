@@ -219,6 +219,9 @@ const ready = { autoRetranscribe: Effect.succeed("ready" as const) };
 type Service = Effect.Success<ReturnType<typeof fixture>>["service"];
 const detects = (service: Service) =>
   Effect.map(service.detectRecording, ({ available }) => available);
+const found = (state: { readonly stopped?: true; readonly taken?: true }) => {
+  return { available: true, stopped: false, taken: false, ...state };
+};
 const armStates = (service: Service) =>
   Effect.map(service.listActiveArms, (arms) =>
     arms.map(({ state, boundFolderId }) => [state, boundFolderId]),
@@ -575,12 +578,19 @@ describe("DesktopSuperwhisperService", () => {
         yield* startFolder("ghost");
         yield* tick();
         yield* startFolder("another-empty");
+        if (source === "progressed") jumpWall(-700_000);
         yield* tick();
         assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "ghost");
 
         const metadata = { rawResult: "actual speech" };
         if (source === "new") yield* writeFolder("real", metadata);
-        else yield* replaceMeta("real", metadata);
+        else {
+          yield* replaceMeta("real", metadata);
+          yield* tick(23);
+          // The older recording counts only once the newer folder has been empty for too long.
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "ghost");
+          jumpWall(20_000);
+        }
         yield* tick(23);
         const bound = setup.events.map((event) =>
           event.type === "arm-updated" ? event.arm.boundFolderId : event.type,
@@ -1080,6 +1090,7 @@ describe("DesktopSuperwhisperService", () => {
         assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
         yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "empty")));
         yield* writeFolder("recording");
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "next")));
         yield* tick();
         assert.include((yield* service.listActiveArms)[0], {
           state: "bound",
@@ -1432,13 +1443,13 @@ describe("DesktopSuperwhisperService", () => {
       Effect.gen(function* () {
         const { service, writeFolder, replaceMeta, jumpWall } = yield* fixture();
         yield* writeFolder("dictated", { rawResult: "", modeName: "Default" });
-        assert.isTrue(yield* detects(service));
+        assert.deepEqual(yield* service.detectRecording, found({}));
         yield* replaceMeta("dictated", {
           rawResult: "awaiting formatting",
           modeName: "Default",
           languageModelName: "Synthetic model",
         });
-        assert.isTrue(yield* detects(service));
+        assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
         // The recording has stopped, so formatting that never arrives does not hold Enter for long.
         jumpWall(180_000);
         assert.isFalse(yield* detects(service));
@@ -1472,10 +1483,10 @@ describe("DesktopSuperwhisperService", () => {
       yield* service.arm({ target: thread("a") });
       assert.isFalse(yield* detects(service));
       yield* startFolder("one");
-      assert.isTrue(yield* detects(service));
+      assert.deepEqual(yield* service.detectRecording, found({ taken: true }));
       yield* tick();
       assert.deepEqual(yield* armStates(service), [["bound", "one"]]);
-      assert.isTrue(yield* detects(service));
+      assert.deepEqual(yield* service.detectRecording, found({ taken: true }));
       yield* speak("one", 300);
       yield* tick();
       assert.isTrue(yield* detects(service));

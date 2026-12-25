@@ -106,6 +106,8 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
   const failed: string[] = [];
   /** Threads that were told that only the first transcript was sent. */
   const warned: string[] = [];
+  /** What a thread that still waits was told. */
+  const told: Array<readonly [string, string]> = [];
   const service = yield* makeDesktopSuperwhisperService({
     platform: "darwin",
     homeDir,
@@ -122,11 +124,13 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
           dispatchSuperwhisperEvent: (event) =>
             Effect.sync(() => {
               const { target } = event.type === "delivery-ready" ? event.delivery : event.arm;
-              if (target.kind !== "thread") return;
-              if (event.type === "delivery-ready")
-                sent.push([target.threadId, event.delivery.text]);
+              if (target.kind === "draft") return;
+              const to = target.kind === "question" ? `${target.threadId}?` : target.threadId;
+              if (event.type === "delivery-ready") sent.push([to, event.delivery.text]);
               else if (event.type === "arm-ended" && event.arm.state !== "delivered") {
-                (event.arm.deliveryId === null ? failed : warned).push(target.threadId);
+                (event.arm.deliveryId === null ? failed : warned).push(to);
+              } else if (event.type === "arm-updated" && event.arm.reason !== null) {
+                told.push([to, /failed|belongs to another/.exec(event.arm.reason)![0]]);
               }
             }),
         }),
@@ -199,6 +203,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     sent,
     failed,
     warned,
+    told,
     at,
     now: () => time,
     adjustClock: (ms: number) => {
@@ -207,10 +212,12 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     sleep: (ms: number) => {
       asleepMs += ms;
     },
-    arm: (threadId: string) =>
-      service.arm({
-        target: { kind: "thread", environmentId: EnvironmentId.make("session"), threadId },
-      }),
+    /** "a" is the message box of thread a, and "a?" a question in it. */
+    arm: (to: string) => {
+      const thread = { environmentId: EnvironmentId.make("session"), threadId: to[0]! };
+      const question = { kind: "question", requestId: "r", questionId: "q", ...thread } as const;
+      return service.arm({ target: to.endsWith("?") ? question : { kind: "thread", ...thread } });
+    },
     cancel: (armId: string) => service.cancel({ armId }),
     detects: Effect.map(service.detectRecording, ({ available }) => available),
     dictate: (dictation: Dictation) => {
@@ -366,12 +373,13 @@ interface Outcome {
   readonly sent: ReadonlyArray<readonly [threadId: string, words: string]>;
   readonly failed?: ReadonlyArray<string>;
   readonly warned?: ReadonlyArray<string>;
+  readonly told?: ReadonlyArray<readonly [threadId: string, what: string]>;
 }
 /** Arms or cancels each thread at its time, and checks what every thread got and was told in the end. */
 const play = (
   dictations: ReadonlyArray<Dictation>,
   arms: ReadonlyArray<readonly [atMs: number, threadId: string, action?: "cancel"]>,
-  { sent, failed = [], warned = [] }: Outcome,
+  { sent, failed = [], warned = [], told = [] }: Outcome,
   { sleepMs = 0, jarvisStartsMs = 0, endMs = 1_400_000 } = {},
 ) =>
   Effect.gen(function* () {
@@ -392,7 +400,10 @@ const play = (
     assert.deepEqual(session.sent, [...sent]);
     assert.deepEqual(session.failed, [...failed]);
     assert.deepEqual(session.warned, [...warned]);
+    assert.deepEqual(session.told, [...told]);
   }).pipe(simulated);
+
+const elsewhere = [["b", "belongs to another"]] as const;
 
 describe("a simulated Superwhisper session", () => {
   it.effect.each(Array.from({ length: 25 }, (_, seed) => seed))(
@@ -491,17 +502,67 @@ describe("a simulated Superwhisper session", () => {
     { name: "was cancelled", after: [[19_000, "a", "cancel"] as const], by: "a", sent: "one" },
     { name: "was cancelled", after: [[19_000, "a", "cancel"] as const], by: "b", sent: "one" },
     { name: "expired in a pause", pauseMs: 200_000, by: "a", sent: "one" },
-    { name: "expired in a pause", pauseMs: 200_000, by: "b", sent: "next" },
+    { name: "expired in a pause", pauseMs: 200_000, by: "a?", sent: "one" },
+    { name: "expired in a pause", pauseMs: 200_000, by: "b", sent: "next", told: elsewhere },
   ])(
     "gives $by $sent when it is armed after a's capture $name",
-    ({ after = [], pauseMs = 0, by, sent }) => {
+    ({ after = [], pauseMs = 0, by, sent, told = [] }) => {
       const pause = { atSeconds: 20, ms: pauseMs };
       const one = { id: "one", startMs: 0, seconds: 40, pause };
       const next = { id: "next", startMs: 300_000, seconds: 20 };
       const arms = [[18_000, "a"] as const, ...after, [pauseMs + 21_000, by] as const];
-      return play([one, next], arms, { sent: [[by, sent]], failed: ["a"] });
+      return play([one, next], arms, { sent: [[by, sent]], failed: ["a"], told });
     },
   );
+
+  it.effect(
+    "tells a waiting thread whose the paused recording is, and how to move it works",
+    () => {
+      const one = { id: "one", startMs: 0, seconds: 40, pause: { atSeconds: 20, ms: 200_000 } };
+      const next = { id: "next", startMs: 300_000, seconds: 20 };
+      const arms = [
+        [18_000, "a"],
+        [19_000, "b"],
+        [19_500, "a?"],
+        [222_000, "a"],
+        [223_000, "a", "cancel"],
+        [224_000, "b", "cancel"],
+        [225_000, "b"],
+      ] as const;
+      const sent = [["b", "one"] as const, ["a?", "next"] as const];
+      return play([one, next], arms, { sent, failed: ["a", "a", "b"], told: elsewhere });
+    },
+  );
+
+  it.effect("gives nobody the paused recording that a cancelled thread was waiting for", () => {
+    const pause = { atSeconds: 20, ms: 300_000 };
+    const one = { id: "one", startMs: 0, seconds: 40, pause, formatted: true };
+    const next = { id: "next", startMs: 380_000, seconds: 20 };
+    // B comes once the words of the first one are known, but not yet formatted.
+    const arms = [
+      [170_000, "a"],
+      [180_000, "a", "cancel"],
+      [344_000, "b"],
+    ] as const;
+    return play([one, next], arms, { sent: [["b", "next"]], failed: ["a"] });
+  });
+
+  it.effect("leaves b the next recording when a is cancelled just after it began", () => {
+    const one = { id: "one", startMs: 10_000, seconds: 10, cancelled: "left" } as const;
+    const two = { id: "two", startMs: 30_000, seconds: 40 };
+    const arms = [
+      [12_000, "a"],
+      [13_000, "b"],
+      [31_000, "a", "cancel"],
+    ] as const;
+    return play([one, two], arms, { sent: [["b", "two"]], failed: ["a"] });
+  });
+
+  it.effect("takes the recording that just began, not the late transcript of an older one", () => {
+    const one = { id: "one", startMs: 0, seconds: 40, transcribeMs: 150_000 };
+    const two = { id: "two", startMs: 180_000, seconds: 20 };
+    return play([one, two], [[165_000, "a"]], { sent: [["a", "two"]] });
+  });
 
   it.effect.each([
     { name: "both are armed first", arms: [[1_000, "a"] as const, [2_000, "b"] as const] },
@@ -532,7 +593,7 @@ describe("a simulated Superwhisper session", () => {
     const two = { id: "two", startMs: 380_000, seconds: 20 };
     if (b === undefined) return play([one, two], [[a, "a"]], { sent: [["a", "one"]] });
     const arms = [[a, "a"] as const, [b, "b"] as const];
-    return play([one, two], arms, { sent: [["b", "two"]], failed: ["a"] });
+    return play([one, two], arms, { sent: [["b", "two"]], failed: ["a"], told: elsewhere });
   });
 
   it.effect.each([
@@ -552,9 +613,27 @@ describe("a simulated Superwhisper session", () => {
         { id: "mine", startMs: 20_000, seconds: 30 },
       ],
       [[10_000, "a"]],
-      { sent: [["a", "mine"]] },
+      { sent: [["a", "mine"]], told: startMs > 0 ? [["a", "failed"]] : [] },
     ),
   );
+
+  it.effect.each([
+    { afterMs: 28_000, gets: "a" },
+    { afterMs: 32_000, gets: "b" },
+  ])("gives $gets a recording that begins $afterMs ms after a's failed", ({ afterMs, gets }) => {
+    const broken = { id: "broken", startMs: 12_000, seconds: 1, cancelled: "failed" } as const;
+    const mine = { id: "mine", startMs: 14_000 + afterMs, seconds: 40, firstFileSeconds: 17 };
+    const failed = gets === "a" ? ["b"] : ["a"];
+    const outcome = { sent: [[gets, "mine"] as const], failed, told: [["a", "failed"]] as const };
+    return play(
+      [broken, mine],
+      [
+        [10_000, "a"],
+        [11_000, "b"],
+      ] as const,
+      outcome,
+    );
+  });
 
   it.effect("does not take the import of a recording made 2 h 5 min earlier for its own", () => {
     const earlier = { id: "earlier", startMs: 0, seconds: 300, importAtMs: 7_800_000 };

@@ -291,6 +291,24 @@ it.each([
   },
 );
 
+it("says what a capture that still waits should know, once for each time", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+  const arm = armFixture(target, "toast-waiting");
+  await act(() => emit({ type: "arm-updated", arm }));
+  await expect.element(page.getByText("The last recording failed.")).not.toBeInTheDocument();
+  const failed = { ...arm, reason: "The last recording failed." };
+  for (const _failure of [1, 2]) {
+    await act(() => emit({ type: "arm-updated", arm: failed }));
+    await expect.element(page.getByText(failed.reason)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    await page.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect.element(page.getByText(failed.reason)).not.toBeInTheDocument();
+  }
+});
+
 it("updates the toast link title after promotion", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
