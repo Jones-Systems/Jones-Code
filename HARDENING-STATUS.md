@@ -81,6 +81,16 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 - Blockers now: CI-1 and CI-4 #2117, CI-2 #1921, RT-4 and RT-5 #2092, WEB-5 #2054, MOB-3 #2103 and #2106, rest of MOB-4
   #2027 and #2105.
 
+## Update 10:15 UTC
+
+- #2105, #2014, #2027 and #2117 were merged too. Open pull requests fell from 112 to 61. `web-next` now holds `main`
+  `7c48cd1baa` (`363580b349`).
+- Free now: `linux-changes.cjs` (CI-1, CI-4), `ThreadChecklistRow.tsx` (K-2, K-3), `HomeScreen.tsx` (rest of MOB-4).
+  Agent B fixes K-2, K-3 and the home screen on top of `web-next`, for the same last push to #2123. Agent A does CI-1
+  on its own branch `-ci-changed-paths`. All four pull request slots are used, so CI-1 gets NO pull request; it goes in
+  the report for the overseer.
+- Still taken: CI-2 #1921, RT-4, RT-5 and R-2 #2092, WEB-5 #2054, MOB-3 #2103 and #2106.
+
 ## In progress
 
 - B: one bounded sweep of web installer/update status, Requests pages, work queue, mobile checklist row, mobile-nitro.
