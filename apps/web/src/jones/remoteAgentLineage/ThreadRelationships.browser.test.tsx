@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   projects: [] as unknown[],
   configs: new Map<string, unknown>(),
   showTooltips: false,
+  serverBrowser: false,
   environments: new Map<string, unknown>(),
   quietShells: new Map<string, unknown>(),
   command: vi.fn().mockResolvedValue({ _tag: "Success" }),
@@ -104,12 +105,18 @@ vi.mock(import("../../state/entities"), async (original) => {
         .filter((shell) => shell.environmentId === ref.environmentId)
         .map((shell) => sourceThread(shell.source as FixtureThread))) as never,
     useProjects: (() => state.projects) as never,
+    useEnvironmentSupportsServerBrowser: () => state.serverBrowser,
     useQuietThreadShell: ((ref: { environmentId: string; threadId: string } | null) =>
       ref
         ? (state.quietShells.get(`${ref.environmentId}:${ref.threadId}`) ?? null)
         : null) as never,
   };
 });
+// Sessions come from the store in these tests, not from a server.
+vi.mock(import("../../components/preview/usePreviewSession"), async (original) => ({
+  ...(await original()),
+  usePreviewSession: () => undefined,
+}));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: string) => state.environments.get(id) ?? null) as never,
@@ -161,6 +168,10 @@ vi.mock(import("../../components/ui/tooltip"), async (original) => {
 });
 
 import { ThreadRelationshipsPanel } from "../../components/chat/ThreadRelationshipsControl";
+import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
+import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "../../previewStateStore";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { RemoteSubagentRow } from "./RemoteRows";
 
 let root: Screen;
@@ -219,6 +230,7 @@ async function setup() {
   state.environments.clear();
   state.quietShells.clear();
   state.showTooltips = false;
+  state.serverBrowser = false;
   state.navigate.mockClear();
   state.command.mockClear();
   state.workflowCommand.mockReset().mockResolvedValue({ _tag: "Success" });
@@ -840,4 +852,103 @@ it("hides the client-local location for tasks delegated back from another server
   });
   await update();
   expect(byLabel("Local destination on VPS").textContent).toContain("on VPS");
+});
+
+it("shows a delegated child's hidden browser tab in the parent thread and opens it in one step", async () => {
+  await using _screen = await setup();
+  resetPreviewStateForTests();
+  usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
+  state.serverBrowser = true;
+  state.environments.set("remote", { label: "Mac mini", connection: { phase: "connected" } });
+  const parentRef = scopeThreadRef(EnvironmentId.make("test"), ThreadId.make("parent"));
+  const localRef = scopeThreadRef(parentRef.environmentId, ThreadId.make("local-child"));
+  const remoteRef = scopeThreadRef(EnvironmentId.make("remote"), ThreadId.make("remote-child"));
+  const agent = (id: string, title: string, target: Record<string, unknown>) => ({
+    id: NodeId.make(id),
+    threadId: parentRef.threadId,
+    runId: null,
+    parentNodeId: NodeId.make("root"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: title,
+    title,
+    model: null,
+    status: "completed",
+    result: null,
+    startedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-09-21T12:00:00Z"),
+    completedAt: null,
+    ...target,
+  });
+  state.projection = {
+    thread: { id: parentRef.threadId, lineage: {} },
+    runs: [],
+    providerThreads: [],
+    providerSessions: [],
+    contextTransfers: [],
+    subagents: [
+      agent("local", "Fill in the form", { childThreadId: localRef.threadId }),
+      agent("quiet", "No browser here", { childThreadId: ThreadId.make("quiet-child") }),
+      agent("remote", "Check the page", { remoteChild: { ...remoteRef, label: "Mac mini" } }),
+    ],
+  };
+  const listTab = (ref: typeof localRef, tabId: string, privateSignIn = false) =>
+    reconcilePreviewServerSessions(ref, {
+      sessions: [
+        {
+          threadId: ref.threadId,
+          tabId,
+          navStatus: { _tag: "Success", url: "http://localhost:5173/", title: "Form" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2026-09-21T12:00:00.000Z",
+          runtime: "server",
+          automationOwner: "agent",
+          reveal: false,
+          ...(privateSignIn ? { privateSignIn } : {}),
+        },
+      ],
+      serverEpoch: "epoch",
+      revision: privateSignIn ? 2 : 1,
+    });
+  listTab(localRef, "tab_local");
+  listTab(remoteRef, "tab_remote");
+  await render(
+    <AppAtomRegistryProvider>
+      <ThreadRelationshipsPanel
+        showSideChats={false}
+        environmentId={parentRef.environmentId}
+        threadId={parentRef.threadId}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  // The Linked section starts collapsed; the browsers are in view anyway.
+  expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
+  const browsers = container.querySelector('[aria-label="Agent browsers"]')!;
+  expect(browsers.querySelectorAll("button")).toHaveLength(2);
+  expect(browsers.textContent).not.toContain("Private sign-in");
+  // A child that waits for a person to sign in is found from its parent thread.
+  await act(async () => listTab(localRef, "tab_local", true));
+  expect(browsers.textContent).toContain("Fill in the formPrivate sign-in");
+
+  await click(byLabel("Open the browser of Fill in the form"));
+  expect(usePreviewMiniPlayerStore.getState().byThreadKey["test:parent"]?.source).toEqual(
+    browserMiniPlayerSource("tab_local", localRef.threadId),
+  );
+  expect(state.navigate).not.toHaveBeenCalled();
+
+  await click(byLabel("Open the browser of Check the page on Mac mini"));
+  expect(useRightPanelStore.getState().byThreadKey["remote:remote-child"]?.activeSurfaceId).toBe(
+    "browser:tab_remote",
+  );
+  expect(state.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      params: { environmentId: remoteRef.environmentId, threadId: remoteRef.threadId },
+    }),
+  );
 });

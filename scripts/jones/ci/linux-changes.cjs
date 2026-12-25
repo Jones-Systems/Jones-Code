@@ -76,7 +76,7 @@ const UNDECLARED_PATH_READS = [
   // Desktop native helper and retention tests load these server sources and
   // what they import.
   [
-    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/migrationPlan|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|stageStorage|runtimeStagingRetention)|jones\/persistence\/migrationHistory)\.ts$/,
+    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/migrationPlan|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|stageStorage)|jones\/persistence\/migrationHistory)\.ts$/,
     ["@t3tools/desktop"],
   ],
   // The server Vite config and server tests import these Jones scripts and fixtures.
@@ -89,6 +89,8 @@ const UNDECLARED_PATH_READS = [
   // The root Vite config, which the server and scripts test configs load, imports
   // the lint plugin's legacy mock allowlist.
   [/^oxlint-plugin-t3code\/legacy-mock-soup-allowlist\.json$/, ["t3", "@t3tools/scripts"]],
+  // The web Vite config imports this build plugin.
+  [/^scripts\/jones\/readable-function-names\.ts$/, ["@t3tools/web"]],
   // apps/web/scripts imports the local typecheck capacity helpers and the Mac
   // admission check they use.
   [/^scripts\/jones\/(tsrs\/|worktree-setup\/local-mac-admission\.ts$)/, ["@t3tools/web"]],

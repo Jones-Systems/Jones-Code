@@ -1198,7 +1198,7 @@ export function StorageCleanupSections() {
             <SettingsRow
               title="Install retention"
               status={installRetentionMixed}
-              description="Propose keeps old installs. Retire allows approved cleanup; recovery installs stay protected."
+              description="Propose keeps old installs. Retire removes ones nothing uses, including old server builds; recovery installs stay protected."
               serverScoped
               control={
                 <Select

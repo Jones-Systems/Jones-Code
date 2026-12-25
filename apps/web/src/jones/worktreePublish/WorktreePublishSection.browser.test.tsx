@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
   WORKTREE_PUBLISH_VERSION,
   type WorktreePublishOwnerDecideInput,
   type WorktreePublishOwnerItem,
@@ -109,7 +110,10 @@ vi.mock(import("./api"), () => ({
       const current = mockState.listResult!.items.find((i) => i.requestId === requestId)!;
       const updated: WorktreePublishOwnerItem = {
         ...current,
-        status: input.decision === "deny" ? "denied" : "published",
+        // A server cannot deny what may already have been sent.
+        ...(input.decision === "deny" && current.status === "executing"
+          ? { status: "failed", failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN }
+          : { status: input.decision === "deny" ? "denied" : "published" }),
         revision: current.revision + 1,
         decision: input.decision,
         decidedBy: "owner",
@@ -187,72 +191,156 @@ vi.mock(import("./api"), () => ({
   },
 }));
 
-describe("WorktreePublish UI", () => {
-  it("renders approval card with manifest, lets owner opt in safe untracked file, and submits Push WIP snapshot", async () => {
-    mockState.decisions.length = 0;
-    mockState.reclaims.length = 0;
-    const item: WorktreePublishOwnerItem = {
-      requestId: "wtp_test1",
-      sessionId: AuthSessionId.make("sess-mini"),
-      requesterLabel: "Mac Mini",
-      requesterEnvironmentId: EnvironmentId.make("mini-env"),
-      requesterThreadId: ThreadId.make("mini-thread-1"),
-      threadId: ThreadId.make("laptop-thread-1"),
-      projectId: ProjectId.make("proj-1"),
-      checkoutId,
-      intent: "snapshot",
-      content: "commits_and_wip",
-      suggestedUntrackedPaths: ["notes.md"],
-      reason: "Need dirty changes on Mini for UI check",
-      status: "pending",
-      revision: 1,
-      decision: null,
-      decidedBy: null,
-      preflight: {
-        inspectedAt: "2026-12-06T00:00:00.000Z",
-        checkoutId,
-        projectId: ProjectId.make("proj-1"),
-        projectTitle: "Jones Code",
-        branch: "feat/demo",
-        headSha: sha,
-        remoteName: "origin",
-        remoteDisplay: "github.com/jones-systems/jones-code",
-        remoteVisibility: "unknown",
-        remoteTipSha: null,
-        unpushedCount: 2,
-        unpushedSubjects: ["abc1234 feat: initial work"],
-        isFastForward: true,
-        isDefaultBranch: false,
-        hasDirtyTracked: true,
-        stagedFiles: [{ path: "src/app.ts", status: "modified", sizeBytes: 120 }],
-        unstagedFiles: [{ path: "src/view.tsx", status: "modified", sizeBytes: 240 }],
-        untrackedCandidates: [
-          { path: "notes.md", status: "untracked", sizeBytes: 80, suggested: true },
-        ],
-        omittedFiles: [{ path: ".env", reason: "protected_path" }],
-        ignoredCount: 1,
-        secretWarnings: [],
-        blockers: [],
-        activeConsumers: [],
-        existingFence: null,
-        bindingDigest: digest,
-      },
-      bindingDigest: digest,
-      approvedUntrackedPaths: [],
-      result: null,
-      failureCode: null,
-      denyReason: null,
-      staleCount: 0,
-      createdAt: "2026-12-06T00:00:00.000Z",
-      updatedAt: "2026-12-06T00:00:00.000Z",
-      expiresAt: "2026-12-07T00:00:00.000Z",
-      terminalAt: null,
-    };
+const pendingItem: WorktreePublishOwnerItem = {
+  requestId: "wtp_test1",
+  sessionId: AuthSessionId.make("sess-mini"),
+  requesterLabel: "Mac Mini",
+  requesterEnvironmentId: EnvironmentId.make("mini-env"),
+  requesterThreadId: ThreadId.make("mini-thread-1"),
+  threadId: ThreadId.make("laptop-thread-1"),
+  projectId: ProjectId.make("proj-1"),
+  checkoutId,
+  intent: "snapshot",
+  content: "commits_and_wip",
+  suggestedUntrackedPaths: ["notes.md"],
+  reason: "Need dirty changes on Mini for UI check",
+  status: "pending",
+  revision: 1,
+  decision: null,
+  decidedBy: null,
+  preflight: {
+    inspectedAt: "2026-12-06T00:00:00.000Z",
+    checkoutId,
+    projectId: ProjectId.make("proj-1"),
+    projectTitle: "Jones Code",
+    branch: "feat/demo",
+    headSha: sha,
+    remoteName: "origin",
+    remoteDisplay: "github.com/jones-systems/jones-code",
+    remoteVisibility: "unknown",
+    remoteTipSha: null,
+    unpushedCount: 2,
+    unpushedSubjects: ["abc1234 feat: initial work", "def5678 fix: follow-up"],
+    isFastForward: true,
+    isDefaultBranch: false,
+    hasDirtyTracked: true,
+    stagedFiles: [{ path: "src/app.ts", status: "modified", sizeBytes: 120 }],
+    unstagedFiles: [{ path: "src/view.tsx", status: "modified", sizeBytes: 240 }],
+    untrackedCandidates: [
+      { path: "notes.md", status: "untracked", sizeBytes: 80, suggested: true },
+    ],
+    omittedFiles: [{ path: ".env", reason: "protected_path" }],
+    ignoredCount: 1,
+    secretWarnings: [],
+    blockers: [],
+    activeConsumers: [],
+    existingFence: null,
+    bindingDigest: digest,
+  },
+  bindingDigest: digest,
+  approvedUntrackedPaths: [],
+  result: null,
+  failureCode: null,
+  denyReason: null,
+  staleCount: 0,
+  createdAt: "2026-12-06T00:00:00.000Z",
+  updatedAt: "2026-12-06T00:00:00.000Z",
+  expiresAt: "2026-12-07T00:00:00.000Z",
+  terminalAt: null,
+};
 
+describe("WorktreePublish UI", () => {
+  it("lets the owner end a request whose outcome is not known, and shows it as unknown", async () => {
+    mockState.decisions.length = 0;
+    mockState.listResult = {
+      revision: 1,
+      pendingCount: 0,
+      items: [{ ...pendingItem, status: "executing", decision: "push_branch", decidedBy: "owner" }],
+      activeFences: [],
+    };
+    await using screen = await render(
+      <WorktreePublishSection environmentId={laptop} label="MacBook Pro" />,
+    );
+
+    await screen.getByRole("button", { name: "End as unknown" }).click();
+    await expect.element(screen.getByText(/Check the remote before you publish/)).toBeVisible();
+    await expect.element(screen.getByText("unknown", { exact: true })).toBeVisible();
+    expect(mockState.decisions.map(({ input }) => input.decision)).toEqual(["deny"]);
+    expect(screen.container.textContent).not.toContain("failed");
+  });
+
+  it("lets the owner open every file and commit that is sent", async () => {
+    const files = Array.from({ length: 13 }, (_, index) => `src/file-${index + 1}.ts`);
+    const commits = Array.from({ length: 9 }, (_, index) => `abc000${index + 1} change`);
     mockState.listResult = {
       revision: 1,
       pendingCount: 1,
-      items: [item],
+      items: [
+        {
+          ...pendingItem,
+          preflight: {
+            ...pendingItem.preflight!,
+            unpushedCount: commits.length,
+            unpushedSubjects: commits,
+            stagedFiles: files.map((path) => ({ path, status: "added", sizeBytes: null })),
+            stagedCount: files.length,
+            unstagedFiles: [],
+            unstagedCount: 0,
+          },
+        },
+      ],
+      activeFences: [],
+    };
+    await using screen = await render(
+      <WorktreePublishSection environmentId={laptop} label="MacBook Pro" />,
+    );
+
+    const lastFile = screen.getByText("[added] src/file-13.ts");
+    const lastCommit = screen.getByText("abc0009 change");
+    await expect.element(screen.getByText("[added] src/file-12.ts")).toBeVisible();
+    await expect.element(lastFile).not.toBeInTheDocument();
+    await expect.element(lastCommit).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Show all" }).first().click();
+    await expect.element(lastCommit).toBeVisible();
+    await screen.getByRole("button", { name: "Show all" }).click();
+    await expect.element(lastFile).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Push WIP snapshot" })).toBeEnabled();
+  });
+
+  it.each([
+    ["files", { stagedCount: 501 }, /changed files are missing/, true],
+    ["commits", { unpushedCount: 21 }, /commits are missing/, false],
+  ] as const)(
+    "does not publish when a list of %s was cut short",
+    async (_list, cut, notice, canPushBranch) => {
+      mockState.listResult = {
+        revision: 1,
+        pendingCount: 1,
+        items: [{ ...pendingItem, preflight: { ...pendingItem.preflight!, ...cut } }],
+        activeFences: [],
+      };
+      await using screen = await render(
+        <WorktreePublishSection environmentId={laptop} label="MacBook Pro" />,
+      );
+
+      await expect.element(screen.getByText(notice)).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Push WIP snapshot" }))
+        .toBeDisabled();
+      expect(screen.getByRole("button", { name: "Push branch" }).element()).toHaveProperty(
+        "disabled",
+        !canPushBranch,
+      );
+    },
+  );
+
+  it("renders approval card with manifest, lets owner opt in safe untracked file, and submits Push WIP snapshot", async () => {
+    mockState.decisions.length = 0;
+    mockState.reclaims.length = 0;
+    mockState.listResult = {
+      revision: 1,
+      pendingCount: 1,
+      items: [pendingItem],
       activeFences: [
         {
           fenceId: "wtf_1",
@@ -283,6 +371,7 @@ describe("WorktreePublish UI", () => {
     await expect.element(screen.getByText("Mac Mini")).toBeVisible();
     await expect.element(screen.getByText("notes.md")).toBeVisible();
     await expect.element(screen.getByText(".env (protected_path)")).toBeVisible();
+    await expect.element(screen.getByText(/default branch is checked again/)).toBeVisible();
 
     // Opt in safe untracked file notes.md and click Push WIP snapshot
     await screen.getByRole("checkbox").click();

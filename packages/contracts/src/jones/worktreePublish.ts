@@ -55,6 +55,12 @@ export const WorktreePublishStatus = Schema.Literals([
 ]);
 export type WorktreePublishStatus = typeof WorktreePublishStatus.Type;
 
+/**
+ * Failure code of a request that ended without anyone knowing whether it was published. A code and
+ * not a status, because older clients cannot read a status they do not know.
+ */
+export const WORKTREE_PUBLISH_OUTCOME_UNKNOWN = "publish_outcome_unknown";
+
 export const WorktreePublishDecision = Schema.Literals([
   "push_branch",
   "push_wip_snapshot",
@@ -196,7 +202,10 @@ export const WorktreePublishPreflight = Schema.Struct({
   isDefaultBranch: Schema.Boolean,
   hasDirtyTracked: Schema.Boolean,
   stagedFiles: Schema.Array(WorktreePublishFileEntry),
+  /** Every staged change a snapshot holds. A shorter list was cut. Older servers do not say. */
+  stagedCount: Schema.optionalKey(count),
   unstagedFiles: Schema.Array(WorktreePublishFileEntry),
+  unstagedCount: Schema.optionalKey(count),
   untrackedCandidates: Schema.Array(WorktreePublishFileEntry),
   omittedFiles: Schema.Array(WorktreePublishOmittedEntry),
   ignoredCount: count,
@@ -278,6 +287,7 @@ export type WorktreePublishOwnerListResult = typeof WorktreePublishOwnerListResu
 
 export const WorktreePublishOwnerDecideInput = Schema.Struct({
   decision: WorktreePublishDecision,
+  /** Names the review being approved. Without it an approval is answered as stale. */
   expectedBindingDigest: Schema.optionalKey(sha256Hex),
   approvedUntrackedPaths: Schema.optionalKey(
     Schema.Array(safePath).check(Schema.isMaxLength(MAX_WORKTREE_PUBLISH_UNTRACKED_PATHS)),

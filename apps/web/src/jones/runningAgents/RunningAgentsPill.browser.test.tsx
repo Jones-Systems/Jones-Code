@@ -4,13 +4,15 @@ import {
   describeJarvisDeliveryReason,
   type DesktopJarvisStatusBridge,
   type JarvisControlRequest,
+  type JarvisControlResult,
   type JarvisDispatcherTarget,
   type JarvisStatusSnapshot,
 } from "@t3tools/contracts/jones/jarvisStatus";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
+import { ToastProvider } from "../../components/ui/toast";
 import { RunningAgentsPillAppearanceControls } from "../sidebarAppearance/RunningAgentsPillAppearanceControls";
 import {
   THREAD_BOARD_APPEARANCE_KEY,
@@ -562,6 +564,115 @@ it("supports keyboard dismissal and disables menu actions while a command is pen
   await expect.element(pause).not.toHaveAttribute("aria-disabled", "true");
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByRole("menu")).not.toBeInTheDocument();
+});
+
+const menuLabels = () =>
+  [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+
+it("puts Missed Me first and shows it only when connected Jarvis reports it", async () => {
+  const ready = { availability: "connected", captureState: "ready" } as const;
+  using bridge = mockJarvisBridge(ready);
+  await using screen = await render(<LivePill />, { router: false });
+  const pill = screen.container.querySelector<HTMLElement>("[data-running-agents]")!;
+  await expect.poll(() => pill.dataset.jarvisState).toBe("ready");
+  await userEvent.click(pill, { button: "right" });
+  // An older Jarvis omits the field, so its menu is unchanged.
+  await expect.poll(menuLabels).toEqual(["Pause Jarvis", "Turn Off Jarvis"]);
+
+  const missed = page.getByRole("menuitem", { name: "Missed Me", exact: true });
+  await bridge.emit({ ...ready, missedReportAvailable: true });
+  await expect.poll(menuLabels).toEqual(["Missed Me", "Pause Jarvis", "Turn Off Jarvis"]);
+  await expect.element(missed).not.toHaveAttribute("aria-disabled", "true");
+
+  await bridge.emit({ ...ready, captureState: "muted", missedReportAvailable: true });
+  await expect.poll(menuLabels).toEqual(["Missed Me", "Resume Jarvis", "Turn Off Jarvis"]);
+  await expect.element(missed).not.toHaveAttribute("aria-disabled", "true");
+
+  await bridge.emit({ ...ready, missedReportAvailable: false });
+  await expect.poll(menuLabels).toEqual(["Missed Me", "Pause Jarvis", "Turn Off Jarvis"]);
+  await expect.element(missed).toHaveAttribute("aria-disabled", "true");
+  await act(async () => (missed.element() as HTMLElement).click());
+  expect(bridge.control).not.toHaveBeenCalled();
+
+  await bridge.emit({ availability: "offline", captureState: null });
+  await expect.poll(menuLabels).toEqual(["Start Jarvis"]);
+});
+
+it("sends one Missed Me request from the keyboard and says what became of it", async () => {
+  const status = {
+    availability: "connected",
+    captureState: "ready",
+    missedReportAvailable: true,
+  } as const;
+  const applied = { ok: true, outcome: "applied", status } as const;
+  const rejected = { ok: false, outcome: "rejected", status } as const;
+  const id = "c78fef68-7ed0-43e1-95b5-0ef032f86146";
+  using bridge = mockJarvisBridge(status);
+  await using screen = await render(
+    <ToastProvider>
+      <LivePill />
+    </ToastProvider>,
+  );
+  const pill = screen.container.querySelector<HTMLElement>("[data-running-agents]")!;
+  await expect.poll(() => pill.dataset.jarvisState).toBe("ready");
+  const toastTexts = () =>
+    [
+      ...document.querySelectorAll('[data-slot="toast-title"], [data-slot="toast-description"]'),
+    ].map((node) => node.textContent);
+
+  const cases: ReadonlyArray<readonly [JarvisControlResult | Error, string, string]> = [
+    [
+      { ...applied, missedReport: { id, seconds: 120, heard: ["hey chase", "<b>a jace</b>"] } },
+      "Saved the last 2 minutes",
+      "Jarvis heard: “hey chase”, “<b>a jace</b>”",
+    ],
+    [
+      { ...applied, missedReport: { id, seconds: 45, heard: [] } },
+      "Saved the last 45 seconds",
+      "Jarvis didn't hear anything close to a start phrase",
+    ],
+    [
+      { ...rejected, missedReason: "history_off" },
+      "Nothing was saved",
+      "Jarvis debug history is turned off.",
+    ],
+    [
+      new Error("bridge failed"),
+      "Could not confirm the report",
+      "Jarvis may or may not have saved it.",
+    ],
+    [
+      { ...rejected, missedReason: "nothing_recorded" },
+      "Nothing was saved",
+      "Jarvis has no recent audio to keep.",
+    ],
+    [
+      { ...rejected, missedReason: "storage_full" },
+      "Nothing was saved",
+      "Jarvis is out of storage space for reports.",
+    ],
+    [
+      { ok: false, outcome: "unknown", status },
+      "Could not confirm the report",
+      "Jarvis may or may not have saved it.",
+    ],
+  ];
+  for (const [index, [result, title, description]] of cases.entries()) {
+    if (result instanceof Error) bridge.control.mockRejectedValueOnce(result);
+    else bridge.control.mockResolvedValueOnce(result);
+    await act(async () => pill.focus());
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    const missed = page.getByRole("menuitem", { name: "Missed Me", exact: true });
+    await expect.element(missed).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(missed).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    // The newest toast comes first.
+    await expect.poll(() => toastTexts().slice(0, 2)).toEqual([title, description]);
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+    expect(bridge.control).toHaveBeenCalledTimes(index + 1);
+    expect(bridge.control).toHaveBeenLastCalledWith({ action: "report_missed" });
+  }
 });
 
 it("persists running-agents pill default style, backing, and Jarvis recording style controls", async () => {

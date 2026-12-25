@@ -9500,6 +9500,7 @@ export const layer = Layer.effect(
 
     const getThread: ProjectionStoreV2Shape["getThread"] = Effect.fn("ProjectionStore.getThread")(
       function* (threadId) {
+        yield* Effect.annotateCurrentSpan(routineSpan);
         const thread = yield* selectThread(threadId);
         if (thread === null) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
         return thread;
@@ -9525,6 +9526,7 @@ export const layer = Layer.effect(
     const requireThread = Effect.fn("ProjectionStore.requireThread")(function* (
       threadId: ThreadId,
     ) {
+      yield* Effect.annotateCurrentSpan(routineSpan);
       const rows = yield* sql<{ readonly thread_id: string }>`
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1
       `;
@@ -10720,8 +10722,10 @@ export const layer = Layer.effect(
         WHEN item.inline_work_output = 1 THEN item.payload_json LIKE '%htmlRender%'
           OR item.payload_json LIKE ${`%${MCP_APP_OUTPUT_KEY}%`}
           OR item.payload_json LIKE '%preview_recording_stop%'
+          OR item.payload_json LIKE '%preview_save_download%'
         WHEN octet_length(item.payload_json) <= 65536
           THEN item.payload_json LIKE '%preview_recording_stop%'
+            OR item.payload_json LIKE '%preview_save_download%'
         ELSE 0 END`;
       const itemInRuns = runOrdinalBetween("item.run_id", from, through);
       // A window that skips early runs is usually a few runs, so check the run first and
@@ -14008,6 +14012,7 @@ export const layer = Layer.effect(
       forks: ReadonlyArray<ShellForkRow>,
       runs: ReadonlyArray<ShellForkRunRow>,
     ) {
+      yield* Effect.annotateCurrentSpan(routineSpan);
       const bySource = Map.groupBy(runs, (run) => run.thread_id);
       for (const source of bySource.values()) {
         source.sort((a, b) => a.ordinal - b.ordinal);
@@ -14039,6 +14044,7 @@ export const layer = Layer.effect(
 
     const pendingBackgroundDataByThreadId = Effect.fn(
       "ProjectionStore.pendingBackgroundDataByThreadId",
+      { attributes: routineSpan },
     )(function* (input: {
       readonly providerThreadRows: ReadonlyArray<PayloadRow & { readonly thread_id: string }>;
       readonly pendingTurnItemRows: ReadonlyArray<ShellPendingTurnItemRow>;
@@ -14668,6 +14674,7 @@ export const layer = Layer.effect(
     const readShellRows = Effect.fn("ProjectionStore.readShellRows")(function* (
       threadRows: ReadonlyArray<ShellThreadRow>,
     ) {
+      yield* Effect.annotateCurrentSpan(routineSpan);
       if (threadRows.length === 0) return null;
       const threadIds: Array<ThreadId> = [];
       const forkIds: Array<ThreadId> = [];
@@ -14698,6 +14705,7 @@ export const layer = Layer.effect(
     const decodeShells = Effect.fn("ProjectionStore.decodeShells")(function* (
       rows: Effect.Success<ReturnType<typeof readShellRows>>,
     ) {
+      yield* Effect.annotateCurrentSpan(routineSpan);
       if (rows === null) return [];
       // Let the server run pending I/O between a large capture and its decode.
       // Both the rows and their sequence were fixed by the capture transaction.
