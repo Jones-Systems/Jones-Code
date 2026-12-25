@@ -876,6 +876,71 @@ it.live("a wake that attaches a worktree keeps the results its siblings still ow
   ),
 );
 
+it.live.each(["declined", "never picked up"] as const)(
+  "a result being steered into the caller survives the attach, and the queue goes on: %s",
+  (unreadSteer) =>
+    Delegation.scenario(
+      (f) =>
+        Effect.gen(function* () {
+          const child = yield* f.delegate("mid-steer");
+          yield* child.finish;
+          yield* f.provider.steerOffered;
+          yield* f.attach(f.provider.declineSteer);
+          // The result and the follow-up each get one turn.
+          const ended = new Set<RunId>();
+          for (const label of ["the first turn after the attach", "the second turn"]) {
+            const next = (p: OrchestrationV2ThreadProjection) =>
+              p.runs.slice(1).find(({ id }) => !ended.has(id) && f.runWithTurn(id)(p));
+            const run = next(yield* f.waitFor(label, (p) => next(p) !== undefined))!;
+            ended.add(run.id);
+            yield* f.provider.complete(Delegation.parentId);
+            yield* f.waitFor(
+              `${label} to end`,
+              (p) => p.runs.find(({ id }) => id === run.id)?.status === "completed",
+            );
+          }
+          const settled = yield* f.waitFor(
+            "the result to be delivered",
+            (p) => Delegation.delivery(p, child.taskId) === "delivered",
+          );
+          assert.lengthOf(Delegation.wakeRuns(settled), 1);
+          assert.equal(Delegation.followUpRun(settled)?.status, "completed");
+          assert.isTrue(settled.runs.every(({ status }) => Delegation.isEnded(status)));
+        }),
+      unreadSteer,
+    ),
+);
+
+it.live.each([
+  { unreadSteer: "declined", moment: "before the attach" },
+  { unreadSteer: "declined", moment: "after the attach" },
+  { unreadSteer: "never picked up", moment: "before the attach" },
+  { unreadSteer: "never picked up", moment: "after the attach" },
+] as const)(
+  "an owner's Stop discards a result being steered into the caller: $unreadSteer, $moment",
+  ({ unreadSteer, moment }) =>
+    Delegation.scenario(
+      (f) =>
+        Effect.gen(function* () {
+          const child = yield* f.delegate("stopped-mid-steer");
+          yield* child.finish;
+          yield* f.provider.steerOffered;
+          const stop = f.stop.pipe(Effect.andThen(f.provider.declineSteer));
+          if (moment === "after the attach") yield* f.attach(stop);
+          else yield* stop;
+          const stopped = yield* f.waitFor(
+            "the result to be discarded",
+            (p) =>
+              p.runs.every(({ status }) => Delegation.isEnded(status)) &&
+              Delegation.delivery(p, child.taskId) === "disposed",
+          );
+          assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
+          assert.lengthOf(stopped.runs, 1);
+        }),
+      unreadSteer,
+    ),
+);
+
 /** The stopped thread stays quiet when a child that outran its own Stop reports. */
 const expectDiscarded = Effect.fn("ActiveWorkspaceHandoff.expectDiscarded")(function* (
   fixture: Delegation.Fixture,
