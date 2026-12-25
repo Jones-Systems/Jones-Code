@@ -272,6 +272,8 @@ click **Consume Superwhisper recording** with setup pending. Expect a red
 Click again during either state, recording or post-processing. Cancellation
 should restore the waveform without sending, even after a delayed setup reply.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
+A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
+transcribe it again; the second transcript is sent, or the first if none comes.
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
