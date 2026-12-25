@@ -618,14 +618,16 @@ const launchedAtPeer = {
 
 /**
  * An agent in a thread launches through the real handler, launch service and orchestrator.
- * The linked environment is a stub that accepts every launch and reports it completed.
+ * The linked environment is a stub that accepts every launch, reports it completed and never
+ * answers a group join.
  */
 const launchingAgent = Effect.fn("test.launchingAgent")(function* (
   peerRefuses: () => boolean = () => false,
 ) {
   const h = makeClientLaunchHarness({ serverSettings: { threadGroupsEnabled: true } });
   const notices = yield* Queue.unbounded<{ readonly text: string; readonly replayed: boolean }>();
-  const peerCalls: Array<{ readonly tool: string; readonly params: unknown }> = [];
+  const groupClaims = yield* Queue.unbounded<{ readonly replayed: boolean }>();
+  const groupJoins = yield* Queue.unbounded<unknown>();
   const waits: Array<ThreadId> = [];
   const observed = Layer.effect(
     Threads.ThreadManagementService,
@@ -644,26 +646,28 @@ const launchingAgent = Effect.fn("test.launchingAgent")(function* (
               command.type === "message.dispatch" &&
               command.commandId.startsWith("server:launch-notice:")
                 ? Queue.offer(notices, { text: command.text, replayed: replayed === true })
-                : Effect.void,
+                : command.type === "thread.group.set" &&
+                    command.commandId.startsWith("spawn-group:launch:")
+                  ? Queue.offer(groupClaims, { replayed: replayed === true })
+                  : Effect.void,
             ),
           ),
     })),
   ).pipe(Layer.provideMerge(h.layer));
   const peers = Layer.mock(PeerForwarding.PeerForwarding)({
     call: (_scope, called, _environmentId, params) =>
-      Effect.suspend(() => {
-        peerCalls.push({ tool: called.name, params });
-        return peerRefuses()
-          ? Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "remote_admission_pending",
-                message: "The receiving owner has not decided.",
-              }),
-            )
-          : Effect.succeed(
-              (called.name === "t3_thread_launch" ? launchedAtPeer : { sequence: 1 }) as never,
-            );
-      }),
+      Effect.suspend(() =>
+        called.name === "t3_thread_group"
+          ? Queue.offer(groupJoins, params).pipe(Effect.andThen(Effect.never))
+          : peerRefuses()
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "remote_admission_pending",
+                  message: "The receiving owner has not decided.",
+                }),
+              )
+            : Effect.succeed(launchedAtPeer as never),
+      ),
     waitForThread: (_scope, _environmentId, input) =>
       Effect.sync(() => {
         waits.push(input.threadId);
@@ -705,15 +709,21 @@ const launchingAgent = Effect.fn("test.launchingAgent")(function* (
     },
   };
   const threads = Context.get(services, Threads.ThreadManagementService);
+  const next = <A, B>(queue: Queue.Dequeue<A>, none: B) =>
+    Queue.take(queue).pipe(
+      Effect.timeoutOption("5 seconds"),
+      TestClock.withLive,
+      Effect.map(Option.getOrElse(() => none)),
+    );
   return {
     threads,
     launch: (input: Schema.JsonObject) => launchAs(scope, input),
     /** The next notice to the caller, as the orchestrator answered it. */
-    nextNotice: Queue.take(notices).pipe(
-      Effect.timeoutOption("5 seconds"),
-      TestClock.withLive,
-      Effect.map(Option.getOrElse(() => ({ text: "no notice", replayed: false }))),
-    ),
+    nextNotice: next(notices, { text: "no notice", replayed: false }),
+    /** The next time a linked launch claimed the caller's group, and the next join it asked for. */
+    nextGroupClaim: next(groupClaims, "no claim"),
+    nextGroupJoin: next(groupJoins, "no join"),
+    otherGroupJoins: Queue.size(groupJoins),
     callerNotices: threads
       .getThreadProjection(callerId)
       .pipe(
@@ -724,7 +734,6 @@ const launchingAgent = Effect.fn("test.launchingAgent")(function* (
     callerGroup: threads
       .getThreadShell(callerId)
       .pipe(Effect.map((caller) => caller?.group ?? null)),
-    peerCalls,
     waits,
   };
 });
@@ -769,21 +778,17 @@ it.effect("a launch on a linked environment wakes its caller once and joins its 
     assert.include(notice.text, "ended: completed");
     assert.include(notice.text, `environmentId ${peerId}`);
     assert.isFalse(notice.replayed);
+    const join = yield* agent.nextGroupJoin;
+    const group = yield* agent.callerGroup;
+    assert.equal(group?.name, "Dispatcher");
+    assert.deepEqual(join, { threadId: launchedAtPeer.threadId, action: "group", group });
+    assert.deepEqual(yield* agent.nextGroupClaim, { replayed: false });
     yield* agent.launch(input);
     assert.isTrue((yield* agent.nextNotice).replayed);
     assert.lengthOf(yield* agent.callerNotices, 1);
-    const group = yield* agent.callerGroup;
-    assert.equal(group?.name, "Dispatcher");
     // The retry leaves the group to the user.
-    assert.deepEqual(
-      agent.peerCalls.filter((call) => call.tool !== "t3_thread_launch"),
-      [
-        {
-          tool: "t3_thread_group",
-          params: { threadId: launchedAtPeer.threadId, action: "group", group },
-        },
-      ],
-    );
+    assert.deepEqual(yield* agent.nextGroupClaim, { replayed: true });
+    assert.equal(yield* agent.otherGroupJoins, 0);
   }),
 );
 

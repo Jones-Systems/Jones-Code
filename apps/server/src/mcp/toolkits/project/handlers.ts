@@ -900,6 +900,7 @@ const handlers = (
         )
           return launched;
         // The machine there refuses while its Thread groups is off, and an older one has no such tool.
+        // Jones: its answer can take a minute, so the launch does not wait for it.
         yield* SpawnGroup.groupSpawnedThread(
           scope,
           threads,
@@ -911,7 +912,7 @@ const handlers = (
               group,
             }),
           `${environmentId}:${launched.threadId}`,
-        );
+        ).pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
         return launched;
       }).pipe(Effect.orElseSucceed(() => launched)),
   ),
