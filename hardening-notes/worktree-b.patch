@@ -1,7 +1,7 @@
 From 041d44349e91c8ace0c3f78fc73a1188f4af9949 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:58:11 +0000
-Subject: [PATCH 1/2] fix(web): say when clearing older requests could not
+Subject: [PATCH 1/3] fix(web): say when clearing older requests could not
  check every request
 
 "Clear older" on the Requests page reads the held requests page by page and
@@ -205,7 +205,7 @@ index 1ea24e2ee7..4e89c5bb79 100644
 From 9e319ef9c600b2106a2df247e5c031c03fe3b878 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:59:02 +0000
-Subject: [PATCH 2/2] fix(web): keep older requests listed while the Requests
+Subject: [PATCH 2/3] fix(web): keep older requests listed while the Requests
  page refreshes
 
 The Requests page follows each linked computer with a long poll of at most 50
@@ -351,6 +351,176 @@ index 4e89c5bb79..db06035c0d 100644
              }
            : {}),
        });
+-- 
+2.43.0
+
+
+From 6264ae08ea70a4e0944e3aaea8a16fb17d168f88 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 12:59:54 +0000
+Subject: [PATCH 3/3] fix(web): keep following a linked computer's requests
+ after a failed read
+
+The feed behind approval notices and launch results only survived a failed long
+poll. When the read of the feed's head, of the capabilities or of the held
+requests failed once, the feed ended until the window was hidden and shown again
+or the computer reconnected. The page advised to refresh, but Refresh only
+removed the warning; no notices came after it.
+
+Every read of the feed is now repeated with the same growing delay as the long
+poll. The warning stays while it fails, so an old list of held requests does not
+pass as current. A failed read of the held requests after a failed poll was
+ignored before; it is repeated and reported as well.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../jones/remoteAdmission/controller.test.ts  | 48 +++++++++++++++++++
+ .../src/jones/remoteAdmission/controller.ts   | 46 ++++++++++++------
+ 2 files changed, 79 insertions(+), 15 deletions(-)
+
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+index 5171d3ae1e..ed152291a0 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+@@ -844,3 +844,51 @@ it("reads the opened older pages again on every feed refresh instead of dropping
+     await feed;
+   }
+ });
++
++it.each(["the first head", "the held requests at start", "the held requests after a change"])(
++  "keeps the result feed alive and says so while %s cannot be read",
++  async (failing) => {
++    let broken = failing === "the first head";
++    let held = [heldItem("first")];
++    let poll = Promise.withResolvers<ChangeBatch>();
++    const unavailable = "Receiver result updates are unavailable.";
++    const client = clientOf({
++      head: async () => {
++        if (broken) throw new Error("connection lost");
++        return "head";
++      },
++      page: async (view) => {
++        if (view === "current" && broken) throw new Error("connection lost");
++        return pageOf(view === "current" ? held : []);
++      },
++      changes: vi.fn<ReviewClient["changes"]>((after, signal) =>
++        Promise.race([poll.promise, untilAborted(after, signal)]),
++      ),
++    });
++    const controller = createReviewController(client, { feedRetryBaseMs: 1, feedRetryMaxMs: 2 });
++    await controller.load("done");
++    if (failing === "the held requests at start") broken = true;
++    const feed = controller.watchResults();
++    const incoming = () => controller.getSnapshot().incoming.map((entry) => entry.record.id);
++    try {
++      if (failing === "the held requests after a change") {
++        await vi.waitFor(() => expect(client.changes).toHaveBeenCalledOnce());
++        expect(incoming()).toEqual(["first"]);
++        broken = true;
++        const change = poll;
++        poll = Promise.withResolvers();
++        change.resolve({ cursor: "changed", revision: "revision-2", results: [] });
++      }
++      held = [heldItem("second")];
++      await vi.waitFor(() => expect(controller.getSnapshot().error).toContain(unavailable));
++      const polls = vi.mocked(client.changes).mock.calls.length;
++      broken = false;
++      await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(polls + 1));
++      expect(incoming()).toEqual(["second"]);
++      expect(controller.getSnapshot().error).toBeNull();
++    } finally {
++      controller.stopResults();
++      await feed;
++    }
++  },
++);
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+index db06035c0d..5d8d5f8338 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+@@ -1031,23 +1031,42 @@ export function createReviewController(
+       if (feed) return;
+       const owner = new AbortController();
+       feed = owner;
++      let retryDelayMs = feedRetryBaseMs;
++      /** Says that updates are unavailable and waits longer each time; false once stopped. */
++      const waitForRetry = async () => {
++        publish({ error: FEED_UNAVAILABLE_ERROR });
++        const waited = await waitForAbortOrDelay(retryDelayMs, owner.signal);
++        retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
++        return waited && !owner.signal.aborted;
++      };
++      /** Repeats a failed read, so one failure neither ends the feed nor hides an old list. */
++      const untilRead = async <T>(read: () => Promise<T>): Promise<T | null> => {
++        while (!owner.signal.aborted) {
++          try {
++            return await read();
++          } catch {
++            if (owner.signal.aborted || !(await waitForRetry())) break;
++          }
++        }
++        return null;
++      };
++      const reconcile = () => untilRead(() => reconcileFeed(owner.signal));
+       try {
+-        const capabilities = await client.capabilities();
+-        if (owner.signal.aborted) return;
++        const capabilities = await untilRead(() => client.capabilities());
++        if (capabilities === null || owner.signal.aborted) return;
+         observeCapabilities(capabilities);
+         if (!capabilities.canDecide || !capabilities.features.has("changeFeed")) return;
+         // First admission starts at head. Retained history never creates a toast.
+         if (cursor === null) {
+-          const head = await client.head();
+-          if (owner.signal.aborted) return;
++          const head = await untilRead(() => client.head());
++          if (head === null || owner.signal.aborted) return;
+           cursor = head;
+         }
+         persistAttention();
+         // Current holds are actionable on reconnect even when no later change arrives.
+         // The head cursor still prevents first-load replay of old creation results.
+-        await reconcileFeed(owner.signal);
++        await reconcile();
+         let historyReset = false;
+-        let retryDelayMs = feedRetryBaseMs;
+         while (!owner.signal.aborted) {
+           let batch: ChangeBatch;
+           try {
+@@ -1069,18 +1088,15 @@ export function createReviewController(
+               // that a decision or launch had no effect. Preserve attention and
+               // uncertainty, restart once at head, and reconcile the current pages.
+               historyReset = true;
+-              const head = await client.head();
+-              if (owner.signal.aborted) break;
++              const head = await untilRead(() => client.head());
++              if (head === null || owner.signal.aborted) break;
+               cursor = head;
+               persistAttention();
+-              await reconcileFeed(owner.signal);
++              await reconcile();
+               continue;
+             }
+-            publish({ error: FEED_UNAVAILABLE_ERROR });
+-            const shouldRetry = await waitForAbortOrDelay(retryDelayMs, owner.signal);
+-            if (!shouldRetry || owner.signal.aborted) break;
+-            retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
+-            await reconcileFeed(owner.signal).catch(() => undefined);
++            if (!(await waitForRetry())) break;
++            await reconcile();
+             continue;
+           }
+           if (owner.signal.aborted) break;
+@@ -1122,7 +1138,7 @@ export function createReviewController(
+             ...(recheckNotices !== state.recheckNotices ? { recheckNotices } : {}),
+           });
+           persistAttention();
+-          await reconcileFeed(owner.signal);
++          await reconcile();
+         }
+       } catch {
+         if (!owner.signal.aborted)
 -- 
 2.43.0
 

@@ -1,7 +1,7 @@
 From cf66c5fb998fd2398f3930ffc5e663dd2fe094a3 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:56:35 +0000
-Subject: [PATCH] fix(ci): choose PR jobs from the merge that CI tests
+Subject: [PATCH 1/2] fix(ci): choose PR jobs from the merge that CI tests
 
 A pull request's jobs were chosen from the diff between main's tip in the
 event and the pull request's head. For a branch behind main that diff also
@@ -244,6 +244,93 @@ index 14ff9c0b8a..d05fe27941 100644
  test("missing PR object recovery fails closed on unbound identity, missing commits and racing metadata", () => {
    const repo = { ...event.repository, id: 123 };
    const pr = {
+-- 
+2.43.0
+
+
+From 207ee7c917baaddbdd22134973fae2121b15bb48 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 12:59:57 +0000
+Subject: [PATCH 2/2] fix(ci): run the server tests that load web and mobile
+ sources
+
+Two server tests read files outside the server package. The settlement
+restore test runs the mobile undo action, and the upstream pointer test reads
+the web page for a failed start. A pull request that changed only one of those
+files did not run the server tests, so a break would show first on main.
+
+Both now select the server tests. The test that looks for such reads missed
+the first one because it did not recognise vi.importActual with a type
+argument; it does now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ scripts/jones/ci/linux-changes.cjs                | 4 ++++
+ scripts/jones/ci/linux-changes.diff.node-test.mjs | 4 +++-
+ scripts/jones/ci/selection.node-test.cjs          | 5 +++++
+ 3 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/jones/ci/linux-changes.cjs b/scripts/jones/ci/linux-changes.cjs
+index c459ce8b84..60d3edcdab 100644
+--- a/scripts/jones/ci/linux-changes.cjs
++++ b/scripts/jones/ci/linux-changes.cjs
+@@ -84,6 +84,10 @@ const UNDECLARED_PATH_READS = [
+     /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|updates)\//,
+     ["t3"],
+   ],
++  // A server test runs the mobile settlement undo against the real server service.
++  [/^apps\/mobile\/src\/jones\/settlementRestore\/(action|promisePorts\.testkit)\.ts$/, ["t3"]],
++  // The server's upstream pointer test reads the page a failed web start shows.
++  [/^apps\/web\/src\/lib\/bootError\.ts$/, ["t3"]],
+   // Desktop update tests import the native update fixtures.
+   [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
+   // The root Vite config, which the server and scripts test configs load, imports
+diff --git a/scripts/jones/ci/linux-changes.diff.node-test.mjs b/scripts/jones/ci/linux-changes.diff.node-test.mjs
+index 9ff6137f55..7db951fd56 100644
+--- a/scripts/jones/ci/linux-changes.diff.node-test.mjs
++++ b/scripts/jones/ci/linux-changes.diff.node-test.mjs
+@@ -202,7 +202,7 @@ const SPECIFIERS = [
+   new RegExp(String.raw`\bimport\s*\(\s*(?:\/\*[^]*?\*\/\s*)?${LITERAL}`, "g"),
+   new RegExp(String.raw`\brequire(?:\.resolve)?\s*\(\s*${LITERAL}`, "g"),
+   new RegExp(
+-    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*\(\s*${LITERAL}`,
++    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*(?:<[^]{0,4000}?>\s*)?\(\s*${LITERAL}`,
+     "g",
+   ),
+   new RegExp(String.raw`\bimport\.meta\.resolve\s*\(\s*${LITERAL}`, "g"),
+@@ -598,6 +598,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends
+       "export * from './reexport';",
+       "await import(/* @vite-ignore */ './dynamic');",
+       "vi.mock('./mocked');",
++      "vi.importActual<{ omit: Omit<Shape, 'type'> }>('./typed');",
+       "new URL('../asset.json', import.meta.url);",
+     ].join("\n"),
+   ).map(({ specifier }) => specifier);
+@@ -607,6 +608,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends
+     "./mocked",
+     "./real",
+     "./reexport",
++    "./typed",
+   ]);
+   // Resolution stays near complete, so an empty graph cannot pass vacuously.
+   const resolvedShare = 1 - graph.unresolved.length / graph.relativeReferences;
+diff --git a/scripts/jones/ci/selection.node-test.cjs b/scripts/jones/ci/selection.node-test.cjs
+index d05fe27941..422207ff52 100644
+--- a/scripts/jones/ci/selection.node-test.cjs
++++ b/scripts/jones/ci/selection.node-test.cjs
+@@ -130,6 +130,11 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
+     ["packages/provider-testing/src/TestProviderHost.ts", ["@t3tools/evals"]],
+     // apps/mobile/app.config.test.ts
+     ["apps/web/public/.well-known/assetlinks.json", ["test_mobile"]],
++    // apps/server/src/jones/settlementRestore/SettlementRestore.integration.test.ts
++    ["apps/mobile/src/jones/settlementRestore/action.ts", ["test_mobile", "test_server"]],
++    ["apps/mobile/src/jones/settlementRestore/promisePorts.testkit.ts", ["test_server"]],
++    // apps/server/src/jones/upstreamPointers.test.ts
++    ["apps/web/src/lib/bootError.ts", ["test_web", "test_server"]],
+     // apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts
+     ["scripts/jones/updates/paired-executor-fixture.mjs", ["test_desktop", "test_server"]],
+     // apps/server/vite.config.ts
 -- 
 2.43.0
 

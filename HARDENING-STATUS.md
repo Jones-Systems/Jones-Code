@@ -111,6 +111,12 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 - Running: A finishes CI-1 on `-ci-changed-paths` (branch only). B second-checks RT-4 and RT-5 and fixes R-2 on
   `-requests-page` (branch only); #2092 is merged, so that controller is free.
 - Still taken: CI-2 `ci.yml` #1921, WEB-5 #2054, nativeWriterFence #2074.
+- MOB-3 decided by the lead: STANDS, low. An ordinary request leaves the list "Other dispatcher requests and drafts" once
+  the Dispatcher accepted it, so the list was never the way back to a working Dispatcher; an accepted answer stays there
+  for good and cannot be dismissed. One-line fix in `MobileOrchestratorScreen.tsx:232`, saved as
+  `MOB-3-one-line.diff` below. Repro fails on `daeec51de1`; with the line all 97 tests of the file pass. Report only:
+  the only test file that mounts the screen, `OrchestratorComposer.test.tsx`, is changed by #2070, and the mobile test
+  cap has about 4 lines left.
 
 ## In progress (older list)
 

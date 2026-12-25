@@ -1,0 +1,13 @@
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/MobileOrchestratorScreen.tsx b/apps/mobile/src/jones/mobileOrchestrator/MobileOrchestratorScreen.tsx
+index fa82398cad..43ec1749a5 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/MobileOrchestratorScreen.tsx
++++ b/apps/mobile/src/jones/mobileOrchestrator/MobileOrchestratorScreen.tsx
+@@ -229,7 +229,7 @@ export function MobileOrchestratorScreen() {
+   }
+   if (AsyncResult.isSuccess(preferences)) {
+     for (const reply of preferences.value.mobileOrchestratorReplies ?? []) {
+-      requestDraftKeys.add(orchestratorDraftKey(reply));
++      if (reply.state !== "accepted") requestDraftKeys.add(orchestratorDraftKey(reply));
+     }
+   }
+   const otherDrafts = [...requestDraftKeys].flatMap((key) => {
