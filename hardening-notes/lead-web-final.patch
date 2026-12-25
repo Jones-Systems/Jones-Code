@@ -1,0 +1,1035 @@
+From 907f58f4a7bfb9160a8464ed5964102b7d4185c6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:02:41 +0000
+Subject: [PATCH 1/6] perf(web): stop redrawing the idle sidebar every second
+
+The sidebar status filter read the one-second clock, so the whole sidebar
+rendered and classified every thread again each second while its window was
+visible, even when nothing had changed: 6 renders and about 300 ms of work in
+6 idle seconds with 900 threads.
+
+Only two things in the filter depend on the time: the activity window, whose
+smallest unit is a minute, and the end of a snooze. Follow the minute clock for
+the first and render for the second only when a listed thread wakes. The second
+clock is still checked, so a woken thread shows up as soon as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../src/components/Sidebar.browser.test.tsx   |  5 ---
+ .../useThreadStatusFilter.browser.test.tsx    | 33 +++++++++++++++++++
+ .../useThreadStatusFilter.ts                  | 23 +++++++++++--
+ 3 files changed, 53 insertions(+), 8 deletions(-)
+
+diff --git a/apps/web/src/components/Sidebar.browser.test.tsx b/apps/web/src/components/Sidebar.browser.test.tsx
+index fce19f61be..598ed49613 100644
+--- a/apps/web/src/components/Sidebar.browser.test.tsx
++++ b/apps/web/src/components/Sidebar.browser.test.tsx
+@@ -35,7 +35,6 @@ import { DraftId, useComposerDraftStore } from "../composerDraftStore";
+ import { makeThreadFixture } from "../test-fixtures";
+ import { useHandleNewThread } from "../hooks/useHandleNewThread";
+ import { useNowMinute } from "../hooks/useNowMinute";
+-import { useNowSecond } from "../hooks/useNowSecond";
+ import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
+ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+ import {
+@@ -91,7 +90,6 @@ vi.mock("../jones/navigation/steadySidebar", () => ({
+ }));
+ vi.mock("../hooks/useHandleNewThread", { spy: true });
+ vi.mock("../hooks/useNowMinute", { spy: true });
+-vi.mock("../hooks/useNowSecond", { spy: true });
+ vi.mock("../hooks/useThreadRouteTarget", { spy: true });
+ vi.mock("./sidebar/SidebarThreadRow", { spy: true });
+ vi.mock("../state/session", { spy: true });
+@@ -792,13 +790,10 @@ describe("sidebar render isolation", () => {
+     const activeProject = project("active");
+     const threads = Array.from({ length: 6 }, (_, index) => threadShell(activeProject.id, index));
+     vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+-    // The status filter also renders the sidebar on each new second.
+-    vi.mocked(useNowSecond).mockReturnValue(Date.parse("2026-01-01T00:00:00.000Z"));
+     vi.mocked(useProjects).mockReturnValue([activeProject]);
+     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+     stack.defer(() => {
+       vi.mocked(useNowMinute).mockReset();
+-      vi.mocked(useNowSecond).mockReset();
+       vi.mocked(useProjects).mockReset();
+       vi.mocked(useQuietThreadShells).mockReset();
+     });
+diff --git a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx
+index 94c6b9356f..e54b02a3d4 100644
+--- a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx
++++ b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx
+@@ -1,5 +1,6 @@
+ import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+ import * as DateTime from "effect/DateTime";
++import { Profiler } from "react";
+ import {
+   __setClientSettingsForTests,
+   __resetClientSettingsPersistenceForTests,
+@@ -306,6 +307,38 @@ describe.each(["current", "legacy"] as const)("%s activity window selection", (l
+     },
+   );
+ 
++  it("renders when a snooze ends, not on every second before that", async () => {
++    await using _fixture = await setupTest();
++    using _timers = fakeTimers();
++    vi.setSystemTime(new Date("2026-10-17T15:00:00.000Z"));
++    const snoozed = {
++      ...thread,
++      hasPendingUserInput: true,
++      pendingUserInputAt: visited,
++      snoozedAt: completed,
++      snoozedUntil: "2026-10-17T15:00:20.500Z",
++    };
++    const onRender = vi.fn();
++    await act(async () =>
++      root.rerender(
++        <Profiler id="selection" onRender={onRender}>
++          <Selection threads={[snoozed]} layout={layout} filter="input" selected={null} />
++        </Profiler>,
++      ),
++    );
++    expect(visible()).toEqual([]);
++
++    onRender.mockClear();
++    await act(async () => {
++      await vi.advanceTimersByTimeAsync(20_000);
++    });
++    expect(onRender, "renders while nothing changed").not.toHaveBeenCalled();
++    await act(async () => {
++      await vi.advanceTimersByTimeAsync(1_000);
++    });
++    expect(visible()).toEqual([key(thread)]);
++  });
++
+   it("updates settings, includes read Done, preserves All and Hide working, then expires the active row", async () => {
+     await using _fixture = await setupTest();
+     using _timers = fakeTimers();
+diff --git a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
+index 9c9b85431d..e655fff0b1 100644
+--- a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
++++ b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
+@@ -1,10 +1,13 @@
+ import * as Schema from "effect/Schema";
+ import { useClientSettings } from "../../hooks/useSettings";
+-import { useNowSecond } from "../../hooks/useNowSecond";
+-import { useState } from "react";
++import { useNowMinute } from "../../hooks/useNowMinute";
++import { useState, useSyncExternalStore } from "react";
++import { secondTick } from "@t3tools/client-runtime/clock";
+ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+ import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+ import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
++import { useOwnerWindow } from "../../lib/ownerWindow";
++import { visibleClock } from "../../lib/visibleClock";
+ import type { SidebarThreadSummary } from "../../types";
+ import { useUiStateStore } from "../../uiStateStore";
+ import {
+@@ -107,6 +110,19 @@ export function useThreadStatusFilter(
+   };
+ }
+ 
++/** When the last of these threads woke. Checked every second, but renders only for a new wake. */
++function useLastSnoozeWake(threads: ReadonlyArray<SidebarThreadSummary>): number {
++  const clock = visibleClock(secondTick, useOwnerWindow());
++  const wakeTimes = threads.flatMap((thread) =>
++    thread.snoozedUntil == null ? [] : [Date.parse(thread.snoozedUntil)],
++  );
++  const getSnapshot = () => {
++    const now = clock.getSnapshot();
++    return wakeTimes.reduce((last, wakeAt) => (wakeAt <= now && wakeAt > last ? wakeAt : last), 0);
++  };
++  return useSyncExternalStore(clock.subscribe, getSnapshot, getSnapshot);
++}
++
+ export function useThreadStatusSelection(
+   scopedThreads: ReadonlyArray<SidebarThreadSummary>,
+   statusFilter: ThreadStatusFilter,
+@@ -128,7 +144,8 @@ export function useThreadStatusSelection(
+     threadActivityWindowAmount: amount,
+     threadActivityWindowUnit: unit,
+   };
+-  const currentTimeMs = useNowSecond();
++  const nowMinuteMs = Date.parse(`${useNowMinute()}:00.000Z`);
++  const currentTimeMs = Math.max(nowMinuteMs, useLastSnoozeWake(scopedThreads));
+   const suppliedNow = Date.parse(now ?? "");
+   const observedNowMs = suppliedNow > currentTimeMs ? suppliedNow : currentTimeMs;
+   const windowIdentity = `${activityWindow.threadActivityWindowEnabled}:${activityWindow.threadActivityWindowAmount}:${activityWindow.threadActivityWindowUnit}`;
+-- 
+2.43.0
+
+
+From c32bca6c75ce573249e30bf8c4412cd59c3c2742 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:09:57 +0000
+Subject: [PATCH 2/6] fix(web): keep a half-typed answer to an agent's question
+ through a reload
+
+Answers in progress lived only in memory. Reloading the page or restarting the
+desktop app, which every update does, dropped what was typed or chosen, although
+the question was still open and its attached files and the message box came back.
+
+Save each request's answers in the browser's storage and read them when the page
+opens. The existing cleanup then applies to them: a question answered elsewhere
+drops its saved answer, a stopped question moves the text to the message box, and
+removing an environment removes its answers.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ apps/web/src/connection/platform.ts           |   2 +
+ .../answerDraftBridge.test.ts                 | 111 +++++++++++++++++-
+ .../src/jones/questionAnswer/savedAnswers.ts  |  73 ++++++++++++
+ apps/web/src/questionAttachments.ts           |   7 +-
+ .../fragments/question-answer-field.json      |   9 ++
+ 5 files changed, 198 insertions(+), 4 deletions(-)
+ create mode 100644 apps/web/src/jones/questionAnswer/savedAnswers.ts
+
+diff --git a/apps/web/src/connection/platform.ts b/apps/web/src/connection/platform.ts
+index c6ff4a6a02..ce3d89ea97 100644
+--- a/apps/web/src/connection/platform.ts
++++ b/apps/web/src/connection/platform.ts
+@@ -68,6 +68,7 @@ import * as ConnectionStorage from "./storage";
+ import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
+ import { clientPresentationMetadata } from "./clientMetadata";
+ import { translatableDetail } from "@t3tools/client-runtime/errors";
++import { clearSavedAnswers } from "../jones/questionAnswer/savedAnswers";
+ import { isSshHostSetupRequired } from "../jones/sshHostSetup/setupRequired";
+ // Jones: slow-request warnings observe every environment RPC.
+ import { layerSlowRpcRequestObserver } from "../jones/hostStatus/rpcRequestObserver";
+@@ -920,6 +921,7 @@ const layerEnvironmentOwnedDataCleanup = Layer.succeed(
+       return Effect.suspend(() => {
+         const plansRetired = planCreation.clearEnvironment(environmentId);
+         clearComposerDraftsEnvironment(environmentId);
++        clearSavedAnswers(environmentId);
+         clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
+         const retired = clearMonitorEnvironment(environmentId);
+         return Effect.all(
+diff --git a/apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts b/apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts
+index 42c6f7af93..3dc57513f8 100644
+--- a/apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts
++++ b/apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts
+@@ -3,7 +3,8 @@ import {
+   createAnswerDraftStore,
+ } from "@t3tools/client-runtime/jones/attention-notifications";
+ import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
+-import { describe, expect, it, vi } from "vite-plus/test";
++import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+ 
+ import {
+   usePendingUserInputAnswers,
+@@ -156,3 +157,111 @@ describe("answer draft bridge", () => {
+     expect(app.shared.get(sharedKey)).toBeUndefined();
+   });
+ });
++
++describe("unsent answers when the page reloads", () => {
++  const environmentId = EnvironmentId.make("env-1");
++  const threadId = ThreadId.make("thread-1");
++  const requestId = RuntimeRequestId.make("request-1");
++  const typed = { question: { customAnswer: "ten minutes of typing" } };
++
++  /** Opens the page again and again on one browser storage. */
++  function browser() {
++    const saved = new Map<string, string>();
++    vi.stubGlobal(
++      "window",
++      Object.assign(new EventTarget(), {
++        localStorage: {
++          getItem: (key: string) => saved.get(key) ?? null,
++          setItem: (key: string, value: string) => void saved.set(key, value),
++          removeItem: (key: string) => void saved.delete(key),
++          key: (index: number) => [...saved.keys()][index] ?? null,
++          get length() {
++            return saved.size;
++          },
++        },
++      }),
++    );
++    onTestFinished(() => {
++      vi.unstubAllGlobals();
++      vi.resetModules();
++    });
++    const open = async () => {
++      vi.resetModules();
++      const { usePendingUserInputAnswers: answers } = await import("../../questionAttachments");
++      const { useComposerDraftStore: drafts } = await import("../../composerDraftStore");
++      const requests = await import("@t3tools/client-runtime/state/thread-requests");
++      return {
++        answers,
++        message: () => drafts.getState().getComposerDraft({ environmentId, threadId })?.prompt,
++        sync: requests.makeThreadRequestsResolvedAnnouncer(environmentId, threadId),
++      };
++    };
++    return { open, saved };
++  }
++
++  it("keeps what was typed and chosen", async () => {
++    const { open } = browser();
++    const first = await open();
++    first.answers.setState({ [localKey]: typed });
++    const answers = {
++      ...typed,
++      choice: { customAnswer: "", selectedOptionValues: ["a", "b"] },
++    };
++    first.answers.setState({ [localKey]: answers });
++
++    const second = await open();
++    expect(second.answers.getState()).toEqual({ [localKey]: answers });
++    // Choosing an option takes the text out of the answer.
++    const chosen = { question: { customAnswer: "", selectedOptionValues: ["a"] } };
++    second.answers.setState({ [localKey]: chosen });
++
++    const third = await open();
++    third.sync([{ id: requestId, status: "pending" }]);
++    expect(third.answers.getState()).toEqual({ [localKey]: chosen });
++  });
++
++  it("moves the text to the message box when the question was stopped meanwhile", async () => {
++    const { open, saved } = browser();
++    (await open()).answers.setState({ [localKey]: typed });
++    const reopened = await open();
++    reopened.sync([{ id: requestId, status: "cancelled" }]);
++    expect(reopened.message()).toBe("ten minutes of typing");
++    expect(reopened.answers.getState()).toEqual({});
++    expect([...saved.keys()].filter((key) => key.includes(requestId))).toEqual([]);
++  });
++
++  it("forgets the text when the question was answered elsewhere", async () => {
++    const { open, saved } = browser();
++    (await open()).answers.setState({ [localKey]: typed });
++    const reopened = await open();
++    reopened.sync([{ id: requestId, status: "resolved", answers: { question: "from the phone" } }]);
++    expect(reopened.message()).toBeUndefined();
++    expect(reopened.answers.getState()).toEqual({});
++    expect([...saved.keys()].filter((key) => key.includes(requestId))).toEqual([]);
++  });
++
++  it("forgets the answers of a removed environment only", async () => {
++    const { open } = browser();
++    const otherKey = userInputDraftKey("env-10", "thread-1", "request-1");
++    (await open()).answers.setState({ [localKey]: typed, [otherKey]: typed });
++    const { clearSavedAnswers } = await import("../questionAnswer/savedAnswers");
++    clearSavedAnswers(environmentId);
++    expect((await open()).answers.getState()).toEqual({ [otherKey]: typed });
++  });
++
++  it("skips a damaged entry and keeps typing without storage", async () => {
++    const { open, saved } = browser();
++    const otherKey = userInputDraftKey("env-2", "thread-1", "request-1");
++    (await open()).answers.setState({ [localKey]: typed, [otherKey]: typed });
++    for (const key of saved.keys()) if (key.includes("env-2")) saved.set(key, "{");
++    const reopened = await open();
++    expect(reopened.answers.getState()).toEqual({ [localKey]: typed });
++
++    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
++      throw new Error("full");
++    });
++    const longer = { question: { customAnswer: "ten minutes of typing and more" } };
++    reopened.answers.setState({ [localKey]: longer });
++    expect(reopened.answers.getState()).toEqual({ [localKey]: longer });
++  });
++});
+diff --git a/apps/web/src/jones/questionAnswer/savedAnswers.ts b/apps/web/src/jones/questionAnswer/savedAnswers.ts
+new file mode 100644
+index 0000000000..5d1ead76c4
+--- /dev/null
++++ b/apps/web/src/jones/questionAnswer/savedAnswers.ts
+@@ -0,0 +1,73 @@
++import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++
++/** Unsent answers by question, for each request's `userInputDraftKey`. */
++type AnswersByRequest = Record<string, Record<string, PendingUserInputDraftAnswer>>;
++
++// One entry per request, so windows editing different questions do not overwrite each other.
++const KEY_PREFIX = "jones:question-answers:";
++
++// Attachments are saved with the question's own draft, so only the text and the choice go here.
++const SavedAnswers = Schema.fromJsonString(
++  Schema.Record(
++    Schema.String,
++    Schema.Struct({
++      customAnswer: Schema.optionalKey(Schema.String),
++      selectedOptionValues: Schema.optionalKey(Schema.Array(Schema.String)),
++    }),
++  ),
++);
++const decodeAnswers = Schema.decodeOption(SavedAnswers);
++const encodeAnswers = Schema.encodeSync(SavedAnswers);
++
++function savedKeys(prefix: string): string[] {
++  const keys: string[] = [];
++  for (let index = 0; index < window.localStorage.length; index++) {
++    const key = window.localStorage.key(index);
++    if (key?.startsWith(prefix)) keys.push(key);
++  }
++  return keys;
++}
++
++/** The answers that were unsent when this page was last open. */
++export function readSavedAnswers(): AnswersByRequest {
++  try {
++    return Object.fromEntries(
++      savedKeys(KEY_PREFIX).flatMap((key) => {
++        const answers = decodeAnswers(window.localStorage.getItem(key) ?? "");
++        return Option.isSome(answers) ? [[key.slice(KEY_PREFIX.length), answers.value]] : [];
++      }),
++    );
++  } catch {
++    // Without storage, answers last until the page reloads.
++    return {};
++  }
++}
++
++/** Store listener that saves each request whose answers changed and drops each that is gone. */
++export function saveChangedAnswers(state: AnswersByRequest, previous: AnswersByRequest): void {
++  for (const requestKey of new Set([...Object.keys(previous), ...Object.keys(state)])) {
++    const answers = state[requestKey];
++    if (answers === previous[requestKey]) continue;
++    try {
++      const key = KEY_PREFIX + requestKey;
++      if (answers === undefined) window.localStorage.removeItem(key);
++      else window.localStorage.setItem(key, encodeAnswers(answers));
++    } catch {
++      // Without storage, or without room in it, answers last until the page reloads.
++    }
++  }
++}
++
++/** Forgets a removed environment's answers, whose questions can no longer close. */
++export function clearSavedAnswers(environmentId: EnvironmentId): void {
++  try {
++    // Request keys are JSON arrays that start with the environment.
++    const prefix = `${KEY_PREFIX}${JSON.stringify([environmentId]).slice(0, -1)},`;
++    for (const key of savedKeys(prefix)) window.localStorage.removeItem(key);
++  } catch {
++    // Without storage there is nothing to forget.
++  }
++}
+diff --git a/apps/web/src/questionAttachments.ts b/apps/web/src/questionAttachments.ts
+index 3a383a2fd1..aedd09faa8 100644
+--- a/apps/web/src/questionAttachments.ts
++++ b/apps/web/src/questionAttachments.ts
+@@ -29,6 +29,7 @@ import {
+   getPreparingComposerImages,
+   movePreparingComposerImagesToThread,
+ } from "./components/chat/preparingComposerImages";
++import { readSavedAnswers, saveChangedAnswers } from "./jones/questionAnswer/savedAnswers";
+ import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
+ import {
+   carryDisplacedCustomAnswerIntoPrompt,
+@@ -37,9 +38,9 @@ import {
+ import { hasActiveVoiceInputMatching } from "./speech/voiceInputSession";
+ 
+ /** Edited question answers, keyed by `userInputDraftKey`; suggested answers are not stored. */
+-export const usePendingUserInputAnswers = create<
+-  Record<string, Record<string, PendingUserInputDraftAnswer>>
+->(() => ({}));
++export const usePendingUserInputAnswers =
++  create<Record<string, Record<string, PendingUserInputDraftAnswer>>>(readSavedAnswers);
++usePendingUserInputAnswers.subscribe(saveChangedAnswers);
+ export const usePendingUserInputQuestionIndex = create<Record<string, number>>(() => ({}));
+ 
+ // Tracks pending question requests observed open so off-screen voice commits ignore requests
+diff --git a/scripts/jones/boundary/fragments/question-answer-field.json b/scripts/jones/boundary/fragments/question-answer-field.json
+index 72da857eb5..fc834d9f58 100644
+--- a/scripts/jones/boundary/fragments/question-answer-field.json
++++ b/scripts/jones/boundary/fragments/question-answer-field.json
+@@ -26,6 +26,7 @@
+     "apps/web/src/jones/questionAnswer/threadReferenceAnswer.test.ts",
+     "apps/web/src/jones/questionAnswer/QuestionProgress.tsx",
+     "apps/web/src/jones/questionAnswer/realAnswers.ts",
++    "apps/web/src/jones/questionAnswer/savedAnswers.ts",
+     "apps/web/src/jones/questionAnswer/submitUserInputResponse.ts",
+     "apps/mobile/src/jones/questionAnswer/QuestionProgress.tsx",
+     "apps/mobile/src/jones/questionAnswer/sequentialQuestions.ts",
+@@ -175,6 +176,14 @@
+       "from": "apps/web/src/pendingUserInput.ts",
+       "to": "apps/web/src/jones/questionAnswer/pendingAnswers.ts"
+     },
++    {
++      "from": "apps/web/src/connection/platform.ts",
++      "to": "apps/web/src/jones/questionAnswer/savedAnswers.ts"
++    },
++    {
++      "from": "apps/web/src/questionAttachments.ts",
++      "to": "apps/web/src/jones/questionAnswer/savedAnswers.ts"
++    },
+     {
+       "from": "apps/web/src/components/chat/QueuedRunsControl.tsx",
+       "to": "apps/web/src/jones/questionAnswer/questionAnswerCard.ts"
+-- 
+2.43.0
+
+
+From caa4f4fa02d771d2d8abd68b14c63a4fb67c21e0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:14:10 +0000
+Subject: [PATCH 3/6] fix(web): say when a reconnect cuts off a checklist
+ change
+
+When the app replaces its connection, for example after sleep, a request still
+under way ends as interrupted. The checklist took that for success: it cleared
+the typed item, left the box checked and offered to undo a removal, although the
+server may never have got the change.
+
+Treat every failure as one. The typed text stays for another try, the box goes
+back, and the usual "Could not ..." notice appears.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../ThreadChecklistPanel.browser.test.tsx     | 80 ++++++++++++++++++-
+ .../jones/threadChecklist/checklistParts.tsx  | 13 ++-
+ 2 files changed, 84 insertions(+), 9 deletions(-)
+
+diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
+index 5d83dabc9f..e0ce0476a7 100644
+--- a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
++++ b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
+@@ -1,4 +1,6 @@
++import { RegistryContext } from "@effect/atom-react";
+ import {
++  EnvironmentId,
+   IsoDateTime,
+   MessageId,
+   RunId,
+@@ -19,16 +21,21 @@ import type {
+   OrchestrationV2TurnItem,
+ } from "@t3tools/contracts/orchestrationV2";
+ import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+ import { useState } from "react";
+-import { describe, expect, it, vi } from "vite-plus/test";
++import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+ import { userEvent } from "vite-plus/test/browser";
+ 
+ import { render } from "../../../test/render";
+ import { deriveMessagesTimelineRows } from "../../components/chat/MessagesTimeline.logic";
++import { toastManager } from "../../components/ui/toast";
++import { connectionAtomRuntime } from "../../connection/runtime";
+ import { deriveTimelineEntriesFromVisibleTurnItems, type TimelineEntry } from "../../session-logic";
+ import type { ThreadChecklistViewState } from "./atoms";
+ import { threadChecklistCardFromToolItem, threadChecklistCardsEqual } from "./chatCardEntry";
+-import type { ThreadChecklistCallbacks } from "./checklistParts";
++import { type ThreadChecklistCallbacks, useThreadChecklistCallbacks } from "./checklistParts";
+ import { ThreadChecklistChatCardView } from "./ThreadChecklistChatCard";
+ import { ThreadChecklistPanelView } from "./ThreadChecklistPanel";
+ import { ThreadDetailsChecklistControlView } from "./ThreadDetailsChecklistControl";
+@@ -598,6 +605,75 @@ describe("ThreadChecklist web components", () => {
+     await screen.getByRole("menuitem", { name: "Rename checklist" }).click();
+     await expect.element(screen.getByRole("textbox", { name: "Checklist title" })).toBeVisible();
+   });
++
++  it("does not take a change the reconnecting app cut off for a saved one", async () => {
++    // Every request ends interrupted, as when the app replaces the connection under it.
++    const registry = AtomRegistry.make({
++      initialValues: [
++        [
++          connectionAtomRuntime.layer,
++          Layer.effectContext(Effect.interrupt),
++          { skipInitialRun: true },
++        ],
++      ],
++    });
++    onTestFinished(() => registry.dispose());
++    const toast = vi.spyOn(toastManager, "add").mockReturnValue("");
++    onTestFinished(() => toast.mockRestore());
++    function CutOffPanel() {
++      const threadRef = { environmentId: EnvironmentId.make("environment-1"), threadId };
++      return (
++        <ThreadChecklistPanelView
++          state={viewState([orderedSeed()])}
++          callbacks={useThreadChecklistCallbacks(threadRef, true)}
++          selectedChecklistId={null}
++          onSelectChecklist={() => {}}
++        />
++      );
++    }
++    await using screen = await render(
++      <RegistryContext.Provider value={registry}>
++        <div className="h-[640px] w-[380px]">
++          <CutOffPanel />
++        </div>
++      </RegistryContext.Provider>,
++    );
++
++    const input = screen.getByTestId("thread-checklist-add-input");
++    await userEvent.fill(input, "Call the landlord");
++    await screen.getByTestId("thread-checklist-add-submit").click();
++    await vi.waitFor(() =>
++      expect(toast).toHaveBeenLastCalledWith({
++        type: "error",
++        title: "Could not add checklist item",
++      }),
++    );
++    await expect.element(input).toHaveValue("Call the landlord");
++
++    const checkbox = screen.getByRole("checkbox", { name: 'Mark "Alpha" as done' });
++    await checkbox.click();
++    await vi.waitFor(() =>
++      expect(toast).toHaveBeenLastCalledWith({
++        type: "error",
++        title: "Could not update checklist item",
++      }),
++    );
++    await expect.element(checkbox).not.toBeChecked();
++
++    await screen
++      .getByRole("listitem")
++      .filter({ hasText: "Alpha" })
++      .getByRole("button", { name: "Remove item" })
++      .click();
++    await vi.waitFor(() =>
++      expect(toast).toHaveBeenLastCalledWith({
++        type: "error",
++        title: "Could not remove checklist item",
++      }),
++    );
++    // No "Removed" notice with an Undo for an item that may still be there.
++    expect(toast).toHaveBeenCalledTimes(3);
++  });
+ });
+ 
+ describe("thread checklist chat cards in the timeline", () => {
+diff --git a/apps/web/src/jones/threadChecklist/checklistParts.tsx b/apps/web/src/jones/threadChecklist/checklistParts.tsx
+index fdfcecf326..c3fd2a81fd 100644
+--- a/apps/web/src/jones/threadChecklist/checklistParts.tsx
++++ b/apps/web/src/jones/threadChecklist/checklistParts.tsx
+@@ -2,7 +2,6 @@ import {
+   applyOptimisticThreadChecklistStatuses,
+   nextToggledChecklistStatus,
+ } from "@t3tools/client-runtime/jones/thread-checklist";
+-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type {
+   ThreadChecklist,
+@@ -183,12 +182,12 @@ export function useThreadChecklistCallbacks(
+   const target = (checklistId: string | null) =>
+     multipleSupported && checklistId !== null ? { checklistId } : {};
+ 
+-  const failed = (result: Parameters<typeof isAtomCommandInterrupted>[0], title: string) => {
+-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+-      toastManager.add({ type: "error", title });
+-      return true;
+-    }
+-    return false;
++  // Nothing here cancels a command. An interrupted one was cut off by a reconnect, so the server
++  // may never have got it.
++  const failed = (result: { readonly _tag: string }, title: string) => {
++    if (result._tag !== "Failure") return false;
++    toastManager.add({ type: "error", title });
++    return true;
+   };
+ 
+   return {
+-- 
+2.43.0
+
+
+From 92d7c3904b0cb25120028ac735a3fcd61788eb4a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:15:51 +0000
+Subject: [PATCH 4/6] perf(mobile): parse each Dispatcher answer once, not on
+ every streamed update
+
+While the Dispatcher writes, every piece of text made the phone parse the
+Markdown of all answers already loaded again, about 2 ms per answer: 87 ms per
+update with 50 answers, measured in Node.
+
+Updates keep the objects of the messages they do not change, so remember each
+message's parsed answer by that object. The same update now takes 0.1 ms. A
+corrected answer or a fresh snapshot is a new object and is parsed again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../mobileOrchestrator/answerNotices.test.ts  | 27 +++++++++++++++++++
+ .../jones/mobileOrchestrator/answerNotices.ts | 14 +++++++++-
+ 2 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts b/apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts
+index 7cc5b29f5e..471c98a1cf 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts
++++ b/apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts
+@@ -303,6 +303,33 @@ describe("dispatcher answer notices", () => {
+     },
+   );
+ 
++  it("reads a loaded answer again only after it changed", () => {
++    let reads = 0;
++    const loaded: Message = {
++      ...reply,
++      get text() {
++        reads += 1;
++        return reply.text;
++      },
++    };
++    const records = reconcileAnswerRecords([], dispatcher, project([original, loaded]));
++    expect(records).toContainEqual(expect.objectContaining({ ...scope, kind: "answer", markdown }));
++    reads = 0;
++    // Each piece of a streamed reply is a new projection around the same loaded messages.
++    for (const text of ["Look", "Looking", "Looking at it"]) {
++      const streamed = { ...wakeReply, text, streaming: true };
++      expect(
++        reconcileAnswerRecords(records, dispatcher, project([original, loaded, streamed])),
++      ).toBe(records);
++    }
++    expect(reads).toBe(0);
++
++    const corrected = { ...reply, text: reply.text.replace("passed", "failed") };
++    expect(reconcileAnswerRecords([], dispatcher, project([original, corrected]))).toContainEqual(
++      expect.objectContaining({ ...scope, markdown: markdown.replace("passed", "failed") }),
++    );
++  });
++
+   it("keeps scoped records separate and a dismissal defeats replay after restart", () => {
+     const records = reconcileAnswerRecords([], dispatcher, project([original, reply]));
+     expect(reconcileAnswerRecords(records, elsewhere, project([wake, wakeReply], [wakeRun]))).toBe(
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts b/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts
+index 9a9e3602ca..4fa19cc0f7 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts
++++ b/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts
+@@ -174,6 +174,18 @@ type AnswerProjection = {
+   >;
+ };
+ 
++// A streamed update keeps the objects of the other messages, so their answers need no new parse.
++const answerSections = new WeakMap<Message, ReturnType<typeof answerSection>>();
++
++function messageAnswerSection(message: Message) {
++  let section = answerSections.get(message);
++  if (section === undefined) {
++    section = answerSection(message.text);
++    answerSections.set(message, section);
++  }
++  return section;
++}
++
+ function completedResultWake(trigger: Message | undefined, requestedAt: number) {
+   const notification = trigger?.notification;
+   if (
+@@ -307,7 +319,7 @@ export function reconcileAnswerRecords(
+     if (run.threadId !== threadId || run.status !== "completed") continue;
+     const reply = finalReplies.get(run.id);
+     if (!reply || reply.streaming) continue;
+-    const section = answerSection(reply.text);
++    const section = messageAnswerSection(reply);
+     if (!section) continue;
+     const request = changes.get(section.requestId) ?? scoped.get(section.requestId);
+     if (!request || request.kind === "dismissed") continue;
+-- 
+2.43.0
+
+
+From 8b7db57cd04e709e6e99b54fb93a955cdc96171f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:18:10 +0000
+Subject: [PATCH 5/6] fix(mobile): move a thread past the neighbor shown now in
+ the sidebar
+
+The list keeps an unchanged row as first drawn, together with its handlers. In
+the sidebar, Move up and Move down looked for the neighbor in the rows of that
+first draw. After the neighbor settled or left the group, the move named a
+thread that was no longer there and nothing happened. After a move made on
+another device, the thread could land in the wrong place.
+
+Look the neighbor up in the rows of the last commit instead. The lookup now
+lives in a hook beside the Workstream list projection.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../threads/ThreadNavigationSidebar.tsx       | 17 ++---
+ .../workstreams/Controls.operations.test.tsx  | 76 ++++++++++++++++++-
+ .../features/workstreams/listProjection.ts    | 16 ++++
+ 3 files changed, 97 insertions(+), 12 deletions(-)
+
+diff --git a/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx b/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
+index 4365dd1df9..937912a674 100644
+--- a/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
++++ b/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
+@@ -9,9 +9,8 @@ import { useActiveNewTask } from "../../state/active-new-task";
+ import { useMobileWorkstreams } from "../workstreams/useWorkstreams";
+ import {
+   projectMobileWorkstreamList,
+-  mobileWorkstreamMoveDestination,
++  useMobileWorkstreamMove,
+ } from "../workstreams/listProjection";
+-import type { ThreadMoveDestination } from "./threadOrder";
+ import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
+ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+@@ -575,15 +574,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
+     }
+     return false;
+   };
+-  const moveWithinWorkstream = (
+-    thread: EnvironmentThreadShell,
+-    direction: ThreadMoveDestination,
+-  ) => {
+-    const target = workstreams.enabled
+-      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
+-      : direction;
+-    if (target !== null) void moveThread(thread, target);
+-  };
++  const moveWithinWorkstream = useMobileWorkstreamMove(
++    workstreams.enabled,
++    threadListItems,
++    moveThread,
++  );
+   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
+     if (item.type === "list-workstream") {
+       return (
+diff --git a/apps/mobile/src/features/workstreams/Controls.operations.test.tsx b/apps/mobile/src/features/workstreams/Controls.operations.test.tsx
+index f00d6104cd..bcad91a7c6 100644
+--- a/apps/mobile/src/features/workstreams/Controls.operations.test.tsx
++++ b/apps/mobile/src/features/workstreams/Controls.operations.test.tsx
+@@ -1,13 +1,19 @@
+ /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+-import { act, type ReactNode } from "react";
++import { act, memo, type ReactNode } from "react";
+ import { createRoot, type Root } from "react-dom/client";
+ import { afterEach, expect, it, vi } from "vite-plus/test";
+ import type {
+   PersonalWorkstreamsController,
+   PersonalWorkstreamsState,
+ } from "@t3tools/client-runtime/jones/workstreams/personal";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { buildThreadListItems } from "@t3tools/client-runtime/state/thread-list";
+ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { threadListRowsAreEqual, type ThreadListRowItem } from "../../jones/threadList/rows";
++import { makeThreadShellFixture } from "../../test-fixtures";
++import { buildThreadListRowItems } from "../threads/threadList";
+ import { MobileWorkstreamControls } from "./Controls";
++import { projectMobileWorkstreamList, useMobileWorkstreamMove } from "./listProjection";
+ vi.mock("react-native", () => {
+   const Container = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+   return {
+@@ -135,3 +141,71 @@ it("releases pending controls after a failed native action so the user can try a
+   expect(assign).toHaveBeenCalledTimes(2);
+   expect(retry.disabled).toBe(false);
+ });
++
++type Move = ReturnType<typeof useMobileWorkstreamMove>;
++// Like the native list, draws a row again only when the row itself changed.
++const KeptRow = memo(
++  function KeptRow({ row, move }: { row: ThreadListRowItem; move: Move }) {
++    if (row.type !== "list-thread") return null;
++    const { thread } = row.item;
++    return <button aria-label={`Move up ${thread.title}`} onClick={() => move(thread, "up")} />;
++  },
++  (previous, next) => threadListRowsAreEqual(previous.row, next.row),
++);
++
++it("moves a thread past its present neighbor after the one between them settled", async () => {
++  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
++  const environmentId = EnvironmentId.make("env:synthetic");
++  const threads = ["a", "b", "c"].map((id) =>
++    makeThreadShellFixture({ environmentId, id: ThreadId.make(id), title: id }),
++  );
++  const key = (item: EnvironmentThreadShell) => JSON.stringify([item.environmentId, item.id]);
++  const reorderable = new Set([environmentId]);
++  const project = (shown: readonly EnvironmentThreadShell[]) =>
++    projectMobileWorkstreamList(
++      buildThreadListRowItems({
++        ...buildThreadListItems({
++          threads: shown,
++          environmentId: null,
++          searchQuery: "",
++          now: "2026-06-02T00:00:00.000Z",
++        }),
++        pendingTasks: [],
++        pinReorderEnvironmentIds: reorderable,
++        activeReorderEnvironmentIds: reorderable,
++      }),
++      {
++        enabled: true,
++        groups: [
++          { key: "group", name: "Group", color: "#123456", threadKeys: new Set(threads.map(key)) },
++        ],
++        collapsedKeys: new Set(),
++        secondaryLabelsByKey: new Map(),
++      },
++    );
++  const moveThread = vi.fn();
++  function List({ rows }: { rows: readonly ThreadListRowItem[] }) {
++    const move = useMobileWorkstreamMove(true, rows, moveThread);
++    return rows.map((row) => <KeptRow key={row.key} row={row} move={move} />);
++  }
++  element = document.createElement("div");
++  root = createRoot(element);
++  const shownThreads = (rows: readonly ThreadListRowItem[]) =>
++    rows.flatMap((row) => (row.type === "list-thread" ? [row.item.thread] : []));
++  const before = project(threads);
++  const [first, second, third] = shownThreads(before);
++  await act(async () => root!.render(<List rows={before} />));
++  const settled = threads.map((item) =>
++    item === second
++      ? { ...item, settledOverride: "settled" as const, settledAt: "2026-06-02T00:00:00.000Z" }
++      : item,
++  );
++  await act(async () => root!.render(<List rows={project(settled)} />));
++  await act(async () =>
++    element!.querySelector<HTMLButtonElement>(`[aria-label="Move up ${third!.title}"]`)!.click(),
++  );
++  expect(moveThread).toHaveBeenCalledWith(third, {
++    targetId: `${environmentId}:${first!.id}`,
++    placement: "before",
++  });
++});
+diff --git a/apps/mobile/src/features/workstreams/listProjection.ts b/apps/mobile/src/features/workstreams/listProjection.ts
+index 38b236bc47..6808c7e091 100644
+--- a/apps/mobile/src/features/workstreams/listProjection.ts
++++ b/apps/mobile/src/features/workstreams/listProjection.ts
+@@ -1,5 +1,6 @@
+ import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { useStableCallback } from "../../lib/useStableCallback";
+ import type { ThreadListRowItem, ThreadListThreadRow } from "../threads/threadList";
+ import type { ThreadMoveDestination } from "../threads/threadOrder";
+ 
+@@ -164,3 +165,18 @@ export function mobileWorkstreamMoveDestination(
+     placement: direction === "up" ? "before" : "after",
+   };
+ }
++
++/**
++ * The list keeps an unchanged row as first drawn, together with its handlers. Its move must find
++ * the neighbor among the rows shown now, not among those of that first draw.
++ */
++export function useMobileWorkstreamMove(
++  enabled: boolean,
++  items: readonly ThreadListRowItem[],
++  moveThread: (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) => unknown,
++) {
++  return useStableCallback((thread: EnvironmentThreadShell, direction: ThreadMoveDestination) => {
++    const target = enabled ? mobileWorkstreamMoveDestination(items, thread, direction) : direction;
++    if (target !== null) void moveThread(thread, target);
++  });
++}
+-- 
+2.43.0
+
+
+From 68b531d738efc31431f29b9216367f17556e19a7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:18:27 +0000
+Subject: [PATCH 6/6] fix(web): say why a publish policy change was not saved
+
+When a change to the inbound worktree publish settings failed, for example
+because another device had changed the policy first, the panel read the current
+policy again and that read cleared the error. The switch jumped back and nothing
+said why.
+
+Reading the policy again after a change now leaves the reason in place. The next
+change clears it, as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../HistoryMirrorSettings.browser.test.tsx    | 41 ++++++++++++++++++-
+ .../WorktreePublishSettings.tsx               |  5 +--
+ 2 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx b/apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx
+index 8569716466..770cff6d76 100644
+--- a/apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx
++++ b/apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx
+@@ -9,17 +9,23 @@ import {
+   type HistoryMirrorRoute,
+   type HistoryMirrorSubscription,
+ } from "@t3tools/contracts/jones/historyMirror";
++import {
++  WORKTREE_PUBLISH_VERSION,
++  type WorktreePublishPolicySnapshot,
++} from "@t3tools/contracts/jones/worktreePublish";
+ import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
+ import * as Cause from "effect/Cause";
+ import * as DateTime from "effect/DateTime";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+-import { expect, it, vi } from "vite-plus/test";
++import { expect, it, onTestFinished, vi } from "vite-plus/test";
+ import { userEvent } from "vite-plus/test/browser";
+ 
+ import "~/index.css";
+ import { render } from "../../../test/render";
++import { worktreePublishApi } from "../worktreePublish/api";
++import { WorktreePublishSettings } from "../worktreePublish/WorktreePublishSettings";
+ import { HistoryMirrorSettings } from "./HistoryMirrorSettings";
+ 
+ const NOW = Date.parse("2026-12-07T12:00:00.000Z");
+@@ -53,6 +59,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
+       environment: {
+         capabilities: {
+           threadHistoryMirrorVersion: fixture.supported ? THREAD_HISTORY_MIRROR_VERSION : undefined,
++          worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
+         },
+       },
+     },
+@@ -804,3 +811,35 @@ it("hides the mirror list when this environment has linked to nothing", async ()
+   expect(screen.getByText("History mirrors on this server").query()).toBeNull();
+   expect(screen.getByText("Offline mirror routes").query()).toBeNull();
+ });
++
++it("says why a publish policy change was not saved", async () => {
++  const policy: WorktreePublishPolicySnapshot = {
++    autoPublishEnabled: true,
++    settingsRevision: 3,
++    policies: [],
++    activeFences: [],
++  };
++  const getPolicy = vi.spyOn(worktreePublishApi, "getPolicy").mockResolvedValue(policy);
++  const updatePolicy = vi
++    .spyOn(worktreePublishApi, "updatePolicy")
++    .mockRejectedValueOnce(new Error("The policy changed on another device."))
++    .mockResolvedValueOnce({ ...policy, autoPublishEnabled: false });
++  onTestFinished(() => {
++    getPolicy.mockRestore();
++    updatePolicy.mockRestore();
++  });
++  await using screen = await render(<WorktreePublishSettings environmentId={laptop} />);
++  const automatic = screen.getByRole("switch", { name: "Allow automatic worktree publishing" });
++  await userEvent.click(automatic);
++  // The current policy is read again, and the reason stays next to it.
++  await vi.waitFor(() => expect(getPolicy).toHaveBeenCalledTimes(2));
++  await expect.element(automatic).toBeEnabled();
++  await expect.element(automatic).toBeChecked();
++  await expect
++    .element(screen.getByRole("alert"))
++    .toHaveTextContent("The policy changed on another device.");
++
++  await userEvent.click(automatic);
++  await expect.element(automatic).not.toBeChecked();
++  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
++});
+diff --git a/apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx b/apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx
+index 807add35f6..6950c4c04b 100644
+--- a/apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx
++++ b/apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx
+@@ -72,12 +72,11 @@ export function WorktreePublishSettings({
+     }
+   };
+ 
++  // Runs after a change, so it leaves the reason a change failed in place.
+   const refresh = async () => {
+     if (!enabled) return;
+     try {
+-      const next = await worktreePublishApi.getPolicy(environmentId);
+-      setSnapshot(next);
+-      setError(null);
++      setSnapshot(await worktreePublishApi.getPolicy(environmentId));
+     } catch (cause) {
+       setError(
+         cause instanceof Error ? cause.message : gt`Could not load worktree publish policy.`,
+-- 
+2.43.0
+

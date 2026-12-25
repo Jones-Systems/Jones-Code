@@ -28,6 +28,12 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
     that change; decide, policy update and reclaim keep no limit, because the server loses track of a started push.
   - Whole client-runtime suite 3476 passed. No open pull request changes any of the 16 files.
 
+- #2123 web and mobile fixes on branch `-web`, head `68b531d738`, six commits (five by B, one by the lead), all diffs
+  read by the lead: WEB-1 idle sidebar, WEB-3 typed answers, WEB-4 checklist, MOB-2 Dispatcher answers, MOB-4 sidebar
+  moves, and WEB-7 (new): `worktreePublish/WorktreePublishSettings.tsx` re-read the policy after a failed save and that
+  read cleared the error. WEB-7 test: 1 failed / 14 passed before, 15 passed after. No open pull request, #2105
+  included, changes any of the 17 files. This was the last of the four allowed pull requests.
+
 ## Report only (file taken, another group's part, or not worth a change now)
 
 - High: CI-1 `scripts/jones/ci/linux-changes.cjs` `changedPaths` (#1993 changes the file). MOB-1
@@ -36,9 +42,19 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   (server part, not ours). CI-2 `ci.yml`. RT-4 `jones/remoteAdmission/controller.ts:1082`. WEB-2
   `personalNotifications.tsx:136-141,168-170`. MOB-4 in `HomeScreen.tsx:609-617` (#2027).
 - Low: CI-4, RT-5, WEB-5 (#2054), MOB-3 (#1993).
+- Low, new, WEB-6: `apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx:281,318` reads the live thread
+  (`useThreadProjection`), upstream's panel reads the quiet one (`useQuietThreadProjection`). The panel redraws for every
+  streamed event: 60 of 60, 0.5 to 1.3 ms each while collapsed, 1.7 to 5 ms open (5 to 100 agents, 100 to 900
+  threads, Chromium). Fix: use the quiet hook in both lines. #1993 changes the file.
+- Long thread while streaming: the chat view and the row builder hold still or patch one row. Of the Jones parts that
+  follow the live thread, only WEB-6 redraws in normal use. The thread monitor does while its window is open (its
+  `detail.ts` is taken by eight open pull requests). Nothing else found.
 
 ## In progress
 
-- B: verdicts on CI-5, CI-3, RT-1 and RT-6 done. Now WEB-3, WEB-4, WEB-1, MOB-2 and MOB-4 (sidebar only).
-- A: free. Next: sweep of the client-runtime and shared areas listed as not covered.
-- Lead: watches CI of #2113, #2114 and #2119, and reviews B's commits.
+- A: one bounded sweep of client-runtime, shared and contracts parts not read before.
+- B: one bounded sweep of web installer/update status, Requests pages, work queue, mobile checklist row, mobile-nitro.
+- Lead: watches CI of #2113, #2114, #2119 and #2123. A further proven fix goes as one extra push to #2119 or #2123, or
+  into the report.
+- Read by the lead with nothing more worth fixing: web usage, fleetUpdates, historyMirror settings and state,
+  worktreePublish settings and api, storageCleanupResults.

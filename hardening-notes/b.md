@@ -23,3 +23,26 @@ xhigh
 - Tests in `jones/attentionNotifications/answerDraftBridge.test.ts` (extended, already registered): two or three page loads on one storage with the real stores. Before: 4 failed / 13 passed (answers `{}` after the reload; the text of a question stopped meanwhile lost). After: 17 passed. Cases: typed + chosen kept, option instead of text, stopped meanwhile (text in the message box, storage empty), answered elsewhere (nothing left), removed environment only, damaged entry, full storage.
 - Checks: 6 unit files, 34 browser files (505 tests) around questions, dock, superwhisper, attachments, connection; fmt, lint, web typecheck, strict boundary (0), test caps OK. Real Chromium storage checked with a throwaway test (attachment counts are not stored).
 - Left as is: a saved answer whose thread is never opened again stays in storage (same as saved message drafts). The question position is not restored (starts at the first question). Not tried in the running app.
+
+## WEB-4: FIXED, commit caa4f4fa02 "fix(web): say when a reconnect cuts off a checklist change"
+
+- `apps/web/src/jones/threadChecklist/checklistParts.tsx`: `failed()` returns true and shows the existing toast for every failure. No new strings. No open PR in that folder; #2105 does not touch these files (it carries #2014, which gives a repeated add the same item ID, so a second press cannot double it there).
+- Test in `ThreadChecklistPanel.browser.test.tsx` through the real commands, with a connection runtime that interrupts: add (text stays), check (box goes back), remove (no "Removed" notice). Before: 1 failed / 14 passed (no notice at all). After: 15 passed.
+- fmt, lint, web typecheck, strict boundary, test caps OK. Not tried with a live server.
+
+## MOB-2: FIXED, commit 92d7c3904b "perf(mobile): parse each Dispatcher answer once, not on every streamed update"
+
+- `apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts`: parsed answer kept in a WeakMap by message object. Free file, not in #2105.
+- Per update with 5 / 10 / 50 answers: before 10.8 / 16.2 / 87.0 ms, after 0.01 / 0.02 / 0.12 ms (Node, synthetic answers with 12 bullets).
+- Test in `answerNotices.test.ts`: before 1 failed / 24 passed (3 reads of the loaded answer in 3 streamed updates, expected 0), after 25 passed; a corrected answer is read again. 18 files / 259 tests in mobileOrchestrator pass. fmt, lint, mobile typecheck, strict boundary, caps OK. Not measured on a phone. No gain for a Dispatcher whose replies carry no answer header.
+
+## MOB-4: FIXED in the sidebar only, commit 8b7db57cd0 "fix(mobile): move a thread past the neighbor shown now in the sidebar"
+
+- `apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx`: the handler is now `useMobileWorkstreamMove` (new hook in Jones-owned `apps/mobile/src/features/workstreams/listProjection.ts`, built on the existing `useStableCallback`). The upstream-owned file gets shorter; no boundary record needed.
+- Test in `Controls.operations.test.tsx` (already registered for jsdom): real row builders, rows redrawn only when `threadListRowsAreEqual` is false; b of a,b,c settles, then Move up on c. Without the stable callback: 1 failed / 12 passed (move aims at the settled b, which does nothing). With it: 13 passed. The seam is the hook, not the mounted sidebar or the real LegendList.
+- 59 files / 285 tests in features/threads, home and workstreams pass; fmt, lint, mobile typecheck, strict boundary, caps OK.
+- LEFT: `HomeScreen.tsx:609-617` has the same fault, file is in #2027 and #2105. Later fix: replace the function there with `useMobileWorkstreamMove(workstreams.enabled, threadListItems, handleMoveThread)`.
+
+## Report-only items: none is free (openprs, 25 Dec)
+
+- WEB-2 personalNotifications.tsx: #1993 (lines 202+; #2100 no longer listed). WEB-5 settlementNotifications/controller.ts: #2054. MOB-1 DispatcherFailureRecovery.tsx: #1943 #2087 #2105. MOB-3 MobileOrchestratorScreen.tsx: #1993 #2103. MOB-4 HomeScreen.tsx: #2027 #2105.
