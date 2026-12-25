@@ -44,6 +44,20 @@ export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
   );
 }
 
+/** Saved instead of a native offer id when a steer was declined before any offer. */
+export const unofferedSteer = "not-offered";
+
+/** Saved instead when nobody can tell whether the provider took the steer. */
+export const unconfirmedSteer = "unconfirmed";
+
+/** The same for a provider that never reports reads, so its message already shows as read. */
+export const unreportedSteer = "unreported";
+
+/**
+ * Steers the provider refused or left unclear, saved before anything reacts to that. Neither is
+ * offered again. The first message stays `pending` unless the agent read it, and at the end of the
+ * run a refused steer returns to the queue and an unclear one is reported to the user.
+ */
 export function makeDiscardedSteerBatchStore(
   sql: SqlClient.SqlClient,
   tables = makeJonesTablePresence(sql),
@@ -59,23 +73,38 @@ export function makeDiscardedSteerBatchStore(
     SELECT effect_id, attempt_count, ${nativeOfferId}
     FROM orchestration_v2_effect_outbox
     WHERE effect_id = ${effect.id} AND thread_id = ${effect.threadId}
-      AND command_id = ${effect.commandId} AND effect_type = 'provider-turn.steer-batch'
+      AND command_id = ${effect.commandId}
+      AND effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')
       AND attempt_count = ${effect.attemptCount} AND attempt_count > 0
-      AND (status = 'succeeded' OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
-    ON CONFLICT(effect_id) DO NOTHING`;
+      AND (status IN ('succeeded', 'failed')
+        OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
+    ON CONFLICT(effect_id) DO UPDATE SET
+      claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id`;
+  });
+
+  /** Reads the offer an earlier claim of this effect made and the provider refused or left unclear. */
+  const refusedBefore = Effect.fnUntraced(function* (effect: OrchestrationEffectV2) {
+    if (effect.attemptCount <= 1 || !(yield* available)) return undefined;
+    const rows = yield* sql<{ readonly native_offer_id: string }>`
+      SELECT native_offer_id FROM jones_discarded_steer_batches
+      WHERE effect_id = ${effect.id} AND native_offer_id <> ${unofferedSteer}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    return rows[0]?.native_offer_id;
   });
 
   const list = Effect.fnUntraced(function* (threadId: SteeringEffect["threadId"]) {
-    if (!(yield* available)) return new Set<string>();
-    const rows = yield* sql<{ readonly effect_id: string }>`
-    SELECT effect.effect_id
+    if (!(yield* available)) return new Map<string, string>();
+    const rows = yield* sql<{ readonly effect_id: string; readonly native_offer_id: string }>`
+    SELECT effect.effect_id, discard.native_offer_id
     FROM jones_discarded_steer_batches AS discard
     CROSS JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
       AND effect.attempt_count = discard.claim_attempt
-    WHERE effect.thread_id = ${threadId} AND effect.effect_type = 'provider-turn.steer-batch'`.pipe(
+    WHERE effect.thread_id = ${threadId}
+      AND effect.effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')`.pipe(
       NodeSqliteClient.readOnly,
     );
-    return new Set(rows.map((row) => row.effect_id));
+    return new Map(rows.map((row) => [row.effect_id, row.native_offer_id]));
   });
 
   const recoveryUnion = available.pipe(
@@ -84,6 +113,7 @@ export function makeDiscardedSteerBatchStore(
         ? sql`UNION
             SELECT effect.thread_id FROM jones_discarded_steer_batches AS discard
             JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
+              AND effect.effect_type = 'provider-turn.steer-batch'
               AND effect.attempt_count = discard.claim_attempt`
         : sql``,
     ),
@@ -98,7 +128,7 @@ export function makeDiscardedSteerBatchStore(
       )`;
   });
 
-  return { record, list, recoveryUnion, prune };
+  return { record, refusedBefore, list, recoveryUnion, prune };
 }
 
 export const HoldRecoveredSteer = Context.Reference<boolean>(
@@ -216,6 +246,19 @@ export function recoveredSteerPromotions(deliveries: ReadonlyArray<SteerRecovery
   return promotions.sort((left, right) => right.resultSequence - left.resultSequence);
 }
 
+/** Whether no read of the steer an item belongs to was reported. A batch is read with its first message. */
+export function offerUnread(
+  effect: OrchestrationEffectV2 | undefined,
+  nativeOfferId: string | undefined,
+  pending: ReadonlySet<MessageId | undefined>,
+) {
+  return (
+    effect !== undefined &&
+    "messageId" in effect.request &&
+    (nativeOfferId === unreportedSteer || pending.has(effect.request.messageId))
+  );
+}
+
 export function indexSteerEffects(effects: ReadonlyArray<OrchestrationEffectV2>) {
   const byMessageId = new Map<MessageId, SteeringEffect[]>();
   for (const effect of effects) {
@@ -248,18 +291,48 @@ export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
   );
 }
 
+/** Failures Jones Code saves itself when Codex stops answering, exits or never confirms a start. */
+const codexLostCodes = new Set<string | null>([
+  "codexProcessExited",
+  "codexAppServerUnresponsive",
+  "codex_start_unknown",
+  "codex_silence_stop_confirmed",
+  "codex_turn_silent",
+]);
+
+/**
+ * Codex can record a steer, even one it refuses, and say so only at the end of the turn. When the
+ * server or Codex stopped before that, nobody knows whether the agent read it. Such a turn still
+ * shows as running, was marked `cancelled` by recovery, or was marked `failed` without an error
+ * from Codex: a failure counts as Codex's own only when its saved error says so.
+ */
+export function leavesReadUnknown(
+  effect: OrchestrationEffectV2,
+  nativeOfferId: string | undefined,
+  turn: OrchestrationV2ProviderTurn | undefined,
+  errors: ReadonlyArray<OrchestrationV2TurnItem>,
+) {
+  if (nativeOfferId === unconfirmedSteer || nativeOfferId === unreportedSteer) return true;
+  if (effect.attemptCount === 0 || nativeOfferId === unofferedSteer) return false;
+  if (turn?.nativeTurnRef?.driver !== "codex") return false;
+  if (turn.status !== "failed") return turn.status !== "completed" && turn.status !== "interrupted";
+  const failures = errors.flatMap((item) =>
+    item.type === "error" && item.providerTurnId === turn.id ? [item.failure.code] : [],
+  );
+  return failures.length === 0 || failures.some((code) => codexLostCodes.has(code));
+}
+
 export function provesRecoverableSteer(
   effect: SteeringEffect,
   receipt: CommandReceiptV2 | undefined,
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
   run: OrchestrationV2Run,
   turn: OrchestrationV2ProviderTurn | undefined,
-  refusedBatch: boolean,
+  refused: boolean,
 ) {
   const { request } = effect;
   return (
-    (unclaimedRetiredSteer(effect) ||
-      (refusedBatch && request.type === "provider-turn.steer-batch" && effect.attemptCount > 0)) &&
+    (unclaimedRetiredSteer(effect) || (refused && effect.attemptCount > 0)) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&

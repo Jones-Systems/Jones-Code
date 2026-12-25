@@ -242,6 +242,22 @@ offer is acknowledged. Recovery can send a replacement after an explicit
 refusal or a proved unclaimed effect. When delivery is uncertain, the result
 remains available through `task_status` and the timeline records the uncertainty.
 
+Codex and Claude steers stay `pending` until the provider reports reading them. A refusal is saved
+before anything reacts to it, and the steer is never offered again. If that save fails, the outbox
+effect stays unsettled and only the save is retried. When the run ends, or at startup, a refused
+steer that is still `pending` returns to its queue position, held after a restart. A read report
+completes the item and cancels that return, in either order. Codex can report the read only in the
+turn's closing items, so those are checked before the turn is released. When Codex never reported
+the end of the turn, because it or the server stopped, a steer it was offered is cancelled with the
+"Steer delivery not confirmed" notice instead of returning to the queue. A failed turn
+counts as reported only when its saved error came from Codex.
+
+An offer that may have been taken is saved as unconfirmed and gets the same notice: the provider
+answered with an error that does not reject it, never answered, or its turn failed or was stopped
+before Claude read it. A later read or refusal still wins until the run ends. **Steer all** follows
+its first message, so every member shares one outcome. A provider that never reports reads gets the
+notice only after its last failed attempt.
+
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching
 provider interrupts and stopping owned descendants. Manual restarts, newer

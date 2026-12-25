@@ -77,7 +77,7 @@ export function findSteerFailure(
 
 // These protocol validation errors reject the request before the method applies.
 // Decode failures, transport loss and arbitrary server errors provide no such proof.
-const isNonApplyingRejection = (error: CodexErrors.CodexAppServerError) =>
+export const isNonApplyingRejection = (error: CodexErrors.CodexAppServerError) =>
   error._tag === "CodexAppServerRequestError" &&
   error.operation === "receive-response" &&
   error.method === "turn/steer" &&

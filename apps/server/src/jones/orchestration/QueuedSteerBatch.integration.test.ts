@@ -72,7 +72,10 @@ const makeQueuedProviderFixture = ({
   driver,
   modelSelection,
   declineSteer = false,
+  failSteer,
 }: {
+  /** Every offer fails; only a provider that reports reads can also say what became of it. */
+  readonly failSteer?: "never reports" | "not offered" | "refused" | "unconfirmed";
   readonly declineSteer?: boolean;
   readonly driver: ProviderDriverKind;
   readonly modelSelection: { readonly instanceId: ProviderInstanceId; readonly model: string };
@@ -185,9 +188,31 @@ const makeQueuedProviderFixture = ({
                   },
                 });
               }),
+            ...(failSteer === undefined || failSteer === "never reports"
+              ? {}
+              : { reportsSteerAcceptance: true }),
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
+                if (failSteer === "refused" || failSteer === "unconfirmed") {
+                  yield* Queue.offer(events, {
+                    type: "steer.updated",
+                    driver,
+                    threadId: turn.threadId,
+                    runId: turn.runId,
+                    messageId: turn.message.messageId,
+                    status: "pending",
+                  });
+                  if (failSteer === "refused") yield* turn.onRefused!("native-offer");
+                  else assert.isTrue(yield* turn.onUnconfirmed!);
+                }
+                if (failSteer !== undefined)
+                  return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+                    driver,
+                    providerThreadId: turn.providerThread.id,
+                    providerTurnId: turn.providerTurnId,
+                    cause: "synthetic failure",
+                  });
                 if (declineSteer)
                   return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                     driver,
@@ -1939,6 +1964,150 @@ it.effect.each(batchScenarios)(
                   }),
                 },
               ),
+            ),
+          ),
+        );
+      }),
+    ),
+);
+
+it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as const)(
+  "accounts for a batch whose every offer failed (%s)",
+  (failSteer) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const modelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "test-model",
+        };
+        const { adapter, emitForThread, started, steered } = yield* makeQueuedProviderFixture({
+          driver,
+          modelSelection,
+          failSteer,
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const threadId = ThreadId.make("thread:failed-batch");
+          const until = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+            orchestrator.streamDomainEvents.pipe(
+              Stream.filter(predicate),
+              Stream.take(1),
+              Stream.runDrain,
+              Effect.forkScoped,
+            );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId: ProjectId.make("project:failed-batch"),
+            title: "Failed batch",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const running = yield* until(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          );
+          const members = ["one", "two"].map((id) => MessageId.make(id));
+          for (const messageId of [MessageId.make("first"), ...members]) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`send:${messageId}`),
+              threadId,
+              messageId,
+              text: `Do ${messageId}`,
+              attachments: [],
+              dispatchMode: {
+                type: started.length === 0 ? "start_immediately" : "queue_after_active",
+              },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* worker.drain();
+          }
+          yield* Fiber.join(running);
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-batch-to-steer",
+            commandId: CommandId.make("batch"),
+            threadId,
+            targetRunId: started[0]!.runId,
+            items: members.map((messageId) => ({
+              queuedRunId: before.runs.find((run) => run.userMessageId === messageId)!.id,
+              messageId,
+              messageUpdatedAt: DateTime.formatIso(
+                before.messages.find((message) => message.id === messageId)!.updatedAt,
+              ),
+            })),
+          });
+          for (let attempt = 0; attempt < 5; attempt++) {
+            yield* worker.drain();
+            yield* TestClock.adjust("30 seconds");
+          }
+          if (failSteer === "refused" || failSteer === "unconfirmed") {
+            // A worker that lost its claim after saving the answer leaves the effect to another one.
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`UPDATE orchestration_v2_effect_outbox
+              SET status = 'pending', completed_at = NULL, lease_owner = NULL, lease_expires_at = NULL
+              WHERE effect_type = 'provider-turn.steer-batch'`;
+            yield* worker.drain();
+            assert.lengthOf(steered, 1, "an answered offer must not be repeated");
+          }
+          const turn = before.providerTurns[0]!;
+          const failed = yield* until(
+            (event) => event.type === "run.updated" && event.payload.status === "failed",
+          );
+          const failure = {
+            class: "provider_error" as const,
+            message: "synthetic failure",
+            code: null,
+            retryable: false,
+          };
+          yield* emitForThread(threadId, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            providerTurn: { ...turn, status: "failed", completedAt: yield* DateTime.now },
+            runOrdinal: 1,
+            status: "failed",
+            failure,
+            failureItemOrdinal: 99,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(failed);
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            {
+              queued: queuedRunsInDeliveryOrder(after).map((run) => run.userMessageId),
+              warned: members.filter((messageId) =>
+                after.turnItems.some(
+                  (item) =>
+                    item.type === "system_notice" &&
+                    item.title === "Steer delivery not confirmed" &&
+                    item.message.includes(`Do ${messageId}`),
+                ),
+              ),
+            },
+            failSteer === "not offered" || failSteer === "refused"
+              ? { queued: members, warned: [] }
+              : { queued: [], warned: members },
+          );
+          assert.lengthOf(started, 1);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistryAndServices(
+              { name: "failed-batch" },
+              ProviderAdapterRegistry.layerFromAdapters([adapter]),
+              { runEffectWorker: false },
             ),
           ),
         );

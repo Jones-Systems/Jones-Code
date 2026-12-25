@@ -3771,7 +3771,6 @@
         "apps/server/src/jones/codexFailover/CodexFailover.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailoverEligibility.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailoverAdmission.test.ts",
-        "apps/server/src/jones/codexFailover/CodexFailoverNativeEvidence.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailoverEvidence.adapter.test.ts",
         "apps/server/src/serverRuntimeStartup.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -3784,9 +3783,10 @@
         "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/mobile/src/state/thread-task-permissions.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts",
-        "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx"
+        "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx",
+        "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts"
       ],
-      "scope": "Durable Codex account failover follows attributed terminal usage or availability failures after native and capacity retry ownership ends. Compatible enabled accounts are traversed once per chain, preserving native conversation, captured model/options, delegated lineage and saved thread selection. Atomic switch and continuation receipts, sparse evidence and recovery tables, proved inherited queue markers, stale revision/Stop/request/runtime guards, startup catch-up and delegated-result holds prevent duplicate or stale work. Claude behavior remains unchanged. Account-specific provider-thread records preserve runtime generation ownership on explicit account return. Small adapter, event transaction, orchestration and startup hooks connect Jones-owned services. Mobile offline outbox and shared command preparation preserve explicit versus inherited selection intent, including later draft edits and legacy omission. Synthetic production-adapter acceptance and focused service/policy/client tests cover cascade, exhaustion and recovery; synthetic fixtures do not prove live provider retention or browser interaction."
+      "scope": "Durable Codex account failover follows attributed terminal usage or availability failures after native and capacity retry ownership ends. Compatible enabled accounts are traversed once per chain, preserving native conversation, captured model/options, delegated lineage and saved thread selection. Atomic switch and continuation receipts, sparse evidence and recovery tables, proved inherited queue markers, stale revision/Stop/request/runtime guards, startup catch-up and delegated-result holds prevent duplicate or stale work. A steer Codex or Claude refuses is saved in the sparse refused-steer table, stays pending and is never offered again; the run-end or startup requeue restores it unless the agent read it. A steer the provider may have taken, because it answered with an unclear error or its turn ended without saying, is saved there as unconfirmed and shown to the user instead, for every member of a batch. Claude account selection is otherwise unchanged. Account-specific provider-thread records preserve runtime generation ownership on explicit account return. Small adapter, event transaction, orchestration and startup hooks connect Jones-owned services. Mobile offline outbox and shared command preparation preserve explicit versus inherited selection intent, including later draft edits and legacy omission. Synthetic production-adapter acceptance and focused service/policy/client tests cover cascade, exhaustion and recovery; synthetic fixtures do not prove live provider retention or browser interaction."
     },
     {
       "id": "ios-native-device-screenshots",

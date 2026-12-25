@@ -241,6 +241,12 @@ Saving a different model or option for the same account keeps **Steer all** avai
 running turn. For Codex, **Steer** also uses the running turn's settings. The saved settings
 apply to a subsequent turn.
 
+If the agent refuses your steer, or its turn fails before reading it, the message returns to the
+queue. It is sent once: a steer the agent did read is not sent again. If it is not clear whether the agent
+got it, the thread shows "Steer delivery not confirmed" with the text, and you decide whether to send
+it again. This can happen after a provider error, a Stop or a restart. **Steer all** shows one notice
+for each message.
+
 If you stop the agent or the server restarts, queued messages keep their order and are held.
 Press **Resume** in an empty composer on web and desktop, or **Resume queue** on mobile, to
 continue. Sending a new message does not release messages held by Stop. A new

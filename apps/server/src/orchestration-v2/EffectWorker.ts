@@ -41,6 +41,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import * as SqlError from "effect/sql/SqlError";
@@ -68,6 +69,7 @@ import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import { isLaunchCompletion } from "./NotificationMailbox.ts";
+import { isActiveRun } from "./CommandPolicy.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -93,6 +95,9 @@ import {
   steerFollowUpReceiptId,
   findPromotedSteerRun,
   makeDiscardedSteerBatchStore,
+  unconfirmedSteer,
+  unofferedSteer,
+  unreportedSteer,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
@@ -795,6 +800,84 @@ export const layerExecutor: Layer.Layer<
                     steerEffectId: effect.id,
                   }),
                 );
+              // Jones: a steer the provider refused is saved first and never offered again. Its
+              // pending item is restored in order when the run ends, unless the agent read it.
+              // The provider's reader can call this, so a save that fails is repeated outside it,
+              // and the effect stays unsettled until the refusal is saved.
+              let unsavedRefusal: Fiber.Fiber<void, SteerDeliveryReceiptError> | undefined;
+              const saveRefusal = (nativeOfferId: string) => {
+                const save =
+                  discardedSteerBatches?.record(effect, nativeOfferId).pipe(Effect.asVoid) ??
+                  Effect.void;
+                return save.pipe(
+                  Effect.retry({ times: 2 }),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Could not record a refused steer; trying again", {
+                      effectId: effect.id,
+                      cause,
+                    }).pipe(
+                      Effect.andThen(
+                        save.pipe(
+                          Effect.retry({ schedule: Schedule.spaced("1 second"), times: 600 }),
+                          // Ends the effect without another offer; recovery then reports it.
+                          Effect.mapError(
+                            (error) => new SteerDeliveryReceiptError({ cause: error }),
+                          ),
+                          Effect.forkIn(wakeSettlementScope),
+                        ),
+                      ),
+                      Effect.tap((fiber) => Effect.sync(() => (unsavedRefusal = fiber))),
+                      Effect.asVoid,
+                    ),
+                  ),
+                );
+              };
+              const refusalSaved = Effect.suspend(() =>
+                unsavedRefusal === undefined ? Effect.void : Fiber.join(unsavedRefusal),
+              );
+              const settleRefusal = Effect.gen(function* () {
+                yield* refusalSaved;
+                if (request.type === "provider-turn.steer") return;
+                const { runs, turnItems } = yield* threads.getThreadRecords(
+                  effect.threadId,
+                  ["messages", "runs", "turnItems"],
+                  {
+                    messageIds: [request.messageId],
+                    turnItemTypes: ["user_message"],
+                    turnItemStatuses: ["pending"],
+                  },
+                );
+                const item = turnItems.find(
+                  (row) => row.type === "user_message" && row.messageId === request.messageId,
+                );
+                const run = runs.find((row) => row.id === item?.runId);
+                if (run === undefined || isActiveRun(run)) return;
+                yield* restoreBatch;
+              });
+              const refusedOffer = yield* (
+                discardedSteerBatches?.refusedBefore(effect) ?? Effect.undefined
+              );
+              if (refusedOffer !== undefined) {
+                yield* saveRefusal(refusedOffer);
+                // The end of the run reports an unclear offer; sending it again could repeat it.
+                if (refusedOffer === unconfirmedSteer) return yield* refusalSaved;
+                return yield* settleRefusal;
+              }
+              let refused = false;
+              let unconfirmed = false;
+              const saveUnconfirmed = (offer = unconfirmedSteer) =>
+                discardedSteerBatches === undefined
+                  ? Effect.succeed(false)
+                  : discardedSteerBatches.record(effect, offer).pipe(
+                      Effect.retry({ times: 2 }),
+                      Effect.as(true),
+                      Effect.catch((cause) =>
+                        Effect.logWarning("Could not record an unconfirmed steer", {
+                          effectId: effect.id,
+                          cause,
+                        }).pipe(Effect.as(false)),
+                      ),
+                    );
               const sent = yield* providerTurnControl
                 .steer({
                   threadId: effect.threadId,
@@ -802,6 +885,16 @@ export const layerExecutor: Layer.Layer<
                   providerThreadId: request.providerThreadId,
                   providerTurnId: request.providerTurnId,
                   messageId: request.messageId,
+                  ...(effect.attemptCount > 1 ? { retry: true } : {}),
+                  onRefused: (nativeOfferId) =>
+                    Effect.suspend(() => {
+                      refused = true;
+                      return saveRefusal(nativeOfferId);
+                    }),
+                  onUnconfirmed: Effect.suspend(() => {
+                    unconfirmed = true;
+                    return saveUnconfirmed();
+                  }),
                   ...(delegatedWake
                     ? {
                         onNativeSteerOutcome: (
@@ -838,29 +931,19 @@ export const layerExecutor: Layer.Layer<
                     ? {}
                     : { modelSelection: request.modelSelection }),
                   ...(request.type === "provider-turn.steer-batch"
-                    ? {
-                        messageIds: request.messageIds,
-                        ...(discardedSteerBatches !== undefined
-                          ? {
-                              onBatchDiscarded: (nativeOfferId: string) =>
-                                discardedSteerBatches.record(effect, nativeOfferId).pipe(
-                                  Effect.catchCause((cause) =>
-                                    Effect.logWarning("Could not record a discarded steer batch", {
-                                      effectId: effect.id,
-                                      cause,
-                                    }),
-                                  ),
-                                ),
-                            }
-                          : {}),
-                      }
+                    ? { messageIds: request.messageIds }
                     : {}),
                 })
                 .pipe(
                   Effect.catch((error) =>
                     Effect.gen(function* () {
+                      if (refused) return yield* settleRefusal;
+                      if (unconfirmed)
+                        return yield* new SteerDeliveryReceiptError({ cause: error });
                       const steerDeclined =
                         "steerDeclined" in error && error.steerDeclined === true;
+                      if (steerDeclined && request.type === "provider-turn.steer" && !delegatedWake)
+                        yield* saveRefusal(unofferedSteer).pipe(Effect.andThen(refusalSaved));
                       const turnCompleted =
                         "turnCompleted" in error && error.turnCompleted === true;
                       const steerFailure = findSteerFailure(error);
@@ -897,7 +980,20 @@ export const layerExecutor: Layer.Layer<
                         }
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
-                      if (steerFailure !== undefined) return yield* error;
+                      const unreported =
+                        "steerUnreported" in error && error.steerUnreported === true;
+                      const ownSteer = steerMessage?.notification === undefined;
+                      if (steerFailure?._tag === "SteerOutcomeUnknown" && ownSteer)
+                        yield* saveUnconfirmed();
+                      // Nothing was sent, and nothing else puts a batch back.
+                      if (
+                        steerFailure !== undefined &&
+                        (steerFailure._tag === "SteerOutcomeUnknown" ||
+                          request.type === "provider-turn.steer")
+                      )
+                        return yield* error;
+                      if (unreported && ownSteer && !turnCompleted && !steerDeclined && !willRetry)
+                        yield* saveUnconfirmed(unreportedSteer);
                       if (isGoalNotificationDeliveryUnknown(error)) {
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
@@ -910,7 +1006,14 @@ export const layerExecutor: Layer.Layer<
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
                       if (request.type === "provider-turn.steer-batch") {
-                        if (!turnCompleted && !steerDeclined) return yield* error;
+                        // A last attempt that failed before the offer has nobody left to deliver it.
+                        if (
+                          !turnCompleted &&
+                          !steerDeclined &&
+                          steerFailure === undefined &&
+                          (willRetry || unreported)
+                        )
+                          return yield* error;
                         return yield* restoreBatch;
                       }
                       const projection = yield* threads.getThreadRecords(
@@ -1022,6 +1125,7 @@ export const layerExecutor: Layer.Layer<
                     (cause) => new GoalNotificationDeliveryUnknown({ cause }),
                   ),
                 );
+              yield* refusalSaved;
               if (
                 !delegatedWake ||
                 sent === "handled_locally" ||

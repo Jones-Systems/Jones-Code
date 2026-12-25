@@ -35,7 +35,11 @@ import {
   availableRoutingPolicyStore,
   type RoutingPolicyStore,
 } from "../../jones/accountRouting/routingPolicyStore.ts";
-import { boundedSteer, verifyCodexProcessExit } from "../../jones/orchestration/LateSteer.ts";
+import {
+  boundedSteer,
+  isNonApplyingRejection,
+  verifyCodexProcessExit,
+} from "../../jones/orchestration/LateSteer.ts";
 import {
   rootStartWaitMs,
   STOP_CHILD_BUDGET_MS,
@@ -12162,6 +12166,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) {
             return;
           }
+          // Jones: the closing items can hold the only record that Codex read a steer.
+          for (const item of payload.turn.items) {
+            if (item.type === "userMessage") yield* markSteerRecorded(context, item.clientId);
+          }
           const producer = (yield* CodexProducerContext) ?? currentProducer;
           const nativeStatus = mapCodexTurnStatus(payload.turn.status);
           if (nativeStatus === "interrupted" && silenceStops.has(context)) {
@@ -14869,6 +14877,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               threadId,
                             })
                             .pipe(
+                              // Codex can record a steer and still refuse it. The record proves the agent has it.
+                              Effect.catchIf(
+                                (error) =>
+                                  isNonApplyingRejection(error) &&
+                                  !pendingSteers.has(clientUserMessageId),
+                                () => Effect.succeed({ turnId: capturedTurn.nativeTurnId }),
+                              ),
                               Effect.tap(({ turnId }) =>
                                 Effect.sync(() => {
                                   if (turnId === capturedTurn.nativeTurnId && currentTarget())
@@ -14877,19 +14892,29 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               ),
                               // A steer Codex did not take is not waiting to be read; the caller handles the
                               // failure. One the orchestrator requeues is reported unread instead.
-                              Effect.onError(() =>
-                                pendingSteers.delete(clientUserMessageId)
-                                  ? emitProviderEvent(
-                                      {
-                                        ...pendingSteer,
-                                        status:
-                                          turnInput.requeuedIfUnread === true
-                                            ? "cancelled"
-                                            : "completed",
-                                      },
-                                      capturedTurn,
+                              Effect.onError((cause) =>
+                                Effect.gen(function* () {
+                                  // Both stay registered, so a later record of the steer still wins.
+                                  if (
+                                    turnInput.onRefused !== undefined &&
+                                    Option.exists(
+                                      Cause.findErrorOption(cause),
+                                      isNonApplyingRejection,
                                     )
-                                  : Effect.void,
+                                  )
+                                    return yield* turnInput.onRefused(clientUserMessageId);
+                                  const unconfirmed = turnInput.onUnconfirmed;
+                                  if (!pendingSteers.has(clientUserMessageId)) return;
+                                  if (unconfirmed !== undefined && (yield* unconfirmed)) return;
+                                  if (!pendingSteers.delete(clientUserMessageId)) return;
+                                  const unread =
+                                    turnInput.requeuedIfUnread === true ||
+                                    unconfirmed !== undefined;
+                                  yield* emitProviderEvent(
+                                    { ...pendingSteer, status: unread ? "cancelled" : "completed" },
+                                    capturedTurn,
+                                  );
+                                }),
                               ),
                             ),
                         ),
