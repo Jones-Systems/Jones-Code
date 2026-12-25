@@ -30,7 +30,7 @@ const absent = () => {
 it("durably reserves before registration and refuses takeover of a live owner", async () => {
   const directory = await home(),
     journal = await GenerationJournal.acquire(directory, 2, "linux");
-  await journal.reserve(0, 1, "nonce");
+  const discard = await journal.reserve(0, 1, "nonce");
   expect(
     JSON.parse(await NodeFSP.readFile(NodePath.join(directory, "slot-0.json"), "utf8")),
   ).toMatchObject({
@@ -39,6 +39,7 @@ it("durably reserves before registration and refuses takeover of a live owner", 
   });
   await expect(GenerationJournal.acquire(directory, 2, "linux")).rejects.toBeDefined();
   await journal.registered(0, 1, "nonce", 1234);
+  await expect(discard()).rejects.toMatchObject({ reason: "retirement-unknown" });
   await journal.retired(0, 1, "nonce", 1234);
   await journal.release();
   const next = await GenerationJournal.acquire(directory, 2, "linux");
