@@ -667,6 +667,7 @@ const make = Effect.gen(function* () {
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
                     destination,
+                    defaultBranch: inspection.defaultBranch,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
                     approvedUntrackedPaths: validatedUntracked,
@@ -694,6 +695,7 @@ const make = Effect.gen(function* () {
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
                   destination,
+                  defaultBranch: inspection.defaultBranch,
                   branch: preflight.branch!,
                   pinnedHeadSha: preflight.headSha!,
                   expectedRemoteTipSha: preflight.remoteTipSha,
@@ -1338,14 +1340,13 @@ const make = Effect.gen(function* () {
             root: resolved.checkout.root,
             remoteName: pf.remoteName!,
             destinationFingerprint: stored.destinationFingerprint,
-            remoteDisplay: pf.remoteDisplay,
             fullRef: `refs/heads/${pf.branch!}`,
             expectedSha: pf.headSha!,
           }),
         );
         if (remote === "unknown") {
           return yield* remoteUnknown(
-            "the remote branch could not be read, or the remote now pushes somewhere else.",
+            "the remote branch could not be read, or nothing proves the remote still pushes where it did.",
           );
         }
         if (remote === "matches") {

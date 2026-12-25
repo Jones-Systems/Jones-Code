@@ -36,6 +36,7 @@ import {
 import {
   inferRemoteVisibility,
   isSupportedPushUrl,
+  pushUrlFingerprint,
   remoteUrlFingerprint,
   sanitizeRemoteDisplay,
   sanitizeTransferBranchSlug,
@@ -89,18 +90,27 @@ export interface PushDestination {
   readonly fetchRefspecs: readonly string[];
 }
 
-/** A remote that exists only for one Git command and names exactly the pinned destination. */
-const DESTINATION = "jones-publish-destination";
+/** Stands for the pinned destination in the arguments of a network command. */
+const DESTINATION = "<destination>";
 
-function destinationEnv(destination: PushDestination, updateTracking: boolean): NodeJS.ProcessEnv {
+/**
+ * Defines a remote that Git reads from and pushes to at exactly the pinned address. Its name is
+ * made up for one command, so no saved remote settings apply to it. The same name stands in for
+ * the address, and Git rewrites an address once, so no saved rewrite rule applies either, not even
+ * one for the whole pinned address.
+ */
+function destinationEnv(
+  remote: string,
+  destination: PushDestination,
+  updateTracking: boolean,
+): NodeJS.ProcessEnv {
   const { url, fetchRefspecs } = destination;
   const entries: ReadonlyArray<readonly [string, string]> = [
-    [`remote.${DESTINATION}.url`, url],
-    // Git applies the longest matching rewrite rule, so these two keep the address as it is.
-    [`url.${url}.insteadOf`, url],
-    [`url.${url}.pushInsteadOf`, url],
+    [`remote.${remote}.url`, remote],
+    [`url.${url}.insteadOf`, remote],
+    [`url.${url}.pushInsteadOf`, remote],
     ...(updateTracking ? fetchRefspecs : []).map(
-      (refspec) => [`remote.${DESTINATION}.fetch`, refspec] as const,
+      (refspec) => [`remote.${remote}.fetch`, refspec] as const,
     ),
   ];
   // Appended to any entries this server was started with.
@@ -118,7 +128,7 @@ function destinationEnv(destination: PushDestination, updateTracking: boolean): 
 }
 
 interface NetworkGitOptions {
-  /** Defines DESTINATION for this command. */
+  /** What DESTINATION stands for in the arguments. */
   readonly destination?: PushDestination;
   /** Records a pushed branch in the owner's remote-tracking references. */
   readonly updateTracking?: boolean;
@@ -138,10 +148,11 @@ function runNetworkGit(
   options: NetworkGitOptions = {},
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
+    const remote = `jones-publish-${NodeCrypto.randomUUID()}`;
     const env: NodeJS.ProcessEnv = {
       ...(options.destination === undefined
         ? process.env
-        : destinationEnv(options.destination, options.updateTracking === true)),
+        : destinationEnv(remote, options.destination, options.updateTracking === true)),
       LC_ALL: "C",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_TERMINAL_PROMPT: "0",
@@ -152,7 +163,13 @@ function runNetworkGit(
     };
     NodeChildProcess.execFile(
       "git",
-      ["--no-pager", "--no-optional-locks", "-C", cwd, ...args],
+      [
+        "--no-pager",
+        "--no-optional-locks",
+        "-C",
+        cwd,
+        ...args.map((arg) => (arg === DESTINATION ? remote : arg)),
+      ],
       {
         env,
         encoding: "utf8",
@@ -257,7 +274,7 @@ async function resolveDestination(
     remoteName,
     url: pushUrl,
     remoteDisplay: sanitizeRemoteDisplay(pushUrl),
-    fingerprint: remoteUrlFingerprint(pushUrl),
+    fingerprint: pushUrlFingerprint(pushUrl),
     repositoryFingerprint: remoteUrlFingerprint(originUrl),
     fetchRefspecs:
       fetchUrl === pushUrl ? await readConfig(git, root, `remote.${remoteName}.fetch`) : [],
@@ -273,10 +290,11 @@ interface DestinationHeads {
 async function readDestinationHeads(
   root: string,
   destination: PushDestination,
+  pattern = "refs/heads/*",
 ): Promise<DestinationHeads> {
   const { stdout } = await runNetworkGit(
     root,
-    ["ls-remote", "--symref", "--", DESTINATION, "HEAD", "refs/heads/*"],
+    ["ls-remote", "--symref", "--", DESTINATION, "HEAD", pattern],
     { destination },
   );
   const prefix = "refs/heads/";
@@ -303,6 +321,7 @@ async function confirmedOnDestination(
   destination: PushDestination,
   { heads, defaultBranch }: DestinationHeads,
   branch: string,
+  headSha: string | null,
 ): Promise<string[]> {
   if (heads.size === 0) return [];
   const readKnown = async () => {
@@ -314,30 +333,67 @@ async function confirmedOnDestination(
       return sha !== undefined && type === "commit" ? [sha] : [];
     });
   };
-  const known = await readKnown();
-  // Someone else can have moved these two on. Fetch them without changing any reference.
-  const missing = [...new Set([branch, defaultBranch])].filter((name) => {
-    const tip = name === null ? undefined : heads.get(name);
-    return tip !== undefined && !known.includes(tip);
-  });
-  if (missing.length === 0) return known;
-  await runNetworkGit(
-    root,
-    [
-      "fetch",
-      "--quiet",
-      "--no-tags",
-      "--no-write-fetch-head",
-      "--no-auto-maintenance",
-      "--no-recurse-submodules",
-      "--",
-      DESTINATION,
-      ...missing.map((name) => `refs/heads/${name}`),
-    ],
-    { destination, timeoutMs: 30_000 },
-    // Without them more commits are scanned, or too many to publish.
-  ).catch(() => undefined);
-  return readKnown();
+  let known = await readKnown();
+  // Someone else can have moved a branch on. Fetch such tips without changing any reference.
+  const fetchMissing = async (names: ReadonlyArray<string | null>) => {
+    const missing = [...new Set(names)].filter((name) => {
+      const tip = name === null ? undefined : heads.get(name);
+      return tip !== undefined && !known.includes(tip);
+    });
+    if (missing.length === 0) return;
+    await runNetworkGit(
+      root,
+      [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+        "--no-recurse-submodules",
+        "--",
+        DESTINATION,
+        ...missing.map((name) => `refs/heads/${name}`),
+      ],
+      { destination, timeoutMs: 30_000 },
+      // Without them more commits are scanned, or too many to publish.
+    ).catch(() => undefined);
+    known = await readKnown();
+  };
+  await fetchMissing([branch, defaultBranch]);
+
+  // The checkout can start from any other branch, such as a release. The remote-tracking references
+  // only say whether fetching the others can confirm more commits.
+  const countUnconfirmed = (...followed: string[]) =>
+    git.text(root, ["rev-list", "--count", "--stdin", ...followed], {
+      input: `${[headSha, ...known.map((sha) => `^${sha}`)].join("\n")}\n`,
+    });
+  if (
+    headSha !== null &&
+    (await countUnconfirmed()) !==
+      (await countUnconfirmed("--not", `--remotes=${destination.remoteName}`))
+  ) {
+    const prefix = `refs/remotes/${destination.remoteName}/`;
+    const followed = await git.text(root, ["for-each-ref", "--format=%(refname)", prefix]);
+    await fetchMissing(followed.split("\n").map((ref) => ref.slice(prefix.length)));
+  }
+  return known;
+}
+
+/** The branch's tip right before a push. Refuses once the default is not the reviewed one. */
+async function readTipBeforePush(
+  root: string,
+  destination: PushDestination,
+  reviewedDefaultBranch: string | null,
+  fullRef: string,
+): Promise<string | null> {
+  const { heads, defaultBranch } = await readDestinationHeads(root, destination, fullRef);
+  if (defaultBranch !== reviewedDefaultBranch) {
+    throw new WorktreePublishGitError(
+      "remote_default_changed",
+      "The remote's default branch changed since preflight. Refresh and review again.",
+    );
+  }
+  return heads.get(fullRef.slice("refs/heads/".length)) ?? null;
 }
 
 async function readRemoteRefOid(
@@ -687,7 +743,14 @@ export async function inspectCheckoutForPublish(
         defaultBranch = remote.defaultBranch;
         isDefaultBranch ||= branch === defaultBranch;
         remoteTipSha = remote.heads.get(branch) ?? null;
-        confirmed = await confirmedOnDestination(git, ctx.root, destination, remote, branch);
+        confirmed = await confirmedOnDestination(
+          git,
+          ctx.root,
+          destination,
+          remote,
+          branch,
+          headSha,
+        );
         if (remoteTipSha === null) {
           isFastForward = headSha !== null;
         } else if (headSha !== null) {
@@ -982,6 +1045,7 @@ export async function inspectCheckoutForPublish(
     headSha,
     remoteName: destination?.remoteName ?? null,
     pushUrlFingerprint: destination?.fingerprint ?? null,
+    defaultBranch,
     remoteTipSha,
     intent: ctx.intent,
     policyRevision: ctx.policyRevision,
@@ -1038,12 +1102,19 @@ export async function inspectCheckoutForPublish(
 export async function pushCleanBranch(input: {
   readonly root: string;
   readonly destination: PushDestination;
+  /** The destination's default branch as reviewed; null when it named none. */
+  readonly defaultBranch: string | null;
   readonly branch: string;
   readonly pinnedHeadSha: string;
   readonly expectedRemoteTipSha: string | null;
 }): Promise<{ readonly verifiedSha: string; readonly fullRef: string }> {
   const fullRef = `refs/heads/${input.branch}`;
-  const observedBefore = await readRemoteRefOid(input.root, input.destination, fullRef);
+  const observedBefore = await readTipBeforePush(
+    input.root,
+    input.destination,
+    input.defaultBranch,
+    fullRef,
+  );
   if (observedBefore !== input.expectedRemoteTipSha) {
     throw new WorktreePublishGitError(
       "remote_tip_changed",
@@ -1157,6 +1228,8 @@ export async function pushWipSnapshot(input: {
   readonly root: string;
   readonly deniedRoots: readonly string[];
   readonly destination: PushDestination;
+  /** The destination's default branch as reviewed; null when it named none. */
+  readonly defaultBranch: string | null;
   readonly branch: string;
   readonly pinnedHeadSha: string;
   readonly approvedUntrackedPaths: readonly string[];
@@ -1173,7 +1246,12 @@ export async function pushWipSnapshot(input: {
   const fullRef = sanitizeTransferBranchSlug(input.branch, input.requestId);
 
   // Create-only transfer ref: refuse if occupied
-  const existingRef = await readRemoteRefOid(input.root, input.destination, fullRef);
+  const existingRef = await readTipBeforePush(
+    input.root,
+    input.destination,
+    input.defaultBranch,
+    fullRef,
+  );
   if (existingRef !== null) {
     throw new WorktreePublishGitError(
       "transfer_ref_collision",
@@ -1608,14 +1686,14 @@ export async function removeExactScratchPath(scratchPath: string): Promise<void>
 
 /**
  * Compares a ref with a commit on the destination of an earlier push; "unknown" when it cannot be
- * read, or when the remote now pushes to another repository, whose branches prove nothing.
+ * read, or when nothing proves that the remote still pushes there: another repository's branches
+ * say nothing about it.
  */
 export async function compareRemoteRef(input: {
   readonly root: string;
   readonly remoteName: string;
-  /** Null for a push recorded before fingerprints were kept; its display name is compared. */
+  /** Null for a push recorded before fingerprints were kept. */
   readonly destinationFingerprint: string | null;
-  readonly remoteDisplay: string | null;
   readonly fullRef: string;
   readonly expectedSha: string;
 }): Promise<"matches" | "differs" | "unknown"> {
@@ -1623,11 +1701,7 @@ export async function compareRemoteRef(input: {
     const controller = new AbortController();
     const git = makeBoundedGit(performance.now() + 10_000, controller.signal, 5_000);
     const destination = await resolveDestination(git, input.root, input.remoteName);
-    const same =
-      input.destinationFingerprint === null
-        ? destination.remoteDisplay === input.remoteDisplay
-        : destination.fingerprint === input.destinationFingerprint;
-    if (!same) return "unknown";
+    if (destination.fingerprint !== input.destinationFingerprint) return "unknown";
     const observed = await readRemoteRefOid(input.root, destination, input.fullRef);
     return observed === input.expectedSha ? "matches" : "differs";
   } catch {

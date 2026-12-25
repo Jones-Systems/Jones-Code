@@ -82,6 +82,15 @@ export function remoteUrlFingerprint(rawUrl: string): string {
   return NodeCrypto.createHash("sha256").update(normalizeGitRemoteUrl(rawUrl)).digest("hex");
 }
 
+/**
+ * Names one exact push address. Letter case, the port and an SSH user can each lead to another
+ * repository, so they all count. A web login does not, and is left out.
+ */
+export function pushUrlFingerprint(pushUrl: string): string {
+  const address = pushUrl.replace(/^(https?:\/\/)[^/?#]*@/i, "$1");
+  return NodeCrypto.createHash("sha256").update(address).digest("hex");
+}
+
 export function inferRemoteVisibility(rawUrl: string): WorktreePublishVisibility {
   const trimmed = rawUrl.trim();
   if (
