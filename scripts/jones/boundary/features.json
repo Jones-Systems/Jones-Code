@@ -5040,7 +5040,7 @@
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",
         "apps/server/src/jones/hostAdmission/tools.test.ts",
-        "apps/web/src/jones/settings/HostStartAdmissionSettings.browser.test.tsx",
+        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx",
         "packages/contracts/src/jones/hostStartAdmission.test.ts"
       ]
     },

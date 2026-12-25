@@ -3,8 +3,7 @@
   "feature": "host-start-admission",
   "jonesOwnedPaths": [
     "apps/server/src/jones/hostAdmission/",
-    "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx",
-    "apps/web/src/jones/settings/HostStartAdmissionSettings.browser.test.tsx"
+    "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx"
   ],
   "hookPaths": [],
   "tombstones": [],
