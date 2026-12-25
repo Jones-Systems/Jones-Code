@@ -295,6 +295,24 @@
       ]
     },
     {
+      "id": "jones-watched-mains",
+      "tests": [
+        "packages/contracts/src/jones/mainStatus.test.ts",
+        "packages/client-runtime/src/jones/repoFreshness.test.ts",
+        "apps/server/src/jones/scheduledTasks/scheduledTaskEdits.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/jones/mainStatus.test.ts packages/client-runtime/src/jones/repoFreshness.test.ts apps/server/src/jones/scheduledTasks/scheduledTaskEdits.test.ts apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
+        "vp run --filter @t3tools/web test src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-first-party-dispatcher",
       "tests": [
         "packages/contracts/src/jones/dispatcher.test.ts",

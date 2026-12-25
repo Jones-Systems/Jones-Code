@@ -1,6 +1,9 @@
 // oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
 import { mSource, msg } from "gt-i18n";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type {
+  RemoteAdmissionEvaluation,
+  RemoteAdmissionRecord,
+} from "@t3tools/contracts/jones/remoteAdmission";
 import type { RemoteAdmissionDecision } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import type {
   RemoteAdmissionDispatchResult,
@@ -62,6 +65,8 @@ export interface Item {
   dispatchResult?: RemoteAdmissionDispatchResult | null;
   /** Why current evidence still cannot classify a dispatched launch; absent when none applies. */
   launchDiagnosis?: RemoteAdmissionLaunchDiagnosis | null;
+  /** The receiver's stored screening verdict; absent when screening gave none. */
+  evaluator?: RemoteAdmissionEvaluation | null;
 }
 /** A launch's own creation evidence, as opposed to another operation's dispatch result. */
 export const isLaunchResultItem = (item: Item) =>

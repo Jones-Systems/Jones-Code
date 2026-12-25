@@ -815,6 +815,58 @@ it.effect(
     }).pipe(Effect.provide(layer())),
 );
 
+it.effect("records runs that nobody watched, including one on a replaced Dispatcher", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* setup;
+    yield* ask("owner-request", "Ship it");
+    const failed = yield* failRun(threadId);
+    yield* TestClock.adjust("10 seconds");
+    yield* dispatcher.autoRotateIfDue;
+    yield* ask("owner-retry", "Ship it again");
+    const retried = yield* failRun(threadId);
+    assert.isEmpty(yield* dispatcher.readRuns(10));
+
+    yield* TestClock.adjust("11 minutes");
+    const later = yield* restarted;
+    yield* later.autoRotateIfDue;
+    const rows = yield* later.readRuns(10);
+    assert.deepEqual(
+      rows.map(({ runId, onRetiredThread }) => ({ runId, onRetiredThread })),
+      [
+        { runId: retried, onRetiredThread: true },
+        { runId: failed, onRetiredThread: false },
+      ],
+    );
+    for (const row of rows)
+      assert.deepInclude(row, {
+        threadId,
+        runClass: "owner_route",
+        outcome: "failed",
+        providerInstanceId: failedAccount,
+        requestedModel: selection.model,
+        observedModel: null,
+        completeObservation: false,
+        usage: null,
+      });
+    assert.notInclude(JSON.stringify(rows), "Ship it");
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("recovers and delivers when run records cannot be written", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* setup;
+    yield* (yield* SqlClient.SqlClient)`DROP TABLE jones_dispatcher_runs`;
+    yield* ask("owner-request", "Ship it");
+    yield* failRun(threadId);
+    yield* TestClock.adjust("10 seconds");
+    yield* dispatcher.autoRotateIfDue;
+    const replacement = yield* boundThread;
+    assert.notEqual(replacement, threadId);
+    assert.lengthOf(yield* messagesOn(replacement), 1);
+    assert.equal((yield* Effect.flip(dispatcher.readRuns(10))).code, "storage_unavailable");
+  }).pipe(Effect.provide(layer())),
+);
+
 const DAY_MS = 86_400_000;
 const driver = ProviderDriverKind.make("codex");
 const failed = ProviderInstanceId.make("codex");
