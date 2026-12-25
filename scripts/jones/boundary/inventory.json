@@ -650,6 +650,13 @@
     "apps/mobile/vite.config.ts": "accepted-shared",
     "apps/mobile-nitro/vite.config.ts": "hook",
     "apps/mobile-nitro/src/connection/storage.ts": "accepted-shared",
+    "apps/mobile-nitro/src/App.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/thread/Composer.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts": "jones-owned",
     "apps/mobile-nitro/src/features/thread/git/threadGit.ts": "accepted-shared",
     "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts": "jones-owned",
@@ -665,6 +672,11 @@
     "packages/shared/src/jones/providerInstanceOrder.test.ts": "jones-owned",
     "packages/shared/src/jones/repoFreshnessCadence.ts": "jones-owned",
     "packages/shared/src/jones/repoFreshnessCadence.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/savedComputers.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/state/newChat.test.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/state/reviewComments.test.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/state/threadOutbox.ts": "accepted-shared",
+    "apps/mobile-nitro/src/state/composerAttachments.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/composerDrafts.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/newChat.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/reviewComments.ts": "accepted-shared",
@@ -5781,6 +5793,26 @@
     {
       "from": "packages/shared/src/serverSettings.ts",
       "to": "packages/shared/src/jones/repoFreshnessCadence.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/App.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerAttachments.ts",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerDrafts.ts",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
     },
     {
       "from": "apps/web/src/hooks/useSidebarProjectGroups.ts",

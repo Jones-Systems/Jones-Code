@@ -20,6 +20,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import { readSavedComputers } from "../connection/storage.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
 import { appAtomRegistry } from "./registry.ts";
 
@@ -76,7 +77,10 @@ let loading: Promise<boolean> | undefined;
 let loaded = false;
 const clearedBeforeLoad = new Set<string>();
 const inFlight = new Map<string, { count: number }>();
-let writes: Promise<void> = Promise.resolve();
+/** Whether the last save reached the disk, once it ends. */
+let writes: Promise<boolean> = Promise.resolve(true);
+/** Whether the last save failed, so the next flush saves again without an edit. */
+let unsaved = false;
 
 function mergePendingComments(
   saved: ReadonlyArray<PendingReviewComment>,
@@ -122,6 +126,7 @@ function load(): Promise<boolean> {
       clearedBeforeLoad.clear();
       Atom.batch(() => {
         if (changed) appAtomRegistry.set(stateAtom, next);
+        if (dropRemovedComputers()) void save();
         appAtomRegistry.set(readyAtom, true);
       });
       return true;
@@ -133,22 +138,49 @@ function load(): Promise<boolean> {
   return loading;
 }
 
-function save(): Promise<void> {
+/** Drops the comments `isGone` names by their thread's key; false when there were none. */
+function dropComments(isGone: (key: string) => boolean): boolean {
+  const current = Object.entries(appAtomRegistry.get(stateAtom));
+  const kept = current.filter(([key]) => !isGone(key));
+  if (kept.length === current.length) return false;
+  appAtomRegistry.set(stateAtom, Object.fromEntries(kept));
+  return true;
+}
+
+/** Only a paired computer has comments, as composerDrafts.ts keeps drafts. */
+function dropRemovedComputers(): boolean {
+  const paired = readSavedComputers();
+  if (paired === null) return false;
+  return dropComments((key) => ![...paired].some((id) => belongsToEnvironment(key, id)));
+}
+
+function save(): Promise<boolean> {
   // After the read, so a save never drops comments the file holds.
   writes = writes
     .then(load)
-    .then((read) => {
-      if (!read) return;
+    .then(async (read) => {
+      if (!read) throw new Error("The saved review comments could not be read.");
+      dropRemovedComputers();
       const comments = Object.fromEntries(
         Object.entries(appAtomRegistry.get(stateAtom)).flatMap(([key, items]) =>
           items.length === 0 ? [] : [[key, items.map((item) => item.record)] as const],
         ),
       );
-      return t3Platform().writeCacheFile(COMMENTS_FILE, encodeDocument({ version: 1, comments }));
+      await t3Platform().writeCacheFile(COMMENTS_FILE, encodeDocument({ version: 1, comments }));
+      unsaved = false;
+      return true;
     })
-    // A failed write leaves the comments in memory; the next edit writes again.
-    .catch(() => undefined);
+    // A failed write leaves the comments in memory; the next edit or flush writes again.
+    .catch(() => {
+      unsaved = true;
+      return false;
+    });
   return writes;
+}
+
+/** Resolves whether the comments are on disk, after writing them again if the last write failed. */
+export function flushReviewComments(): Promise<boolean> {
+  return unsaved ? save() : writes;
 }
 
 function readPending(key: string): ReadonlyArray<PendingReviewComment> {
@@ -288,44 +320,50 @@ export function clearReviewComments(ref: ScopedThreadRef): void {
 }
 
 /**
- * Takes the pending comments for a send: the text with their chips after it, and their records.
- * When `contextIds` is given, only those captured comments are taken and newer ones stay pending.
- * `restore` puts them back when the send fails.
+ * Drops pending comments that `records` of a saved message carry too: the app closed after that
+ * message was saved and before its comments had left their own file.
  */
-export function takeReviewComments(
+export async function dropCarriedReviewComments(
+  ref: ScopedThreadRef,
+  records: OrchestrationMessageContext["records"],
+): Promise<void> {
+  if (records.length === 0 || !(await load())) return;
+  const carried = new Set(records.map((record) => record.contextId));
+  const key = threadKey(ref);
+  const current = readPending(key);
+  const next = current.filter((comment) => !carried.has(comment.record.contextId));
+  if (next.length < current.length) setPending(key, next);
+}
+
+/**
+ * The pending comments as a send carries them: the text with their chips after it, and their
+ * records. When `contextIds` is given, only those captured comments are included. They stay pending
+ * until `take`, which is for when the message that carries them is saved. `restore` then puts them
+ * back when the send fails.
+ */
+export function prepareReviewComments(
   ref: ScopedThreadRef,
   text: string,
   contextIds?: ReadonlySet<ComposerContextId>,
   otherRecordCount = 0,
 ) {
   const key = threadKey(ref);
-  const current = readPending(key);
   // Loading the saved draft can uncover more accepted comments than one message can hold.
-  const available = COMPOSER_CONTEXT_MAX_RECORDS - otherRecordCount;
-  const comments: PendingReviewComment[] = [];
-  const remaining: PendingReviewComment[] = [];
-  for (const item of current) {
-    if (comments.length < available && (!contextIds || contextIds.has(item.record.contextId))) {
-      comments.push(item);
-    } else {
-      remaining.push(item);
-    }
-  }
+  const available = Math.max(0, COMPOSER_CONTEXT_MAX_RECORDS - otherRecordCount);
+  const comments = readPending(key)
+    .filter((item) => !contextIds || contextIds.has(item.record.contextId))
+    .slice(0, available);
   if (comments.length === 0) {
-    return { text, context: undefined, restore: () => {}, commit: () => {} };
+    return { text, context: undefined, take: () => {}, restore: () => {}, commit: () => {} };
   }
-  const reservation = inFlight.get(key) ?? { count: 0 };
-  reservation.count += comments.length;
-  inFlight.set(key, reservation);
-  let settled = false;
+  let reservation: { count: number } | undefined;
   const finish = () => {
-    if (settled || inFlight.get(key) !== reservation) return false;
-    settled = true;
+    if (!reservation || inFlight.get(key) !== reservation) return false;
     reservation.count -= comments.length;
     if (reservation.count === 0) inFlight.delete(key);
+    reservation = undefined;
     return true;
   };
-  setPending(key, remaining);
   const context: OrchestrationMessageContext = {
     version: 1,
     records: comments.map((comment) => comment.record),
@@ -335,6 +373,16 @@ export function takeReviewComments(
       .filter((part) => part.length > 0)
       .join("\n\n"),
     context,
+    take: () => {
+      reservation = inFlight.get(key) ?? { count: 0 };
+      reservation.count += comments.length;
+      inFlight.set(key, reservation);
+      const taken = new Set(comments.map((comment) => comment.record.contextId));
+      setPending(
+        key,
+        readPending(key).filter((item) => !taken.has(item.record.contextId)),
+      );
+    },
     restore: () => {
       if (!finish()) return;
       const merged = [...comments, ...readPending(key)];
@@ -345,22 +393,17 @@ export function takeReviewComments(
   };
 }
 
+/** {@linkcode prepareReviewComments}, taken at once: for text that is not sent from a saved draft. */
+export function takeReviewComments(...send: Parameters<typeof prepareReviewComments>) {
+  const comments = prepareReviewComments(...send);
+  comments.take();
+  return comments;
+}
+
 clearWhenEnvironmentRemoved(async (environmentId) => {
   await load();
   for (const key of inFlight.keys()) {
     if (belongsToEnvironment(key, environmentId)) inFlight.delete(key);
   }
-  const current = appAtomRegistry.get(stateAtom);
-  const next: Record<string, ReadonlyArray<PendingReviewComment>> = {};
-  let changed = false;
-  for (const [key, comments] of Object.entries(current)) {
-    if (belongsToEnvironment(key, environmentId)) {
-      changed = true;
-      continue;
-    }
-    next[key] = comments;
-  }
-  if (!changed) return;
-  appAtomRegistry.set(stateAtom, next);
-  await save();
+  if (dropComments((key) => belongsToEnvironment(key, environmentId))) await save();
 });
