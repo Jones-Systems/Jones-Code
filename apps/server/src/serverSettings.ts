@@ -66,7 +66,10 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
-import { makeProviderContinuity } from "./jones/settingsHealth/ProviderContinuity.ts";
+import {
+  makeProviderContinuity,
+  readableProviders,
+} from "./jones/settingsHealth/ProviderContinuity.ts";
 import {
   makeSettingsFileHealth,
   type SettingsChange,
@@ -640,8 +643,13 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const decoded = decodePersistedServerSettings(raw, managed);
-  if (decoded.settingsFileTrusted) return decoded;
-  return { ...decoded, settings: unreadableSettings(managed) };
+  if (decoded.settingsFileTrusted) return { ...decoded, providersRead: true };
+  const providers = raw === undefined ? undefined : readableProviders(raw, managed);
+  return {
+    ...decoded,
+    settings: { ...unreadableSettings(managed), ...providers },
+    providersRead: providers !== undefined,
+  };
 }
 
 /**
@@ -1327,7 +1335,11 @@ const make = Effect.gen(function* () {
     }
     // A file that cannot be trusted keeps the provider accounts the server was running on.
     return {
-      settings: yield* providerContinuity.settle(migrated, settingsFileTrusted),
+      settings: yield* providerContinuity.settle(
+        migrated,
+        settingsFileTrusted,
+        decoded.providersRead,
+      ),
       parseFailure,
       skippedProviderInstances,
     };
