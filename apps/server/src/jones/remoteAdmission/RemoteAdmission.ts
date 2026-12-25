@@ -73,6 +73,17 @@ export class RemoteAdmissionSenderUnauthorized extends Schema.TaggedError<
     return "The sender's MCP session does not have write access.";
   }
 }
+/** The receiver changed after the request was checked, so what was reviewed can no longer run. */
+export class RemoteAdmissionOutdated extends Schema.TaggedError<
+  RemoteAdmissionOutdated,
+  { readonly brand: unique symbol }
+>()("RemoteAdmissionOutdated", {
+  changed: Schema.Literals(["target configuration", "screening settings"]),
+}) {
+  override get message() {
+    return `The receiving ${this.changed} changed. Submit a new request.`;
+  }
+}
 export class RemoteAdmissionStateConflict extends Schema.TaggedError<
   RemoteAdmissionStateConflict,
   { readonly brand: unique symbol }
@@ -92,6 +103,7 @@ export type AdmissionError =
   | RemoteAdmissionBindingMismatch
   | RemoteAdmissionForbidden
   | RemoteAdmissionSenderUnauthorized
+  | RemoteAdmissionOutdated
   | RemoteAdmissionStateConflict
   | RemoteAdmissionPolicyChanged;
 type BoundRequest = { readonly id: string; readonly bindingDigest: string };
@@ -131,6 +143,10 @@ export class RemoteAdmission extends Context.Service<
       input: BoundRequest & {
         readonly clientId: string;
       },
+    ) => Effect.Effect<RemoteAdmissionRecord, AdmissionError>;
+    /** Closes a request that can no longer run, so it is never retried and its sender is told. */
+    readonly refuse: (
+      input: BoundRequest & { readonly reason: string },
     ) => Effect.Effect<RemoteAdmissionRecord, AdmissionError>;
     readonly claimDispatch: (
       input: BoundRequest & {
@@ -566,6 +582,42 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
       ),
     );
 
+  const refuse: RemoteAdmission["Service"]["refuse"] = (input) =>
+    database(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const record = yield* bound(input);
+          if (!["held", "passed", "approved"].includes(record.status))
+            return yield* new RemoteAdmissionStateConflict({ status: record.status });
+          const now = yield* nowIso;
+          yield* sql`UPDATE jones_remote_admissions SET status='denied',reason=${input.reason},
+              category='out_of_scope',updated_at=${now} WHERE id=${record.id} AND status IN ('held','passed','approved')`;
+          if (yield* reviewAvailable) {
+            yield* sql`DELETE FROM jones_remote_admission_blocked_marks WHERE admission_id=${record.id}`;
+            const grant = (yield* sql<{
+              grant_id: string;
+              generation: number;
+            }>`SELECT grant_id,generation FROM jones_remote_admission_grants
+                  WHERE admission_id=${record.id} AND state='pending'`)[0];
+            if (grant)
+              yield* access.mutateGrant({
+                grantId: grant.grant_id,
+                expectedGeneration: grant.generation,
+                action: "revoke",
+                now,
+              });
+            yield* access.bumpInTransaction(
+              "admission",
+              record.id,
+              now,
+              record.envelope.identity.clientId,
+            );
+          }
+          return yield* required(record.id);
+        }),
+      ),
+    );
+
   const claimDispatch: RemoteAdmission["Service"]["claimDispatch"] = (input) =>
     database(
       sql.withTransaction(
@@ -582,37 +634,17 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
           const authority = input.checkCurrentAuthority
             ? yield* input.checkCurrentAuthority(record).pipe(
                 Effect.catchTags({
-                  RemoteAdmissionSenderUnauthorized: () => Effect.succeed(null),
+                  RemoteAdmissionSenderUnauthorized: (error) =>
+                    Effect.succeed({ refused: error.message }),
+                  RemoteAdmissionOutdated: (error) => Effect.succeed({ refused: error.message }),
                 }),
               )
             : { authorized: true, currentPolicy: input.currentPolicy };
-          if (authority === null) {
-            const now = yield* nowIso;
-            const reason = new RemoteAdmissionSenderUnauthorized({}).message;
-            yield* sql`UPDATE jones_remote_admissions SET status='denied',reason=${reason},
-              category='out_of_scope',updated_at=${now} WHERE id=${record.id} AND status IN ('passed','approved')`;
-            if (yield* reviewAvailable) {
-              const grant = (yield* sql<{
-                grant_id: string;
-                generation: number;
-              }>`SELECT grant_id,generation FROM jones_remote_admission_grants
-                  WHERE admission_id=${record.id} AND state='pending'`)[0];
-              if (grant)
-                yield* access.mutateGrant({
-                  grantId: grant.grant_id,
-                  expectedGeneration: grant.generation,
-                  action: "revoke",
-                  now,
-                });
-              yield* access.bumpInTransaction(
-                "admission",
-                record.id,
-                now,
-                record.envelope.identity.clientId,
-              );
-            }
-            return { record: yield* required(record.id), claimed: false };
-          }
+          if ("refused" in authority)
+            return {
+              record: yield* refuse({ ...input, reason: authority.refused }),
+              claimed: false,
+            };
           if (!authority.authorized) return yield* new RemoteAdmissionForbidden({});
           const currentPolicy = yield* decodeRemoteAdmissionReceiverPolicy(
             authority.currentPolicy,
@@ -678,6 +710,9 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
     ),
     withdraw: Effect.fn("RemoteAdmission.withdraw")((input) =>
       withdraw(input).pipe(Effect.tap(() => publishDependencyChanges)),
+    ),
+    refuse: Effect.fn("RemoteAdmission.refuse")((input) =>
+      refuse(input).pipe(Effect.tap(() => publishDependencyChanges)),
     ),
     claimDispatch: Effect.fn("RemoteAdmission.claimDispatch")((input) =>
       claimDispatch(input).pipe(Effect.tap(() => publishDependencyChanges)),

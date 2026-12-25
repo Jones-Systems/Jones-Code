@@ -18,6 +18,7 @@ import {
 import {
   decodeServiceLauncherContext,
   SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_UNIT_ENV,
 } from "../cloud/serviceProtocol.ts";
 import { databaseLiveBytes } from "../persistence/databaseMigrationHead.ts";
 import { migrationPrefetchBytes } from "../persistence/Migrations.ts";
@@ -52,6 +53,7 @@ export const trialUnderLauncher = Effect.fn("cli.service_preflight.trial")(funct
     updateCommand: `t3 update ${packageJson.version} --yes --base-dir ${hostShellWord(platform, baseDir)}`,
     platform,
     windowsTask: serviceTaskName(environment.USERDOMAIN ?? "", environment.USERNAME ?? ""),
+    serviceUnit: environment[SERVICE_UNIT_ENV],
     runningLauncherVersion: rollsBackQualified({
       launcher,
       launcherProtocol,

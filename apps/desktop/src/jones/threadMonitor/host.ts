@@ -112,7 +112,10 @@ export class ThreadMonitorHost {
         this.showIfReady();
         this.emitState();
       });
-    this.listen(Electron.app, "before-quit", () => this.dispose());
+    // The lifecycle listener runs first. A quit it refuses, e.g. during an update, leaves the app open.
+    this.listen(Electron.app, "before-quit", (event) => {
+      if (!(event as Electron.Event).defaultPrevented) this.dispose();
+    });
     this.initialize = this.loadPreferences();
   }
 

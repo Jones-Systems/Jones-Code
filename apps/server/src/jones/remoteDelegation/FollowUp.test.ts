@@ -1283,6 +1283,31 @@ it.effect("a held response arriving after cancellation withdraws its exact admis
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("a message that restarts the previous task's run there becomes a task of its own", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const runId = f.oldTask.remoteChild!.runId!;
+    const result = yield* f.service.send(intent, () =>
+      f.network({ ...f.sent, runId, delivery: "restarted" }),
+    );
+    assert.equal(result.taskId, intent.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+    const task = f.tasks().find(({ id }) => id === intent.taskId);
+    assert.isNull(task?.result);
+    assert.equal(task?.remoteChild?.runId, runId);
+    assert.deepEqual(f.tasks()[0], f.oldTask);
+    const { envelope } = intent;
+    assert.isUndefined(
+      yield* f.store.pendingForTarget(
+        envelope.request.parentThreadId,
+        envelope.environmentId,
+        f.sent.threadId,
+      ),
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
@@ -1294,6 +1319,82 @@ it.effect("a late steer releases the reservation and cannot masquerade as a new 
     assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
     assert.isUndefined(f.tasks().find((task) => task.id === intent.taskId)?.remoteChild);
     assert.deepEqual(f.tasks()[0], f.oldTask);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { sent: false, ends: "cancelled", says: "nothing was sent" },
+  { sent: true, ends: "failed", says: "unconfirmed" },
+] as const)(
+  "a follow-up whose link was replaced ends and frees the thread (left this computer: $sent)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      const lost = new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Reply lost.",
+      });
+      f.supported(scenario.sent);
+      yield* f.service
+        .send(intent, () => f.network().pipe(Effect.andThen(Effect.fail(lost))))
+        .pipe(Effect.result);
+      assert.equal(f.counts().sends, scenario.sent ? 1 : 0);
+      f.supported(true);
+      const sweep = TestClock.adjust(120_000).pipe(
+        Effect.andThen(f.service.reconcileUncertain(120_000)),
+      );
+      // The same link may still answer, or still take the message.
+      yield* sweep;
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+
+      f.replaceLink();
+      yield* sweep;
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+      const task = f.tasks().find(({ id }) => id === intent.taskId);
+      assert.equal(task?.status, scenario.ends);
+      assert.include(task?.result, scenario.says);
+      assert.isUndefined(task?.remoteChild);
+
+      // The same key stays refused, and a new message to that thread goes out.
+      const before = f.counts().sends;
+      const replay = yield* f.service.send(intent, () => f.network()).pipe(Effect.result);
+      assert.equal(replay._tag, "Failure");
+      assert.equal(f.counts().sends, before);
+      const next = (yield* f.service.prepare({
+        ...f.input,
+        requestDigest: "b".repeat(64),
+        capture: {
+          ...f.input.capture,
+          arguments: { ...f.input.capture.arguments, clientRequestId: "after-linking-again" },
+        },
+      }))!;
+      assert.equal((yield* f.service.send(next, () => f.network())).taskId, next.taskId);
+      assert.equal(f.counts().sends, before + 1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a cancelled follow-up still held there frees the thread once its link is gone", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const held = new OrchestratorMcpFailure({
+      code: "remote_admission_pending",
+      message: "held",
+      remoteAdmission: { id: "held-there", bindingDigest: "a".repeat(64), status: "held" },
+    });
+    yield* f.service
+      .send(intent, () => f.network().pipe(Effect.andThen(Effect.fail(held))))
+      .pipe(Effect.result);
+    yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped");
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+
+    f.replaceLink();
+    yield* TestClock.adjust(120_000);
+    yield* f.service.reconcileUncertain(120_000);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+    assert.equal(f.tasks().find(({ id }) => id === intent.taskId)?.result, "Stopped");
+    assert.equal(f.counts().withdrawals, 1);
   }).pipe(Effect.provide(layer)),
 );
 

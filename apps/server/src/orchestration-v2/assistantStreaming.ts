@@ -2,6 +2,7 @@ import type { ResponseStreamingMode } from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import type * as DateTime from "effect/DateTime";
 
 // List fences can open at any indentation; closers may be at most three spaces deeper.
 // A backtick fence's info string cannot contain a backtick, so "```npm test``` runs" is inline code.
@@ -190,6 +191,8 @@ interface StreamTrack {
   readonly held: ProviderAdapter.ProviderAdapterEvent | null;
   readonly dueAt: number;
   readonly scan: AssistantTextScan;
+  // Latest snapshot, delivered or not.
+  readonly latest: ProviderAdapter.ProviderAdapterEvent;
 }
 
 function streamedMessage(event: ProviderAdapter.ProviderAdapterEvent): StreamedMessage | null {
@@ -219,6 +222,33 @@ function withText(
     return ProviderEventOrigin.copyProviderEventOrigin(event, {
       ...event,
       turnItem: { ...event.turnItem, text },
+    });
+  return event;
+}
+
+/** Jones: ends a message whose provider will send nothing more. */
+export function interruptedMessage(
+  event: ProviderAdapter.ProviderAdapterEvent,
+  completedAt: DateTime.Utc,
+): ProviderAdapter.ProviderAdapterEvent {
+  if (event.type === "message.updated")
+    return ProviderEventOrigin.copyProviderEventOrigin(event, {
+      ...event,
+      message: { ...event.message, streaming: false, updatedAt: completedAt },
+    });
+  if (
+    event.type === "turn_item.updated" &&
+    (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")
+  )
+    return ProviderEventOrigin.copyProviderEventOrigin(event, {
+      ...event,
+      turnItem: {
+        ...event.turnItem,
+        streaming: false,
+        status: "interrupted",
+        completedAt,
+        updatedAt: completedAt,
+      },
     });
   return event;
 }
@@ -261,7 +291,12 @@ export function makeAssistantStreamingFilter(
     if (!message) return { delivered: event };
     const key = `${event.type}:${message.id}`;
     if (!message.streaming) return { delivered: event, key, track: null };
-    if (mode === "turn") return { delivered: null };
+    if (mode === "turn")
+      return {
+        delivered: null,
+        key,
+        track: { text: "", at: now, held: null, dueAt: now, scan: EMPTY_SCAN, latest: event },
+      };
     const previous = tracks.get(key);
     const delivered = previous?.text ?? "";
     const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({
@@ -280,6 +315,7 @@ export function makeAssistantStreamingFilter(
             ? previous.dueAt
             : now + idleFlushMs,
         scan,
+        latest: event,
       },
     });
     if (previous && now - previous.at < 400) return hold();
@@ -298,6 +334,7 @@ export function makeAssistantStreamingFilter(
         held: ready !== message.text ? event : null,
         dueAt: now + idleFlushMs,
         scan,
+        latest: event,
       },
     };
   };
@@ -335,9 +372,17 @@ export function makeAssistantStreamingFilter(
           held: null,
           dueAt: now,
           scan: current.scan,
+          latest: event,
         });
       }
       return due;
+    },
+    /** Jones: takes the whole text of every message still open, for a stream that stops early. */
+    takeOpen(): ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> {
+      const open = Array.from(tracks.values(), (current) => current.latest);
+      tracks.clear();
+      nextDueAt = null;
+      return open;
     },
   };
 }

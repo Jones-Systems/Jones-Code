@@ -2118,6 +2118,9 @@ it.effect("an agent's clone is not cut off while git is still transferring", () 
           execute: (input) =>
             Deferred.succeed(started, undefined).pipe(
               Effect.andThen(Deferred.await(transferred)),
+              Effect.andThen(
+                fs.makeDirectory(path.join(input.cwd, input.args.at(-1)!)).pipe(Effect.orDie),
+              ),
               Effect.as({
                 exitCode: ChildProcessSpawner.ExitCode(0),
                 stdout: "",

@@ -29,9 +29,12 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
   const terminals = yield* TerminalManager;
   const sql = yield* SqlClient.SqlClient;
   const fence = yield* Effect.serviceOption(UpdateAdmissionFence);
-  const providerUpdates = Option.isSome(fence)
-    ? fence.value.activeProviderUpdateCount
-    : Effect.succeed(0);
+  const fencedWork = Option.isSome(fence)
+    ? Effect.all({
+        activeProviderUpdates: fence.value.activeProviderUpdateCount,
+        activeClones: fence.value.activeCloneCount,
+      })
+    : Effect.succeed({});
   let lastInput = yield* Clock.currentTimeMillis;
   const note = (snapshot: BackgroundPolicySnapshot) => {
     for (const lease of snapshot.leases)
@@ -77,10 +80,7 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
     runningTerminals: Effect.sync(() => [...running.values()].filter(Boolean).length),
     work: readHostWork.pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
-      Effect.zipWith(providerUpdates, (work, activeProviderUpdates) => ({
-        ...work,
-        activeProviderUpdates,
-      })),
+      Effect.zipWith(fencedWork, (work, fenced) => ({ ...work, ...fenced })),
       Effect.orElseSucceed(() => "unavailable" as const),
     ),
   } satisfies FleetQuietSignals;

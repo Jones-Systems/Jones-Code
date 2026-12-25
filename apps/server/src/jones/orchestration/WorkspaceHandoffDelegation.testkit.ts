@@ -19,6 +19,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -70,8 +71,13 @@ const handoffRequest = JSON.stringify({
 type Turn = Parameters<Adapter.ProviderAdapterSessionRuntime["startTurn"]>[0];
 type TurnEnd = "completed" | "interrupted";
 
+/** How a steer that the turn never reads ends: refused when the turn does, or declined at once. */
+export type UnreadSteer = "never picked up" | "declined";
+
 /** One process per thread, whose turns run until the test or an interrupt ends them. */
-const makeProvider = () => {
+const makeProvider = (unreadSteer?: UnreadSteer) => {
+  const steerOffered = Deferred.makeUnsafe<void>();
+  const steerDeclined = Deferred.makeUnsafe<void>();
   const active = new Map<ThreadId, (status: TurnEnd) => Effect.Effect<void>>();
   const unused = () => Effect.die("Unexpected fake-provider operation");
   const adapter = Adapter.ProviderAdapter.of({
@@ -120,8 +126,13 @@ const makeProvider = () => {
       const end = (turn: Turn, status: TurnEnd) =>
         Effect.gen(function* () {
           active.delete(turn.threadId);
-          for (const steer of unread.values())
+          for (const steer of unread.values()) {
+            if (unreadSteer !== undefined)
+              yield* (
+                steer.onNativeSteerOutcome?.("refused", steer.message.messageId) ?? Effect.void
+              );
             yield* reportSteer(steer, status === "completed" ? "completed" : "cancelled");
+          }
           unread.clear();
           yield* Queue.offer(events, {
             type: "turn.terminal",
@@ -203,10 +214,21 @@ const makeProvider = () => {
           ),
         // As Claude does, a steer waits to be read, and an interrupt drops it unread.
         reportsSteerAcceptance: true,
-        steerTurn: (steer) => {
+        steerTurn: Effect.fn("WorkspaceHandoffDelegation.steerTurn")(function* (steer) {
+          yield* Deferred.succeed(steerOffered, undefined);
+          if (unreadSteer === "declined") {
+            yield* Deferred.await(steerDeclined);
+            return yield* new Adapter.ProviderAdapterSteerDeclinedError({
+              driver,
+              providerThreadId: steer.providerThread.id,
+              providerTurnId: steer.providerTurnId,
+            });
+          }
           unread.set(steer.message.messageId, steer);
-          return reportSteer(steer, "pending");
-        },
+          yield* reportSteer(steer, "pending");
+          // As Claude does, report later whether the turn read it.
+          if (unreadSteer !== undefined) return "awaiting_native_delivery" as const;
+        }),
         compactThread: unused,
         respondToRuntimeRequest: unused,
         readThreadSnapshot: unused,
@@ -217,6 +239,9 @@ const makeProvider = () => {
   });
   return {
     layer: Registry.layerFromAdapters([adapter]),
+    steerOffered: Deferred.await(steerOffered),
+    /** Lets a provider that declines steers answer the one it was offered. */
+    declineSteer: Deferred.succeed(steerDeclined, undefined).pipe(Effect.asVoid),
     complete: (threadId: ThreadId) =>
       Effect.suspend(
         () => active.get(threadId)?.("completed") ?? Effect.die(`No turn on ${threadId}`),
@@ -518,9 +543,12 @@ export const delivery = (projection: OrchestrationV2ThreadProjection, taskId: No
 export type Fixture = Effect.Success<ReturnType<typeof makeFixture>>;
 
 /** Runs a test against a coordinator thread whose first turn is live and can delegate or attach. */
-export const scenario = <E>(test: (fixture: Fixture) => Effect.Effect<void, E>) =>
+export const scenario = <E>(
+  test: (fixture: Fixture) => Effect.Effect<void, E>,
+  unreadSteer?: UnreadSteer,
+) =>
   Effect.suspend(() => {
-    const provider = makeProvider();
+    const provider = makeProvider(unreadSteer);
     return makeFixture(provider).pipe(
       Effect.flatMap(test),
       Effect.provide(

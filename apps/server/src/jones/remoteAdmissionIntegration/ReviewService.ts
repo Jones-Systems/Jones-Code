@@ -29,6 +29,7 @@ const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewIte
 const decodeReviewPage = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewPage);
 const isIntakeError = Schema.is(Intake.RemoteAdmissionIntakeError);
 const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
+const isOutdated = Schema.is(RemoteAdmission.RemoteAdmissionOutdated);
 const isReviewError = Schema.is(DTO.RemoteAdmissionReviewError);
 const decodeScopesJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccessBindingJson = Schema.decodeEffect(
@@ -232,8 +233,10 @@ export function makeReviewService(
             ? yield* admissions.access.grantView(grant, yield* nowIso)
             : null;
           const senderUnauthorized = isSenderUnauthorized(cause);
+          const outdated = isOutdated(cause);
           if (
             senderUnauthorized ||
+            outdated ||
             [
               "ReceiverAccessConflict",
               "RecoveryConflict",
@@ -267,9 +270,10 @@ export function makeReviewService(
                           ].includes(String(cause.reason))
                         ? (cause.reason as DTO.RemoteAdmissionReviewConflict["reason"])
                         : "state_changed",
-              message: senderUnauthorized
-                ? cause.message
-                : "The receiving state changed. Review the current state.",
+              message:
+                senderUnauthorized || outdated
+                  ? cause.message
+                  : "The receiving state changed. Review the current state.",
               current: {
                 admission: record ? publicRemoteAdmission(record) : null,
                 grant: currentGrant,
