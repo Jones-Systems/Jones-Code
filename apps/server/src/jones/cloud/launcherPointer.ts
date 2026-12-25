@@ -507,3 +507,30 @@ export async function settleLauncherHandoff(
     return receipt;
   throw new Error("Launcher handoff is not a healthy pending start or bounded fallback.");
 }
+
+const MAC_APP = "Jones Code.app";
+
+/** Whether the runtime's `t3` is a script that opens the app in its own folder. */
+export const runtimeOpensMacApp = (versionDir: string): boolean =>
+  NodeFS.existsSync(NodePath.join(versionDir, MAC_APP));
+
+/**
+ * The launch agent runs a copy of `t3` from a fixed folder. Links the app of `versionDir` beside
+ * that copy, which cannot start without it. A self-contained `t3` needs nothing.
+ */
+export async function linkLauncherApp(launcherDir: string, versionDir: string): Promise<void> {
+  if (!runtimeOpensMacApp(versionDir)) return;
+  const link = NodePath.join(launcherDir, MAC_APP);
+  const target = NodePath.relative(launcherDir, NodePath.join(versionDir, MAC_APP));
+  if ((await NodeFSP.readlink(link).catch(() => undefined)) === target) return;
+  await NodeFSP.mkdir(launcherDir, { recursive: true });
+  // Renamed into place, so a launchd start always finds an app.
+  const staged = NodePath.join(launcherDir, `.app-${NodeCrypto.randomUUID()}`);
+  await NodeFSP.symlink(target, staged);
+  try {
+    await NodeFSP.rename(staged, link);
+  } catch (cause) {
+    await NodeFSP.rm(staged, { force: true });
+    throw cause;
+  }
+}
