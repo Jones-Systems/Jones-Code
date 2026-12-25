@@ -1,10 +1,13 @@
 import * as Schema from "effect/Schema";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useNowSecond } from "../../hooks/useNowSecond";
-import { useState } from "react";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { useState, useSyncExternalStore } from "react";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
+import { useOwnerWindow } from "../../lib/ownerWindow";
+import { visibleClock } from "../../lib/visibleClock";
 import type { SidebarThreadSummary } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import {
@@ -107,6 +110,19 @@ export function useThreadStatusFilter(
   };
 }
 
+/** When the last of these threads woke. Checked every second, but renders only for a new wake. */
+function useLastSnoozeWake(threads: ReadonlyArray<SidebarThreadSummary>): number {
+  const clock = visibleClock(secondTick, useOwnerWindow());
+  const wakeTimes = threads.flatMap((thread) =>
+    thread.snoozedUntil == null ? [] : [Date.parse(thread.snoozedUntil)],
+  );
+  const getSnapshot = () => {
+    const now = clock.getSnapshot();
+    return wakeTimes.reduce((last, wakeAt) => (wakeAt <= now && wakeAt > last ? wakeAt : last), 0);
+  };
+  return useSyncExternalStore(clock.subscribe, getSnapshot, getSnapshot);
+}
+
 export function useThreadStatusSelection(
   scopedThreads: ReadonlyArray<SidebarThreadSummary>,
   statusFilter: ThreadStatusFilter,
@@ -128,7 +144,8 @@ export function useThreadStatusSelection(
     threadActivityWindowAmount: amount,
     threadActivityWindowUnit: unit,
   };
-  const currentTimeMs = useNowSecond();
+  const nowMinuteMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const currentTimeMs = Math.max(nowMinuteMs, useLastSnoozeWake(scopedThreads));
   const suppliedNow = Date.parse(now ?? "");
   const observedNowMs = suppliedNow > currentTimeMs ? suppliedNow : currentTimeMs;
   const windowIdentity = `${activityWindow.threadActivityWindowEnabled}:${activityWindow.threadActivityWindowAmount}:${activityWindow.threadActivityWindowUnit}`;

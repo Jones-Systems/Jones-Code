@@ -29,6 +29,7 @@ import {
   getPreparingComposerImages,
   movePreparingComposerImagesToThread,
 } from "./components/chat/preparingComposerImages";
+import { readSavedAnswers, saveChangedAnswers } from "./jones/questionAnswer/savedAnswers";
 import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
 import {
   carryDisplacedCustomAnswerIntoPrompt,
@@ -37,9 +38,9 @@ import {
 import { hasActiveVoiceInputMatching } from "./speech/voiceInputSession";
 
 /** Edited question answers, keyed by `userInputDraftKey`; suggested answers are not stored. */
-export const usePendingUserInputAnswers = create<
-  Record<string, Record<string, PendingUserInputDraftAnswer>>
->(() => ({}));
+export const usePendingUserInputAnswers =
+  create<Record<string, Record<string, PendingUserInputDraftAnswer>>>(readSavedAnswers);
+usePendingUserInputAnswers.subscribe(saveChangedAnswers);
 export const usePendingUserInputQuestionIndex = create<Record<string, number>>(() => ({}));
 
 // Tracks pending question requests observed open so off-screen voice commits ignore requests
