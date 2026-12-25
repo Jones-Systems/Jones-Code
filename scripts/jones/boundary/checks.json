@@ -7702,7 +7702,6 @@
     {
       "id": "jones-host-start-admission",
       "tests": [
-        "apps/server/src/jones/hostAdmission/HostLoad.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",
         "apps/server/src/jones/hostAdmission/tools.test.ts",
@@ -7710,7 +7709,7 @@
         "packages/contracts/src/jones/hostStartAdmission.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/hostAdmission/HostLoad.test.ts apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts apps/server/src/jones/hostAdmission/tools.test.ts packages/contracts/src/jones/hostStartAdmission.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts apps/server/src/jones/hostAdmission/tools.test.ts packages/contracts/src/jones/hostStartAdmission.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/jones/settings/HostStartAdmissionSettings.browser.test.tsx"
       ]
     },

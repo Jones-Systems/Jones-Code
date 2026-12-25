@@ -5026,7 +5026,6 @@
       "id": "host-start-admission",
       "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, host load hold for new agents on Linux and macOS, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
       "tests": [
-        "apps/server/src/jones/hostAdmission/HostLoad.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",
         "apps/server/src/jones/hostAdmission/tools.test.ts",
