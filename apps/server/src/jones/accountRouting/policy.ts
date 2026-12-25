@@ -1,3 +1,4 @@
+import type { AccountRoutingPreview } from "@t3tools/contracts/jones/accountRouting";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 const ACCOUNT_EVIDENCE_MAX_AGE_MS = 120_000;
@@ -10,24 +11,68 @@ export interface FamilyRoutingTraits {
   readonly requiresPaidSafety?: boolean;
 }
 
-export type PaidSafety = "verified_off" | "owner_attested_off" | "unknown" | "on";
-export type ObservedPaidSafety =
-  | { readonly status: "verified_off" | "on" }
-  | { readonly status: "unknown"; readonly attestationAllowed: boolean };
+/** Extra usage as Claude reported it on a turn. "limited" is on, but out of credits or at a cap. */
+export type ReportedBilling = "off" | "on" | "limited";
 
-export function paidSafetyStatus(
-  observation: ObservedPaidSafety,
-  hasActiveOwnerAttestation: boolean,
-): PaidSafety {
-  return observation.status === "unknown" &&
-    observation.attestationAllowed &&
-    hasActiveOwnerAttestation
-    ? "owner_attested_off"
-    : observation.status;
+export type PaidSafety = NonNullable<
+  NonNullable<(typeof AccountRoutingPreview.Type)["billingSafety"]>[number]["decision"]
+>;
+
+/** `attestationAllowed` marks a verified launcher that cannot report billing at all. */
+export type ObservedPaidSafety = (
+  | { readonly status: "verified_off" | "on" }
+  | { readonly status: "unknown"; readonly attestationAllowed: boolean }
+) & {
+  /** When a live check of this account that found extra usage off began. */
+  readonly offAt?: number;
+};
+
+/**
+ * Saved reports without each "on" that a newer live check found off, so turning extra usage off
+ * takes effect at once. The check covers every launcher on the account, unless one still finds it
+ * on. A live off can also mean out of credits, so it removes a report and never stands in for one.
+ */
+export function reconciledBilling<
+  Reading extends { readonly state: ReportedBilling; readonly observedAt: number },
+>(
+  saved: ReadonlyMap<string, Reading>,
+  live: ReadonlyArray<{ readonly accountKey: string; readonly safety: ObservedPaidSafety }>,
+): ReadonlyMap<string, Reading> {
+  const paid = new Set(
+    live.flatMap(({ accountKey, safety }) => (safety.status === "on" ? [accountKey] : [])),
+  );
+  const contradicted = (key: string, observedAt: number) =>
+    !paid.has(key) &&
+    live.some(
+      ({ accountKey, safety }) =>
+        accountKey === key && safety.offAt !== undefined && safety.offAt > observedAt,
+    );
+  return new Map(
+    [...saved].filter(
+      ([key, { state, observedAt }]) => state !== "on" || !contradicted(key, observedAt),
+    ),
+  );
 }
 
-export const isPaidSafetyOff = (status: PaidSafety) =>
-  status === "verified_off" || status === "owner_attested_off";
+/**
+ * The one billing decision for an account, from a live check and its reconciled saved report.
+ * Selection, preview, the check before a prompt and the running-worker check all use it, so none
+ * can refuse a launch that another admitted.
+ */
+export function paidSafety(
+  observed: ObservedPaidSafety,
+  reported: ReportedBilling | undefined,
+): PaidSafety {
+  if (reported === "on") return "on";
+  if (observed.status !== "unknown") return observed.status;
+  if (reported === "off") return "reported_off";
+  if (reported === "limited") return "reported_limited";
+  // The first turn on a launcher that cannot report billing supplies the reading.
+  return observed.attestationAllowed ? "unreported" : "unknown";
+}
+
+export const admitsPaidSafety = (safety: PaidSafety) =>
+  safety === "verified_off" || safety === "reported_off" || safety === "unreported";
 
 export interface AllowanceWindow {
   readonly usedPercent: number;

@@ -171,7 +171,7 @@
         "apps/server/src/jones/orchestration-sync-597f909c/AntigravityAdapterV2.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts"
       ],
-      "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata. The policy store rechecks account-bound 30-day billing attestations before a Claude prompt. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
+      "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata. Each Claude process reports its extra usage state on every turn, and the Claude adapter saves the latest reading under the account that process was verified to use, checking again after a failed verification. A newer live check that finds extra usage off clears a saved reading that it is on. Selection, preview, the check before a prompt and the running-worker check share one billing decision, which no saved owner attestation affects. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
     },
     {
       "id": "ingress-provenance-guard-holds",

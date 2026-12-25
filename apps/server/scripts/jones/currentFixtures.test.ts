@@ -305,6 +305,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 206, name: "DispatcherRecoveries" },
           { id: 207, name: "DispatcherRuns" },
           { id: 208, name: "ScheduledTaskMainStatus" },
+          { id: 212, name: "ClaudeBillingReadings" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
