@@ -31,7 +31,7 @@ export const toolkit = Toolkit.make(
   Tool.make("t3_account_routing_preview", {
     ...settings,
     description:
-      "Check account eligibility for a project and model without launching or advancing phases. Claude reports its own extra usage state on each turn, so never ask the owner to confirm or attest it. When Auto refuses, retry or select a specific account.",
+      "Check account eligibility for a project and model without launching or advancing phases. Never ask the owner to confirm extra usage.",
     parameters: AccountRoutingPreviewInput,
     success: AccountRoutingPreview,
   }).annotate(Tool.Readonly, true),
