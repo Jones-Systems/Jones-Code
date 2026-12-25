@@ -24,6 +24,17 @@ import { captureLogs, pass, pullRequestDetail, withWatches } from "./watchSuperv
 const summaries = (wakes: ReadonlyArray<{ readonly summary: string }>) =>
   wakes.map(({ summary }) => summary);
 
+const unreachable = new PullRequestOperationError({
+  operation: "detail",
+  detail: "unreachable",
+  cause: new PullRequestProviderError({
+    provider: SourceControlProviderKind.make("github"),
+    operation: "detail",
+    reason: "failed",
+    detail: "unreachable",
+  }),
+});
+
 describe("the pull request watch loop on real orchestration state", () => {
   it.effect("keeps sweeping and wakes the thread after a host read is interrupted", () =>
     Effect.suspend(() => {
@@ -199,18 +210,7 @@ describe("the pull request watch loop on real orchestration state", () => {
           detail: ({ number }) =>
             Effect.suspend(() =>
               broken
-                ? Effect.fail(
-                    new PullRequestOperationError({
-                      operation: "detail",
-                      detail: "unreachable",
-                      cause: new PullRequestProviderError({
-                        provider: SourceControlProviderKind.make("github"),
-                        operation: "detail",
-                        reason: "failed",
-                        detail: "unreachable",
-                      }),
-                    }),
-                  )
+                ? Effect.fail(unreachable)
                 : Effect.succeed(pullRequestDetail(number, "pending")),
             ),
         },
@@ -248,6 +248,45 @@ describe("the pull request watch loop on real orchestration state", () => {
             yield* pass(40);
             assert.lengthOf(yield* wakes(one), 1);
             assert.lengthOf(yield* wakes(two), 1);
+          }),
+      );
+    }),
+  );
+
+  it.effect("tells a thread about its second pull request when that one fails later", () =>
+    Effect.suspend(() => {
+      let broken = false;
+      return withWatches(
+        {
+          detail: ({ number }) =>
+            Effect.suspend(() =>
+              broken
+                ? Effect.fail(unreachable)
+                : Effect.succeed(pullRequestDetail(number, "pending")),
+            ),
+        },
+        ({ reactor, createThread, watch, syncSnapshot, linkOf, wakes }) =>
+          Effect.gen(function* () {
+            const two = yield* createThread("later-failure");
+            yield* watch(two, 1);
+            yield* watch(two, 2);
+            yield* reactor.start();
+            yield* pass(6);
+            broken = true;
+            yield* syncSnapshot(two, 1, "passing");
+            yield* pass(30);
+            const [first, ...none] = yield* wakes(two);
+            assert.isEmpty(none);
+            assert.include(first!.summary, "#1: pull request watcher is not working");
+            assert.isDefined((yield* linkOf(two, 2))?.watch);
+
+            // The first notice said nothing about this one, so the thread still waits on it.
+            yield* syncSnapshot(two, 2, "passing");
+            yield* pass(30);
+            const [, second, ...more] = yield* wakes(two);
+            assert.isEmpty(more);
+            assert.include(second?.summary, "#2: pull request watcher is not working");
+            assert.isUndefined((yield* linkOf(two, 2))?.watch);
           }),
       );
     }),
