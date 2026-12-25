@@ -96,7 +96,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"b02cf669d9f978aad00d8f763cc6b62d0da1ed8e37bda68063873af2f6551950","name":"t3_project_list"}
 {"enabledWhen":"always","inputSchemaSha256":"ba9bf213151e1d623a16ececd7f4d17826199d325ef263b45375b785f0d80284","name":"t3_project_read"}
 {"enabledWhen":"always","inputSchemaSha256":"160b591af49eee8faf6edb14e470419f1523078fbfc0ff58f96c83ac60763ae5","name":"t3_project_update"}
-{"enabledWhen":"always","inputSchemaSha256":"5cf01f89339a41e353f1073283121111b46dad6cd49480e8cd17c8679729be81","name":"t3_provider_consume_reset_credit"}
+{"enabledWhen":"always","inputSchemaSha256":"709478cac5c5c4ab1dc7842362910455dac59be61a9b509f2c68cdffc88b0e83","name":"t3_provider_consume_reset_credit"}
 {"enabledWhen":"always","inputSchemaSha256":"576f45e749675a57218da192749c352262d996a3b483841fd76c1f01b17f4092","name":"t3_provider_usage_limits"}
 {"enabledWhen":"always","inputSchemaSha256":"c93cedb1a8ce65fed23c42ef7f9fac374ac363dc312b6d738775e12e9c9e4a88","name":"t3_queue"}
 {"enabledWhen":"always","inputSchemaSha256":"fe0bdcde46d7193b4a5a7f0d2267ba3c7c2a873e2af4bdddf88a7380e922e161","name":"t3_remote_admission_ack"}
