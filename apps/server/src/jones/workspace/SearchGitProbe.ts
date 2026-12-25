@@ -149,6 +149,15 @@ export class SearchGitProbe extends Context.Service<SearchGitProbe, SearchGitPro
   "t3/jones/workspace/SearchGitProbe",
 ) {}
 
+// Git versions that ignore GIT_NO_LAZY_FETCH still enforce the protocol allowlist.
+const probeGitEnv = {
+  LC_ALL: "C",
+  LANG: "C",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_ALLOW_PROTOCOL: "",
+};
+
 const probeFailureOf = (cause: unknown) =>
   isProbeFailure(cause) ? cause : probeFailure("process-failed", cause);
 
@@ -193,7 +202,6 @@ const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExc
       cwd,
       args: [
         "--no-pager",
-        "--no-lazy-fetch",
         "--no-optional-locks",
         "-c",
         "core.fsmonitor=false",
@@ -205,7 +213,7 @@ const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExc
           ? ["--exclude-standard"]
           : ["--", ...input.reincludedPaths.map((path) => `:(literal)${path}`)]),
       ],
-      env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+      env: probeGitEnv,
       allowNonZeroExit: true,
       timeoutMs: Math.max(1, Math.min(30_000, Math.floor(remainingMs))),
       maxOutputBytes: 0,
@@ -298,13 +306,7 @@ export function probeCommand(
   oversizedExcludes: ReadonlyArray<string> = [],
 ): VcsProcess.VcsProcessInput {
   validateInput(input);
-  const prefix = [
-    "--no-pager",
-    "--no-lazy-fetch",
-    "--no-optional-locks",
-    "-c",
-    "core.fsmonitor=false",
-  ];
+  const prefix = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false"];
   const grep = input.kind === "grep";
   const args =
     input.kind === "ignoredPaths"
@@ -365,7 +367,7 @@ export function probeCommand(
     cwd,
     args: [...prefix, ...args],
     ...(input.kind === "ignoredCandidates" ? { stdin: `${input.paths.join("\0")}\0` } : {}),
-    env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+    env: probeGitEnv,
     allowNonZeroExit: true,
     timeoutMs: Math.max(1, Math.min(grep ? 30_000 : 10_000, Math.floor(remainingMs))),
     maxOutputBytes: grep
