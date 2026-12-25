@@ -1520,6 +1520,7 @@
         "apps/server/src/jones/processPlacement/processPlacementSpawner.test.ts",
         "apps/server/src/jones/processPlacement/processPlacementQualification.test.ts",
         "apps/server/src/jones/processPlacement/processPlacementRuntime.test.ts",
+        "apps/server/src/jones/processPlacement/macWorkloadPriority.test.ts",
         "native/process-placement/build.test.mjs",
         "apps/server/src/jones/processPlacement/processPlacementAgentScope.test.ts",
         "apps/server/src/process/agentScope.test.ts",

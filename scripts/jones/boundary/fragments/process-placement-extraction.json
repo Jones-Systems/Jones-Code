@@ -16,9 +16,14 @@
     "apps/server/src/jones/processPlacement/processPlacementRuntime.ts",
     "apps/server/src/jones/processPlacement/processPlacementRuntime.test.ts",
     "apps/server/src/jones/processPlacement/scopedCommand.test.ts",
-    "apps/server/src/jones/processPlacement/scopedCommand.ts"
+    "apps/server/src/jones/processPlacement/scopedCommand.ts",
+    "apps/server/src/jones/processPlacement/macWorkloadPriority.ts",
+    "apps/server/src/jones/processPlacement/macWorkloadPriority.test.ts"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/server/src/process/ProcessLauncher.ts",
+    "apps/server/src/process/launchedChild.ts"
+  ],
   "tombstones": [
     "apps/server/src/process/processPlacement.test.ts",
     "apps/server/src/process/processPlacement.ts",
@@ -28,6 +33,14 @@
     "apps/server/src/process/processPlacementSpawner.ts"
   ],
   "allowedImports": [
+    {
+      "from": "apps/server/src/process/ProcessLauncher.ts",
+      "to": "apps/server/src/jones/processPlacement/macWorkloadPriority.ts"
+    },
+    {
+      "from": "apps/server/src/process/launchedChild.ts",
+      "to": "apps/server/src/jones/processPlacement/macWorkloadPriority.ts"
+    },
     {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/processPlacement/processPlacementRuntime.ts"
