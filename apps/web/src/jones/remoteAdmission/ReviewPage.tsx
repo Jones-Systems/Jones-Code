@@ -307,17 +307,26 @@ export function ReviewPage({
   };
   const runClearOlder = async (cutoffMs: number, ageLabel: string): Promise<ClearOlderResult> => {
     if (reviewSupportKnownMissing(environmentId)) {
-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete: true };
     }
     setBulkStatus(null);
     const targetView = state.view === "blocked" ? "blocked" : "current";
     const result = await controller.denyOlderThan(cutoffMs, targetView);
     setSelectedKeys(new Set());
     setSelectionAnchorKey(null);
-    if (result.matched === 0) {
-      setBulkStatus(gt`No held requests older than ${{ ageLabel }}.`);
+    if (result.matched > 0) {
+      const summary = formatBulkSummary("Denied", result, ` older than ${ageLabel}`);
+      setBulkStatus(
+        result.incomplete
+          ? `${summary} ${gt`Not every request could be checked. Try again.`}`
+          : summary,
+      );
     } else {
-      setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
+      setBulkStatus(
+        result.incomplete
+          ? gt`No request denied. Not every request could be checked. Try again.`
+          : gt`No held requests older than ${{ ageLabel }}.`,
+      );
     }
     return result;
   };
