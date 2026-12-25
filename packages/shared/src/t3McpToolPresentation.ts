@@ -313,6 +313,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "browser",
     "browser",
   ),
+  preview_private_sign_in: tool(
+    ["Ask", "Asking", "Asked", "for a private sign-in"],
+    "browser",
+    "browser",
+  ),
   preview_snapshot: tool(
     ["Take a snapshot of", "Taking a snapshot of", "Took a snapshot of", "the preview page"],
     "browser",

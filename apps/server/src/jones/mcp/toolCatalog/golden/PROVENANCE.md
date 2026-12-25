@@ -42,6 +42,10 @@ Its digest was computed from the tool's advertised schema by a standalone
 script that first reproduced the previous digest, because tests do not run on
 the authoring laptop. The catalog test confirms the result in CI.
 
+On 2026-12-24 EST, `preview_private_sign_in` was added by write mode: an agent
+hands a browser tab to a person for a private sign-in. Only its line and the
+count changed. The catalog contains 193 tools.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that

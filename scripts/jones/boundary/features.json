@@ -5442,6 +5442,16 @@
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
     },
     {
+      "id": "preview-private-sign-in",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
+      ],
+      "scope": "A person, or an agent that asks them, makes a server browser tab private for a sign-in. PrivateSignIn owns the rules; ServerBrowser carries the hooks because every read of a page passes through it. While private, every agent operation in every thread is refused before any page work, a status or tab list says only that the tab is private, console, network and download details are not kept for agents, a running recording is discarded, and pop-ups and links opened from the tab are private too. Only a person's release or closing the tab ends it; a lost viewer or crashed page leaves it private, and a server restart closes the tab. After release the agent needs a fresh snapshot. The preview.setPrivateSignIn RPC, the previewPrivateSignIn capability and the optional privateSignIn and openerTabId fields are additive, so older clients keep working and end privacy with Release control. Nothing is stored. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. It covers T3 browser tools, not shell access on the same computer."
+    },
+    {
       "id": "preview-tab-handoff",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",

@@ -13847,5 +13847,13 @@
   "bd119eaca90fe559": ["Se cerrará la sesión de: ", ["clients"], "."],
   "33a463528e3f883a": "Los enlaces de emparejamiento sin usar también dejan de funcionar.",
   "bac62ec12d456c64": "Iniciar con cada sesión",
-  "18865b1ff5d8d40d": "Si no, los agentes lo inician la primera vez que usan una de sus herramientas. Actívalo para un servidor que vigile archivos o abra un puerto."
+  "18865b1ff5d8d40d": "Si no, los agentes lo inician la primera vez que usan una de sus herramientas. Actívalo para un servidor que vigile archivos o abra un puerto.",
+  "ede309812c77ee93": "Inicio de sesión privado",
+  "7161a46b6daaf497": "Inicio de sesión privado.",
+  "70052ca63e9b6ede": "Los agentes no pueden ver ni usar esta pestaña hasta que lo finalices.",
+  "3664bd52595b1d37": "Finalizar el inicio de sesión privado",
+  "d48551c7dd3c2aa9": "No se activó el inicio de sesión privado",
+  "85efa03825ad3baa": "El inicio de sesión privado sigue activo",
+  "afc61de5b5c8e66b": "Finalizar el inicio de sesión privado",
+  "ed86925f236035c3": "Iniciar sesión en privado"
 }
