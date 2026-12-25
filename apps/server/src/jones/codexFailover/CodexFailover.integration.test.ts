@@ -1283,12 +1283,12 @@ describe("a steer Codex refuses because its turn just ended", () => {
       yield* server.run(
         Effect.gen(function* () {
           yield* send("SYNTHETIC_ORIGINAL");
-          const { run, nativeTurnId } = yield* awaitHeldOn("A");
+          const { run } = yield* awaitHeldOn("A");
           yield* send("SYNTHETIC_STEER", {
             modelSelection: selectionOn("C"),
             dispatchMode: { type: "steer_active", targetRunId: run.id },
           });
-          yield* server.release(nativeTurnId);
+          // The message replaces the held turn, so nothing else may end that turn.
           yield* awaitThread(finished("SYNTHETIC_STEER"));
         }),
       );
