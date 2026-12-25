@@ -9211,12 +9211,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("thread/goal/updated", (payload) =>
           Effect.gen(function* () {
+            const limitedTurnId = limitedGoals.takeAwaited(
+              payload.threadId,
+              (yield* CodexProducerContext) ?? currentProducer,
+            );
             recordNativeGoal(payload.threadId, providerGoalFromCodex(payload.goal));
             yield* emitGoalUpdate(payload.threadId);
-            if (payload.goal.status === "usageLimited")
+            if (limitedTurnId !== undefined)
               yield* (
                 adapterOptions.failoverEvidence?.goals?.limitReported(
                   payload.threadId,
+                  limitedTurnId,
                   CodexGoalRestart.revisionOf(payload.goal),
                 ) ?? Effect.void
               );
@@ -11002,7 +11007,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const revision =
                 goalThreadId == null
                   ? undefined
-                  : limitedGoals.atFailure(goalThreadId, goalsByNativeThread.get(goalThreadId));
+                  : limitedGoals.atFailure(goalThreadId, goalsByNativeThread.get(goalThreadId), {
+                      providerTurnId: input.context.providerTurnId,
+                      producer: (yield* CodexProducerContext) ?? currentProducer,
+                    });
               yield* adapterOptions.failoverEvidence.record({
                 providerTurnId: input.context.providerTurnId,
                 threadId: input.context.input.threadId,
@@ -13659,7 +13667,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           const goals = adapterOptions.failoverEvidence!.goals!;
           let started = false;
           let settled = false;
+          const ownContext = Ref.get(activeTurns).pipe(
+            Effect.map((turns) =>
+              Array.from(turns.values()).find(
+                (context) => context.subagent === null && context.input.runId === turnInput.runId,
+              ),
+            ),
+          );
+          // Nothing may run between the goal's read and its update, so the saved state comes first.
           const admit = Effect.gen(function* () {
+            const saved = yield* goals.claimedBy({ ...turnInput, nativeThreadId: threadId });
+            if (saved === undefined) {
+              settled = true;
+              return false;
+            }
+            const known = goalsByNativeThread.get(threadId);
             const read = yield* client
               .request("thread/goal/get", { threadId })
               .pipe(Effect.timeout(STOP_REQUEST_BUDGET_MS), Effect.result);
@@ -13667,17 +13689,34 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               settled = isCodexGoalsUnsupportedError(read.failure);
               return false;
             }
-            settled = true;
             const { goal } = read.success;
-            const saved = yield* goals.claimedBy({ ...turnInput, nativeThreadId: threadId });
+            // Codex can report a change while it answers the read. That report is the newer one.
+            const reported = goalsByNativeThread.get(threadId);
+            const latest = CodexGoalRestart.revisionBehind(reported);
             if (
               goal != null &&
-              saved !== undefined &&
-              CodexGoalRestart.isStillLimited(saved, CodexGoalRestart.revisionOf(goal))
-            )
+              CodexGoalRestart.isStillLimited(saved, CodexGoalRestart.revisionOf(goal)) &&
+              (reported === known ||
+                (latest !== undefined && CodexGoalRestart.isStillLimited(saved, latest)))
+            ) {
+              settled = true;
               return true;
-            recordNativeGoal(threadId, goal == null ? null : providerGoalFromCodex(goal));
+            }
+            if (reported === known)
+              recordNativeGoal(threadId, goal == null ? null : providerGoalFromCodex(goal));
             yield* emitGoalUpdate(threadId);
+            const context = yield* ownContext;
+            // Without a running turn to say so in, the restart stays open for the next one.
+            if (context === undefined) return false;
+            settled = true;
+            if (goalsByNativeThread.get(threadId)?.status === "usage_limited")
+              yield* emitSystemNotice(
+                context,
+                `goal-not-restarted:${turnInput.runId}`,
+                "Goal still stopped",
+                "The usage limit stopped this goal. Jones Code could not confirm that it is unchanged since then, so it did not restart it. Send /goal resume to continue it.",
+                "warning",
+              );
             return false;
           });
           const attempt = (start: Effect.Effect<unknown, Effect.Error<typeof startTurn>>) =>
@@ -13697,10 +13736,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             );
           yield* attempt(startTurn);
           const pending = Effect.gen(function* () {
-            const running = Array.from((yield* Ref.get(activeTurns)).values()).some(
-              (context) => context.subagent === null && context.input.runId === turnInput.runId,
-            );
-            return running && !settled;
+            return !settled && (yield* ownContext) !== undefined;
           });
           yield* pending.pipe(
             Effect.flatMap((open) =>

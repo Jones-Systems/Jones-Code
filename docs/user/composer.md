@@ -368,7 +368,8 @@ row above the composer shows the goal and its progress.
   pauses it.
 - If a usage limit stops a Codex goal, the goal continues when the thread automatically moves to
   another account or resumes after the reset. A goal you paused, replaced or changed in the
-  meantime stays as you left it.
+  meantime stays as you left it. If Jones Code cannot confirm that the goal is unchanged, it leaves
+  the goal stopped and says so in the thread. Send `/goal resume` to continue it.
 - Stopping Claude ends the current turn, but the goal stays set. Claude checks it
   again at the end of your next message.
 

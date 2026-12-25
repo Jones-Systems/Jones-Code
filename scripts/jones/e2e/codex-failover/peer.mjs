@@ -39,6 +39,7 @@ for (let i = 0; i < args.length; i++) {
       "--steer",
       "--limit",
       "--goal-change",
+      "--goal-limit",
     ].includes(arg) &&
     args[i + 1]
   )
@@ -330,7 +331,7 @@ const finish = (status) => {
       status = "failed";
       if (thread.syntheticGoal?.status === "active") {
         setGoal(error.codexErrorInfo === "usageLimitExceeded" ? "usageLimited" : "blocked");
-        reportGoal();
+        if (!options["--goal-limit"]) reportGoal();
       }
       notify("error", { threadId: thread.id, turnId: active.id, error, willRetry: false });
     } else {
@@ -379,6 +380,8 @@ const finish = (status) => {
       (status === "interrupted" ? "SYNTHETIC_INTERRUPTED" : `SYNTHETIC_${instance}_COMPLETED`),
   });
   notify("turn/completed", { threadId: thread.id, turn: active });
+  // With --goal-limit, the limit's own goal update follows the failed turn, or never arrives.
+  if (options["--goal-limit"] === "late" && status === "failed") reportGoal();
   active = undefined;
   if (status === "completed") setTimeout(continueGoal, 5);
 };
@@ -512,9 +515,15 @@ const handle = ({ id, method, params = {} }) => {
   if (method === "skills/list") return respond({ data: [] });
   if (method === "thread/goal/get") {
     trace("synthetic/goal-read", { status: goalUnread() ? "unavailable" : "answered" });
-    return goalUnread()
-      ? write({ id, error: { code: -32000, message: "Synthetic goal unavailable" } })
-      : respond({ goal: thread?.syntheticGoal ?? null });
+    if (goalUnread())
+      return write({ id, error: { code: -32000, message: "Synthetic goal unavailable" } });
+    const goal = thread?.syntheticGoal ?? null;
+    // Someone else changes the goal while Codex answers this read.
+    if (goal && options["--goal-change"] === "during-read") {
+      setGoal("usageLimited");
+      reportGoal();
+    }
+    return respond({ goal });
   }
   if (method === "thread/goal/set" && thread?.syntheticGoal) {
     setGoal(params.status);
@@ -661,7 +670,7 @@ const handle = ({ id, method, params = {} }) => {
     // Someone else changes the stopped goal just as the continued turn starts, and Codex has not
     // reported it yet.
     const change = options["--goal-change"];
-    if (change && thread.syntheticGoal) {
+    if (change && change !== "during-read" && thread.syntheticGoal) {
       if (change === "replaced")
         setGoal("usageLimited", { createdAt: 2, objective: "SYNTHETIC_OTHER_GOAL" });
       else if (change === "edited") setGoal("usageLimited");
@@ -731,7 +740,7 @@ const handle = ({ id, method, params = {} }) => {
     if (!active || params.threadId !== thread.id) return refuse();
     if (options["--steer"] === "refuse") return refuse();
     // Codex records a message it reads as an item of the running turn, with the sender's id.
-    const read = () => {
+    const record = () => {
       const item = {
         type: "userMessage",
         id: NodeCrypto.randomUUID(),
@@ -742,9 +751,30 @@ const handle = ({ id, method, params = {} }) => {
       persist();
       trace("synthetic/steer-read", { inputMarker: currentInputMarker(params.input?.[0]?.text) });
       const scope = { threadId: thread.id, turnId: active.id, item };
-      notify("item/started", { startedAtMs: Date.now(), ...scope });
-      notify("item/completed", { completedAtMs: Date.now(), ...scope });
+      return () => {
+        notify("item/started", { startedAtMs: Date.now(), ...scope });
+        notify("item/completed", { completedAtMs: Date.now(), ...scope });
+      };
     };
+    const read = () => record()();
+    // The turn's closing items are the first report of the read; its own item follows the end.
+    if (options["--steer"] === "record-refuse-end" || options["--steer"] === "record-end-refuse") {
+      const reportLate = record();
+      if (options["--steer"] === "record-refuse-end") refuse();
+      finish("completed");
+      if (options["--steer"] === "record-end-refuse") refuse();
+      return reportLate();
+    }
+    // Codex dies having read the steer, before anything says so.
+    if (options["--steer"] === "record-refuse-exit") {
+      record();
+      refuse();
+      return fail();
+    }
+    if (options["--steer"] === "record-refuse") {
+      record();
+      return refuse();
+    }
     if (options["--steer"] === "read-then-refuse") {
       read();
       return refuse();

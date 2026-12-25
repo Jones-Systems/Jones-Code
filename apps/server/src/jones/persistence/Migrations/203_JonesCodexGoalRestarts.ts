@@ -10,6 +10,7 @@ export default Effect.gen(function* () {
     provider_turn_id TEXT NOT NULL,
     run_id TEXT NOT NULL,
     continue_run_id TEXT,
+    continue_instance_id TEXT,
     goal_json TEXT NOT NULL CHECK (json_valid(goal_json)),
     updated_at TEXT NOT NULL
   ) STRICT`;
