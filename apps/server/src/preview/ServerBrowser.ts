@@ -31,6 +31,7 @@ import {
   type PreviewAppearancePreference,
 } from "@t3tools/contracts/preview";
 import type { PrivateSignInInput } from "@t3tools/contracts/jones/privateSignIn";
+import type { PreviewSaveDownloadInput } from "@t3tools/contracts/jones/previewDownloads";
 import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
@@ -110,6 +111,10 @@ import {
 } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { makePrivateSignIn, privateTabStatus } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import {
+  saveDownloadToThread,
+  UnfinishedDownloads,
+} from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { rawAsset } from "../rawAsset.ts";
@@ -476,6 +481,8 @@ interface ServerTab {
   readonly openerTabId: string | undefined;
 
   readonly downloads: Array<ServerDownload>;
+  /** Jones: downloads still running or failed, which have no file to open or save. */
+  readonly unfinishedDownloads: UnfinishedDownloads;
   fileChooser: {
     readonly id: string;
     readonly chooser: FileChooser;
@@ -548,7 +555,7 @@ interface ServerDownload {
   readonly sizeBytes: number;
   readonly url: string;
   readonly completedAt: string;
-  /** Jones: saved during private sign-in, so only people get to know about it. */
+  /** Jones: private sign-in overlapped it, so only people get to know about it. */
   readonly private: boolean;
 }
 
@@ -660,13 +667,30 @@ const make = Effect.gen(function* () {
 
   const tabs = new Map<string, ServerTab>();
   const handoff = makeTabHandoff();
+  /** Where a tab is, when its status still names a page or file that it was only heading for. */
+  const unfinishedNavStatus = (tab: ServerTab | undefined): PreviewNavStatus | undefined => {
+    if (!tab || tab.crash) return undefined;
+    const url = tab.page.url();
+    if (url === "about:blank") return { _tag: "Idle" };
+    if (!tab.loading || url.startsWith("chrome-error://")) return undefined;
+    return {
+      _tag: "Success",
+      url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
+      title: "",
+    };
+  };
   const privacy = makePrivateSignIn<ServerTab>({
     tabs,
     publish: (key, privateSignIn) => {
       const [threadId, tabId] = key.split("\u0000") as [string, string];
       return runPromise(
         manager
-          .markPrivate({ threadId: ThreadId.make(threadId), tabId, privateSignIn })
+          .markPrivate({
+            threadId: ThreadId.make(threadId),
+            tabId,
+            privateSignIn,
+            navStatus: privateSignIn ? undefined : unfinishedNavStatus(tabs.get(key)),
+          })
           .pipe(Effect.ignore),
       );
     },
@@ -902,7 +926,12 @@ const make = Effect.gen(function* () {
     history.currentIndex > 0 &&
     !(history.currentIndex === 1 && history.entries[0]?.url === "about:blank");
 
-  const report = (tab: ServerTab, navStatus: PreviewNavStatus) => {
+  /** Jones: agents can list this once the tab is no longer private, so `isPrivate` news is dropped then. */
+  const report = (
+    tab: ServerTab,
+    navStatus: PreviewNavStatus,
+    isPrivate = privacy.isPrivate(tabKey(tab.threadId, tab.tabId)),
+  ) => {
     const generation = tab.navigationGeneration;
     const loadError = tab.loadError;
     void tab.cdp
@@ -911,6 +940,12 @@ const make = Effect.gen(function* () {
       .then((history) => {
         // A status the dead page still had in flight must not replace the crash.
         if (tab.crash) return;
+        if (
+          isPrivate &&
+          navStatus._tag !== "Success" &&
+          !privacy.isPrivate(tabKey(tab.threadId, tab.tabId))
+        )
+          return;
         if (
           navStatus._tag === "Success" &&
           (tab.navigationGeneration !== generation || tab.loadError !== loadError)
@@ -1401,6 +1436,7 @@ const make = Effect.gen(function* () {
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
       downloads: [],
+      unfinishedDownloads: new UnfinishedDownloads(),
       fileChooser: null,
       dialog: null,
       authWaiters: new Set(),
@@ -1521,7 +1557,14 @@ const make = Effect.gen(function* () {
         // A redirect into an app link ends the navigation that led there.
         const redirectedFrom = request.redirectedFrom();
         const generation = redirectedFrom && navigationGenerations.get(redirectedFrom);
-        if (generation) settleAbortedNavigation(tab, generation, request.url(), undefined);
+        if (generation)
+          settleAbortedNavigation(
+            tab,
+            generation,
+            request.url(),
+            undefined,
+            privacy.hides(key, request),
+          );
         return;
       }
       if (!isMainNavigation(request)) return;
@@ -1605,7 +1648,14 @@ const make = Effect.gen(function* () {
           timer: setTimeout(() => {
             if (tab.abortedNavigation?.generation !== navigationGeneration) return;
             tab.abortedNavigation = null;
-            if (!tab.closing) settleAbortedNavigation(tab, navigationGeneration, url, undefined);
+            if (!tab.closing)
+              settleAbortedNavigation(
+                tab,
+                navigationGeneration,
+                url,
+                undefined,
+                privacy.hides(key, request),
+              );
           }, ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS),
         };
         return;
@@ -1741,6 +1791,7 @@ const make = Effect.gen(function* () {
     generation: number,
     url: string,
     offered: { readonly id: string; readonly fileName: string } | undefined,
+    isPrivate: boolean,
   ) => {
     if (tab.navigationGeneration !== generation) return;
     tab.loading = false;
@@ -1748,19 +1799,20 @@ const make = Effect.gen(function* () {
       void reportLoaded(tab);
       return;
     }
-    report(tab, {
+    const failed = {
       _tag: "LoadFailed",
       url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
       title: "",
       code: -3,
       description: "ERR_ABORTED",
       ...(offered === undefined ? {} : { download: offered }),
-    });
+    } as const;
+    report(tab, failed, isPrivate);
   };
 
   const saveDownload = async (tab: ServerTab, download: Download) => {
     const id = NodeCrypto.randomUUID();
-    const isPrivate = privacy.isPrivate(tabKey(tab.threadId, tab.tabId));
+    const wasPrivate = privacy.watch(tabKey(tab.threadId, tab.tabId));
     // Clients and asset previews pick a viewer from the path's extension.
     const extension = NodePath.extname(download.suggestedFilename()).toLowerCase();
     const path = NodePath.join(
@@ -1771,8 +1823,18 @@ const make = Effect.gen(function* () {
       download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
     if (navigation !== null) clearAbortedNavigation(tab);
     let offered: { readonly id: string; readonly fileName: string } | undefined;
+    const described = {
+      id,
+      fileName: download.suggestedFilename().slice(0, 255) || "download",
+      url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
+    };
+    tab.unfinishedDownloads.start(described, wasPrivate);
     try {
-      if (await download.failure()) return;
+      const failure = await download.failure();
+      if (failure) {
+        tab.unfinishedDownloads.fail(id, failure);
+        return;
+      }
       await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
       // mkdir leaves the mode of a folder that already exists, such as one an older build made.
       await NodeFSP.chmod(downloadDir(tab), 0o700);
@@ -1782,18 +1844,18 @@ const make = Effect.gen(function* () {
       const { size } = await NodeFSP.stat(path);
       if (tab.closing || size > DOWNLOAD_MAX_BYTES) {
         await NodeFSP.rm(path, { force: true });
+        tab.unfinishedDownloads.fail(id, "larger than the 1 GiB limit");
         return;
       }
       const saved: ServerDownload = {
-        id,
-        fileName: download.suggestedFilename().slice(0, 255) || "download",
+        ...described,
         path,
         sizeBytes: size,
-        url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
         completedAt: new Date().toISOString(),
-        private: isPrivate,
+        private: wasPrivate(),
       };
       tab.downloads.push(saved);
+      tab.unfinishedDownloads.complete(id);
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
         await NodeFSP.rm(evicted.path, { force: true }).catch(Function.constVoid);
       }
@@ -1810,10 +1872,11 @@ const make = Effect.gen(function* () {
       });
     } catch (cause) {
       await NodeFSP.rm(path, { force: true }).catch(Function.constVoid);
+      tab.unfinishedDownloads.fail(id, "the server could not store the file");
       runFork(Effect.logWarning("server preview download failed", { cause }));
     } finally {
       if (navigation !== null && !tab.closing) {
-        settleAbortedNavigation(tab, navigation, download.url(), offered);
+        settleAbortedNavigation(tab, navigation, download.url(), offered, wasPrivate());
       }
       // saveAs copies the artifact; cached profile contexts otherwise retain the original.
       await download.delete().catch(Function.constVoid);
@@ -2552,15 +2615,12 @@ const make = Effect.gen(function* () {
       ...(viewport ? { viewport } : {}),
       tabs: threadTabs(visible),
       ...profileStatus(),
-      downloads: tab.downloads
-        .filter((download) => !download.private)
-        .map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-          fileName,
-          path,
-          sizeBytes,
-          url,
-          completedAt,
-        })),
+      downloads: [
+        ...tab.downloads.flatMap(({ private: isPrivate, ...download }) =>
+          isPrivate ? [] : [{ ...download, state: "complete" as const }],
+        ),
+        ...tab.unfinishedDownloads.list(),
+      ],
     };
   };
 
@@ -3498,6 +3558,20 @@ const make = Effect.gen(function* () {
           setting,
           ...(measured && tab.desktopViewportChanges === changes ? { viewport: measured } : {}),
         };
+      }
+      case "saveDownload": {
+        const { downloadId } = request.input as PreviewSaveDownloadInput;
+        const download = tab.downloads.find(
+          (candidate) => candidate.id === downloadId && !candidate.private,
+        );
+        if (download === undefined) throw tab.unfinishedDownloads.refusal(downloadId);
+        return saveDownloadToThread({
+          attachmentsDir: config.attachmentsDir,
+          downloadsRoot,
+          tabDir: downloadDir(tab),
+          threadId: tab.threadId,
+          download,
+        });
       }
       case "setColorScheme": {
         const { colorScheme } = input as PreviewAutomationSetColorSchemeInput;

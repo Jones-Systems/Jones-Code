@@ -78,6 +78,7 @@
     "./jones/linkedThreadsRpc": "./src/jones/linkedThreadsRpc.ts",
     "./jones/messageOriginsRpc": "./src/jones/messageOriginsRpc.ts",
     "./jones/organizationMetadata": "./src/jones/organizationMetadata.ts",
+    "./jones/previewDownloads": "./src/jones/previewDownloads.ts",
     "./jones/privateSignIn": "./src/jones/privateSignIn.ts",
     "./jones/progressTripwire": "./src/jones/progressTripwire.ts",
     "./jones/providerConversationReselection": "./src/jones/providerConversationReselection.ts",

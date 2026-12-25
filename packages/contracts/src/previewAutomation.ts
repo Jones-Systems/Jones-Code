@@ -11,6 +11,7 @@ import {
 } from "./preview.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
+import { PreviewDownloadState } from "./jones/previewDownloads.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
   .check(Schema.isNonEmpty())
@@ -52,6 +53,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "select",
   "drag",
   "privateSignIn",
+  "saveDownload",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -123,10 +125,15 @@ export const PreviewAutomationStatus = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         fileName: Schema.String,
-        path: Schema.String,
-        sizeBytes: Schema.Number,
         url: Schema.String,
-        completedAt: Schema.String,
+        /** Jones: `id` and `state` are missing from older servers, whose downloads are all complete. */
+        id: Schema.optional(Schema.String),
+        state: Schema.optional(PreviewDownloadState),
+        error: Schema.optional(Schema.String),
+        /** Only a complete download has these. */
+        path: Schema.optional(Schema.String),
+        sizeBytes: Schema.optional(Schema.Number),
+        completedAt: Schema.optional(Schema.String),
       }),
     ),
   ),

@@ -5,6 +5,7 @@ import {
   type PreviewListInput,
   type PreviewListResult,
   type PreviewOpenInput,
+  type PreviewNavStatus,
   type PreviewReportStatusInput,
   type PreviewResizeInput,
   type PreviewAdjustInput,
@@ -50,9 +51,13 @@ export class PreviewManager extends Context.Service<
     readonly announce: (
       input: PreviewCloseInput & { readonly tabId: string },
     ) => Effect.Effect<void, PreviewError>;
-    /** Jones: tells clients whether a person signs in privately in the tab. */
+    /** Jones: tells clients whether a person signs in privately in the tab, and where it is then. */
     readonly markPrivate: (
-      input: PreviewCloseInput & { readonly tabId: string; readonly privateSignIn: boolean },
+      input: PreviewCloseInput & {
+        readonly tabId: string;
+        readonly privateSignIn: boolean;
+        readonly navStatus?: PreviewNavStatus | undefined;
+      },
     ) => Effect.Effect<void, PreviewError>;
     readonly requestReveal: (
       input: PreviewCloseInput & { readonly tabId: string; readonly force: boolean },
@@ -323,6 +328,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         const snapshot: PreviewSessionSnapshot = {
           ...rest,
           ...(input.privateSignIn ? { privateSignIn: true } : {}),
+          ...(input.navStatus ? { navStatus: input.navStatus } : {}),
           updatedAt: yield* currentIsoTimestamp,
         };
         return {

@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PreviewSavedDownload } from "@t3tools/contracts/jones/previewDownloads";
 import { type PreviewEvent, PreviewTabId } from "@t3tools/contracts/preview";
 import type {
   PreviewAutomationOperation,
@@ -36,8 +37,17 @@ import * as TestClock from "effect/testing/TestClock";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { beforeEach, describe, expect, vi } from "vite-plus/test";
 
+import {
+  parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPathById,
+  toSafeThreadAttachmentSegment,
+} from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  saveDownloadToThread,
+  UnfinishedDownloads,
+} from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
@@ -5093,3 +5103,348 @@ describe("assertSeen", () => {
     refused();
   });
 });
+
+// Jones: saved downloads. They need this file's fake browser.
+const fakeDownload = (fileName: string, content: string, failure: Promise<string | null>) => {
+  const settled = Promise.withResolvers<void>();
+  return {
+    failure: () => failure,
+    // The browser's own copy goes last, once the server has stored or given up on the file.
+    delete: async () => settled.resolve(),
+    saveAs: (path: string) => NodeFSP.writeFile(path, content),
+    suggestedFilename: () => fileName,
+    url: () => `https://example.test/${fileName}`,
+    settled: Effect.promise(() => settled.promise),
+  };
+};
+const saveAs = (caller: typeof scope, tabId: PreviewTabId, downloadId: string) =>
+  Effect.flatMap(Broker.PreviewAutomationBroker, (broker) =>
+    broker.invoke<PreviewSavedDownload>({
+      scope: caller,
+      tabId,
+      operation: "saveDownload",
+      input: { downloadId },
+    }),
+  );
+const onlyDownload = (tabId: PreviewTabId) =>
+  invokeAs(
+    scope,
+    tabId,
+  )<PreviewAutomationStatus>("status").pipe(
+    Effect.map(({ downloads }) => {
+      expect(downloads).toHaveLength(1);
+      return { ...downloads![0]!, id: downloads![0]!.id! };
+    }),
+  );
+
+it.effect(
+  "a saved download outlives its tab and a server restart, and only its owner saves it",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const saved = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { browser, tabId } = yield* ready;
+          const page = contexts[0]!.page;
+          const file = fakeDownload("report.csv", "a,b", Promise.resolve(null));
+          page.emit("download", file);
+          yield* file.settled;
+          const download = yield* onlyDownload(tabId);
+          expect(download.state).toBe("complete");
+
+          // Neither another thread nor another agent of this thread reaches the file, and only an
+          // id the tab lists works, never a path.
+          const stranger = {
+            ...scope,
+            thread: { ...testThread, threadId: ThreadId.make("another-thread") },
+          };
+          expect(yield* saveAs(stranger, tabId, download.id).pipe(Effect.flip)).toMatchObject({
+            _tag: "PreviewAutomationTabNotFoundError",
+          });
+          expect(
+            yield* saveAs(asSession("agent-b"), tabId, download.id).pipe(Effect.flip),
+          ).toMatchObject({ reason: "agentMismatch" });
+          for (const id of ["guess", `../${download.id}`, download.path!]) {
+            expect(yield* saveAs(scope, tabId, id).pipe(Effect.flip), id).toMatchObject({
+              _tag: "PreviewAutomationExecutionError",
+              message: expect.stringContaining("no download with that id"),
+            });
+          }
+
+          const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+          yield* viewer.input({ type: "takeControl" });
+          expect(yield* saveAs(scope, tabId, download.id).pipe(Effect.flip)).toMatchObject({
+            reason: "humanControl",
+          });
+          expect(yield* fs.readDirectory(config.attachmentsDir)).toEqual([]);
+          yield* viewer.input({ type: "releaseControl" });
+          yield* invokeAs(scope, tabId)("snapshot");
+
+          const first = yield* saveAs(scope, tabId, download.id);
+          expect(first).toMatchObject({ fileName: "report.csv", sizeBytes: 3 });
+          expect(yield* saveAs(scope, tabId, download.id)).toEqual(first);
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: first.id,
+            }),
+          ).toBe(first.path);
+          expect(parseThreadSegmentFromAttachmentId(first.id)).toBe(
+            toSafeThreadAttachmentSegment(testThread.threadId),
+          );
+          // Saving twice kept one file and left nothing half-written.
+          expect(yield* fs.readDirectory(config.attachmentsDir)).toEqual([
+            path.basename(first.path),
+          ]);
+          if ((yield* HostProcess.Platform) !== "win32") {
+            expect((yield* fs.stat(first.path)).mode & 0o777).toBe(0o600);
+          }
+
+          yield* invokeAs(scope, tabId)("close");
+          yield* Effect.promise(() =>
+            vi.waitFor(() => expect(NodeFSP.access(download.path!)).rejects.toThrow()),
+          );
+          expect(yield* saveAs(scope, tabId, download.id).pipe(Effect.flip)).toMatchObject({
+            _tag: "PreviewAutomationTabNotFoundError",
+          });
+          return first;
+        }).pipe(Effect.provide(ServerBrowser.layer)),
+      );
+      yield* Effect.scoped(Layer.build(ServerBrowser.layer));
+      expect(yield* fs.readFileString(saved.path)).toBe("a,b");
+    }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect("a download that is running or failed says so and is never saved", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const finished = Promise.withResolvers<string | null>();
+      const file = fakeDownload("big.zip", "half", finished.promise);
+      contexts[0]!.page.emit("download", file);
+
+      const running = yield* onlyDownload(tabId);
+      expect(running).toMatchObject({ fileName: "big.zip", state: "running" });
+      expect(running).not.toHaveProperty("path");
+      expect((yield* saveAs(scope, tabId, running.id).pipe(Effect.flip)).message).toContain(
+        "still running",
+      );
+
+      finished.resolve("net::ERR_CONNECTION_RESET");
+      yield* file.settled;
+      const failed = yield* onlyDownload(tabId);
+      expect(failed).toMatchObject({
+        id: running.id,
+        state: "failed",
+        error: "net::ERR_CONNECTION_RESET",
+      });
+      expect(failed).not.toHaveProperty("path");
+      expect((yield* saveAs(scope, tabId, failed.id).pipe(Effect.flip)).message).toContain(
+        "did not finish (net::ERR_CONNECTION_RESET), so there is no file to save",
+      );
+      expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("only an unchanged plain file inside the tab's own folder is saved", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const downloadsRoot = `${root}/downloads`;
+      const attachmentsDir = `${root}/attachments`;
+      const tabDir = `${downloadsRoot}/tab`;
+      yield* fs.makeDirectory(tabDir, { recursive: true });
+      yield* fs.makeDirectory(`${root}/outside`);
+      yield* fs.makeDirectory(`${tabDir}/folder`);
+      yield* fs.writeFileString(`${tabDir}/kept`, "a,b");
+      yield* fs.writeFileString(`${root}/outside/kept`, "x,y");
+      yield* fs.symlink(`${root}/outside/kept`, `${tabDir}/link`);
+      yield* fs.symlink(`${root}/outside`, `${downloadsRoot}/linked-tab`);
+      const save = (path: string, dir = tabDir, sizeBytes = 3) =>
+        Effect.tryPromise({
+          try: () =>
+            saveDownloadToThread({
+              attachmentsDir,
+              downloadsRoot,
+              tabDir: dir,
+              threadId: testThread.threadId,
+              download: {
+                id: "0b9f6c1e-3c1d-4f7a-9d2e-5a6b7c8d9e0f",
+                fileName: "report.csv",
+                path,
+                sizeBytes,
+              },
+            }),
+          catch: (cause) => cause as ServerBrowserPage.ServerBrowserOperationError,
+        });
+      for (const refused of [
+        save(`${root}/outside/kept`),
+        save(`${tabDir}/../../outside/kept`),
+        save(`${tabDir}/link`),
+        save(`${downloadsRoot}/linked-tab/kept`, `${downloadsRoot}/linked-tab`),
+        save(`${tabDir}/folder`),
+        save(`${tabDir}/missing`),
+        save(`${tabDir}/kept`, tabDir, 2),
+      ]) {
+        expect((yield* refused.pipe(Effect.flip)).message).toContain("gone or was changed");
+      }
+      expect(
+        (yield* save(`${tabDir}/kept`, tabDir, 51 * 1024 * 1024).pipe(Effect.flip)).message,
+      ).toContain("too large to save: 51 MiB");
+      expect(yield* fs.exists(attachmentsDir)).toBe(false);
+      expect(yield* fs.readFileString((yield* save(`${tabDir}/kept`)).path)).toBe("a,b");
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("agents never learn of a download that private sign-in overlapped", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const starts = vi.spyOn(UnfinishedDownloads.prototype, "start");
+      yield* Effect.addFinalizer(() => Effect.sync(() => starts.mockRestore()));
+      const { browser, tabId } = yield* openAt("http://localhost:5173/login");
+      const page = contexts[0]!.page;
+      const begin = (fileName: string) => {
+        const outcome = Promise.withResolvers<string | null>();
+        const file = fakeDownload(fileName, "a,b", outcome.promise);
+        page.emit("download", file);
+        const { id } = starts.mock.lastCall![0];
+        return {
+          id,
+          finish: Effect.suspend(() => {
+            outcome.resolve(null);
+            return file.settled;
+          }),
+          fail: Effect.suspend(() => {
+            outcome.resolve("net::ERR_CONNECTION_RESET");
+            return file.settled;
+          }),
+        };
+      };
+      const setPrivate = (isPrivate: boolean) =>
+        browser.setPrivateSignIn({ threadId, tabId, private: isPrivate });
+      const listed = invokeAs(
+        scope,
+        tabId,
+      )<PreviewAutomationStatus>("status").pipe(
+        Effect.map(({ downloads }) =>
+          downloads!.map(({ fileName, state }) => `${fileName} ${state}`).sort(),
+        ),
+      );
+
+      const kept = begin("kept.csv");
+      yield* kept.finish;
+      const broken = begin("broken.csv");
+      yield* broken.fail;
+      const beforeToDuring = begin("before-to-during.csv");
+      const beforeFailsDuring = begin("before-fails-during.csv");
+      const beforeToAfter = begin("before-to-after.csv");
+      yield* setPrivate(true);
+      const during = begin("during.csv");
+      yield* during.finish;
+      const failsDuring = begin("fails-during.csv");
+      yield* failsDuring.fail;
+      const duringToAfter = begin("during-to-after.csv");
+      const duringFailsAfter = begin("during-fails-after.csv");
+      const neverEnds = begin("never-ends.csv");
+      yield* beforeToDuring.finish;
+      yield* beforeFailsDuring.fail;
+      expect((yield* saveAs(scope, tabId, kept.id).pipe(Effect.flip)).message).toContain(
+        "signing in privately",
+      );
+      const whilePrivate = yield* invokeAs(scope, tabId)<PreviewAutomationStatus>("status");
+      expect(whilePrivate).not.toHaveProperty("downloads");
+
+      yield* setPrivate(false);
+      yield* invokeAs(scope, tabId)("snapshot");
+      // What was over before private sign-in stays known, also after another one.
+      expect(yield* listed).toEqual(["broken.csv failed", "kept.csv complete"]);
+      yield* beforeToAfter.finish;
+      yield* duringToAfter.finish;
+      yield* duringFailsAfter.fail;
+      yield* begin("later.csv").finish;
+      yield* setPrivate(true);
+      yield* setPrivate(false);
+      yield* invokeAs(scope, tabId)("snapshot");
+      expect(yield* listed).toEqual([
+        "broken.csv failed",
+        "kept.csv complete",
+        "later.csv complete",
+      ]);
+
+      const unknown = yield* saveAs(scope, tabId, "guess").pipe(Effect.flip);
+      expect(unknown.message).toContain("no download with that id");
+      for (const { id } of [
+        beforeToDuring,
+        beforeFailsDuring,
+        beforeToAfter,
+        during,
+        failsDuring,
+        duringToAfter,
+        duringFailsAfter,
+        neverEnds,
+      ]) {
+        const refused = yield* saveAs(scope, tabId, id).pipe(Effect.flip);
+        expect({ ...refused, requestId: "" }).toEqual({ ...unknown, requestId: "" });
+      }
+      expect(yield* saveAs(scope, tabId, kept.id)).toMatchObject({ fileName: "kept.csv" });
+      // The person can still open theirs.
+      expect(
+        Option.isSome(yield* browser.openDownload({ threadId, tabId, downloadId: during.id })),
+      ).toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { from: "a page", url: "http://localhost:5173/login", after: "Success" },
+  { from: "an empty tab", url: undefined, after: "Idle" },
+])("ending private sign-in does not list a download that $from was going to", ({ url, after }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* url === undefined ? ready : openAt(url);
+      const manager = yield* Manager.PreviewManager;
+      const page = contexts[0]!.page;
+      const navStatus = manager
+        .list({ threadId })
+        .pipe(Effect.map(({ sessions }) => sessions.find((s) => s.tabId === tabId)!.navStatus));
+      const events = yield* manager.subscribeEvents;
+      const loading = Effect.gen(function* () {
+        const seen: Array<PreviewEvent> = [];
+        for (;;) {
+          const event = yield* PubSub.take(events);
+          if (event.type === "navigated" && event.snapshot.navStatus._tag === "Loading")
+            return seen;
+          seen.push(event);
+        }
+      });
+      const outcome = Promise.withResolvers<string | null>();
+      const file = fakeDownload("statement.pdf", "pdf", outcome.promise);
+      const request = {
+        url: file.url,
+        method: () => "GET",
+        isNavigationRequest: () => true,
+        frame: () => page,
+        failure: () => ({ errorText: "net::ERR_ABORTED" }),
+      };
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      page.emit("request", request);
+      page.emit("requestfailed", request);
+      page.emit("download", file);
+      yield* loading;
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      expect(yield* navStatus).toMatchObject({ _tag: after, ...(url ? { url } : {}) });
+      outcome.resolve(null);
+      yield* file.settled;
+      // A later report follows any the download still sent.
+      page.emit("request", { ...request, url: () => "http://localhost:5173/next" });
+      expect(JSON.stringify(yield* loading)).not.toContain("statement.pdf");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
