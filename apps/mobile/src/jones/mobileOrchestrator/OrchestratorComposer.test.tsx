@@ -3761,7 +3761,6 @@ describe("Dispatcher failure and selection", () => {
       originalFailure.text,
       originalFailure.routingRequestId,
       undefined,
-      undefined,
       "short",
     );
     const item = {
