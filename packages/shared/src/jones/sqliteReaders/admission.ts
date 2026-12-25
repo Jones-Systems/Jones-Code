@@ -91,7 +91,9 @@ export const makeCheckpointReaderAdmission = (
   };
   return {
     outside,
-    isOpen: () => state === "open" || state === "restored",
+    // Resets still exclude every read; only waiting on an outside reader is pointless.
+    isOpen: () =>
+      state === "open" || state === "restored" || (state === "pressure" && outside.active()),
     state: () => state,
     resetAttempted: () => resetAttempted,
     onSnapshot: (read: () => CheckpointProgress) => {
@@ -162,8 +164,16 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   const queues: Record<SqliteReadPriority, Array<Waiter>> = { interactive: [], background: [] };
   const occupied = slots.map(() => false);
   let granted = 0;
+  const grants = slots.map(() => 0);
   // A quarantined slot stays occupied: its worker may still hold a snapshot.
-  checkpoint.outside.trackOwnReaders(() => ({ active: occupied.filter(Boolean).length, granted }));
+  checkpoint.outside.trackOwnReaders(() => {
+    const open = grants.filter((_, slot) => occupied[slot]);
+    return {
+      active: open.length,
+      granted,
+      oldest: open.length === 0 ? undefined : Math.min(...open),
+    };
+  });
   type Phase = "idle" | "starting" | "leased" | "draining" | "retiring" | "quarantined";
   const lifecycle = slots.map(() => ({ phase: "idle" as Phase, since: now() }));
   const mark = (slot: number, phase: Phase) => {
@@ -403,7 +413,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
         if (episode !== undefined) episode.pressureLaneAdmissions++;
       }
       occupied[slot] = true;
-      granted++;
+      grants[slot] = ++granted;
       mark(slot, "starting");
       waiter.done = true;
       NodeTimers.clearTimeout(waiter.timer);

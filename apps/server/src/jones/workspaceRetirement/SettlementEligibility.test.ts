@@ -44,6 +44,9 @@ it.effect.each([
   "failed-run-pending-capture",
   "rolled-back-run-running-capture",
   "completed-run-without-checkpoint",
+  "failed-run-then-cancelled-queue",
+  "completed-run-without-checkpoint-then-cancelled-queue",
+  "failed-run-then-cancelled-turn",
 ] as const)("default-unconfigured retirement qualification keeps the real %s protections", (mode) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -79,6 +82,11 @@ it.effect.each([
               : "completed";
           const now = DateTime.formatIso(DateTime.nowUnsafe());
           yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES ('fixture-run',${threadId},1,'codex',${status},${now},${now},'{}')`;
+          // A queued message removed before its turn began, or a turn stopped after it did.
+          if (mode.includes("-then-cancelled-")) {
+            const payload = JSON.stringify({ startedAt: mode.endsWith("-queue") ? null : now });
+            yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES ('cancelled-run',${threadId},2,'codex','cancelled',${now},${now},${payload})`;
+          }
           const capture = mode.endsWith("-pending-capture")
             ? "pending"
             : mode.endsWith("-running-capture")
@@ -198,10 +206,23 @@ it.effect.each([
           );
         }
         const result = yield* request;
-        if (["clean", "legacy", "lifecycle-only", "failed-run", "rolled-back-run"].includes(mode))
+        if (
+          [
+            "clean",
+            "legacy",
+            "lifecycle-only",
+            "failed-run",
+            "rolled-back-run",
+            "failed-run-then-cancelled-queue",
+          ].includes(mode)
+        )
           expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("proposed");
         else expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("held");
-        if (mode.includes("-capture") || mode === "completed-run-without-checkpoint")
+        if (
+          mode.includes("-capture") ||
+          mode.startsWith("completed-run-without-checkpoint") ||
+          mode === "failed-run-then-cancelled-turn"
+        )
           expect(result.outcome.reasonCodes).toContain("final_checkpoint_unfinished");
         if (mode === "legacy")
           expect(

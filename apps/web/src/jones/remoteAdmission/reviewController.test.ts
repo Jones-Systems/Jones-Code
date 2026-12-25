@@ -125,6 +125,34 @@ it("keeps lost decisions uncertain across omission, and blocks policy changes un
   await f.controller.mutate({ action: "decide", input: { ...a.record, decision: "approve" } });
   expect(f.client.mutate).toHaveBeenCalledTimes(1);
 });
+it.each(["single", "bulk"])(
+  "lets a refused %s decision be answered again while the request still waits",
+  async (kind) => {
+    const f = fixture();
+    await f.controller.load();
+    f.client.mutate = vi.fn<ReviewClient["mutate"]>(async () => {
+      throw { code: "conflict", current: { grant: null, chainHead: null } };
+    });
+    const decide = (decision: "approve" | "deny") =>
+      kind === "single"
+        ? f.controller.mutate({
+            action: "decide",
+            input: { id: a.record.id, bindingDigest: a.record.bindingDigest, decision },
+          })
+        : f.controller.decideMany([a], decision);
+    await decide("approve");
+    expect(f.controller.getSnapshot().uncertain.size).toBe(0);
+    expect(f.controller.getSnapshot().error).toContain("State changed elsewhere");
+    const denied = { ...a, record: { ...a.record, status: "denied" as const } };
+    f.client.mutate = vi.fn<ReviewClient["mutate"]>(async () => ({ item: denied }));
+    await decide("deny");
+    expect(f.client.mutate).toHaveBeenCalledTimes(1);
+    expect(
+      f.controller.getSnapshot().page?.records.find((row) => row.record.id === a.record.id)?.record
+        .status,
+    ).toBe("denied");
+  },
+);
 it("holds policy exclusively and never admits a decision across its barrier", async () => {
   const f = fixture();
   await f.controller.load();

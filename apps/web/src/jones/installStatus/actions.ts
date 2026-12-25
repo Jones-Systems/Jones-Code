@@ -63,6 +63,7 @@ import {
   hasCurrentPlanEnrollment,
   hasOperationReadScope,
   hasPlanEnrollment,
+  isDisplayedPlan,
   installPlanServices,
   issuedDevice,
   nativePlanIssue,
@@ -71,6 +72,7 @@ import {
   readTargetPlan,
   readWritableTarget,
   requestInstallPlan,
+  requestLatestPlan,
   requireWritablePlan,
   revisionFor,
   supportsSetupFence,
@@ -302,7 +304,8 @@ async function recoverRemoteOperation(
       explicit: true,
       operationId,
       ...(directive === undefined ? {} : { enrollmentId: directive.enrollmentId }),
-      ...revisionFor(state, plan),
+      // The exact download is named, and its own progress keeps raising the revision.
+      ...(archived ? revisionFor(state, plan) : {}),
     },
     binding,
   );
@@ -1247,9 +1250,7 @@ async function checkPanel(
       ? undefined
       : await refreshDeviceEvidence(binding, environmentId, checked, observed, {
           refreshInstallOutcome:
-            allowReport &&
-            (target?.expectedRevision === undefined ||
-              target.expectedRevision === checked.revision),
+            allowReport && (target === undefined || isDisplayedPlan(checked, target)),
           allowReport,
           explain: true,
           ...(target?.archived ? { archived: true } : {}),
@@ -1379,35 +1380,36 @@ export async function performPanelAction(
   if (target.archived || target.preview !== undefined)
     throw new Error("Select the current plan to change the queue.");
   const activeDeviceAction = action === "download" || action === "install";
-  const { plan } = await readWritableTarget(
-    binding,
-    activeDeviceAction ? { planId: target.planId, archived: false } : target,
-  );
-  if (activeDeviceAction && plan.cancelled === true)
-    throw new Error("This update plan or attempt changed. Refresh Install status.");
-  const device = plan.devices.find((d) => d.environmentId === environmentId);
-  if (
-    device?.membership !== "selected" ||
-    device.abandoning ||
-    (activeDeviceAction &&
-      (device.ended !== undefined || device.verifiedElsewhere !== undefined)) ||
-    (target.operationId !== undefined &&
-      target.operationId !== (latestPanelOperation(device, false)?.operationId ?? null))
-  )
-    throw new Error("The displayed device or attempt changed. Refresh Install status.");
+  const readDisplayed = async (displayed: PanelActionTarget) => {
+    const { state, plan } = await readWritableTarget(binding, displayed);
+    if (activeDeviceAction && plan.cancelled === true)
+      throw new Error("This update plan or attempt changed. Refresh Install status.");
+    const device = plan.devices.find((d) => d.environmentId === environmentId);
+    if (
+      device?.membership !== "selected" ||
+      device.abandoning ||
+      (activeDeviceAction &&
+        (device.ended !== undefined || device.verifiedElsewhere !== undefined)) ||
+      (target.operationId !== undefined &&
+        target.operationId !== (latestPanelOperation(device, false)?.operationId ?? null))
+    )
+      throw new Error("The displayed device or attempt changed. Refresh Install status.");
+    return { state, plan, device };
+  };
   if (action === "remove" || action === "end") {
-    const result = await requestInstallPlan(
-      action === "remove"
-        ? {
-            type: "edit",
-            planId: target.planId,
-            expectedRevision: plan.revision,
-            select: [],
-            deselect: [environmentId],
-          }
-        : { type: "end", planId: target.planId, expectedRevision: plan.revision, environmentId },
-      binding,
-    );
+    const { result } = await requestLatestPlan(async () => {
+      const { plan } = await readDisplayed(target);
+      const { planId } = target;
+      const expectedRevision = plan.revision;
+      return {
+        result: await requestInstallPlan(
+          action === "remove"
+            ? { type: "edit", planId, expectedRevision, select: [], deselect: [environmentId] }
+            : { type: "end", planId, expectedRevision, environmentId },
+          binding,
+        ),
+      };
+    });
     const issue = nativePlanIssue(result);
     if (issue !== undefined) throw new Error(issue);
     const applied = result.applied?.find((d) => d.environmentId === environmentId);
@@ -1418,6 +1420,10 @@ export async function performPanelAction(
     return;
   }
   if (!activeDeviceAction) throw new Error("This action is only available on Laptop.");
+  // Another device's progress raises the plan's revision, so only what was shown can refuse here.
+  const { plan, device } = await readDisplayed(
+    target.shown === undefined ? { planId: target.planId, archived: false } : target,
+  );
   const observed = await services.observe(environmentId);
   const host = executorHostFor(binding, device, overrides);
   const authority = () => currentPlanHostAuthority(binding, device);
@@ -1453,6 +1459,8 @@ export async function performPanelAction(
   const refreshed = await readWritableTarget(binding, {
     planId: target.planId,
     archived: false,
+    expectedRevision: plan.revision,
+    shown: plan,
   });
   const refreshedDevice = issuedDevice(refreshed.plan, plan, device);
   if (

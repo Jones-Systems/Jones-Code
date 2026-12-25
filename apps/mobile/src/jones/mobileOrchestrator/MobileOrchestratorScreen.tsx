@@ -1,4 +1,5 @@
-import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
+import { dispatcherRecoveryTargets } from "./dispatcherFailure";
+import { useFollowRecoveredRequests } from "./dispatcherRecoveryStore";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
@@ -155,18 +156,8 @@ export function MobileOrchestratorScreen() {
         threadId: ThreadId.make(target.threadId),
       }
     : null;
-  const recoveryTargets: DispatcherRecoveryTarget[] = dispatcher.hosts.flatMap((host) => {
-    if (!host.slot?.binding) return [];
-    return [
-      {
-        environmentId: host.environmentId,
-        threadId: host.slot.binding.threadId,
-        slot: host.slot,
-        canOperate: host.reachable,
-        label: dispatcherHostLabel(host.environmentId),
-      },
-    ];
-  });
+  const recoveryTargets = dispatcherRecoveryTargets(dispatcher.hosts, dispatcherHostLabel);
+  useFollowRecoveredRequests(savedPreferences?.mobileDispatcherRecoveries, dispatcher.hosts);
   if (
     targetRef &&
     !recoveryTargets.some(

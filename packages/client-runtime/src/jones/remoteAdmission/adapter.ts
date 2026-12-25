@@ -42,6 +42,7 @@ function reviewItem(item: Wire.RemoteAdmissionReviewItem): Item {
     originalLaunchResult: x.result,
     dispatchResult: dispatch,
     launchDiagnosis: x.launchDiagnosis ?? null,
+    evaluator: x.evaluator,
     attempt: x.recoveredResult
       ? `recovered:${x.recoveredResult.revision}`
       : (x.attemptId ?? "original"),

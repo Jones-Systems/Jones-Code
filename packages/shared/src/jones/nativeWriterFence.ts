@@ -198,12 +198,19 @@ function initializeLease(path: string, scope: string): void {
     NodeFS.unlinkSync(scratch);
     syncParent(path);
     const info = NodeFS.lstatSync(path, { bigint: true });
-    publishExclusive(`${path}.identity.json`, {
-      protocol: 1,
-      scope,
-      device: String(info.dev),
-      inode: String(info.ino),
-    });
+    const witness = `${path}.identity.json`;
+    try {
+      publishExclusive(witness, {
+        protocol: 1,
+        scope,
+        device: String(info.dev),
+        inode: String(info.ino),
+      });
+    } catch (cause) {
+      // Nobody can hold a lease without its witness, and every later start would refuse it.
+      if (!exists(witness)) NodeFS.unlinkSync(path);
+      throw cause;
+    }
   } finally {
     if (exists(scratch)) NodeFS.unlinkSync(scratch);
   }

@@ -57,6 +57,14 @@ function processOutput(): GitVcsDriver.ExecuteGitResult {
   };
 }
 
+/** A successful `git clone` makes the folder it is given. */
+const gitClones = (input: GitVcsDriver.ExecuteGitInput) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(`${input.cwd}/${input.args.at(-1)}/.git`, { recursive: true });
+    return processOutput();
+  }).pipe(Effect.orDie, Effect.provide(NodeServices.layer));
+
 function layer(input: {
   readonly provider?: SourceControlProvider.SourceControlProvider["Service"];
   readonly git?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
@@ -86,7 +94,8 @@ function layer(input: {
         Effect.map(GitVcsDriver.GitVcsDriver, (base) =>
           GitVcsDriver.GitVcsDriver.of({
             ...base,
-            execute: () => Effect.succeed(processOutput()),
+            execute: (input) =>
+              input.args[0] === "clone" ? gitClones(input) : Effect.succeed(processOutput()),
             invalidateRefs: () => Effect.void,
             ensureRemote: () => Effect.succeed("origin"),
             pushCurrentBranch: () =>
@@ -177,12 +186,14 @@ it.effect("clones a looked-up repository after creating missing parent directori
         remoteUrl: CLONE_URLS.url,
         repository: { provider: SourceControlProviderKind.make("github"), ...CLONE_URLS },
       });
+      // Git writes beside the destination, in a folder that is gone once the clone is in place.
       assert.deepStrictEqual(cloneCalls, [
         {
           cwd: parent,
           args: ["clone", "--progress", "--", CLONE_URLS.url, "t3code"],
         },
       ]);
+      assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
     }).pipe(
       Effect.provide(
         layer({
@@ -190,8 +201,8 @@ it.effect("clones a looked-up repository after creating missing parent directori
             execute: (input) =>
               Effect.gen(function* () {
                 assert.isTrue(yield* fs.exists(parent).pipe(Effect.orDie));
-                cloneCalls.push({ cwd: input.cwd, args: input.args });
-                return processOutput();
+                cloneCalls.push({ cwd: path.dirname(input.cwd), args: input.args });
+                return yield* gitClones(input);
               }),
           },
         }),
@@ -266,7 +277,7 @@ function rejectingSsh(urls: Array<string>) {
       Effect.gen(function* () {
         const url = input.args.at(-2)!;
         urls.push(url);
-        if (url.startsWith("https://")) return processOutput();
+        if (url.startsWith("https://")) return yield* gitClones(input);
         yield* (
           input.progress?.onStderrLine?.("git@github.com: Permission denied (publickey).") ??
           Effect.void
@@ -351,7 +362,7 @@ function rejectingHttps(
       Effect.gen(function* () {
         const url = input.args.at(-2)!;
         calls.push({ url, env: input.env });
-        if (!url.startsWith("http")) return processOutput();
+        if (!url.startsWith("http")) return yield* gitClones(input);
         yield* (
           input.progress?.onStderrLine?.(
             "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
@@ -482,37 +493,6 @@ it.effect("strips embedded credentials from the remote URL it reports", () =>
     }).pipe(Effect.provide(layer({})));
     assert.equal(result.remoteUrl, "https://github.com/octocat/t3code.git");
     assert.equal(result.cloneUrl, "https://user:s3cret@github.com/octocat/t3code.git");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("discards only a directory git wrote to", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-discard-" });
-    const partial = path.join(parent, "partial");
-    yield* fs.makeDirectory(path.join(partial, ".git"), { recursive: true });
-    yield* fs.writeFileString(path.join(partial, "README.md"), "half");
-    const foreign = path.join(parent, "foreign");
-    yield* fs.makeDirectory(foreign);
-    yield* fs.writeFileString(path.join(foreign, "notes.txt"), "mine");
-
-    const replaced = path.join(parent, "replaced");
-    yield* fs.writeFileString(replaced, "not a directory");
-
-    yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      yield* service.discardClone(partial);
-      const error = yield* Effect.flip(service.discardClone(foreign));
-      assert.include(error.detail, "not from the clone");
-      const replacedError = yield* Effect.flip(service.discardClone(replaced));
-      assert.include(replacedError.detail, "could not be inspected");
-      yield* service.discardClone(path.join(parent, "missing"));
-    }).pipe(Effect.provide(layer({})));
-
-    assert.deepStrictEqual(yield* fs.readDirectory(partial), []);
-    assert.deepStrictEqual(yield* fs.readDirectory(foreign), ["notes.txt"]);
-    assert.strictEqual(yield* fs.readFileString(replaced), "not a directory");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

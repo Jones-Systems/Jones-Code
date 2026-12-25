@@ -1,3 +1,4 @@
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
 import {
   DispatchDeliveryEvidence,
   LaunchDeliveryEvidence,
@@ -45,6 +46,19 @@ export function readDispatchDeliveryEvidence(
   } catch {
     return unknown;
   }
+}
+
+/**
+ * The server recorded that it rejected this command, so repeating it fails again and a new command
+ * cannot do the work twice. An unknown status is not a rejection: the command may have committed.
+ */
+export function serverRejectedCommand(error: unknown, commandId: CommandId): boolean {
+  const evidence = decodeDispatchEvidence(errorEvidence(error));
+  return (
+    Option.isSome(evidence) &&
+    evidence.value.commandId === commandId &&
+    evidence.value.status === "rejected"
+  );
 }
 
 type LaunchRequest = Pick<
