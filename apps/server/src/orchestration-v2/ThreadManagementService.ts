@@ -29,6 +29,7 @@ import {
   type LinkedDelegatedSend,
   type LinkedDelegatedSendResult,
   movedTaskRun,
+  readNamedTask,
 } from "../jones/remoteDelegation/SendProof.ts";
 import {
   CommandId,
@@ -1922,13 +1923,21 @@ const make = Effect.gen(function* () {
                 messageId,
               )
             : undefined;
-        const { resultRun, questions, acceptedSend } = yield* orchestrator
-          .linkedDelegatedTaskState(input.threadId, moved?.runId ?? resultForRunId, {
-            selectResult,
-            observeBlockingQuestions: true,
-            send: moved === undefined ? input.delegatedResultForSend : moved.send,
-          })
-          .pipe(Effect.mapError(loadError));
+        const send = moved === undefined ? input.delegatedResultForSend : moved.send;
+        const { resultRun, questions, acceptedSend } = yield* readNamedTask(
+          {
+            state: orchestrator
+              .linkedDelegatedTaskState(input.threadId, moved?.runId ?? resultForRunId, {
+                selectResult,
+                observeBlockingQuestions: true,
+                send,
+              })
+              .pipe(Effect.mapError(loadError)),
+            read: (fields, filter) =>
+              getProjectThreadRecords(input, fields, filter).pipe(Effect.mapError(loadError)),
+          },
+          { run: moved === undefined ? selectedRun : anchorRun, ended: selectResult, send },
+        );
         return {
           ...current,
           settled: current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined),
@@ -2050,6 +2059,8 @@ const make = Effect.gen(function* () {
             ...(untilDelegatedWorkSettled
               ? (["subagent.updated", "provider-thread.updated"] as const)
               : []),
+            // Jones: settling the thread ends what a linked task still awaits.
+            ...(resultForRunId === undefined ? [] : (["thread.settled"] as const)),
           ] as const
         ).map((eventType) =>
           orchestrator.streamStoredEventsFrom({

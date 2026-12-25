@@ -793,6 +793,75 @@ it.effect.each([
   }).pipe(Effect.provide(makeLayer())),
 );
 
+// Jones: settling detaches the work a linked task still waits for, so nothing reports its end.
+it.effect("settling a thread ends the linked task that still waited on work there", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:linked-child"), now);
+    const run = makeRun(thread.id, RunId.make("linked-run"), now, { completedAt: now });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("linked-child", thread),
+        runEvent("linked-run", "run.created", run),
+        {
+          id: EventId.make("stale-work"),
+          type: "subagent.updated",
+          threadId: thread.id,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: NodeId.make("stale-work"),
+            threadId: thread.id,
+            runId: run.id,
+            parentNodeId: NodeId.make("linked-node"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver,
+            providerInstanceId: codexInstanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "Run the slow suite",
+            title: null,
+            model: null,
+            status: "running",
+            result: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    const waiter = yield* threads
+      .waitForThread({
+        projectId: thread.projectId,
+        threadId: thread.id,
+        runId: run.id,
+        delegatedResultForRunId: run.id,
+        untilDelegatedWorkSettled: true,
+        timeoutMs: 60_000,
+      })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    expect(waiter.pollUnsafe()).toBeUndefined();
+
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("owner-settles"),
+      threadId: thread.id,
+    });
+    yield* TestClock.adjust("1 minute");
+    expect(yield* Fiber.join(waiter)).toMatchObject({
+      timedOut: false,
+      resultRun: { id: run.id, status: "completed" },
+    });
+  }).pipe(Effect.provide(makeLayer())),
+);
+
 it.effect("waitForThread settles once Stop discards the promoted message's unread steer", () =>
   Effect.gen(function* () {
     const { sink, now, active, steer, wait, sawUnread } = yield* promotedMessage;
