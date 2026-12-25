@@ -4,7 +4,7 @@ Workstreams group related threads across your connected environments. Create a W
 
 On web and desktop, right-click a thread link in a conversation and choose **Assign thread** to move the linked thread without opening it.
 
-On web and desktop, **New Workstream** opens a name field below the sidebar toolbar with an optional **Icon** picker. For an existing Workstream, right-click its header and open **Change icon** under **Workstream state**. The submenu follows the sidebar’s **Filter threads by project** order. Pick a project to apply its icon immediately or choose **None** to clear it. The selected project also becomes the default for threads started from the Workstream. Saving the icon requires a connected environment with write access and Workstream icon support.
+On web and desktop, **New Workstream** opens a form below the sidebar toolbar. Enter a name, and optionally choose an icon with the button before it. If you use [sidebar profiles](./sidebar-profiles.md), the form also shows which profile the Workstream will join, and you can change it. For an existing Workstream, right-click its header and open **Change icon** under **Workstream state**. The submenu follows the sidebar’s **Filter threads by project** order. Pick a project to apply its icon immediately or choose **None** to clear it. The selected project also becomes the default for threads started from the Workstream. Saving the icon requires a connected environment with write access and Workstream icon support.
 
 Right-click a Workstream or open its options and choose **New thread**. The composer preselects that Workstream and its project. If the group has no project selected, the composer opens with **No project**. The thread joins the Workstream when you send your first message.
 
@@ -30,7 +30,7 @@ The **Workstreams** row above the groups totals the Working, Needs input and Don
 
 Use **+** and **−** beside the Workstreams label to expand or collapse every group’s thread list. Each group’s title, counts and failures stay visible. Click **Workstreams**, the space between controls or the chevron at the far right to hide or show the named groups. Unassigned stays visible, and showing the Workstreams again restores each group as you left it.
 
-Drag a thread card or the active thread’s title in the chat header into the composer to add a thread mention. When you drag the header title into the sidebar, the preview becomes a card. Drop it where the sidebar shows an insertion point, or on a Workstream to move it. Sidebar drops use the same ordering rules as dragging a card.
+Drag a thread card or the active thread’s title in the chat header into the composer to add a thread mention. When you drag the header title into the sidebar, the preview becomes a card. Drop it where the sidebar shows an insertion point, or on a Workstream to move it. Sidebar drops use the same ordering rules as dragging a card. Dropping a settled thread on a Workstream, from its chat title or from a [settled notification](thread-sidebar.md), also un-settles it and puts it in its usual place in the group.
 
 Drag a Workstream name from the web or desktop sidebar into the conversation or composer to add it to your draft. The drop includes mentions for its unsettled threads available in the sidebar’s environments, including collapsed or filtered members. To include an excerpt from a specific thread, drag that thread by itself.
 

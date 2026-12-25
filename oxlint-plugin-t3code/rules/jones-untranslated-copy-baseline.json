@@ -286,16 +286,7 @@
       "Literal/ConditionalExpression:\"Agent stop not confirmed\"": 1
     },
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts": {
-      "Literal/ConditionalExpression:\"Provider update could not be verified\"": 2,
-      "Literal/ConditionalExpression:\"Provider update failed.\"": 1,
-      "Literal/ConditionalExpression:\"Provider updated\"": 1,
-      "Literal/ConditionalExpression:\"Provider updates could not be verified\"": 1,
-      "Literal/ConditionalExpression:\"Provider updates finished\"": 1,
-      "Literal/ConditionalExpression:\"Updating provider\"": 1,
-      "Literal/ConditionalExpression:\"Updating providers\"": 1,
-      "Literal/Property:\"Running provider update command.\"": 1,
-      "Literal/Property:\"Updated\"": 2,
-      "Literal/Property:\"Updating…\"": 2,
+      "Literal/ConditionalExpression:\"Provider update could not be verified\"": 1,
       "TemplateLiteral/ConditionalExpression:`${unchangedProviderName} update could not be verified`": 1,
       "TemplateLiteral/ConditionalExpression:`${unchangedProviders.length} provider updates could not be verified`": 1,
       "TemplateLiteral/ConditionalExpression:`${unverifiedLines.length} of ${settled.length} provider updates could not be verified`": 1
@@ -540,7 +531,7 @@
       "Literal/JSXAttribute:\"Ignored content only. Sensitive files and nested repositories stay protected.\"": 1,
       "Literal/JSXAttribute:\"Install retention\"": 2,
       "Literal/JSXAttribute:\"Last run\"": 1,
-      "Literal/JSXAttribute:\"Propose keeps old installs. Retire allows approved cleanup; recovery installs stay protected.\"": 1,
+      "Literal/JSXAttribute:\"Propose keeps old installs. Retire removes ones nothing uses, including old server builds; recovery installs stay protected.\"": 1,
       "Literal/JSXAttribute:\"Remove worktrees this many days after their thread settles and its final checkpoint completes. Branches and history are kept.\"": 1,
       "Literal/JSXAttribute:\"Settled checkout scope\"": 2,
       "TemplateLiteral/JSXExpressionContainer:`Last completed run: ${timestamp.exact}`": 1

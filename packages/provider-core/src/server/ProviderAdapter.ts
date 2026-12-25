@@ -1458,9 +1458,10 @@ export interface ProviderAdapterSessionRuntime {
   >;
   /**
    * After the session finalizer reported an unconfirmed stop: completes once every native process
-   * this session started has provably exited. Never completes when that cannot be proven.
+   * this session started has provably exited. Never completes when that cannot be proven, and is
+   * undefined once it is known that it never will.
    */
-  readonly awaitLateRetirement?: Effect.Effect<void>;
+  readonly awaitLateRetirement?: Effect.Effect<void> | undefined;
   /**
    * True while this shared process refuses every new conversation over an earlier unconfirmed
    * start, so a new one needs its own process.

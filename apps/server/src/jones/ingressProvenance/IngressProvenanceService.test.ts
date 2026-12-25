@@ -8,7 +8,7 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { IngressProvenance } from "@t3tools/contracts/jones/ingressProvenance";
+import type { IngressProvenance, MessageOrigin } from "@t3tools/contracts/jones/ingressProvenance";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { formatQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
@@ -33,8 +33,10 @@ import {
 import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts";
 import {
   applyMessageOriginNote,
+  DISPATCHER_JARVIS_CHECK_NOTE,
   DISPATCHER_ROUTING_NOTE,
   formatMessageOriginNote,
+  type MessageOriginReader,
   withMessageOriginNote,
 } from "./turnOriginNote.ts";
 import { makeV2MessageIngressPreparer, messageOriginsRpcHandlers } from "./ws.ts";
@@ -761,7 +763,7 @@ describe("Dispatcher routing note", () => {
         assert.include(DISPATCHER_ROUTING_NOTE, "Do not use awaitResult");
         assert.include(DISPATCHER_ROUTING_NOTE, "dedicated coordinator thread");
 
-        // A Jarvis request keeps its origin marker ahead of the routing note.
+        // A Jarvis request keeps its origin marker ahead of the routing note and misrecording check.
         assert.equal(
           yield* prompt(service, {
             id: MessageId.make("vcp-message-cleanup"),
@@ -770,7 +772,7 @@ describe("Dispatcher routing note", () => {
             createdBy: "user",
             creationSource: "server",
           }),
-          `[Jones Code message origin: channel=voice, label="Jarvis"]\n${DISPATCHER_ROUTING_NOTE}\n\ndo a storage cleanup`,
+          `[Jones Code message origin: channel=voice, label="Jarvis"]\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}\n\ndo a storage cleanup`,
         );
 
         // Other threads, agent and relayed messages, mobile envelopes and commands are unchanged.
@@ -827,6 +829,81 @@ describe("Dispatcher routing note", () => {
           }),
           "/compact",
         );
+      }),
+    ),
+  );
+
+  it.effect("asks the Dispatcher to hold a garbled transcript only for Jarvis messages", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* bindDispatcher;
+        const elsewhere = ThreadId.make("thread-elsewhere");
+        const legacyContinuation = "so the\n\n[voice-control-plane continuation]\nthe other thing";
+        const cases = [
+          { name: "wake word", channel: "voice_wake", held: true },
+          { name: "push to talk", channel: "voice_ptt", held: true },
+          { name: "legacy id", id: "vcp-message-legacy", held: true },
+          { name: "legacy continuation", text: legacyContinuation, held: true },
+          { name: "typed desktop", channel: "interactive_ui", held: false },
+          { name: "typed desktop, unrecorded", held: false },
+          { name: "typed phone", channel: "mobile_ui", creationSource: "mobile", held: false },
+          { name: "typed phone, unrecorded", creationSource: "mobile", held: false },
+          {
+            name: "typed desktop quoting a transcript",
+            channel: "interactive_ui",
+            text: legacyContinuation,
+            held: false,
+          },
+          { name: "queue", channel: "queue_cli", held: false },
+          { name: "Jarvis elsewhere", channel: "voice_wake", threadId: elsewhere, held: false },
+          {
+            name: "legacy Jarvis elsewhere",
+            id: "vcp-message-elsewhere",
+            threadId: elsewhere,
+            held: false,
+          },
+          {
+            name: "relayed by a thread",
+            id: "vcp-message-relayed",
+            senderThreadId: elsewhere,
+            held: false,
+          },
+        ] as const satisfies ReadonlyArray<{
+          name: string;
+          held: boolean;
+          id?: string;
+          channel?: MessageOrigin["channel"];
+          text?: string;
+          creationSource?: "mobile";
+          threadId?: ThreadId;
+          senderThreadId?: ThreadId;
+        }>;
+        for (const [index, entry] of cases.entries()) {
+          const id = MessageId.make("id" in entry ? entry.id : `message-${index}`);
+          const text = "text" in entry ? entry.text : "uh so the thing with the";
+          const reader: MessageOriginReader = {
+            readBoundDispatcherThreadId: service.readBoundDispatcherThreadId,
+            readMessageOrigin: () =>
+              Effect.succeed(
+                "channel" in entry
+                  ? { messageId: id, channel: entry.channel, originLabel: "Test" }
+                  : undefined,
+              ),
+          };
+          const result = yield* withMessageOriginNote({
+            message: {
+              id,
+              text,
+              threadId: "threadId" in entry ? entry.threadId : dispatcherThreadId,
+              ...("senderThreadId" in entry ? { senderThreadId: entry.senderThreadId } : {}),
+              createdBy: "user",
+              creationSource: "creationSource" in entry ? entry.creationSource : "server",
+            },
+            text,
+            ingressProvenance: reader,
+          });
+          assert.equal(result.includes(DISPATCHER_JARVIS_CHECK_NOTE), entry.held, entry.name);
+        }
       }),
     ),
   );

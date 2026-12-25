@@ -187,11 +187,15 @@ export const PreviewSessionSnapshot = Schema.Struct({
   runtime: Schema.optional(PreviewRuntime),
   /** The server runs this tab in headless Chromium, so the desktop streams it like other clients. */
   headless: Schema.optional(Schema.Boolean),
+  /** Names the browser the server draws this tab with, for people. Older servers leave it out. */
+  engineLabel: Schema.optional(Schema.String),
   automationOwner: Schema.optional(Schema.String),
   reveal: Schema.optional(Schema.Boolean),
   revealRequest: Schema.optional(Schema.Struct({ id: Schema.String, force: Schema.Boolean })),
   /** The tab whose page opened this one as a popup; clients return to it when the popup closes. */
   openerTabId: Schema.optional(PreviewTabId),
+  /** Jones: a person is signing in here, so agents are shut out until that person ends it. */
+  privateSignIn: Schema.optional(Schema.Boolean),
   updatedAt: Schema.String,
 });
 export type PreviewSessionSnapshot = typeof PreviewSessionSnapshot.Type;
@@ -205,6 +209,8 @@ export const PreviewOpenInput = Schema.Struct({
   colorScheme: Schema.optional(PreviewAppearancePreference),
   zoomFactor: Schema.optional(PreviewZoomFactor),
   reveal: Schema.optional(Schema.Boolean),
+  /** Jones: the tab whose page asked for this one. A private tab passes its privacy on. */
+  openerTabId: Schema.optional(PreviewTabId),
 });
 export type PreviewOpenInput = typeof PreviewOpenInput.Type;
 

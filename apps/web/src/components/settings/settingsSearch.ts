@@ -310,6 +310,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "thread-status-icons",
+    title: msg("Status icons"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: ["sidebar thread status icon style outlined outline filled woke done input"],
+  },
+  {
     id: "thread-board-environment-badges",
     title: msg("Thread environment badges"),
     to: "/settings/jones-code/appearance",

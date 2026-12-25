@@ -619,7 +619,6 @@ jobs:
             apps/server/src/jones/workspaceRecreation/*.node-test.mjs \
             apps/server/src/jones/conversationWorkspace/*.node-test.mjs \
             apps/web/src/jones/storageCleanupResults/*.node-test.mjs \
-            scripts/jones/updates/cold-darwin-native-fixture.node-test.mjs \
             .github/scripts/asc-next-build-number.test.mjs \
             .github/scripts/thread-transfer-report.test.cjs
 

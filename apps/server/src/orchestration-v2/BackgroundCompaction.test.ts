@@ -21,9 +21,12 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { ServerSettingsService } from "../serverSettings.ts";
 
@@ -626,6 +629,70 @@ describe("BackgroundCompactionService", () => {
       yield* setPinned(false);
       yield* sendUsage(70_020);
       expect(counts).toEqual({ runReads: 2, threadReads: 4, sessionGets: 4, prepares: 1 });
+    }).pipe(Effect.provide(BackgroundCompactionService.layer), Effect.scoped),
+  );
+});
+
+describe("BackgroundCompactionService event stream", () => {
+  it.effect("outlives interrupts its events and its stream inherit, until shutdown", () =>
+    Effect.gen(function* () {
+      const reads: Array<string> = [];
+      const service = yield* BackgroundCompactionService.make.pipe(
+        Effect.provideService(ProjectionStoreV2, {
+          getThreadRecords: (appThreadId: string) =>
+            Effect.suspend(() => {
+              reads.push(appThreadId);
+              return reads.length === 1
+                ? Effect.interrupt
+                : Effect.succeed({ providerThreads: [] });
+            }),
+        } as never),
+        Effect.provideService(ProviderSessionManagerV2, {
+          get: () => Effect.succeedSome({}),
+        } as never),
+        Effect.provideService(ServerSettingsService, {
+          streamChanges: Stream.never,
+          getSettings: Effect.succeed({ backgroundCompactionEnabled: true }),
+        } as never),
+      );
+      const usage = (i: number) =>
+        ({
+          type: "provider-turn.updated",
+          threadId: `t${i}`,
+          runId: `r${i}`,
+          payload: {
+            id: `turn${i}`,
+            providerThreadId: `pt${i}`,
+            runAttemptId: `attempt${i}`,
+            status: "running",
+            tokenUsage: { usedTokens: 70_000, inputTokens: 70_000, outputTokens: 0 },
+          },
+        }) as unknown as OrchestrationV2DomainEvent;
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const streamEnds = yield* Queue.unbounded<void>();
+      const scope = yield* Scope.make();
+      yield* service
+        .start(
+          Stream.merge(
+            Stream.fromQueue(events),
+            Stream.fromEffect(Queue.take(streamEnds).pipe(Effect.andThen(Effect.interrupt))),
+          ),
+        )
+        .pipe(Scope.provide(scope));
+      yield* Queue.offerAll(events, [usage(0), usage(1)]);
+      yield* TestClock.adjust("10 millis");
+      expect(reads).toEqual(["t0", "t1"]);
+
+      yield* Queue.offer(streamEnds, undefined);
+      yield* TestClock.adjust("1 second");
+      yield* Queue.offer(events, usage(2));
+      yield* TestClock.adjust("10 millis");
+      expect(reads).toEqual(["t0", "t1", "t2"]);
+
+      yield* Scope.close(scope, Exit.void);
+      yield* Queue.offer(events, usage(3));
+      yield* TestClock.adjust("10 minutes");
+      expect(reads).toEqual(["t0", "t1", "t2"]);
     }).pipe(Effect.provide(BackgroundCompactionService.layer), Effect.scoped),
   );
 });

@@ -38,6 +38,30 @@ export async function waitForRowToSettle(
   }
 }
 
+/**
+ * Reads the server until `saved` accepts its snapshot, because the window shows a pin or a rename
+ * before the server has stored it. Past `timeoutMs` it returns the last snapshot, so the caller's
+ * own assertion names what is missing. `waitedMs` keeps a slow save visible in the evidence.
+ */
+export async function readSavedSnapshot(
+  read,
+  saved,
+  {
+    timeoutMs = 5000,
+    intervalMs = 50,
+    now = () => performance.now(),
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = {},
+) {
+  const startedAt = now();
+  for (;;) {
+    const snapshot = await read();
+    const waitedMs = Math.round(now() - startedAt);
+    if (saved(snapshot) || waitedMs >= timeoutMs) return { snapshot, waitedMs };
+    await sleep(intervalMs);
+  }
+}
+
 /** Selects the follow-up behavior in Settings / Chat and asserts the rendered choice. */
 export async function configureFollowUpBehavior(ctx, behavior) {
   await ctx.page.getByRole("button", { name: "Settings", exact: true }).click();

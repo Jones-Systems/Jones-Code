@@ -89,6 +89,11 @@ import { DelegatedTaskWorkspaceFields } from "./jones/delegatedTaskWorkspace.ts"
 import { DelegatedTaskSupervisionFields } from "./jones/delegatedTaskSupervision.ts";
 import { DelegatedTaskNativeSession } from "./jones/delegatedTaskNativeSession.ts";
 import { ScheduledTaskDiagnosticsFields } from "./jones/scheduledTaskDiagnostics.ts";
+import {
+  ScheduledTaskGateFeatureFields,
+  ScheduledTaskGateInputFields,
+  ScheduledTaskGateSummaryFields,
+} from "./jones/scheduledTaskGate.ts";
 import { DelegatedTaskLivenessFields } from "./jones/delegatedTaskLiveness.ts";
 import {
   ThreadContentEvidence,
@@ -1239,6 +1244,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
     scheduledTasks: Schema.Boolean,
+    ...ScheduledTaskGateFeatureFields,
     maxBatchThreads: Schema.Number,
   }),
 });
@@ -1267,6 +1273,7 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
       description: "Use `auto` when the bound thread's agent waits in one long turn.",
     }),
   ),
+  ...ScheduledTaskGateInputFields,
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -1319,6 +1326,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
   ...ScheduledTaskDiagnosticsFields,
+  ...ScheduledTaskGateSummaryFields,
   lastRunQueued: ScheduledTask.fields.lastRunQueued,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
@@ -1363,6 +1371,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
   sendMode: OrchestratorMcpScheduleTaskInput.fields.sendMode,
+  ...ScheduledTaskGateInputFields,
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

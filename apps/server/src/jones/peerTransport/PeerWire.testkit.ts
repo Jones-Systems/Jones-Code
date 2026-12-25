@@ -236,7 +236,8 @@ const successSchemaOf = (name: string) =>
   toolOf(name).successSchema as unknown as Schema.Codec<unknown, unknown>;
 const successCodecs = new Map(
   Object.keys(wireTools).map((name) => {
-    const schema = successSchemaOf(name);
+    // The JSON form a receiver sends: a field it holds as `undefined` is `null` in a fixture.
+    const schema = Schema.toCodecJson(successSchemaOf(name));
     return [
       name,
       { decode: Schema.decodeUnknownSync(schema), encode: Schema.encodeUnknownSync(schema) },

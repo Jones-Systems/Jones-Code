@@ -167,6 +167,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { registeredDelegatedWorktree } from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { makeDispatchGuard, DispatchGuardRejected } from "./DispatchGuard.ts";
 import { matchesExpectedActivePosition } from "../jones/workstreams/personal/guardedReorder.ts";
+import * as BackgroundBlocker from "../jones/conversationWorkspace/backgroundBlocker.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import { hasRetainedGoalStopTarget } from "../jones/goals/stopTarget.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
@@ -7826,6 +7827,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const handoff =
             command.type === "thread.metadata.update" &&
             (yield* ConversationPolicy.CurrentHandoffBinding) === command.commandId;
+          // Jones: name what holds the session. A failed read must not change the refusal.
+          const work = yield* projectionStore
+            .getThreadRecords(
+              command.threadId,
+              ["subagents", "turnItems"],
+              BackgroundBlocker.BACKGROUND_BLOCKER_RECORD_FILTER,
+            )
+            .pipe(Effect.orElseSucceed(() => ({ subagents: [], turnItems: [] })));
+          const blocker = BackgroundBlocker.describeBackgroundBlocker({
+            session,
+            providerThreads,
+            subagents: work.subagents,
+            turnItems: work.turnItems,
+          });
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -7833,8 +7848,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? new ConversationPolicy.HandoffBlocked({
                   threadId: command.threadId,
                   reason: pending === "unavailable" ? "unavailable" : "busy",
+                  blocker,
                 })
-              : ConversationPolicy.backgroundWorkRefusal,
+              : `${ConversationPolicy.backgroundWorkRefusal} ${blocker}`,
           });
         }
       }
@@ -22685,12 +22701,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const limitedRun = { ...childRun, status: outcome };
       const delivered = subagentResultForRun(childProjection, limitedRun);
+      const limitedFailure = latestRootProviderFailure(limitedRun, childProjection.turnItems);
       // A limited child the server resumes itself must not tell its parent to resend.
       const result = {
         ...delivered,
         text: limitedChildResultText({
           text: delivered.text,
-          failure: latestRootProviderFailure(limitedRun, childProjection.turnItems),
+          failure: limitedFailure,
           runId: childRun.id,
           runEndedAtMs: DateTime.toEpochMillis(childRun.completedAt ?? childRun.requestedAt),
           // A cosmetic note must not abort result delivery; without settings, leave the text alone.
@@ -22706,6 +22723,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             parentTask.thread.settledOverride === "settled" ||
             parentTask.thread.archivedAt !== null ||
             parentTask.thread.deletedAt !== null,
+          hasPendingRequest:
+            limitedFailure?.class === "usage_limit" &&
+            (yield* projectionStore.getThreadRecords(childThreadId, ["runtimeRequests"], {
+              runtimeRequestStatuses: ["pending"],
+            })).runtimeRequests.length > 0,
           recovery: childControls.thread.limitRecovery,
         }),
       };
@@ -26832,6 +26854,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = yield* projectionStore.getRun(row.threadId, row.successorRunId);
       if (run !== undefined) yield* reconcileUsageLimitSuccessor(run);
     }
+    yield* usageRecovery.recoverOvertaken();
   }).pipe(Effect.mapError((cause) => new UsageLimitRecoveryStartupError({ cause })));
   const recoverPlannedUpdateQueues = Effect.gen(function* () {
     if (Option.isNone(plannedContinuity)) return;

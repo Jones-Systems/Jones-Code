@@ -126,7 +126,7 @@ const toMinutes = (ms: number) => Math.max(0, Math.round(ms / MINUTE));
 export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function* <E>(
   loops: WatchLoops<E>,
 ) {
-  // Its own registry: this reactor is the only one supervised so far, and nothing reads the others.
+  // Its own registry, like every supervised loop so far: nothing reads a shared one yet.
   const registry = yield* ReactorRegistry.make();
   const spec = (id: ReactorRegistry.ReactorId, beatEveryMs: number) =>
     ({

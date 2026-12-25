@@ -296,6 +296,7 @@ import {
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
+import { requireGateScriptAllowed } from "../jones/scheduledTasks/gateScript.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -502,6 +503,7 @@ function scheduledTaskSummary(
     lastRunAt: task.lastRunAt,
     lastRunError: task.lastRunError,
     runCount: task.runCount,
+    ...(task.gateScript === undefined ? {} : { gateScript: task.gateScript }),
     ...(overdueMs === undefined ? {} : { overdueMs }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
@@ -3327,6 +3329,7 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+        ...(input.gateScript === undefined ? {} : { gateScript: input.gateScript }),
         createdBy: "agent",
         creationSource: "mcp",
         ...(createdFrom === undefined ? {} : { createdFrom }),
@@ -3334,6 +3337,7 @@ const make = Effect.gen(function* () {
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
       // rebound: that is an edit of the task as it now stands.
+      let replayed: ScheduledTask | undefined;
       if (commandId !== undefined) {
         const replayedId = ScheduledTaskService.scheduledTaskIdForCommand(commandId);
         const { tasks } = yield* scheduledTasks
@@ -3343,9 +3347,16 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
             ),
           );
-        const replayed = tasks.find((candidate) => candidate.id === replayedId);
+        replayed = tasks.find((candidate) => candidate.id === replayedId);
         if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
       }
+      yield* requireGateScriptAllowed({
+        gateScript: input.gateScript,
+        schedule: input.schedule,
+        existing: replayed,
+        limits,
+        runtimeModeCeiling: scope.runtimeModeCeiling,
+      });
       const { task } = yield* scheduledTasks
         .upsert(upsertInput)
         .pipe(
@@ -3388,6 +3399,13 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        yield* requireGateScriptAllowed({
+          gateScript: input.gateScript,
+          schedule: input.schedule,
+          existing,
+          limits,
+          runtimeModeCeiling: scope.runtimeModeCeiling,
+        });
         if (input.modelSelection !== undefined) {
           if (
             input.prompt !== undefined ||
@@ -3395,7 +3413,8 @@ const make = Effect.gen(function* () {
             input.schedule !== undefined ||
             input.enabled !== undefined ||
             input.bindToCurrentThread !== undefined ||
-            input.freshSession !== undefined
+            input.freshSession !== undefined ||
+            input.gateScript !== undefined
           ) {
             return yield* failure("invalid_request", "Send modelSelection as a standalone edit.");
           }
@@ -3500,6 +3519,7 @@ const make = Effect.gen(function* () {
           workspaceStrategy,
           // Omitted keeps the stored mode, which may be one only Settings offers.
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+          ...(input.gateScript === undefined ? {} : { gateScript: input.gateScript }),
           modelSelection: existing.modelSelection,
           modelSelectionChanged: false,
           runtimeMode: existing.runtimeMode,
@@ -3932,6 +3952,7 @@ const make = Effect.gen(function* () {
             : { threadResultRequestVersion: "t3.thread-result-request/v1" as const }),
           slotPools: true,
           scheduledTasks: true,
+          scheduledTaskGateScripts: true,
           maxBatchThreads: 20,
         },
       };
@@ -3950,6 +3971,11 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         yield* beforeWrite;
+        yield* DelegatedTaskWorkspace.assertUnattachedDelegation({
+          parentThreadId: scope.thread.threadId,
+          strategy: input.workspaceStrategy,
+          git: gitDriver,
+        });
         if (input.accountRouting !== undefined) return yield* localAccountRoutingRequired();
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const delegationLookup = yield* remoteDelegation.delegate(scope, {
@@ -4088,6 +4114,12 @@ const make = Effect.gen(function* () {
           });
           const autoProject =
             routing === undefined ? undefined : yield* requireProject(childProject.projectId);
+          yield* DelegatedTaskWorkspace.assertUnattachedDelegation({
+            parentThreadId: scope.thread.threadId,
+            strategy: input.workspaceStrategy,
+            project: requireProject(childProject.projectId),
+            git: gitDriver,
+          });
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
             yield* DelegatedTaskWorkspace.resolveExplicitDelegatedTaskWorkspace({
               request: input,

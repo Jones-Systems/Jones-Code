@@ -835,6 +835,19 @@ def swap_bundle(expected, incoming, previous):
             remove_rollback_wrapper(previous, wrapper_identity)
         raise
 
+def discard_rolled_back_copy(expected, tx, incoming):
+    # A settled rollback restores nothing from the staged copy, which Spotlight would keep offering
+    # beside the installed app. Remove only this transaction's own copy. Any doubt leaves it for an
+    # approved retirement, and a failure here must never affect the rollback.
+    try:
+        stable = pathlib.Path(expected['appPath'])
+        if incoming is None or incoming != stable.with_name(stable.name + '.jones-incoming-' + tx.name): return
+        journal, _, _ = bounded_native_json(tx / 'journal.json')
+        if journal.get('phase') != 'rolled-back' or journal['intent']['transactionId'] != tx.name or journal['intent']['expected'] != expected: return
+        if not same_binding(read(manifest_path), expected) or existing_previous_bundles(expected) or not stable.is_dir(): return
+        if os.path.lexists(incoming): remove_retention_tree(incoming, retention_identity(incoming), links=True)
+    except Exception: pass
+
 def verify_bundle_generation(app, expected_digest):
     if app.is_symlink() or not app.is_dir() or app_digest(app) != expected_digest:
         raise RuntimeError('Native bundle digest changed; paired rollback held.')
@@ -2139,7 +2152,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
     record('intent')
     candidate = None
     backend_process = None
-    incoming = previous = None
+    incoming = previous = staged_copy = None
     rollback_digest = None
     startup_unknown = False
     exclusive_writers = []
@@ -2158,6 +2171,9 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
         recovery_reserves = reserve_recovery_capacity(expected, tx, storage)
         record('preparing', recoveryReserves=list(recovery_reserves))
         preparation_step = 'bundle'
+        # Even a copy that stops partway is this transaction's own; one already there is not.
+        copy_path = pathlib.Path(expected['appPath'] + '.jones-incoming-' + transaction_id)
+        if not os.path.lexists(copy_path): staged_copy = copy_path
         incoming, previous = prepare_bundle(expected, staged, intent['transactionId'])
         preparation_step = 'installed-bundle'
         rollback_digest = installed_bundle_digest(expected)
@@ -2286,6 +2302,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
                     record('blocked', message='Pre-effect recovery could not be durably proved; state retained.')
                     return
                 release_writer_exclusion(exclusive_writers)
+                discard_rolled_back_copy(expected, tx, staged_copy)
                 if captured_processes is not None and recorded_processes_exited(captured_processes):
                     relaunch_previous()
                 return
@@ -2322,6 +2339,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
             record('blocked', message='Paired recovery could not be proved; retained state requires reconciliation: ' + str(recovery_failure), **diagnostics)
         else:
             release_writer_exclusion(exclusive_writers)
+            discard_rolled_back_copy(expected, tx, staged_copy)
             relaunch_previous()
     else:
         # Cleanup failure cannot undo durable activation success. Even a failed

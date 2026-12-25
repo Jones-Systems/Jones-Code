@@ -88,6 +88,10 @@ interface Network {
   readonly hits: Array<{ readonly origin: string; readonly path: string }>;
   /** Authentication failures a node answers with, by origin, instead of reading its sessions. */
   readonly authFailures: Map<string, Auth.ServerAuthInternalError>;
+  /** How many of the next link lookups end with an interrupt inherited from shared work. */
+  interruptedLookups: number;
+  /** When every node answers that the link just used now ends, as a source that renews it does. */
+  linkExpiresAt: DateTime.Utc | undefined;
   clock: Context.Context<never>;
 }
 
@@ -96,6 +100,8 @@ const makeNetwork = (): Network => ({
   offline: new Set(),
   hits: [],
   authFailures: new Map(),
+  interruptedLookups: 0,
+  linkExpiresAt: undefined,
   clock: Context.empty(),
 });
 
@@ -115,6 +121,8 @@ interface Node {
   readonly sessions: Map<string, AuthSessionId>;
   /** Links from this environment, by peer, with the token it presents there. */
   readonly links: Map<string, string>;
+  /** When this environment believes each renewed link ends, by peer. */
+  readonly linkEnds: Map<string, string>;
   readonly secrets: Map<string, Uint8Array>;
   readonly context: Context.Context<NodeServicesR>;
   readonly mirror: HistoryMirror.HistoryMirror["Service"];
@@ -142,6 +150,7 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
   const origin = `https://${name}.invalid`;
   const sessions = new Map<string, AuthSessionId>();
   const links = new Map<string, string>();
+  const linkEnds = new Map<string, string>();
   const secrets = new Map<string, Uint8Array>();
   const fetch: typeof globalThis.fetch = (input, init) => {
     const request = new Request(input, init);
@@ -166,22 +175,40 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
         const sessionId = sessions.get(token);
         return sessionId === undefined
           ? Effect.fail(new Auth.ServerAuthMissingCredentialError({}))
-          : Effect.succeed({ sessionId, label: "Synthetic", access: "read-only", peerLink: true });
+          : Effect.succeed({
+              sessionId,
+              label: "Synthetic",
+              access: "read-only",
+              peerLink: true,
+              ...(network.linkExpiresAt === undefined
+                ? {}
+                : { linkExpiresAt: network.linkExpiresAt }),
+            });
       },
     }),
     Layer.mock(Links.PeerLinks)({
       get: (peer) => Effect.succeed(links.has(peer) ? Option.some({} as never) : Option.none()),
       resolve: (peer) => {
+        if (network.interruptedLookups > 0) {
+          network.interruptedLookups--;
+          return Effect.interrupt;
+        }
         const token = links.get(peer);
         return token === undefined
           ? Effect.fail(new PeerLinkError({ reason: "unknown_link", message: "Not linked." }))
           : Effect.succeed({
+              link: { environmentId: peer, expiresAt: DateTime.makeUnsafe(START + 30 * DAY) },
               url: `https://${peer.replace("synthetic-", "")}.invalid`,
               token,
               generation: "generation",
               capabilities: { threadHistoryMirrorVersion: THREAD_HISTORY_MIRROR_VERSION },
             } as unknown as Links.ResolvedPeerLink);
       },
+      recordExpiry: (peer, generation, expiresAt) =>
+        Effect.sync(() => {
+          expect(generation).toBe("generation");
+          linkEnds.set(peer, DateTime.formatIso(expiresAt));
+        }),
     }),
     FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch))),
     Signals.layer,
@@ -216,6 +243,7 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
     stateDir: config.stateDir,
     sessions,
     links,
+    linkEnds,
     secrets,
     context,
     mirror: Context.get(context, HistoryMirror.HistoryMirror),
@@ -1151,9 +1179,14 @@ describe("thread history mirror across synthetic environments", () => {
         excludedProjectIds: [P2],
       });
       yield* subscribe();
+      // Each call renews its link there. A mirror that kept the old end would purge itself on it.
+      const renewed = iso(START + 40 * DAY);
+      network.linkExpiresAt = DateTime.makeUnsafe(renewed);
       expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect([...mirror.linkEnds]).toEqual([[laptop.id, renewed]]);
       for (const reader of [mini, peerD]) yield* reader.mirror.setRoute(laptop.id, mirror.id, true);
       expect(yield* mini.mirror.refreshTicket(laptop.id)).toBe(true);
+      expect([...mini.linkEnds]).toEqual([[laptop.id, renewed]]);
       // Peer D has a link but no offline-read grant: no ticket.
       expect(yield* peerD.mirror.refreshTicket(laptop.id)).toBe(false);
 
@@ -1161,6 +1194,7 @@ describe("thread history mirror across synthetic environments", () => {
       const viaRoute = yield* listLocal(mini, laptop);
       expect(threadIds(viaRoute)).toEqual(["t-alpha", "t-beta"]);
       expect(viaRoute.historyProvenance).toMatchObject({ source: "mirror", readOnly: true });
+      expect(mini.linkEnds.get(mirror.id)).toBe(renewed);
       expect((yield* Effect.flip(listLocal(peerD, laptop))).code).toBe("capability_denied");
 
       // Revoking Mini at the source reaches the mirror on its next sync; the old ticket fails.
@@ -1287,6 +1321,29 @@ describe("thread history mirror across synthetic environments", () => {
       yield* eventually(() => attempts() === offlineAttempts + 1, "reconnect");
       expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
       yield* Fiber.interrupt(worker);
+    }),
+  );
+});
+
+describe("history mirror workers", () => {
+  it.effect("sync again after a sync inherits an interrupt, and stop with their server", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      network.interruptedLookups = 1;
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      yield* eventually(() => network.interruptedLookups === 0, "interrupted lookup");
+      yield* settle;
+      expect(syncHits(network)).toBe(0);
+      yield* TestClock.adjust("20 seconds");
+      yield* eventually(() => syncHits(network) >= 1, "sync after the interrupt");
+
+      yield* Fiber.interrupt(worker);
+      const stopped = syncHits(network);
+      yield* TestClock.adjust("1 hour");
+      for (let turn = 0; turn < 20; turn++) yield* settle;
+      expect(syncHits(network)).toBe(stopped);
     }),
   );
 });

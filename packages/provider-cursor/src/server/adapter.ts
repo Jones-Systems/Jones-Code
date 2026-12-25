@@ -1096,6 +1096,8 @@ interface CursorLiveAgent {
   retirement?: {
     readonly deadline: number;
     readonly completion: Deferred.Deferred<void, ProviderControlOutcomeUnknown>;
+    /** Jones: succeeds once this agent's exit and drain are confirmed, even after a failed join. */
+    readonly proved: Deferred.Deferred<void>;
     readonly close: Effect.Effect<void>;
   };
 }
@@ -1239,6 +1241,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         let retirementUnknown: ProviderControlOutcomeUnknown | undefined;
         let openUnknown: ProviderAdapter.ProviderRuntimeBindingError | undefined;
         const retiredGenerations = new Set<string>();
+        // Jones: retirements that can still prove an exit after teardown gave up on it.
+        const agentRetirements = new Set<NonNullable<CursorLiveAgent["retirement"]>>();
+        let retirementUnprovable = false;
         const releaseRetiredGenerations = Effect.gen(function* () {
           if (lifecycle === undefined) return;
           for (const generation of retiredGenerations) {
@@ -3237,6 +3242,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               const pendingSend = agent.pendingSend;
               const missingRunWitness = pendingSend || (captured === null && agent.openedForResume);
               const completion = Deferred.makeUnsafe<void, ProviderControlOutcomeUnknown>();
+              const proved = Deferred.makeUnsafe<void>();
               let closeStarted = false;
               const fail = (cause?: unknown) =>
                 Effect.suspend(() => {
@@ -3312,15 +3318,22 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   Effect.exit,
                   Effect.flatMap((exit) =>
                     Exit.isSuccess(exit)
-                      ? Deferred.succeed(completion, undefined).pipe(Effect.asVoid)
-                      : fail(Cause.squash(exit.cause)),
+                      ? Deferred.succeed(completion, undefined).pipe(
+                          Effect.andThen(Deferred.succeed(proved, undefined)),
+                          Effect.asVoid,
+                        )
+                      : Effect.suspend(() => {
+                          retirementUnprovable = true;
+                          return fail(Cause.squash(exit.cause));
+                        }),
                   ),
                   Effect.forkDetach({ startImmediately: true }),
                   Effect.asVoid,
                 );
               });
               // Install the capture before starting any async native operation.
-              agent.retirement = { deadline, completion, close };
+              agent.retirement = { deadline, completion, proved, close };
+              agentRetirements.add(agent.retirement);
               yield* Effect.gen(function* () {
                 if (cancel && captured !== null && !pendingSend) {
                   const cancelled = Deferred.makeUnsafe<void>();
@@ -3370,6 +3383,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               Effect.interruptible,
               Effect.onInterrupt(() => failJoin.pipe(Effect.andThen(retirement.close))),
             );
+            agentRetirements.delete(retirement);
           },
           (effect) =>
             effect.pipe(
@@ -4243,6 +4257,15 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           closeSession().pipe(Effect.ensuring(Scope.close(turnScope, exit))),
         );
 
+        // Jones: the rest of closeSession, once every agent it gave up on has provably exited.
+        const lateRetirement = Effect.gen(function* () {
+          for (const retirement of agentRetirements) yield* Deferred.await(retirement.proved);
+          // An agent that never reached its retirement proves nothing.
+          if ((yield* Ref.get(liveAgent)) !== null) return yield* Effect.never;
+          yield* releaseRetiredGenerations.pipe(Effect.orDie);
+          sessionEventProducer.drain();
+        });
+
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId: adapterOptions.instanceId,
           driver: CursorAgentSdk.CURSOR_PROVIDER,
@@ -4257,6 +4280,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               : undefined,
           eventOriginMode: "captured",
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          get awaitLateRetirement() {
+            return openUnknown !== undefined || retirementUnprovable ? undefined : lateRetirement;
+          },
           // closeSession stops every shell, so idle release must wait while any still runs.
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.sync(() => backgroundShells.size > 0),

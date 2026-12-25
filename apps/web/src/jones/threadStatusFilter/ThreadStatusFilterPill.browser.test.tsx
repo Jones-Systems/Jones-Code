@@ -273,6 +273,28 @@ describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => 
     expect(target.textContent).toBe("429");
     expect(target.querySelectorAll("[data-status-pill-dot]")).toHaveLength(3);
   });
+  it("shows the total beside the status counts and names it in every view", async () => {
+    await using _fixture = await setupTest();
+    const pill = (filter: "all" | "recent", total: number) => (
+      <ThreadStatusFilterPill
+        counts={{ working: 4, input: 2, done: 9 }}
+        total={total}
+        filter={filter}
+        onCycle={() => {}}
+      />
+    );
+    await act(async () => await root.rerender(pill("all", 128)));
+    const segments = [
+      ...button().querySelectorAll("[data-status-pill-total], [data-status-pill-count]"),
+    ];
+    expect(segments.map((node) => node.textContent)).toEqual(["128", "4", "2", "9"]);
+    expect(button().getAttribute("aria-label")).toContain(
+      "128 unsettled threads. 4 working, 2 needs input, 9 done.",
+    );
+    await act(async () => await root.rerender(pill("recent", 1)));
+    expect(button().textContent).toBe("Recent");
+    expect(button().getAttribute("aria-label")).toContain("1 unsettled thread. 4 working");
+  });
   it("still opens a stored pinned filter", async () => {
     await using _fixture = await setupTest();
     window.sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, '"pinned"');

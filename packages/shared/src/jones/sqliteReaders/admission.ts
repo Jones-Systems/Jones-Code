@@ -19,6 +19,7 @@ import * as Statement from "effect/sql/Statement";
 import type { SqliteReadPriority } from "../sqliteReadPriority.ts";
 import type { SqliteReaderObservation, SqliteReaderPoolOptions } from "../sqliteReaderContracts.ts";
 import { SqliteReaderAdmissionError } from "./admissionFailure.ts";
+import { inertOutsideReaderMonitor, type OutsideReaderMonitor } from "./outsideReader.ts";
 
 const admissionError = (reason: SqliteReaderAdmissionError["reason"]) =>
   new SqlError.SqlError({
@@ -65,7 +66,9 @@ type CheckpointProgress = {
 };
 
 /** Synchronous publication prevents admission between checkpoint evidence and its effect. */
-export const makeCheckpointReaderAdmission = () => {
+export const makeCheckpointReaderAdmission = (
+  outside: OutsideReaderMonitor = inertOutsideReaderMonitor,
+) => {
   let generation = -1;
   let state: CheckpointState["state"] = "open";
   let progress: (() => CheckpointProgress) | undefined;
@@ -87,6 +90,7 @@ export const makeCheckpointReaderAdmission = () => {
     for (const listener of listeners) listener();
   };
   return {
+    outside,
     isOpen: () => state === "open" || state === "restored",
     state: () => state,
     resetAttempted: () => resetAttempted,
@@ -157,6 +161,9 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   };
   const queues: Record<SqliteReadPriority, Array<Waiter>> = { interactive: [], background: [] };
   const occupied = slots.map(() => false);
+  let granted = 0;
+  // A quarantined slot stays occupied: its worker may still hold a snapshot.
+  checkpoint.outside.trackOwnReaders(() => ({ active: occupied.filter(Boolean).length, granted }));
   type Phase = "idle" | "starting" | "leased" | "draining" | "retiring" | "quarantined";
   const lifecycle = slots.map(() => ({ phase: "idle" as Phase, since: now() }));
   const mark = (slot: number, phase: Phase) => {
@@ -396,6 +403,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
         if (episode !== undefined) episode.pressureLaneAdmissions++;
       }
       occupied[slot] = true;
+      granted++;
       mark(slot, "starting");
       waiter.done = true;
       NodeTimers.clearTimeout(waiter.timer);

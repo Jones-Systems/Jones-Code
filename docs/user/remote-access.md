@@ -148,14 +148,23 @@ an address you trust: the code is sent there.
 - The link shows up in that machine's **Settings → Sharing & access** like any
   outside agent. Revoke it there to end it. **Forget** on this machine only
   removes it here.
-- Links last 30 days. Link again with a new pairing code to renew one.
+- A link stays valid while agents use it. One unused for 30 days expires, as
+  does one to a machine on an older T3 Code after 30 days; link again with a
+  new pairing code.
 
 An agent can also hand a task to a linked machine with `delegate_task`: it runs
 there as an ordinary thread, in the project with the same repository (or the
 one `target.projectId` names), and this thread wakes with its result when it
-ends, as for any delegated task. It keeps following the task across restarts.
+ends, as for any delegated task. It keeps following the task across restarts
+and after you renew the link. Stopping such a task here no longer reaches a
+machine whose link was renewed since it started; stop its thread there instead.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
+
+If a link expires while a thread here is waiting for an answer from a thread
+there, it keeps waiting and gets the answer after you link again. Forgetting the
+link here, or revoking it there before it expires, ends the wait without an
+answer.
 
 ### Share thread worktrees with a linked machine
 

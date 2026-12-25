@@ -15,6 +15,7 @@ import {
 import { filterSidebarEnvironmentThreads } from "../environmentFilters/model";
 import {
   classifyThreadStatus,
+  countCurrentThreads,
   threadIsInActivityWindow,
   threadActivityWindowMs,
   nextThreadStatusFilter,
@@ -226,6 +227,39 @@ describe("sidebar status filter", () => {
         threadActivityWindowUnit: "hours",
       }),
     ).toBe("input");
+  });
+
+  it("totals every unsettled main thread at any age, without settled or delegated ones", () => {
+    const row = (id: string, over: Partial<Parameters<typeof makeThreadFixture>[0]> = {}) =>
+      makeThreadFixture({ id: ThreadId.make(id), latestRun: null, runtime: null, ...over });
+    const parent = ThreadId.make("old");
+    const lineage = { rootThreadId: parent, parentThreadId: parent };
+    const counted = [
+      row("old", { latestUserMessageAt: "2020-01-01T00:00:00.000Z" }),
+      row("never-used"),
+      row("snoozed", { snoozedAt: visited, snoozedUntil: "2099-01-01T00:00:00.000Z" }),
+      row("fork", { lineage: { ...lineage, relationshipToParent: "fork" } }),
+    ];
+    const left = [
+      row("settled", { settledOverride: "settled" }),
+      row("subagent", { lineage: { ...lineage, relationshipToParent: "subagent" } }),
+      row("side", { lineage: { ...lineage, relationshipToParent: "fork", sideChat: true } }),
+      row("delegated", {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("unlisted"),
+          threadId: parent,
+          title: "Parent",
+        },
+      }),
+    ];
+    const window = {
+      threadActivityWindowEnabled: true,
+      threadActivityWindowAmount: 1,
+      threadActivityWindowUnit: "hours" as const,
+    };
+    const now = Date.parse(completed);
+    expect(counted.some((thread) => threadIsInActivityWindow(thread, window, now))).toBe(false);
+    expect(countCurrentThreads([...counted, ...left])).toBe(counted.length);
   });
 
   it("cycles every state, including empty states, back to all", () => {

@@ -101,6 +101,15 @@ Unlinking on the linking side only forgets the token.
   [`linkRequestTarget`](../../packages/client-runtime/src/linkRequest.ts) names
   a machine for it only when the client already reaches exactly one machine
   there. An address alone never moves an unexpired link to another address.
+- **The receiving side owns a link's expiry.** It renews the session when the
+  link is used and answers each call, stream and read with
+  `T3-Link-Expires-At`. The linking side stores that end only when it is later
+  and the link has not been replaced since; it never extends a link on its own.
+  Every caller that gets such an answer must store it, or a link in daily use
+  still ends here, and a history mirror then purges its replica. Receipt lookups
+  are the exception: they never change the stored link. A receiving side that
+  predates renewal sends no header, so the link keeps its original 30 days on
+  both sides.
 - **All callers on one side share the link's single session on the other**,
   so idempotency keys are hashed with the caller's namespace before they
   leave. Without that, two agents reusing a key would collide on the far side.
@@ -137,18 +146,27 @@ internal command reuses the parent half of a local finalize, so the parent
 wakes the same way. Open remote tasks are followed again at startup, which is
 also what keeps restart recovery from treating them as abandoned provider work.
 
+A link unused for 30 days expires, and linking again replaces its generation. The
+follower, progress reads and startup recovery read through the environment's
+current link, so a renewal does not strand open work. A forgotten link ends the
+task with that reason. One result cannot cross a renewal: the receiver ties a
+follow-up that restarted a run in place to the link session that sent it, so
+that task ends as unconfirmed and names the thread to read.
+
 The source persists a delegation intent before launch, while the receiver owns
 admission and dispatch. Recovery retains that intent's original key and task:
 an unanswered launch may already have executed. A conflicting admission returns
 `request_conflict` without changing its original binding. An unrecognized RPC
 error is an uncertain outcome, not evidence that the request was rejected.
 
-Failed recovery attempts have a finite budget per activation. Permanent errors
-stop automatic attempts; exhausted or otherwise uncertain work keeps its pending
-intent and reconciliation guidance instead of becoming a fabricated failure.
-Valid owner-approval holds remain actionable and do not consume that failure
-budget. Startup, identical-key replay and cancellation can reopen a recovery
-window without creating a replacement launch. The policy lives in
+Failed recovery attempts have a finite budget of quick attempts per activation.
+Once it is spent, the task is parked with one notice to its parent, and attempts
+continue about every five minutes, so the task reconnects when its machine
+returns. Permanent errors stop automatic attempts; uncertain work keeps its
+pending intent and reconciliation guidance instead of becoming a fabricated
+failure. Valid owner-approval holds remain actionable and do not consume that
+failure budget. Startup, identical-key replay and cancellation can reopen a
+quick window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
 A cancelled reservation never submits its launch again. The sender checks its
@@ -205,6 +223,13 @@ The sender requests named settlement when the receiver advertises
 selected run and its restart chain, so unrelated work cannot hold the result.
 Results from nested wakes without that attribution are unavailable.
 A saved result remains readable while fresh remote progress is unavailable.
+
+A thread waiting on an answer from a linked thread keeps waiting while the link
+is expired and retries at least once a minute. The receiver finds the request by
+the environment that sent it, not by link session, so linking again delivers the
+answer. An expired and a revoked link refuse with the same code; the stored end
+tells them apart, with five minutes allowed for clock differences. A refusal of
+a link that has not expired, or a forgotten link, ends the wait as unknown.
 
 The link is routing, not isolation: an agent the link starts runs as the
 receiving environment's user. **A full-access link is therefore not fenced**:
