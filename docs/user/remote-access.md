@@ -212,7 +212,9 @@ request notification, expand the request, then **Approve** or
 **Deny**. An approval releases that exact request. For an ordinary message or
 new task you can also approve that thread's later messages for a period of time.
 Requests that screening finds risky, or cannot finish screening, always ask
-again, even during that period, and can only be approved one at a time. Linked agents and MCP
+again, even during that period, and can only be approved one at a time. When the
+period ends, the next message asks you again. If you revoke access instead, later
+messages wait under **Requests → Blocked** without a notification. Linked agents and MCP
 question-response tools cannot approve these holds. New remote instructions
 are evaluated separately; cancellation remains available while a request waits.
 

@@ -1030,6 +1030,27 @@ it.each([
   },
 );
 
+it("says that a timed approval ended before what screening noticed, and still offers a duration", async () => {
+  const f = setup("review-notifications-approval-ended");
+  f.setRecords([
+    {
+      ...sendRequest(f.item, {
+        category: "out_of_scope",
+        reason: "The earlier timed approval for this thread has ended.",
+      }),
+      evaluator: { verdict: "hold", category: "out_of_scope", reason: "It edits another project." },
+    },
+  ]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.querySelector('[data-slot="approval-reason"]')?.textContent).toBe(
+    "Why you're being asked: The earlier timed approval for this thread has ended. It edits another project.",
+  );
+  expect(screen.container.querySelector('[aria-label="Duration"]')).not.toBeNull();
+});
+
 it("offers only this request when the receiver says it cannot be approved for a period", async () => {
   const f = setup("review-notifications-once-only");
   f.setRecords([{ ...f.item, grantEligible: false }]);

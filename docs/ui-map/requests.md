@@ -34,7 +34,10 @@ Choose This request only to omit the grant. Scheduled and unrelated operations s
 once. So does a request that screening found risky or malicious, or could not finish
 screening: it needs its own decision even while a timed approval is active, and the
 server refuses a duration for it. A bulk approval offers durations only when every
-selected request accepts one. Duration, Deny and Approve use compact controls; dropdowns show the complete
+selected request accepts one. When a timed approval has ended, the thread's next message
+raises a card again. A standard one says that the approval ended and may be approved for
+a new period; a risky one keeps its screening reason. Revoked access stays in **Blocked**
+without a card. Duration, Deny and Approve use compact controls; dropdowns show the complete
 selected value and placeholder. A duration selection in the access detail pane is
 local until Update access or Restore access is pressed. Expiry is receiver-returned.
 Revoke sits at the bottom-right. Pending access without a destination offers revoke

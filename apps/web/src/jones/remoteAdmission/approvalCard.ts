@@ -39,13 +39,19 @@ export const screeningFinding = (item: Item) =>
 
 /**
  * Why this request is held, as plain text. A screening finding comes first, because access rules
- * can replace the record's own reason. Screening that gave no verdict never reads as a finding.
+ * can replace the record's own reason. When a timed approval could have covered the request, the
+ * receiver's reason for asking anyway leads. Screening that gave no verdict never reads as a finding.
  */
 export function approvalReason(item: Item, resolve: MessageResolver) {
   const { category } = item.record;
   const recorded = requestDisplayText(item.record.reason ?? "");
   const finding = screeningFinding(item);
-  if (finding) return finding;
+  if (finding) {
+    const ownerOnly =
+      item.evaluator?.category === "risky" || item.evaluator?.category === "malicious";
+    const asksAnyway = category === "out_of_scope" && recorded !== "" && recorded !== finding;
+    return asksAnyway && !item.blocked && !ownerOnly ? `${recorded} ${finding}` : finding;
+  }
   if (category === "evaluation_unavailable" || category === "evaluation_interrupted") {
     const notice = resolve(
       msg("Screening did not finish, so this is not a finding about the request."),
