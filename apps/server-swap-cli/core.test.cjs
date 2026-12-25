@@ -1536,11 +1536,15 @@ test("keep lists the set-aside folders and never offers files from two of them",
 });
 
 test("files that someone put together from two set-aside folders are refused by every command", async (t) => {
-  for (const [database, wal] of [
+  for (const [database, wal, parted] of [
     [1, 0],
     [0, undefined],
+    // Someone took the database out of the folder that the -wal is from.
+    [1, 0, true],
   ]) {
     const { f, replaced, file } = await setAsideTwice(t);
+    const takenOut = path.join(f.root, "taken-out");
+    if (parted) fs.renameSync(path.join(replaced[0], file), takenOut);
     fs.linkSync(path.join(replaced[database], file), path.join(f.home, file));
     if (wal !== undefined)
       fs.linkSync(path.join(replaced[wal], `${file}-wal`), path.join(f.home, `${file}-wal`));
@@ -1554,6 +1558,7 @@ test("files that someone put together from two set-aside folders are refused by 
     // Taking the second names out again leaves everything where it was set aside.
     for (const suffix of ["", "-wal"])
       fs.rmSync(path.join(f.home, `${file}${suffix}`), { force: true });
+    if (parted) fs.renameSync(takenOut, path.join(replaced[0], file));
     f.wentBackFrom.clear();
     await followAdvice(f, await messageOf(f.engine.keep(f.planPath)));
     assert.equal(f.running, TARGET);
@@ -1749,24 +1754,32 @@ test("set-aside with nothing to move says so and names the next step", async (t)
 
 test("a set-aside database never comes back beside a -wal that is not its own", async (t) => {
   const steps = await stepsOf(t, { wal: true }, "restore");
-  let tried = 0;
-  for (let step = 1; step <= steps; step++) {
+  const tried = { backup: 0, "set aside": 0 };
+  for (let step = 1; step <= steps * 2; step++) {
+    const wanted = step <= steps ? "backup" : "set aside";
     const { f } = await restorable(t, { wal: true });
-    const recover = atStep(t, f, step, "killed");
+    const recover = atStep(t, f, ((step - 1) % steps) + 1, "killed");
     await assert.rejects(f.engine.restore(f.planPath), /killed/);
     recover();
     const file = path.join(f.userdata, "statev2.sqlite");
     if (fs.existsSync(file) || !fs.existsSync(`${file}-wal`)) continue;
-    tried += 1;
     f.broken = null;
     const refusal = await messageOf(f.engine.keep(f.planPath));
     assert.doesNotMatch(refusal, ONE_FOLDER);
-    f.broken = { version: TARGET };
+    // What is left of the set-aside data can still follow it. The backup's own -wal cannot.
+    const itsOwn = fs
+      .globSync(path.join(f.home, ".*-restore-*/replaced/userdata/statev2.sqlite-wal"))
+      .some((name) => fs.statSync(name).ino === fs.statSync(`${file}-wal`).ino);
+    assert.equal(/finish setting it aside/.test(refusal), itsOwn, refusal);
+    if (wanted === "backup") f.broken = { version: TARGET };
+    else if (itsOwn) f.wentBackFrom.clear();
+    else continue;
+    tried[wanted] += 1;
     await followAdvice(f, refusal);
-    assert.equal(f.running, SOURCE);
+    assert.equal(f.running, wanted === "backup" ? SOURCE : TARGET);
     assertNothingLost(f);
   }
-  assert.ok(tried > 0);
+  assert.ok(tried.backup > 0 && tried["set aside"] > 0);
 });
 
 test(
@@ -2600,6 +2613,8 @@ test("the release that runs decides, not what a launcher's version file still na
           // Of a stopped server only its data can tell, and rollback is what looks at that.
           if (!down || operation === "rollback")
             assert.match(advice, / reconcile '/, `${name}, ${operation}`);
+          // Under the previous config that would start the previous release on newer data.
+          if (!unbound) assert.ok(!advice.includes(f.plan.runtimeState.source.path), advice);
         }
         if (down) await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
         else assert.equal((await f.engine.reconcile(f.planPath)).status, "committed");
@@ -2608,6 +2623,9 @@ test("the release that runs decides, not what a launcher's version file still na
         // The only trace of that update is not thrown away.
         const kept = fs.globSync(path.join(f.plan.transactionDir, "replaced-version-*"));
         if (!unbound && !down) assert.equal(fs.readFileSync(kept[0], "utf8"), named);
+        // Nothing reads that file now, so it does not undo a commit either.
+        fs.writeFileSync(record, named);
+        assert.equal((await f.engine.reconcile(f.planPath)).status, "committed");
       }
 });
 
@@ -2620,13 +2638,16 @@ test("a version file that names another release than the one that runs has a way
       const release = f.plan[which].version;
       assert.equal(f.running, release);
       const record = path.join(f.home, "runtime/service-state.json");
-      fs.writeFileSync(record, JSON.stringify({ protocol: 4, activeVersion: "9.9.9" }));
+      const named = JSON.stringify({ protocol: 4, activeVersion: "9.9.9" });
+      fs.writeFileSync(record, named);
       if (foreign) fs.appendFileSync(f.plan.service.configPath, "# rewritten\n");
       const refusal = await messageOf(f.engine.keep(f.planPath));
       assert.ok(refusal.includes(`${release} is what runs`), refusal);
       await followAdvice(f, refusal);
       assert.equal(f.running, release);
       assert.equal(F.readJson(record).activeVersion, release);
+      const kept = fs.globSync(path.join(f.plan.transactionDir, "replaced-version-*"));
+      assert.ok(kept.some((file) => fs.readFileSync(file, "utf8") === named));
       assertNothingLost(f);
     }
 });
