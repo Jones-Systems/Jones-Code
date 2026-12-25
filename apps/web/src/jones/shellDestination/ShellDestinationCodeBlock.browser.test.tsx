@@ -5,6 +5,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 import { act, render as renderScreen } from "../../../test/render";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import "../../index.css";
@@ -141,6 +142,7 @@ vi.mock(import("../../components/ThreadTerminalDrawer"), async () => {
 });
 
 import ChatMarkdown from "../../components/ChatMarkdown";
+import { ConfirmDialogHost } from "../../components/ConfirmDialogHost";
 import { MessagesTimeline } from "../../components/chat/MessagesTimeline";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 
@@ -215,7 +217,10 @@ function setupFixture() {
       await getSyntaxHighlighterPromise("bash");
       publishMetadata();
       const screen = await renderScreen(
-        <RegistryContext.Provider value={registry}>{element}</RegistryContext.Provider>,
+        <RegistryContext.Provider value={registry}>
+          {element}
+          <ConfirmDialogHost />
+        </RegistryContext.Provider>,
         { router: false },
       );
       return {
@@ -224,7 +229,10 @@ function setupFixture() {
           act(async () => {
             publishMetadata();
             await screen.rerender(
-              <RegistryContext.Provider value={registry}>{element}</RegistryContext.Provider>,
+              <RegistryContext.Provider value={registry}>
+                {element}
+                <ConfirmDialogHost />
+              </RegistryContext.Provider>,
             );
           }),
       };
@@ -261,6 +269,13 @@ const fence = (meta = "environment=mini label=Mini", code = "pwd", close = true)
   `\`\`\`jones-shell ${meta}\n${code}\n${close ? "```" : ""}`;
 const play = (container: HTMLElement) =>
   container.querySelector<HTMLButtonElement>('button[aria-label="Run on Mini"]')!;
+
+const runAgain = (container: Element) =>
+  [...container.querySelectorAll("button")].find((button) => button.textContent === "Run again")!;
+const question = () =>
+  page.getByRole("alertdialog", { name: "Run this command again on Mini?", exact: true });
+const answer = (name: "Run again" | "Cancel") =>
+  question().getByRole("button", { name, exact: true });
 
 async function waitForRun(phase: ShellRun["phase"], writes = 1) {
   await act(async () => {
@@ -431,11 +446,13 @@ describe("destination shell Markdown UI", () => {
       }
       expect(container.querySelector("textarea")).toBeNull();
       expect(state.open).not.toHaveBeenCalled();
-      await act(async () =>
-        [...blocks[0]!.querySelectorAll("button")]
-          .find((button) => button.textContent === "Run again")!
-          .click(),
-      );
+      runAgain(blocks[0]!).click();
+      await expect.element(question()).toBeVisible();
+      await expect
+        .poll(() => question().element().textContent)
+        .toContain("Delivery of the earlier run is unknown.");
+      expect(state.open).not.toHaveBeenCalled();
+      await answer("Run again").click();
       await waitForRun("running");
       expect(state.open.mock.calls[0]?.[0].input.terminalId).not.toBe(legacy.terminalId);
       expect(play(blocks[1]!).disabled).toBe(true);
@@ -580,15 +597,130 @@ describe("destination shell Markdown UI", () => {
     expect(container.textContent).toContain("Command delivery is unknown");
     expect(container.querySelector("textarea")).not.toBeNull();
     const firstId = state.open.mock.calls[0]?.[0].input.terminalId;
-    await act(async () =>
-      [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === "Run again")!
-        .click(),
-    );
+    runAgain(container).click();
+    await expect
+      .poll(() => question().element().textContent)
+      .toContain("Delivery of the earlier run is unknown.");
+    expect(state.open).toHaveBeenCalledTimes(1);
+    await answer("Run again").click();
     await waitForRun("writeUnknown", 2);
     expect(state.open.mock.calls[1]?.[0].input.terminalId).not.toBe(firstId);
     expect(state.write).toHaveBeenCalledTimes(2);
   });
+  it("asks before every Run again, and starts exactly one terminal on a double confirm", async () => {
+    using harness = setupFixture();
+    await using view = await harness.render(message(fence(undefined, "make deploy")));
+    const { container } = view;
+    await act(async () => play(container).click());
+    // The first Play needs one click.
+    await waitForRun("running");
+    expect(question().query()).toBeNull();
+
+    runAgain(container).click();
+    runAgain(container).click();
+    await expect.element(question()).toBeVisible();
+    const text = question().element().textContent;
+    expect(text).toContain("The earlier run may still be going.");
+    expect(text).toContain("make deploy");
+    expect(text).toContain("/destination-only");
+    expect(state.open).toHaveBeenCalledTimes(1);
+
+    const confirm = answer("Run again").element() as HTMLButtonElement;
+    await act(async () => {
+      confirm.click();
+      confirm.click();
+    });
+    await waitForRun("running", 2);
+    // The double click on Run again asked once, so no second question follows.
+    await expect.element(question()).not.toBeInTheDocument();
+    expect(state.open).toHaveBeenCalledTimes(2);
+    expect(state.write.mock.calls.map(([call]) => call.input.data)).toEqual([
+      "make deploy\r",
+      "make deploy\r",
+    ]);
+
+    runAgain(container).click();
+    await expect.element(question()).toBeVisible();
+    await answer("Cancel").click();
+    await expect.element(question()).not.toBeInTheDocument();
+    expect(state.open).toHaveBeenCalledTimes(2);
+  });
+  it.each(["Enter", "Escape"])("starts nothing when %s answers Run again", async (key) => {
+    using harness = setupFixture();
+    await using view = await harness.render(message(fence()));
+    const { container } = view;
+    await act(async () => play(container).click());
+    await waitForRun("running");
+    runAgain(container).click();
+    // Cancel has the focus, so Enter cancels.
+    await expect.element(answer("Cancel")).toHaveFocus();
+    await userEvent.keyboard(`{${key}}`);
+    await expect.element(question()).not.toBeInTheDocument();
+    expect(state.open).toHaveBeenCalledTimes(1);
+    expect(state.write).toHaveBeenCalledTimes(1);
+    // Asking and cancelling leave the terminal attached, and reopening it asks nothing.
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Focus terminal on Mini"]')!
+        .click(),
+    );
+    expect(document.activeElement).toBe(container.querySelector("textarea"));
+    expect(question().query()).toBeNull();
+  });
+  it("asks without a warning once the earlier run has ended", async () => {
+    using harness = setupFixture();
+    const threadId = `ended-${++fixture}`;
+    localStorage.setItem(
+      SHELL_RUN_STORAGE_KEY,
+      JSON.stringify([
+        {
+          key: shellRunKey("source", threadId, 0, "mini", "pwd\n", "message"),
+          environmentId: "mini",
+          terminalId: `run-${randomUUID()}`,
+          cwd: "/destination-only",
+          phase: "closed",
+          updatedAt: fixtureNow,
+        },
+      ]),
+    );
+    shellRunStore().observe();
+    await using view = await harness.render(message(fence(), { threadId }));
+    runAgain(view.container).click();
+    await expect.element(question()).toBeVisible();
+    expect(question().element().textContent).not.toContain("earlier run");
+    await answer("Run again").click();
+    await waitForRun("running");
+    expect(state.open).toHaveBeenCalledTimes(1);
+  });
+  it.each(["directory", "earlier run"])(
+    "sends nothing when the %s changed while the question was open",
+    async (changed) => {
+      using harness = setupFixture();
+      const threadId = `changed-${++fixture}`;
+      const key = shellRunKey("source", threadId, 0, "mini", "pwd\n", "message");
+      await using view = await harness.render(message(fence(), { threadId }));
+      const { container } = view;
+      await act(async () => play(container).click());
+      await waitForRun("running");
+      runAgain(container).click();
+      await expect.element(question()).toBeVisible();
+      await act(async () => {
+        if (changed === "directory")
+          state.environments = state.environments.map((entry) => ({ ...entry, cwd: "/moved" }));
+        else
+          await shellRunStore().save({
+            ...shellRunStore().get(key)!,
+            terminalId: `run-${randomUUID()}`,
+          });
+      });
+      await answer("Run again").click();
+      await expect
+        .poll(() => view.getByRole("alert").element().textContent)
+        .toContain("changed while you were deciding. No command was sent.");
+      expect(state.open).toHaveBeenCalledTimes(1);
+      expect(state.write).toHaveBeenCalledTimes(1);
+    },
+  );
   it.each([
     [fence(), { streaming: true }],
     [fence(undefined, "pwd", false), {}],
