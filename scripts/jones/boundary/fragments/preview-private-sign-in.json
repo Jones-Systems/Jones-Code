@@ -5,12 +5,15 @@
     "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts",
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
+    "apps/web/src/jones/previewPrivacy/privateSignInTyping.browser.test.tsx",
+    "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts",
     "apps/web/src/jones/previewPrivacy/usePrivateSignIn.ts"
   ],
   "hookPaths": [
     "apps/server/src/mcp/toolkits/previewControls/handlers.ts",
     "apps/web/src/browser/ElectronBrowserHost.tsx",
     "apps/web/src/browser/openFileInPreview.ts",
+    "apps/web/src/components/chat/composerFocusRedirect.ts",
     "apps/web/src/components/preview/PreviewMoreMenu.tsx",
     "apps/web/src/components/preview/PreviewView.tsx",
     "packages/client-runtime/src/state/preview.ts"
@@ -28,6 +31,10 @@
     {
       "from": "apps/server/src/preview/ServerBrowser.ts",
       "to": "packages/contracts/src/jones/privateSignIn.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/composerFocusRedirect.ts",
+      "to": "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts"
     },
     {
       "from": "apps/web/src/components/preview/PreviewMoreMenu.tsx",
