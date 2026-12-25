@@ -238,6 +238,9 @@
       "id": "first-party-dispatcher",
       "tests": [
         "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/contracts/src/jones/dispatcherSettings.test.ts",
+        "packages/shared/src/jones/dispatcherSettings.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherModelSettings.browser.test.tsx",
         "packages/shared/src/agentAwareness.test.ts",
         "packages/shared/src/dispatcherFailoverOrder.test.ts",
         "infra/relay/stories/AgentActivityAndPush.story.ts",
@@ -267,7 +270,7 @@
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
       ],
-      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement with the same project and model selection. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
+      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement in the same project. A new Dispatcher uses the model its caller names, then the environment's Dispatcher default while that provider is ready, then the previous thread's model. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
     },
     {
       "id": "superwhisper-capture",
