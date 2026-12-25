@@ -60,6 +60,11 @@ script that first reproduced both previous digests computed the new ones,
 because tests do not run on the authoring laptop. The catalog test confirms the
 result in CI.
 
+On 2026-12-25 EST, `t3_dispatcher_get` gained `runs`. Only its line changed. Its
+digest was computed from the tool's advertised schema by a standalone script
+that first reproduced the previous digest, because tests do not run on the
+authoring laptop. The catalog test confirms the result in CI.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that
