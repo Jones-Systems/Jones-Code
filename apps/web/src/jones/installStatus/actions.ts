@@ -63,6 +63,7 @@ import {
   hasCurrentPlanEnrollment,
   hasOperationReadScope,
   hasPlanEnrollment,
+  isDisplayedPlan,
   installPlanServices,
   issuedDevice,
   nativePlanIssue,
@@ -71,6 +72,7 @@ import {
   readTargetPlan,
   readWritableTarget,
   requestInstallPlan,
+  requestLatestPlan,
   requireWritablePlan,
   revisionFor,
   supportsSetupFence,
@@ -288,7 +290,8 @@ async function recoverRemoteOperation(
       explicit: true,
       operationId,
       ...(directive === undefined ? {} : { enrollmentId: directive.enrollmentId }),
-      ...revisionFor(state, plan),
+      // The exact download is named, and its own progress keeps raising the revision.
+      ...(archived ? revisionFor(state, plan) : {}),
     },
     binding,
   );
@@ -1233,9 +1236,7 @@ async function checkPanel(
       ? undefined
       : await refreshDeviceEvidence(binding, environmentId, checked, observed, {
           refreshInstallOutcome:
-            allowReport &&
-            (target?.expectedRevision === undefined ||
-              target.expectedRevision === checked.revision),
+            allowReport && (target === undefined || isDisplayedPlan(checked, target)),
           allowReport,
           explain: true,
           ...(target?.archived ? { archived: true } : {}),
@@ -1364,28 +1365,32 @@ export async function performPanelAction(
 
   if (target.archived || target.preview !== undefined)
     throw new Error("Select the current plan to change the queue.");
-  const { plan } = await readWritableTarget(binding, target);
-  const device = plan.devices.find((d) => d.environmentId === environmentId);
-  if (
-    device?.membership !== "selected" ||
-    device.abandoning ||
-    (target.operationId !== undefined &&
-      target.operationId !== (latestPanelOperation(device, false)?.operationId ?? null))
-  )
-    throw new Error("The displayed device or attempt changed. Refresh Install status.");
+  const readDisplayed = async (displayed: PanelActionTarget) => {
+    const { state, plan } = await readWritableTarget(binding, displayed);
+    const device = plan.devices.find((d) => d.environmentId === environmentId);
+    if (
+      device?.membership !== "selected" ||
+      device.abandoning ||
+      (target.operationId !== undefined &&
+        target.operationId !== (latestPanelOperation(device, false)?.operationId ?? null))
+    )
+      throw new Error("The displayed device or attempt changed. Refresh Install status.");
+    return { state, plan, device };
+  };
   if (action === "remove" || action === "end") {
-    const result = await requestInstallPlan(
-      action === "remove"
-        ? {
-            type: "edit",
-            planId: target.planId,
-            expectedRevision: plan.revision,
-            select: [],
-            deselect: [environmentId],
-          }
-        : { type: "end", planId: target.planId, expectedRevision: plan.revision, environmentId },
-      binding,
-    );
+    const { result } = await requestLatestPlan(async () => {
+      const { plan } = await readDisplayed(target);
+      const { planId } = target;
+      const expectedRevision = plan.revision;
+      return {
+        result: await requestInstallPlan(
+          action === "remove"
+            ? { type: "edit", planId, expectedRevision, select: [], deselect: [environmentId] }
+            : { type: "end", planId, expectedRevision, environmentId },
+          binding,
+        ),
+      };
+    });
     const issue = nativePlanIssue(result);
     if (issue !== undefined) throw new Error(issue);
     const applied = result.applied?.find((d) => d.environmentId === environmentId);
@@ -1397,6 +1402,7 @@ export async function performPanelAction(
   }
   if (action !== "download" && action !== "install")
     throw new Error("This action is only available on Laptop.");
+  const { plan, device } = await readDisplayed(target);
   const observed = await services.observe(environmentId);
   const host = executorHostFor(binding, device, overrides);
   const authority = () => currentPlanHostAuthority(binding, device);
@@ -1429,37 +1435,40 @@ export async function performPanelAction(
     (!isNativeJonesInstallReview(nativeReview) || nativeReview.stagedHandle !== target.stagedHandle)
   )
     throw new Error("The displayed stage changed or its native review is unavailable.");
-  const refreshed = await readWritableTarget(binding, {
-    ...target,
-    expectedRevision: plan.revision,
+  const { claim, result } = await requestLatestPlan(async () => {
+    const refreshed = await readDisplayed({
+      ...target,
+      expectedRevision: plan.revision,
+      shown: plan,
+    });
+    const live = authority();
+    const latest = live.status;
+    if (live.enrollment === "route-changed")
+      throw new Error(operationAdmissionMessage("admission-route-changed"));
+    if (
+      !live.canDispatch ||
+      !allowsOperationRecovery(live.enrollment, "start") ||
+      latest?.installedSource === undefined ||
+      (action === "install" && latest.stagedHandle !== target.stagedHandle)
+    )
+      throw new Error(
+        "Permission, capability, or the staged build changed. Review the device again.",
+      );
+    const claim = {
+      type: "claim" as const,
+      planId: target.planId,
+      environmentId,
+      claimant: `window:${claimantId()}`,
+      step: action,
+      explicit: true,
+      action: proposed.action,
+      ...revisionFor(refreshed.state, refreshed.plan),
+      ...claimAdmission(refreshed.state, live),
+      ...(nativeReview === undefined ? {} : { review: nativeReview }),
+      expectedInstalledSource: latest.installedSource.sha,
+    };
+    return { claim, result: await requestInstallPlan(claim, binding) };
   });
-  const live = authority();
-  const latest = live.status;
-  if (live.enrollment === "route-changed")
-    throw new Error(operationAdmissionMessage("admission-route-changed"));
-  if (
-    !live.canDispatch ||
-    !allowsOperationRecovery(live.enrollment, "start") ||
-    latest?.installedSource === undefined ||
-    (action === "install" && latest.stagedHandle !== target.stagedHandle)
-  )
-    throw new Error(
-      "Permission, capability, or the staged build changed. Review the device again.",
-    );
-  const claim = {
-    type: "claim" as const,
-    planId: target.planId,
-    environmentId,
-    claimant: `window:${claimantId()}`,
-    step: action,
-    explicit: true,
-    action: proposed.action,
-    ...revisionFor(refreshed.state, plan),
-    ...claimAdmission(refreshed.state, live),
-    ...(nativeReview === undefined ? {} : { review: nativeReview }),
-    expectedInstalledSource: latest.installedSource.sha,
-  };
-  const result = await requestInstallPlan(claim, binding);
   requireWritablePlan(binding, result);
   const grant = result.grant;
   if (
