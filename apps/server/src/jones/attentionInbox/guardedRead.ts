@@ -10,13 +10,13 @@ import * as Option from "effect/Option";
 import { backoffDelayMillis } from "../remoteDelegation/shared.ts";
 
 /** How long a caller waits for a read before it goes on without it. */
-export const READ_WAIT = Duration.seconds(5);
+const READ_WAIT = Duration.seconds(5);
 /** When a read is asked to stop. It then ends at its next statement boundary. */
-export const READ_LIMIT = Duration.seconds(60);
+const READ_LIMIT = Duration.seconds(60);
 /** A read this slow is too costly to repeat every refresh interval. */
-export const SLOW_READ_MILLIS = 1_000;
+const SLOW_READ_MILLIS = 1_000;
 /** The longest a waiting approval can stay unread because of earlier slow or failed reads. */
-export const MAX_REFRESH_DELAY_MILLIS = 15_000;
+const MAX_REFRESH_DELAY_MILLIS = 15_000;
 
 /** The pause after consecutive slow or failed reads: 4, 8, then 15 seconds. */
 export const refreshDelayMillis = (troubled: number): number =>
