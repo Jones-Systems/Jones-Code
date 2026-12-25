@@ -13,6 +13,7 @@ It continues `cloud/harden-20261225-jones-code-orchestration-paused`, which hold
 | C2      | Second check finished: it stands. An SQL filter on the three turn-item kinds gives the classifier's own decisions, because their type and input are stored as plain text. Fixed | PR 2115 |
 | W3, W2  | Fixed together. 3 waits, 400 streamed updates, 500 runs: 9,902 and 9,430 ms CPU before, 352 and 360 ms after                                                                    | PR 2116 |
 | S1a, L2 | Fixed together. Goal tests 97/97 and start-up clean-up tests 11/11; four of the new cases fail on `main`                                                                        | PR 2118 |
+| T2, T4  | Fixed together. T2 was challenged by the other sub-agent and held; its one advice (do not wait for the linked group join) was taken                                             | PR 2122 |
 | W5      | **Dropped.** The doubt holds, see below                                                                                                                                         | none    |
 
 W5: `jones/goals/GoalControl.ts` moves its read position (`afterSequence`) only when it evaluates an event, in `sweepResumeEvents`.
@@ -21,10 +22,11 @@ once the position is older than the pruned part of the event log (about a day). 
 survives today, if the thread is quiet for nearly a day after streaming. A variant that still runs the sweep on skipped events
 would avoid this; it was not built.
 
-## In progress
+## Sub-agents
 
-- Sub-agent A (effort `xhigh`), branch `-launch-notices`: T2 is committed there, T4 is being finished.
-- Sub-agent B (effort `xhigh`): trying to disprove A's T2 fix, then settling the idle-worktree candidate below.
+Both ran at effort `xhigh` and have finished. Their reports are in `hardening-notes/`.
+All four branches merged together onto PR 2105 (`ead3169d6`) locally: 379 affected tests and the server typecheck passed.
+That run was before the last commit of PR 2122, which merges cleanly too.
 
 ## Report only: an open pull request changes the file
 
@@ -50,15 +52,24 @@ Paths under `apps/server/src/`.
 - By reading: the start-up clean-up closes a secret card but leaves `secretStatus: "pending"`
   (`jones/orchestration/OrphanedRunRecords.ts:120-127`), so the card may stay pinned in the web timeline. Low.
 - By reading: after a provider switch, a thread whose goal ended cannot start a new goal (`binding_mismatch`). Low.
-- Candidate, by reading: a thread launched into a new worktree without a message may refuse messages for ever if its set-up
-  fails before the worktree is issued (`orchestration-v2/ThreadLaunchService.ts`, taken by several open pull requests).
+- **Confirmed, low to medium:** a thread launched into a new worktree without a message can refuse every message for ever
+  (`orchestration-v2/ThreadLaunchService.ts:1264`, `orchestration-v2/Orchestrator.ts:25364-25378`,
+  `jones/orchestration/IdleWorktreeAdmission.ts`). It happens when fetching the base fails, the set-up is cancelled, preparation
+  fails early, or the server stops then. A restart, a move and a fork do not help; only a new thread does. Mainly agents reach
+  it, through `t3_thread_launch`. The launch file is taken by PRs 1957, 1959, 1961, 1964, 1967, 1976 and 1993, and part of the
+  hold is deliberate (PR 786), so it is an owner decision. Probe: `hardening-notes/idle-worktree-hold-probe.patch`, output
+  `idle2.txt`; it prints outcomes and asserts nothing.
+- Low: a launch with a retry key does not record `launchedFrom` (`jones/mcp/clientLaunch/ClientLaunchService.ts:417`, PR 1993).
+- Low: `docs/orchestration-v2/orchestrator-mcp-server.md:355` says launch has no retry key, which is wrong (PRs 1993, 2070, 2106).
+- By reading: a linked launch held for the receiving owner's review never registers its notice, even once approved. The group
+  join asks for its own review there, which can add a second request. Exempting it would loosen a safety check: owner decision.
 
 ## Sweep
 
 One pass over the `jones/orchestration` files the earlier reports list as not read (19 files, by reading only). Nothing worth
-fixing in a free file. The candidate above is the only thing it turned up. No further sweep is planned.
+fixing in a free file. The worktree launch above is the only thing it turned up. No further sweep is planned.
 
 ## Next
 
-1. Review `-launch-notices` and open the fourth and last pull request.
-2. Record the verdict on the candidate, watch CI, and report.
+1. Watch CI on PRs 2115, 2116, 2118 and 2122, and fix failures they caused.
+2. Report.

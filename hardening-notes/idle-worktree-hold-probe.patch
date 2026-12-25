@@ -1,0 +1,176 @@
+diff --git a/apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts b/apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts
+index 7d044ba87..4e69485b5 100644
+--- a/apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts
++++ b/apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts
+@@ -3007,3 +3007,171 @@ it.effect.each(["new-idle", "new-message", "reuse-draft", "replay-idle"] as cons
+       }).pipe(Effect.provide(harness.layer));
+     }),
+ );
++
++it.live.each(["plan-fails", "server-stops", "fetch-fails", "user-cancels"] as const)(
++  "PROBE idle launch without a message: %s",
++  (how) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "idle-hold-" });
++      const filename = path.join(dir, "state", "launch.sqlite");
++      const databaseLayer = SqlitePersistence.layerFromPath(filename).pipe(
++        Layer.provide(NodeServices.layer),
++        Layer.orDie,
++      );
++      let plans = 0;
++      let healthy = false;
++      const reachedPlan = yield* Deferred.make<void>();
++      const taskFolders = Layer.mock(TaskFolders.TaskFolders)({
++        plan: () =>
++          Effect.suspend((): Effect.Effect<null, TaskFolderError> => {
++            plans += 1;
++            if (healthy || plans === 1 || how === "fetch-fails" || how === "user-cancels") return Effect.succeed(null);
++            if (how === "server-stops")
++              return Deferred.succeed(reachedPlan, undefined).pipe(Effect.andThen(Effect.never));
++            return Effect.fail(
++              new TaskFolderError({ operation: "read", detail: "The project folder is unavailable." } as never),
++            );
++          }),
++        find: () => Effect.succeed(null),
++      });
++      const build = () =>
++        makeHarness({
++          databaseLayer,
++          taskFolders,
++          fetchWorktreeBaseCommit: () =>
++            how === "user-cancels" && !healthy
++              ? Deferred.succeed(reachedPlan, undefined).pipe(Effect.andThen(Effect.never))
++              : healthy || how !== "fetch-fails"
++              ? Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" } as never)
++              : Effect.fail(
++                  new GitCommandError({
++                    operation: "fetch",
++                    command: "git fetch",
++                    cwd: "/repo",
++                    detail: "Could not resolve host",
++                  } as never),
++                ),
++        });
++      const input = launchInput({
++        command: `command:idle:${how}`,
++        thread: `thread:idle:${how}`,
++        workspace: worktreeStrategy,
++      });
++      const send = (n: number, extra: object = {}) =>
++        Effect.gen(function* () {
++          const threads = yield* ThreadManagement.ThreadManagementService;
++          return yield* threads
++            .dispatch({
++              type: "message.dispatch",
++              commandId: CommandId.make(`command:idle:${how}:send:${n}`),
++              threadId: input.threadId,
++              messageId: MessageId.make(`message:idle:${how}:${n}`),
++              text: "Hello",
++              attachments: [],
++              dispatchMode: { type: "start_immediately" },
++              createdBy: "user",
++              creationSource: "web",
++              ...extra,
++            } as never)
++            .pipe(
++              Effect.match({
++                onSuccess: () => "ACCEPTED",
++                onFailure: (error: any) => `REFUSED ${error.cause?.message ?? error.message}`,
++              }),
++            );
++        });
++      const phase = Effect.flatMap(EventSink.EventSinkV2, (sink) =>
++        sink.idleWorktreeAdmission!.read(input.threadId),
++      ).pipe(Effect.map((row) => row?.phase ?? "none"));
++      const settled = Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        while (yield* launches.preparationActive(input.commandId)) yield* Effect.sleep("5 millis");
++      });
++      const log = (label: string, value: unknown) =>
++        Effect.sync(() => console.log("PROBE", how, "|", label, "|", typeof value === "string" ? value : JSON.stringify(value)));
++
++      const first = build();
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        yield* seedAutoLaunchProject(yield* EventSink.EventSinkV2);
++        const launched = yield* launches.launch(input);
++        yield* log("launch accepted, runs", launched.projection.runs.length);
++        if (how === "server-stops") yield* Deferred.await(reachedPlan);
++        else if (how === "user-cancels") {
++          yield* Deferred.await(reachedPlan);
++          yield* log("cancel accepted", yield* tracker.cancel(input.threadId));
++          yield* settled;
++        }
++        else yield* settled;
++        yield* log("phase before stop", yield* phase);
++        const setup = yield* tracker.get(input.threadId);
++        yield* log("setup card", { phase: setup?.phase, error: setup?.error });
++        yield* log("send before stop", yield* send(1));
++      }).pipe(Effect.provide(first.layer), Effect.scoped);
++
++      healthy = true;
++      const second = build();
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        yield* Effect.sleep("200 millis");
++        yield* log("phase after restart", yield* phase);
++        yield* log("send after restart", yield* send(2));
++        const move = yield* threads
++          .dispatch({
++            type: "thread.workspace.move",
++            commandId: CommandId.make(`command:idle:${how}:move`),
++            threadId: input.threadId,
++            projectId,
++            worktreePath: dir,
++            expectedProjectId: projectId,
++            expectedWorktreePath: null,
++          } as never)
++          .pipe(Effect.match({ onSuccess: () => "moved", onFailure: (e: any) => `move refused ${e.cause?.message ?? e.cause ?? e.message}` }));
++        yield* log("move to a folder", move);
++        yield* log("send after move", yield* send(3));
++        yield* log("move back", yield* threads
++          .dispatch({
++            type: "thread.workspace.move",
++            commandId: CommandId.make(`command:idle:${how}:move-back`),
++            threadId: input.threadId,
++            projectId,
++            worktreePath: null,
++            expectedProjectId: projectId,
++            expectedWorktreePath: dir,
++          } as never)
++          .pipe(Effect.match({ onSuccess: () => "moved", onFailure: (e: any) => `move refused ${e.cause?.message ?? e.cause ?? e.message}` })));
++        yield* log("fork", yield* threads
++          .dispatch({
++            type: "thread.fork",
++            commandId: CommandId.make(`command:idle:${how}:fork`),
++            sourceThreadId: input.threadId,
++            targetThreadId: ThreadId.make(`thread:idle:${how}:fork`),
++            sourcePoint: { type: "latest_stable" },
++            createdBy: "user",
++            creationSource: "web",
++          } as never)
++          .pipe(Effect.match({ onSuccess: () => "forked", onFailure: (e: any) => `fork refused ${e.cause?.message ?? e.cause ?? e.message}` })));
++        const reuse = yield* launches
++          .launch({
++            ...input,
++            commandId: CommandId.make(`command:idle:${how}:reuse`),
++            reuseExistingThread: true,
++            initialMessage: { messageId: MessageId.make(`reuse:${how}`), text: "Hello", attachments: [] },
++          })
++          .pipe(Effect.match({ onSuccess: () => "relaunched", onFailure: (e: any) => `refused ${e.operation ?? e._tag} ${e.cause?.message ?? e.cause ?? e.message}` }));
++        yield* log("new launch on the same thread", reuse);
++        yield* log("phase", yield* phase);
++        const replay = yield* launches
++          .launch(input)
++          .pipe(Effect.match({ onSuccess: () => "replayed", onFailure: (e: any) => `refused ${e.operation ?? e._tag} ${e.cause?.message ?? e.cause ?? e.message}` }));
++        yield* settled;
++        yield* log("replay of the same launch command", replay);
++        yield* log("phase after replay", yield* phase);
++        yield* log("send after replay", yield* send(4));
++      }).pipe(Effect.provide(second.layer), Effect.scoped);
++    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
++);
