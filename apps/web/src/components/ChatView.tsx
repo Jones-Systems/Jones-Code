@@ -3006,6 +3006,7 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread && supportsThreadChecklists(serverConfig?.environment);
   const {
     activateRightPanelSurfaceStable,
+    addBrowserOrAgentTabStable,
     addChecklistSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
@@ -3015,7 +3016,6 @@ export default function ChatView(props: ChatViewProps) {
     addSubagentsSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
-    createBrowserSurface,
     createBrowserSurfaceStable,
     duplicateBrowserSurfaceStable,
     keepFileSurfaceStable,
@@ -5304,7 +5304,7 @@ export default function ChatView(props: ChatViewProps) {
           onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
           onMoveSurfaces={moveRightPanelSurfacesStable}
           onCopyFilePath={copyRightPanelFilePathStable}
-          onAddBrowser={() => createBrowserSurface()}
+          onAddBrowser={addBrowserOrAgentTabStable}
           onAddBrowserInProfile={createBrowserSurfaceStable}
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
           onAddTerminal={addTerminalSurfaceStable}

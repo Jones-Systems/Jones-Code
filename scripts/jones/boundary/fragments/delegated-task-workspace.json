@@ -6,6 +6,9 @@
     "apps/server/src/jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.test.ts"
   ],
   "hookPaths": [
+    "apps/server/src/mcp/toolkits/html/handlers.ts",
+    "apps/server/src/mcp/toolkits/issues/handlers.ts",
+    "apps/server/src/mcp/toolkits/message/handlers.ts",
     "apps/server/src/workspace/TaskFolders.test.ts",
     "apps/server/src/workspace/TaskFolders.testkit.ts",
     "apps/server/src/workspace/TaskFolders.ts"

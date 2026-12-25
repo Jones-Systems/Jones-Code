@@ -8,7 +8,7 @@ const support = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mj
   : "../support/";
 const { SecondaryServer, SECONDARY } = await import(`${support}secondary-server.mjs`);
 const { EndpointTrace, assertPinRouting } = await import(`${support}endpoint-trace.mjs`);
-const { waitForRowToSettle } = await import(`${support}native-ui.mjs`);
+const { readSavedSnapshot, waitForRowToSettle } = await import(`${support}native-ui.mjs`);
 const A = "http://127.0.0.1:43773";
 const B = SECONDARY.origin;
 const hash = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -634,7 +634,15 @@ export default async function twoServersOneClient(ctx) {
       await take(() => ctx.page.keyboard.press("Control+Shift+P"));
       await uiPin(identity.environmentId, fixture.threadId, true);
       await uiPin(identity.primaryEnvironmentId, fixture.threadId, false);
-      assertPinSnapshot(await take(() => b.readSnapshot()), fixture, true);
+      const pinned = await take(() =>
+        readSavedSnapshot(
+          () => take(() => b.readSnapshot()),
+          ({ threads }) =>
+            threads.some((thread) => thread.id === fixture.threadId && thread.pinnedAt !== null),
+        ),
+      );
+      evidence.pinSaveWaitMs = pinned.waitedMs;
+      assertPinSnapshot(pinned.snapshot, fixture, true);
       const after = canonical(await take(() => ctx.readSnapshot()));
       requireThat(after === before, "a-strict-invariance-failed");
       evidence.aStrictInvariance = true;

@@ -130,7 +130,8 @@ can rejoin the observer without repeating the retirement request.
 A session whose event stream died must not hold its thread. Its finalizer still
 stops the native processes; after a proven exit it waits only briefly for
 final events the lost consumer will never confirm. An exit proven after the
-finalizer gave up still completes the retirement. The next run waits for that
+finalizer gave up still completes the retirement, and with it any sign-out or
+background work that close was holding. The next run waits for that
 closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 

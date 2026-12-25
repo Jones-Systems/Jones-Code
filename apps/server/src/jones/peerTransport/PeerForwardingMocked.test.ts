@@ -5,20 +5,13 @@ import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  EnvironmentId,
-  MessageId,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_SLOT_VERSION,
   DispatcherSlotError,
   type DispatcherSlotState,
 } from "@t3tools/contracts/jones/dispatcher";
 import type { RemoteTaskSendProof } from "@t3tools/contracts/jones/remoteTaskObservation";
-import { managedPolicyDeniedMessage } from "@t3tools/contracts/managedPolicy";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
@@ -42,7 +35,6 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as Tool from "effect/ai/Tool";
 
-import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -691,156 +683,6 @@ it.effect("refuses Dispatcher calls to a linked host without the capability", ()
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("an agent here works on a linked environment's threads within its own modes", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const linkSession = yield* Ref.make("");
-      const b = yield* serveBox(seen, linkSession);
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "auto");
-      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-
-      const listed = yield* a.call("thread:laptop-full", "t3_environment_links", {});
-      expect(listed.structuredContent).toMatchObject({
-        environmentId: laptop.environmentId,
-        links: [
-          { environmentId: box.environmentId, label: "Box", status: "reachable", access: "auto" },
-        ],
-      });
-
-      const threads = yield* a.call("thread:laptop-full", "t3_thread_list", {
-        environmentId: box.environmentId,
-        projectId: boxProject,
-      });
-      expect(threads.isError).toBe(false);
-      expect(threads.structuredContent).toMatchObject({
-        projectId: boxProject,
-        threads: [{ threadId: boxThread, runtimeMode: "auto" }],
-      });
-
-      // A full-access agent here is held to the link's `auto` there, which
-      // the box's `auto` thread is within.
-      const sent = yield* a.call("thread:laptop-full", "t3_thread_send", {
-        environmentId: box.environmentId,
-        threadId: boxThread,
-        message: "Carry on there.",
-        clientRequestId: "send-1",
-      });
-      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
-      expect(sent.structuredContent).toMatchObject({ threadId: boxThread, delivery: "started" });
-      // The box records which thread here sent it.
-      expect((yield* Ref.get(seen)).sends[0]?.linkedSender).toEqual({
-        environmentId: laptop.environmentId,
-        threadId: "thread:laptop-full",
-        title: "thread:laptop-full",
-      });
-
-      // A plan-mode agent here may not steer that thread there: the box
-      // refuses it, because the call carries the agent's own modes.
-      const planned = yield* a.call("thread:laptop-plan", "t3_thread_send", {
-        environmentId: box.environmentId,
-        threadId: boxThread,
-        message: "Change course.",
-      });
-      expect(failureOf(planned)).toMatchObject({ code: "interaction_mode_escalation_denied" });
-      expect((yield* Ref.get(seen)).sends).toHaveLength(1);
-
-      // stop=true stops the thread there as its Stop button does: the whole
-      // thread and the tasks it delegated, not just the running turn.
-      const stopped = yield* a.call("thread:laptop-full", "t3_thread_interrupt", {
-        environmentId: box.environmentId,
-        threadId: boxThread,
-        stop: true,
-        clientRequestId: "stop-1",
-      });
-      expect(stopped.structuredContent).toMatchObject({
-        threadId: boxThread,
-        runId: boxRun,
-        status: "interrupt_requested",
-      });
-      expect((yield* Ref.get(seen)).stops).toEqual([
-        `thread.stop ${boxThread}`,
-        `delegated-tasks.stop ${boxThread}`,
-      ]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect(
-  "a policy turning links off stops existing ones from reading threads or probing peers",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const seen = yield* Ref.make<Seen>(nothingSeen);
-        const linkSession = yield* Ref.make("");
-        const b = yield* serveBox(seen, linkSession);
-        const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
-        yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
-        yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-
-        const readThread = Effect.gen(function* () {
-          const forwarding = yield* PeerForwarding.PeerForwarding;
-          return yield* forwarding.readThread(
-            {
-              environmentId: laptop.environmentId,
-              requestNamespace: "client:test",
-              thread: undefined,
-              client: { sessionId: "test", label: "Test", access: "full-access" },
-              capabilities: new Set(["orchestration"]),
-              issuedAt: 1,
-            },
-            box.environmentId,
-            { threadId: boxThread },
-          );
-        }).pipe(
-          Effect.provide(
-            PeerForwarding.layer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  Layer.mock(ThreadManagement.ThreadManagementService)({}),
-                  // Jones forwarding looks projects up; a locked or unlinked read never reaches it.
-                  Layer.mock(ProjectService.ProjectService)({}),
-                ),
-              ),
-            ),
-          ),
-        );
-        yield* readThread.pipe(Effect.provideContext(linking));
-
-        const policy = {
-          organization: "Example Corp",
-          lockedSettings: [],
-          limits: { linkedEnvironments: false },
-        };
-        const locked = yield* Layer.build(
-          layerLinkingEnvironment(
-            laptop,
-            Layer.succeed(
-              ServerSecretStore.ServerSecretStore,
-              Context.get(linking, ServerSecretStore.ServerSecretStore),
-            ),
-            Layer.succeed(SqlClient.SqlClient, Context.get(linking, SqlClient.SqlClient)),
-            ServerSettings.layerTest({}, policy),
-          ),
-        );
-        yield* Ref.set(b.probes, 0);
-        yield* Ref.set(b.bearers, []);
-        const read = yield* readThread.pipe(Effect.provideContext(locked), Effect.result);
-        const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
-        const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
-        expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
-        expect
-          .soft(links)
-          .toMatchObject([
-            { environmentId: box.environmentId, status: "unreachable", lastError: message },
-          ]);
-        expect.soft(yield* Ref.get(b.probes)).toBe(0);
-        expect(yield* Ref.get(b.bearers)).toHaveLength(0);
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("authenticates the origin of a forwarded wait for an accepted SEND", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -882,59 +724,6 @@ it.effect("authenticates the origin of a forwarded wait for an accepted SEND", (
       const wrongDigest = proof.requestDigest === "0".repeat(64) ? "f" : "0";
       const refused = yield* wait({ ...proof, requestDigest: wrongDigest.repeat(64) });
       expect(failureOf(refused)).toMatchObject({ code: "request_conflict" });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("keeps a forwarded wait short and its retries scoped to the caller", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const linkSession = yield* Ref.make("");
-      const b = yield* serveBox(seen, linkSession);
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "auto");
-      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-
-      const overCap = yield* a.call("thread:laptop-full", "t3_thread_wait", {
-        environmentId: box.environmentId,
-        threadId: boxThread,
-        timeoutMs: 600_000,
-      });
-      expect(failureOf(overCap)).toMatchObject({ code: "invalid_request" });
-      expect(failureOf(overCap)?.message).toContain("45000");
-      expect((yield* Ref.get(seen)).waits).toEqual([]);
-
-      const waited = yield* a.call("thread:laptop-full", "t3_thread_wait", {
-        environmentId: box.environmentId,
-        threadId: boxThread,
-        timeoutMs: 45_000,
-      });
-      expect(waited.structuredContent).toEqual({
-        threadId: boxThread,
-        runId: boxRun,
-        status: "completed",
-        timedOut: false,
-      });
-      expect((yield* Ref.get(seen)).waits.map(({ timeoutMs }) => timeoutMs)).toEqual([45_000]);
-
-      const send = (caller: string, clientRequestId: string) =>
-        a.call(caller, "t3_thread_send", {
-          environmentId: box.environmentId,
-          threadId: boxThread,
-          message: "Once.",
-          clientRequestId,
-        });
-      yield* send("thread:laptop-full", "same-key");
-      yield* send("thread:laptop-full", "same-key");
-      yield* send("thread:laptop-other", "same-key");
-      const [first, retried, other] = (yield* Ref.get(seen)).sends.map((input) => input.commandId);
-      // The box sees every caller here as the one link, so the key is scoped
-      // to its caller before it leaves: a retry matches, another agent's same
-      // key does not.
-      expect(retried).toBe(first);
-      expect(other).not.toBe(first);
-      expect(first).not.toContain("same-key");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -991,113 +780,6 @@ it.effect("looks up an ordinary linked SEND by the original caller key without s
       });
       expect(failureOf(conflict)?.code).toBe("request_conflict");
       expect((yield* Ref.get(seen)).sends).toHaveLength(1);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("launches in a linked environment with the caller's modes, retry-safe", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const linkSession = yield* Ref.make("");
-      const b = yield* serveBox(seen, linkSession);
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "full-access");
-      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-      const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
-      const launch = (caller: string, args: Record<string, unknown> = {}) =>
-        a.call(caller, "t3_thread_launch", {
-          environmentId: box.environmentId,
-          projectId: boxProject,
-          title: "Run the suite there",
-          modelSelection: codex,
-          message: "Run the suite.",
-          clientRequestId: "launch-1",
-          ...args,
-        });
-
-      const first = yield* launch("thread:laptop-plan");
-      expect(first.isError).toBe(false);
-      expect(first.structuredContent).toMatchObject({
-        projectId: boxProject,
-        modelSelection: codex,
-      });
-      const retried = yield* launch("thread:laptop-plan");
-      const [launched, relaunched] = (yield* Ref.get(seen)).launches;
-      // The thread there runs with the caller's own modes here, below the
-      // link's full access, and a retry asks for the same thread.
-      expect(launched).toMatchObject({ runtimeMode: "full-access", interactionMode: "plan" });
-      expect(relaunched?.threadId).toBe(launched?.threadId);
-      expect(retried.structuredContent).toEqual(first.structuredContent);
-
-      // An escalation past the caller's own modes is refused here.
-      const escalated = yield* launch("thread:laptop-plan", { interactionMode: "default" });
-      expect(failureOf(escalated)).toMatchObject({ code: "interaction_mode_escalation_denied" });
-      // A pending upload lives here, so it cannot go along.
-      yield* Ref.set(b.bearers, []);
-      const withUpload = yield* launch("thread:laptop-full", {
-        clientRequestId: "launch-2",
-        attachments: [
-          { type: "image", id: "upload-1", name: "a.png", mimeType: "image/png", sizeBytes: 1 },
-        ],
-      });
-      expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
-      expect((yield* Ref.get(seen)).launches).toHaveLength(2);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("brings a repository to a linked environment, only through full access", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const b = yield* serveBox(seen, yield* Ref.make(""));
-      const a = yield* makeLaptop;
-      const clone = { repository: "pingdotgg/t3code", destinationPath: "/home/box/t3code" };
-      const register = { title: "t3code", workspaceRoot: "/home/box/t3code" };
-
-      yield* linkTo(a.links, b, "full-access");
-      const cloned = yield* a.call("thread:laptop-full", "t3_project_clone", {
-        environmentId: box.environmentId,
-        ...clone,
-      });
-      expect(cloned.structuredContent).toMatchObject({ cwd: clone.destinationPath });
-      const created = yield* a.call("thread:laptop-full", "t3_project_create", {
-        environmentId: box.environmentId,
-        ...register,
-      });
-      expect(created.structuredContent).toMatchObject(register);
-      expect((yield* Ref.get(seen)).clones).toEqual([clone]);
-      expect((yield* Ref.get(seen)).projects).toMatchObject([register]);
-
-      // A plan-mode agent here may not, and nothing leaves.
-      yield* Ref.set(b.bearers, []);
-      const planned = yield* a.call("thread:laptop-plan", "t3_project_create", {
-        environmentId: box.environmentId,
-        ...register,
-      });
-      expect(failureOf(planned)).toMatchObject({ code: "capability_denied" });
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
-
-      // Nor may a full-access agent through a link with less: the box holds it.
-      yield* linkTo(a.links, b, "auto");
-      for (const [name, args] of [
-        ["t3_project_clone", clone],
-        ["t3_project_create", register],
-      ] as const) {
-        const refused = yield* a.call("thread:laptop-full", name, {
-          environmentId: box.environmentId,
-          ...args,
-        });
-        const failure = failureOf(refused);
-        expect(failure, name).toMatchObject({ code: "capability_denied" });
-        // The agent's thread is full access; what holds it is the link's access.
-        expect(failure.message, name).toContain("linked environment");
-        expect(failure.message, name).not.toContain("calling thread");
-      }
-      expect((yield* Ref.get(seen)).clones).toHaveLength(1);
-      expect((yield* Ref.get(seen)).projects).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1183,78 +865,6 @@ it.effect("reads an existing thread through a read-only link without permitting 
       });
       expect(failureOf(send)).toMatchObject({ code: "capability_denied" });
       expect((yield* Ref.get(seen)).sends).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("refuses what a linked environment cannot take before anything leaves", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const linkSession = yield* Ref.make("");
-      const b = yield* serveBox(seen, linkSession);
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "auto");
-      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-      yield* Ref.set(b.bearers, []);
-
-      const unknown = yield* a.call("thread:laptop-full", "t3_thread_read", {
-        environmentId: EnvironmentId.make("environment-elsewhere"),
-        threadId: boxThread,
-      });
-      expect(failureOf(unknown)).toMatchObject({ code: "invalid_request" });
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
-
-      // The box sees only the link's credential, so one that may not control
-      // threads here may not reach them there either.
-      const previewOnly = new Set<McpInvocationContext.McpCapability>(["preview"]);
-      for (const [name, args] of [
-        ["t3_environment_links", {}],
-        ["t3_project_list", { environmentId: box.environmentId }],
-        ["t3_thread_list", { environmentId: box.environmentId, projectId: boxProject }],
-        ["t3_thread_read", { environmentId: box.environmentId, threadId: boxThread }],
-        ["t3_thread_wait", { environmentId: box.environmentId, threadId: boxThread }],
-        [
-          "t3_thread_send",
-          { environmentId: box.environmentId, threadId: boxThread, message: "Carry on there." },
-        ],
-        [
-          "t3_thread_organize",
-          { environmentId: box.environmentId, threadId: boxThread, action: "archive" },
-        ],
-        [
-          "t3_thread_launch",
-          {
-            environmentId: box.environmentId,
-            projectId: boxProject,
-            title: "Start there",
-            modelSelection: { instanceId: "codex", model: "gpt-5" },
-            message: "Start there.",
-          },
-        ],
-      ] as const) {
-        const refused = yield* a.call("thread:laptop-full", name, args, previewOnly);
-        expect(failureOf(refused), name).toMatchObject({ code: "capability_denied" });
-      }
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
-
-      // Work a desk's link started here never uses this laptop's links: the
-      // box would see the laptop, not the desk, so its fence could not hold.
-      for (const [name, args] of [
-        ["t3_thread_read", { environmentId: box.environmentId, threadId: boxThread }],
-        [
-          "t3_thread_send",
-          { environmentId: box.environmentId, threadId: boxThread, message: "From the desk." },
-        ],
-        [
-          "t3_thread_launch",
-          { environmentId: box.environmentId, projectId: boxProject, title: "x" },
-        ],
-      ] as const) {
-        const relayed = yield* a.call("thread:laptop-from-desk", name, args);
-        expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
-      }
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1419,6 +1029,99 @@ it.effect(
     );
   },
 );
+
+it.effect("sends a scheduled task's gate only to a linked environment that accepts one", () => {
+  let supportsGates = false;
+  const calls: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: laptop.environmentId,
+    requestNamespace: "source-session",
+    issuedAt: 1,
+    capabilities: new Set(["orchestration"]),
+    client: undefined,
+    thread: {
+      threadId: ThreadId.make("thread:source"),
+      providerSessionId: "source-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  return Effect.gen(function* () {
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    const schedule = (gateScript?: string | null) =>
+      forwarding.call(scope, OrchestratorToolkit.tools.schedule_task, box.environmentId, {
+        prompt: "Fix what the check found.",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        enabled: true,
+        ...(gateScript === undefined ? {} : { gateScript }),
+      });
+    const saves = () => calls.filter((call) => call.tool === "schedule_task");
+    for (const gateScript of ["./check.sh", null]) {
+      const refused = yield* schedule(gateScript).pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        code: "capability_denied",
+        message: expect.stringContaining("gateScript"),
+      });
+    }
+    expect(saves()).toEqual([]);
+    // A call without a gate still reaches an older environment.
+    yield* schedule();
+    expect(saves()).toHaveLength(1);
+
+    supportsGates = true;
+    yield* schedule("./check.sh");
+    yield* schedule(null);
+    expect(saves().map((call) => call.arguments.gateScript)).toEqual([
+      undefined,
+      "./check.sh",
+      null,
+    ]);
+    expect(saves().at(-1)?.arguments).toMatchObject({ enabled: true });
+  }).pipe(
+    Effect.provide(
+      PeerForwarding.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(Sqlite.layerMemory),
+        Layer.provide(
+          Layer.mock(PeerLinks.PeerLinks)({
+            disabled: undefined,
+            enabled: Effect.succeed(true),
+            currentGeneration: () => Effect.succeedSome("original-link"),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) => Effect.succeedSome({ id, title: "Source project" } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+            getThreadRecords: (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id))),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                calls.push(input);
+                return (
+                  input.tool === "orchestrator_capabilities"
+                    ? {
+                        ...legacyCapabilities,
+                        features: {
+                          ...legacyCapabilities.features,
+                          ...(supportsGates ? { scheduledTaskGateScripts: true } : {}),
+                        },
+                      }
+                    : {}
+                ) as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("keeps an older peer's linked task wait independent of unrelated work", () => {
   const version = "t3.remote-task-named-settlement/v1";

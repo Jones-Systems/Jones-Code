@@ -88,6 +88,8 @@ export const agentSettingsPolicy = {
   reviewGuideModelSelection: "read_write",
   reviewGuidesEnabled: "read_write",
   secretProviders: "excluded",
+  // The owner chooses which browser holds their sign-ins.
+  serverBrowserUseInstalledChrome: "read_only",
   sidebarAutoSettleAfterDays: "read_write",
   sidebarAutoSettleKeepPullRequests: "read_write",
   sidebarAutoSettleOnMerge: "read_write",

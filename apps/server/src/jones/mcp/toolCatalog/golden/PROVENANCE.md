@@ -37,6 +37,20 @@ schemas of 16 tools: `ci_logs`, `ci_rerun`, the six `pull_request_*` tools,
 `t3_workstream_definition_apply` and `t3_workstream_update`. No tool is
 dropped, and every Jones schema field from `main` is kept.
 
+On 2026-12-24 EST, `schedule_task` gained `gateScript`. Only its line changed.
+Its digest was computed from the tool's advertised schema by a standalone
+script that first reproduced the previous digest, because tests do not run on
+the authoring laptop. The catalog test confirms the result in CI.
+
+On 2026-12-24 EST, write mode on `work/preview-durable-downloads`, based on
+`main` at `f95c80a205`, added `preview_save_download`. The catalog now contains
+193 tools. No other tool changed.
+
+On 2026-12-24 EST, `preview_private_sign_in` was added by write mode: an agent
+hands a browser tab to a person for a private sign-in. Only its line and the
+count changed. Together with `preview_save_download`, the catalog contains 194
+tools.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that

@@ -48,6 +48,10 @@
       "to": "apps/server/src/jones/pullRequestWatch/bounded.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
+      "to": "apps/server/src/jones/pullRequestWatch/bounded.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
       "to": "apps/server/src/jones/pullRequestWatch/hostReads.ts"
     },

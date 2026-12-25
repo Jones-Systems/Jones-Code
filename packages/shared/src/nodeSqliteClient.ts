@@ -40,6 +40,7 @@ import {
   makeReaderPool,
   type CheckpointReaderAdmission,
 } from "./jones/sqliteReaders/admission.ts";
+import { makeOutsideReaderMonitor } from "./jones/sqliteReaders/outsideReader.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -595,6 +596,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly onReply?: (inTransaction: boolean | undefined) => void;
   readonly canClose?: () => boolean;
   readonly onUnprovedRetirement?: () => void;
+  /** Jones: runs once an abandoned transaction is confirmed rolled back. */
+  readonly onReset?: () => void;
 }) {
   const label = options.role === "reader" ? "Database reader" : "Database writer";
   const readOnly = options.readOnly;
@@ -798,7 +801,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         if (writerFailure !== undefined) return Effect.fail(writerFailure);
         if (transactionState === false) return Effect.void;
         return request("reset-writer").pipe(
-          Effect.asVoid,
+          Effect.andThen(Effect.sync(() => options.onReset?.())),
           Effect.catchCause((cause) => {
             writerFailure ??= new SqlError.SqlError({
               reason: new SqlError.ConnectionError({
@@ -1710,13 +1713,14 @@ const check = (id, nextJournalSizeLimit, force, nextGeneration = generation) => 
   if (Number.isSafeInteger(nextGeneration)) generation = Math.max(generation, nextGeneration);
   if (Number.isSafeInteger(nextJournalSizeLimit)) journalSizeLimit = nextJournalSizeLimit;
   let state = frames.get();
+  let attempted = false;
   const oversized = exceedsSizeLimit();
   if (force || state.log - state.checkpointed >= workerData.frames || oversized) {
-    checkpoint.get();
+    attempted = checkpoint.get().busy === 0;
     state = frames.get();
   }
   if (state.checkpointed === state.log && (atCeiling(state) || oversized)) {
-    pendingTruncate = { truncateId: ++nextTruncateId, checkId: id, generation, state };
+    pendingTruncate = { truncateId: ++nextTruncateId, checkId: id, generation, state, attempted };
     parentPort.postMessage({
       type: "truncate-request",
       truncateId: pendingTruncate.truncateId,
@@ -1727,7 +1731,7 @@ const check = (id, nextJournalSizeLimit, force, nextGeneration = generation) => 
     return;
   }
   const blocked = (atCeiling(state) || oversized) && state.checkpointed < state.log;
-  parentPort.postMessage({ type: "checkpoint", id, generation, ...state, blocked });
+  parentPort.postMessage({ type: "checkpoint", id, generation, ...state, blocked, attempted });
   schedule(state, blocked);
 };
 const finishTruncate = (truncateId) => {
@@ -1752,6 +1756,7 @@ const finishTruncate = (truncateId) => {
     truncateId,
     ...state,
     blocked,
+    attempted: pending.attempted,
   });
   while (pendingBarriers > 0) {
     pendingBarriers--;
@@ -2286,6 +2291,16 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         }
       }
       if (state.id === inFlight) inFlight = undefined;
+      // Diagnostics only. A reply sent while a reset is pending repeats an older attempt.
+      if (truncate === undefined) {
+        readers.outside.sample({
+          logFrames: Number(state.log),
+          checkpointedFrames: Number(state.checkpointed),
+          blocked: state.blocked === true,
+          attempted: state.attempted === true,
+          writerIdle: (completed || state.generation === generation) && !active && !inTransaction(),
+        });
+      }
       publish();
       if (!completed && state.generation !== generation) request(true);
     }
@@ -2352,7 +2367,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         );
       }),
     );
-  return { run };
+  // A lease rollback bypasses `run`, so a reset asked for during its transaction still waits.
+  return { run, writerReset: () => request() };
 });
 
 const make = Effect.fn("makeWithDatabase")(function* (
@@ -2363,7 +2379,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const compiler = Statement.makeCompilerSqlite();
   const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
 
-  const readerAdmission = makeCheckpointReaderAdmission();
+  const readerAdmission = makeCheckpointReaderAdmission(yield* makeOutsideReaderMonitor);
   // Pooled workers leave this set when late termination proves their exit; legacy readers stay sticky.
   const unprovedReaderWorkers = new Set<NodeWorkerThreads.Worker>();
   let legacyReaderRetirementUncertain = false;
@@ -2598,6 +2614,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const semaphore = yield* Semaphore.make(1);
   const writerWorker = options.writerWorker === true && isFileDatabase;
   let checkpointAfterWrite: (() => void) | undefined;
+  let checkpointAfterReset: (() => void) | undefined;
   let writerInTransaction = false;
   let writerTransactionStateAvailable = false;
   const workerWriter = writerWorker
@@ -2611,6 +2628,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           checkpointAfterWrite?.();
         },
         canClose: () => !isReaderRetirementUncertain(),
+        onReset: () => checkpointAfterReset?.(),
       })
     : undefined;
   const rollback = writerWorker ? LEASE_ROLLBACK : "ROLLBACK";
@@ -2650,6 +2668,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           () => writerTransactionStateAvailable,
         )
       : undefined;
+  checkpointAfterReset = asyncCheckpoint?.writerReset;
   const admittedWriter: Effect.Effect<SqlConnection.Connection, SqlError.SqlError> =
     asyncCheckpoint === undefined
       ? writerConnection
@@ -2744,6 +2763,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
           ),
         )
       : [];
+  let legacyClaims = 0;
+  readerAdmission.outside.trackOwnReaders(() => ({
+    active:
+      readers.filter((reader) => reader.claimed).length + (isReaderRetirementUncertain() ? 1 : 0),
+    granted: legacyClaims,
+  }));
   // One permit per slot, so a queued read waits for any reader, not one it picked while all were busy.
   const legacyReaderAdmission = yield* Semaphore.make(readers.length);
 
@@ -2786,6 +2811,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           // Holding a permit leaves a slot idle; the lowest wins, so idle slots never start a worker.
           const reader = readers.find((slot) => !slot.claimed)!;
           reader.claimed = true;
+          legacyClaims++;
           const release = Effect.andThen(
             Effect.sync(() => {
               reader.claimed = false;

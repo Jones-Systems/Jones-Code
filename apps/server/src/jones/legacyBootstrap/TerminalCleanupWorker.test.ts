@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import { legacyBootstrapCreateCommandId } from "../../orchestration-v2/LegacyBootstrap.ts";
 import {
@@ -508,4 +509,32 @@ it.effect(
       yield* worker.drain();
       assert.equal(f.calls.length, 1);
     }).pipe(Effect.provide(memory)),
+);
+
+it.effect("production daemon keeps draining after a drain inherits an interrupt", () =>
+  Effect.gen(function* () {
+    let drains = 0;
+    const daemon = yield* Daemon.runDaemonWithOptions({
+      concurrency: 1,
+      livenessPollIntervalMs: 60_000,
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          idlePublicWorker,
+          Layer.mock(Worker.TerminalCleanupWorker)({
+            drain: () => Effect.suspend(() => (drains++, Effect.interrupt)),
+            awaitWork: Effect.never,
+          }),
+        ),
+      ),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("1 second");
+    assert.equal(drains, 1);
+    yield* TestClock.adjust("1 minute");
+    assert.equal(drains, 2);
+    yield* Fiber.interrupt(daemon);
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(drains, 2);
+  }),
 );

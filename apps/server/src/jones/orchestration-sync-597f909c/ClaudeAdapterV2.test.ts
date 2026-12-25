@@ -8137,6 +8137,81 @@ describe("ClaudeAdapter background wake turns", () => {
         ),
     );
 
+    it.effect("forks a finished reply while the source runs its next turn", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const h = yield* makeRetirementHarness();
+          const target = yield* h.openSibling("target");
+          yield* h.start(h.source, 1);
+          yield* h.complete(0, 1);
+          yield* Queue.take(h.terminalReceipts);
+          yield* h.start(h.claim(h.source), 2);
+          const source = h.claim(h.source);
+
+          const foreign = yield* h
+            .fork(
+              { ...source, providerSessionId: target.runtime.providerSessionId },
+              "claude-running-foreign-denied",
+              target.runtime,
+            )
+            .pipe(Effect.flip);
+          assert.isFalse(ProviderAdapter.isUnappliedSourceFork(foreign, source));
+          assert.lengthOf(h.forks, 0);
+
+          const forked = yield* h.fork(source, "claude-running-source-fork", target.runtime);
+          assert.equal(forked.nativeThreadRef?.nativeId, "retirement-fork-1");
+          assert.deepEqual(
+            h.forks.map((fork) => fork.options),
+            [{ upToMessageId: "retirement-cursor-1" }],
+          );
+          assert.lengthOf(h.queries, 1);
+          assert.equal(h.queries[0]?.closeCount, 0);
+          assert.lengthOf(
+            h.lifecycleCalls.filter((call) => call.method === "abandon"),
+            0,
+          );
+
+          yield* h.complete(0, 2);
+          const terminal = yield* Queue.take(h.terminalReceipts);
+          assert.equal(terminal.type === "turn.terminal" && terminal.status, "completed");
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerIdAllocatorWithRandom,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+          ).pipe(Layer.provideMerge(NodeCrypto.layer)),
+        ),
+      ),
+    );
+
+    it.effect("reports a running source without a finished reply as not forked", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const h = yield* makeRetirementHarness();
+          const target = yield* h.openSibling("target");
+          yield* h.start(h.source, 1);
+          const source = h.claim(h.source);
+          const error = yield* h
+            .fork(source, "claude-running-no-reply", target.runtime)
+            .pipe(Effect.flip);
+          // The start service falls back to portable history on this error.
+          assert.isTrue(ProviderAdapter.isUnappliedSourceFork(error, source));
+          assert.lengthOf(h.forks, 0);
+          assert.equal(h.queries[0]?.closeCount, 0);
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerIdAllocatorWithRandom,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+          ).pipe(Layer.provideMerge(NodeCrypto.layer)),
+        ),
+      ),
+    );
+
     it.effect.each([
       "app-thread",
       "provider-thread",

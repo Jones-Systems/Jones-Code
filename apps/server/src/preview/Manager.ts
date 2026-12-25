@@ -5,6 +5,7 @@ import {
   type PreviewListInput,
   type PreviewListResult,
   type PreviewOpenInput,
+  type PreviewNavStatus,
   type PreviewReportStatusInput,
   type PreviewResizeInput,
   type PreviewAdjustInput,
@@ -35,7 +36,6 @@ export class PreviewManager extends Context.Service<
     readonly open: (
       input: PreviewOpenInput & {
         readonly automationOwner?: string;
-        readonly openerTabId?: string;
         /** Runs before the `opened` event publishes, so subscribers find state keyed by the tab. */
         readonly beforePublish?: (snapshot: PreviewSessionSnapshot) => void;
       },
@@ -45,11 +45,19 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<void, PreviewError>;
     /** Records that a server tab runs headless. It stays headless until it closes. */
     readonly markHeadless: (
-      input: PreviewCloseInput & { readonly tabId: string },
+      input: PreviewCloseInput & { readonly tabId: string; readonly engineLabel?: string },
     ) => Effect.Effect<void, PreviewError>;
     /** Publishes the tab's unchanged snapshot again, for clients that dropped the tab. */
     readonly announce: (
       input: PreviewCloseInput & { readonly tabId: string },
+    ) => Effect.Effect<void, PreviewError>;
+    /** Jones: tells clients whether a person signs in privately in the tab, and where it is then. */
+    readonly markPrivate: (
+      input: PreviewCloseInput & {
+        readonly tabId: string;
+        readonly privateSignIn: boolean;
+        readonly navStatus?: PreviewNavStatus | undefined;
+      },
     ) => Effect.Effect<void, PreviewError>;
     readonly requestReveal: (
       input: PreviewCloseInput & { readonly tabId: string; readonly force: boolean },
@@ -203,7 +211,10 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         Effect.gen(function* () {
           const revision = state.revision + 1;
           const sessions = new Map(state.sessions);
-          sessions.set(compositeKey(input.threadId, tabId), snapshot);
+          // Jones: a tab that a private one opens is private from its first event on.
+          const opener = sessions.get(compositeKey(input.threadId, input.openerTabId ?? ""));
+          const opened = opener?.privateSignIn ? { ...snapshot, privateSignIn: true } : snapshot;
+          sessions.set(compositeKey(input.threadId, tabId), opened);
           input.beforePublish?.(snapshot);
           yield* PubSub.publish(eventsPubSub, {
             type: "opened",
@@ -212,7 +223,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
             createdAt: snapshot.updatedAt,
             serverEpoch,
             revision,
-            snapshot,
+            snapshot: opened,
           });
           return [snapshot, { sessions, revision }] as const;
         }),
@@ -279,10 +290,45 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.threadId,
       input.tabId,
       Effect.fn("PreviewManager.markSessionHeadless")(function* (session) {
-        if (session.headless) return { next: session, emit: null, result: undefined };
+        const engineLabel = input.engineLabel ?? session.engineLabel;
+        if (session.headless && engineLabel === session.engineLabel) {
+          return { next: session, emit: null, result: undefined };
+        }
         const snapshot: PreviewSessionSnapshot = {
           ...session,
           headless: true,
+          ...(engineLabel === undefined ? {} : { engineLabel }),
+          updatedAt: yield* currentIsoTimestamp,
+        };
+        return {
+          next: snapshot,
+          emit: {
+            type: "resized",
+            threadId: session.threadId,
+            tabId: session.tabId,
+            createdAt: snapshot.updatedAt,
+            snapshot,
+          },
+          result: undefined,
+        };
+      }),
+    );
+  });
+
+  const markPrivate: PreviewManager["Service"]["markPrivate"] = Effect.fn(
+    "PreviewManager.markPrivate",
+  )(function* (input) {
+    return yield* mutateExistingSession(
+      input.threadId,
+      input.tabId,
+      Effect.fn("PreviewManager.markSessionPrivate")(function* (session) {
+        if ((session.privateSignIn ?? false) === input.privateSignIn)
+          return { next: session, emit: null, result: undefined };
+        const { privateSignIn: _, ...rest } = session;
+        const snapshot: PreviewSessionSnapshot = {
+          ...rest,
+          ...(input.privateSignIn ? { privateSignIn: true } : {}),
+          ...(input.navStatus ? { navStatus: input.navStatus } : {}),
           updatedAt: yield* currentIsoTimestamp,
         };
         return {
@@ -479,6 +525,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     requestReveal,
     reportStatus,
     markHeadless,
+    markPrivate,
     announce,
     resize,
     adjust,

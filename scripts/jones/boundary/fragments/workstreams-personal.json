@@ -121,6 +121,7 @@
     "apps/web/src/jones/workstreams/PersonalStatusPill.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamsHeader.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamDisplayControls.tsx",
+    "apps/web/src/jones/workstreams/WorkstreamInsertionLine.tsx",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.ts",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
     "apps/web/src/jones/workstreams/threadMenuBridge.ts",

@@ -154,8 +154,14 @@ import {
 } from "@t3tools/contracts/terminal";
 import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
+import {
+  measureMissedEvents,
+  sendPageWhenUnmeasured,
+  THREAD_RESUME_MAX_STORED_EVENTS,
+} from "./jones/ws/resumeReplay.ts";
 import * as RetainedWsHandlers from "./jones/ws/retainedHandlers.ts";
 import * as RepoFreshnessWs from "./jones/repoFreshness/wsHandlers.ts";
+import * as SlowSpanLog from "./jones/resourceTelemetry/SlowSpanLog.ts";
 import * as WorktreeMcpService from "./mcp/WorktreeMcpService.ts";
 import { readRemoteTaskOwnerIds } from "./jones/remoteDelegation/ShellRetention.ts";
 import * as DependencyChanges from "./jones/threadResultDependencies/DependencyChanges.ts";
@@ -1707,7 +1713,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           // Private preparation rows are excluded in SQL, so they cannot consume the
           // replay limit; live still resumes from highWater, which includes them.
           publicOnly: true,
-          limit: THREAD_RESUME_MAX_REPLAY_EVENTS + 1,
+          limit: THREAD_RESUME_MAX_STORED_EVENTS + 1,
           // Downgrades can leave unknown rows; skip them and resume live from highWater so later events survive.
           skipUnknownEventTypes: true,
         })
@@ -1850,23 +1856,22 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           maxEvents: THREAD_RESUME_MAX_REPLAY_EVENTS,
         })
         .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2GetThreadProjectionError({
-                threadId: input.threadId,
-                message: `Failed to measure orchestration V2 thread ${input.threadId} replay`,
-                cause,
-              }),
-          ),
+          // Jones: the client would retry a failed resume with the same cursor forever.
+          sendPageWhenUnmeasured(input.threadId),
         );
       // Bound stored and projected payload bytes separately; neither bounds process memory.
-      if (
-        stats.eventCount > THREAD_RESUME_MAX_REPLAY_EVENTS ||
-        !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)
-      ) {
+      if (stats === undefined || !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)) {
         return yield* snapshotThenLive();
       }
-      if (stats.hasCreateEvent) {
+      // Jones: count events as the client will receive them, after superseded updates merge.
+      const missed = yield* measureMissedEvents({
+        threadId: input.threadId,
+        afterSequence: input.afterSequence,
+        throughSequence: highWater,
+        stats,
+      });
+      if (missed === undefined) return yield* snapshotThenLive();
+      if (missed.hasCreateEvent) {
         const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
           Effect.mapError(
             (cause) =>
@@ -4855,6 +4860,7 @@ export const layerWsRpc = (
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
               maxFiles: config.traceMaxFiles,
+              failedSpanLog: SlowSpanLog.failedSpanLog(config.serverTracePath),
             }),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
@@ -5458,6 +5464,7 @@ export const layerWsRpc = (
           [WS_METHODS.previewList]: (input) => previewManager.list(input),
           [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
           [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
+          "preview.setPrivateSignIn": (input) => serverBrowser.setPrivateSignIn(input),
           [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
           [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
           [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>

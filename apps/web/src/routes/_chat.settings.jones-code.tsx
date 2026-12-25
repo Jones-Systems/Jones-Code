@@ -4,6 +4,7 @@ import { PromptsSettings } from "../jones/workQueue/PromptsSettings";
 
 import { WorkstreamsSetupStatus } from "../jones/workstreams/WorkstreamsSetupStatus";
 import { WorkstreamAutoRouteSettings } from "../jones/settings/WorkstreamAutoRouteSettings";
+import { BrowserEngineSettings } from "../jones/browserEngine/BrowserEngineSettings";
 
 function JonesCodeSettings() {
   return (
@@ -11,6 +12,7 @@ function JonesCodeSettings() {
       <PromptsSettings />
       <WorkstreamsSetupStatus />
       <WorkstreamAutoRouteSettings />
+      <BrowserEngineSettings />
     </SettingsPageContainer>
   );
 }

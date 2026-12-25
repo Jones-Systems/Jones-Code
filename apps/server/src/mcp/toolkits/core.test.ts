@@ -1006,11 +1006,15 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
   const upserts: Array<unknown> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const call = (name: string, args: Record<string, unknown>) =>
+    const call = (
+      name: string,
+      args: Record<string, unknown>,
+      access: "auto" | "full-access" = "auto",
+    ) =>
       server
         .callTool({ name, arguments: args })
         .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(access)),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
     const update = yield* call("schedule_task", {
@@ -1037,6 +1041,20 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     // Stored for when the task binds a thread; a new thread per run has no turn to steer.
     expect(upserts.at(-1)).toMatchObject({ sendMode: "auto" });
     expect(steering.structuredContent).toMatchObject({ sendMode: "queue" });
+    const saved = upserts.length;
+    for (const gateScript of ["./check.sh", null]) {
+      const gated = yield* call("schedule_task", { scheduledTaskId: "task-auto", gateScript });
+      expect(declaredFailure(gated)).toMatchObject({ code: "capability_denied" });
+    }
+    expect(upserts).toHaveLength(saved);
+    for (const gateScript of ["./check.sh", null]) {
+      yield* call(
+        "schedule_task",
+        { scheduledTaskId: "task-auto", gateScript, enabled: true },
+        "full-access",
+      );
+      expect(upserts.at(-1)).toMatchObject({ gateScript, enabled: true });
+    }
     const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
   }).pipe(

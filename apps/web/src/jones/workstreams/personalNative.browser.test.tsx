@@ -17,6 +17,9 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { makeThreadFixture } from "../../test-fixtures";
 import { summarizePersonalThreads } from "./personalPresentation";
 import { act, render } from "../../../test/render";
+import type { SidebarProfilesState } from "@t3tools/client-runtime/jones/sidebarProfiles";
+import { fakeProfile } from "../sidebarProfiles/fakeProfiles.test-support";
+import { sidebarProfilesController } from "../sidebarProfiles/state";
 import { WorkstreamPicker } from "./WorkstreamPicker";
 import { personalThreadAssignmentMenu } from "./personalThreadAssignmentMenu";
 import { PersonalSidebarGroupHeader } from "./PersonalSidebarGroupHeader";
@@ -138,7 +141,21 @@ const unassigned = {
 };
 
 async function composerDragFixture(readOnly = false) {
-  await page.viewport(1000, 800);
+  const hasComposerViewport = () => window.innerWidth === 1000 && window.innerHeight === 800;
+  if (!hasComposerViewport()) {
+    // The pointer sensor cancels on resize, so deliver the iframe's event before starting a drag.
+    let resized = false;
+    const onResize = () => {
+      resized = hasComposerViewport();
+    };
+    window.addEventListener("resize", onResize);
+    try {
+      await page.viewport(1000, 800);
+      await vi.waitFor(() => expect(resized).toBe(true));
+    } finally {
+      window.removeEventListener("resize", onResize);
+    }
+  }
   const setup = fixture();
   setup.registry.set(setup.state, {
     ...setup.initial,
@@ -789,9 +806,20 @@ describe("personal Workstreams native presentation", () => {
   });
   // The narrowest supported form width is the binding containment case; order and creation
   // do not depend on width.
-  it("keeps the Icon picker within the name field and uses the supplied project order at 240 px", async () => {
-    const width = 240;
+  it("keeps every control within a 240 px form and uses the supplied project order", async () => {
     using setup = fixture();
+    const { registry, controller } = setup;
+    const longName = "Volunteering and neighborhood events";
+    registry.set(
+      sidebarProfilesController.state as Atom.Writable<SidebarProfilesState, SidebarProfilesState>,
+      {
+        supported: true,
+        canEdit: true,
+        profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("long", longName, "a1")],
+        profileIdByWorkstreamId: new Map(),
+        profileIdByThreadKey: new Map(),
+      },
+    );
     const projects = ["Zulu", "Alpha"].map((name) => ({
       projectKey: name,
       displayName: name,
@@ -802,40 +830,196 @@ describe("personal Workstreams native presentation", () => {
       projectIcon: { kind: "emoji" as const, emoji: "🟪" },
     }));
     await using screen = await render(
-      <div style={{ width }}>
-        <WorkstreamCreateForm
-          controller={setup.controller}
-          canSetNameIcon
-          nameIconProjects={projects}
-          open
-          onClose={() => {}}
-          onPendingChange={() => {}}
-        />
-      </div>,
+      <RegistryContext.Provider value={registry}>
+        <div style={{ width: 240 }}>
+          <WorkstreamCreateForm
+            controller={controller}
+            canSetNameIcon
+            nameIconProjects={projects}
+            open
+            onClose={() => {}}
+            onPendingChange={() => {}}
+          />
+        </div>
+      </RegistryContext.Provider>,
     );
     const name = screen.getByRole("textbox", { name: "Workstream name" });
-    const picker = screen.getByRole("combobox", { name: "Icon", exact: true });
-    const inputRect = name
-      .element()
-      .closest('[data-slot="input-control"]')!
-      .getBoundingClientRect();
-    const pickerRect = picker.element().getBoundingClientRect();
-    expect(pickerRect.top).toBeGreaterThanOrEqual(inputRect.bottom);
-    expect(pickerRect.right).toBeCloseTo(inputRect.right, 0);
-    expect(pickerRect.width).toBeLessThanOrEqual(inputRect.width);
-    expect(pickerRect.width).toBeGreaterThan(50);
-    await userEvent.click(picker);
+    const icon = screen.getByRole("combobox", { name: "Icon", exact: true });
+    const profile = screen.getByRole("button", { name: /^Profile for new Workstream/ });
+    await expect.element(name).toHaveFocus();
+    await expect.element(icon).toHaveAccessibleDescription("None");
+    await userEvent.click(profile);
+    await userEvent.click(page.getByRole("menuitemradio", { name: longName }));
+    await expect.element(profile).toHaveAccessibleName(`Profile for new Workstream: ${longName}`);
+
+    const form = name.element().closest("form")!;
+    const box = (element: Element) => element.getBoundingClientRect();
+    const input = box(name.element().closest('[data-slot="input-control"]')!);
+    const iconBox = box(icon.element());
+    const row = [
+      profile,
+      screen.getByRole("button", { name: "Cancel", exact: true }),
+      screen.getByRole("button", { name: "Create", exact: true }),
+    ].map((control) => box(control.element()));
+    expect(form.scrollWidth).toBeLessThanOrEqual(form.clientWidth);
+    // The icon is a square as tall as the name field, before it on the same row.
+    expect(iconBox.width).toBeCloseTo(input.height, 0);
+    expect(iconBox.height).toBeCloseTo(input.height, 0);
+    expect(iconBox.top).toBeCloseTo(input.top, 0);
+    expect(iconBox.right).toBeLessThanOrEqual(input.left);
+    expect(input.width).toBeGreaterThan(150);
+    // Below it, the long profile name gives way to Cancel and Create.
+    expect(row[0]!.left).toBeCloseTo(iconBox.left, 0);
+    expect(row[0]!.width).toBeGreaterThan(90);
+    expect(row[0]!.right).toBeLessThanOrEqual(row[1]!.left);
+    expect(row[1]!.right).toBeLessThanOrEqual(row[2]!.left);
+    expect(row[2]!.right).toBeCloseTo(input.right, 0);
+    for (const control of row) expect(control.top).toBeGreaterThanOrEqual(input.bottom);
+
+    await userEvent.click(icon);
     const options = page.getByRole("option");
     await expect.element(options.nth(0)).toHaveTextContent("None");
     await expect.element(options.nth(1)).toHaveAccessibleName("Zulu");
     await expect.element(options.nth(2)).toHaveAccessibleName("Alpha");
     await userEvent.click(options.nth(1));
+    await expect.element(icon).toHaveAccessibleDescription("Zulu");
     await userEvent.fill(name, "New group");
-    await userEvent.click(screen.getByRole("button", { name: "Create", exact: true }));
-    expect(setup.controller.create).toHaveBeenCalledWith({
+    await userEvent.keyboard("{Enter}");
+    expect(controller.create).toHaveBeenCalledWith({
       name: "New group",
       nameIconProjectKey: "Zulu",
     });
+  });
+  it.each([240, 300])("keeps both open menus within a %i px form", async (width) => {
+    using setup = fixture();
+    const { registry, controller } = setup;
+    const longProfile = "Volunteering and neighborhood events with the whole street";
+    const longProject = "neighborhood-volunteering-events-and-newsletter-archive";
+    registry.set(
+      sidebarProfilesController.state as Atom.Writable<SidebarProfilesState, SidebarProfilesState>,
+      {
+        supported: true,
+        canEdit: true,
+        profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("long", longProfile, "a1")],
+        profileIdByWorkstreamId: new Map(),
+        profileIdByThreadKey: new Map(),
+      },
+    );
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <div style={{ width }}>
+          <WorkstreamCreateForm
+            controller={controller}
+            canSetNameIcon
+            nameIconProjects={[
+              {
+                projectKey: longProject,
+                displayName: longProject,
+                environmentId: env,
+                workspaceRoot: `/synthetic/${longProject}`,
+                title: longProject,
+                faviconPath: null,
+                projectIcon: { kind: "emoji" as const, emoji: "🟪" },
+              },
+            ]}
+            open
+            onClose={() => {}}
+            onPendingChange={() => {}}
+          />
+        </div>
+      </RegistryContext.Provider>,
+    );
+    const box = (element: Element) => element.getBoundingClientRect();
+    const create = screen.getByRole("button", { name: "Create", exact: true });
+    const profile = screen.getByRole("button", { name: /^Profile for new Workstream/ });
+    const expectWithinFields = (popup: Element) => {
+      expect(box(popup).left).toBeCloseTo(box(profile.element()).left, 0);
+      expect(box(popup).right).toBeLessThanOrEqual(box(create.element()).right + 0.5);
+    };
+
+    await userEvent.click(profile);
+    const choice = page.getByRole("menuitemradio", { name: longProfile });
+    await userEvent.click(choice);
+    await userEvent.click(profile);
+    await expect.element(choice).toHaveAttribute("aria-checked", "true");
+    const menu = choice.element().closest('[data-slot="menu-popup"]')!;
+    expectWithinFields(menu);
+    // The name gives way; the swatch before it and the checkmark after it stay whole.
+    const label = page.getByText(longProfile).last();
+    const labelElement = label.element() as HTMLElement;
+    expect(labelElement.scrollWidth).toBeGreaterThan(labelElement.clientWidth);
+    expect(box(labelElement.previousElementSibling!).width).toBeGreaterThan(5);
+    const check = box(labelElement.nextElementSibling!.querySelector("svg")!);
+    expect(check.width).toBeCloseTo(14, 0);
+    expect(check.left).toBeGreaterThanOrEqual(box(labelElement).right);
+    expect(check.right).toBeLessThanOrEqual(box(menu).right);
+    await userEvent.hover(label);
+    await expect.element(label).toHaveAttribute("title", longProfile);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(choice).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("combobox", { name: "Icon", exact: true }));
+    const option = page.getByRole("option", { name: longProject });
+    await expect.element(option).toBeVisible();
+    expectWithinFields(option.element().closest('[data-slot="select-popup"]')!);
+  });
+  it("goes through the form by keyboard and keeps every choice after a failed create", async () => {
+    using setup = fixture();
+    const { registry, controller } = setup;
+    const close = vi.fn();
+    vi.mocked(controller.create).mockResolvedValue({
+      ok: false,
+      failure: { code: "offline", message: "Synthetic failure" },
+    } as never);
+    const state = sidebarProfilesController.state as Atom.Writable<
+      SidebarProfilesState,
+      SidebarProfilesState
+    >;
+    const profiles: SidebarProfilesState = {
+      supported: true,
+      canEdit: true,
+      profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("home", "Home", "a1")],
+      profileIdByWorkstreamId: new Map(),
+      profileIdByThreadKey: new Map(),
+    };
+    registry.set(state, profiles);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <WorkstreamCreateForm
+          controller={controller}
+          open
+          onClose={close}
+          onPendingChange={() => {}}
+        />
+      </RegistryContext.Provider>,
+    );
+    const profile = screen.getByRole("button", { name: /^Profile for new Workstream/ });
+    // Without icon support the form is the name, the profile and the two buttons.
+    expect(screen.getByRole("combobox").query()).toBeNull();
+    await userEvent.keyboard("Kept{Tab}");
+    await expect.element(profile).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("menuitemradio", { name: "Work" })).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await expect.element(profile).toHaveAccessibleName("Profile for new Workstream: Home");
+    await expect.element(profile).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(screen.getByRole("button", { name: "Create" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(controller.create).toHaveBeenCalledWith({ name: "Kept" }));
+    await expect.element(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+    expect(close).not.toHaveBeenCalled();
+    await expect.element(screen.getByRole("textbox")).toHaveValue("Kept");
+    await expect.element(profile).toHaveAccessibleName("Profile for new Workstream: Home");
+
+    // A read-only environment shows the profile without offering to change it.
+    await act(() => registry.set(state, { ...profiles, canEdit: false }));
+    await expect.element(profile).toBeDisabled();
+    // The picked profile was deleted: back to the active one, here none.
+    await act(() => registry.set(state, { ...profiles, profiles: [profiles.profiles[0]!] }));
+    await expect.element(profile).toHaveAccessibleName("Profile for new Workstream: No profile");
   });
   it("adds, changes and clears the icon from the ordered Workstream submenu", async () => {
     using setup = fixture();

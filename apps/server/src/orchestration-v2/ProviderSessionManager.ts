@@ -3079,7 +3079,17 @@ export const layerWithOptions = (
               const lateRetirement = owner?.runtime?.awaitLateRetirement;
               return lateRetirement === undefined
                 ? Effect.sync(() => retirements.markUnprovable(scope))
-                : lateRetirement.pipe(Effect.andThen(retired), Effect.forkDetach);
+                : scopeClosures
+                    .expectLateProof(scope)
+                    .pipe(
+                      Effect.flatMap((proved) =>
+                        lateRetirement.pipe(
+                          Effect.andThen(retired),
+                          Effect.andThen(proved),
+                          Effect.forkDetach,
+                        ),
+                      ),
+                    );
             }),
           );
         });
@@ -3207,7 +3217,7 @@ export const layerWithOptions = (
                           "release",
                         ),
                       );
-                      if (Option.isNone(closeExit)) {
+                      if (Option.isNone(closeExit) || Exit.isFailure(closeExit.value)) {
                         yield* Effect.gen(function* () {
                           if (
                             yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })
@@ -3218,7 +3228,7 @@ export const layerWithOptions = (
                           logReleaseFailure(input.providerSessionId),
                           FiberSet.run(releaseRecordRetries),
                         );
-                      } else if (Exit.isSuccess(closeExit.value)) {
+                      } else {
                         yield* reconcile;
                       }
                     }

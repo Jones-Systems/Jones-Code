@@ -6,7 +6,13 @@ import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 import * as NodeTest from "node:test";
 import { recordCompletion } from "../../../apps/server/src/jones/workspaceRetirement/CompletionObservation.ts";
-import { availableBytes, parseOptions, runSetupWorktree, setupWorktree } from "./setup.ts";
+import {
+  availableBytes,
+  parseOptions,
+  runSetupWorktree,
+  setupWorktree,
+  toolPathAdvice,
+} from "./setup.ts";
 
 const GIB = 1024n ** 3n;
 const SINK_TEST_DEADLINE_MS = 10_000;
@@ -467,6 +473,67 @@ NodeTest.test("a release-age install refusal records its cause and fix in the fa
     NodeAssert.match(failed, /filler line 40\n$/);
     NodeAssert.doesNotMatch(failed, /left-pad/);
     NodeAssert.ok(harness.forwarded.join("").includes("left-pad was published recently"));
+  }),
+);
+
+NodeTest.test("tools missing from PATH are located in installed checkouts and Vite+ storage", () =>
+  fixture(({ root, project, worktree }) => {
+    const tool = (...parts) => {
+      const file = NodePath.join(root, ...parts);
+      NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+      NodeFS.writeFileSync(file, "");
+      return NodePath.dirname(file);
+    };
+    const options = { searchPath: NodePath.join(root, "empty"), home: NodePath.join(root, "home") };
+    const advise = (overrides) =>
+      toolPathAdvice(worktree, project, { ...options, ...overrides }) ?? "";
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, "package.json"),
+      '{ "packageManager": "pnpm@12.14.0+sha512.synthetic" }',
+    );
+    NodeAssert.match(advise(), /^Not on PATH: vp, pnpm\.\nNo copy found of: vp, pnpm\./);
+
+    // The checkout's own copy wins over the project root's, and that over a sibling's.
+    for (const checkout of ["sibling", "project", "worktree"]) {
+      const bin = tool(checkout, "node_modules/.bin/vp");
+      NodeAssert.ok(advise().includes(`export PATH=${JSON.stringify(bin)}:"$PATH"`), checkout);
+    }
+    tool("home/.vite-plus/package_manager/pnpm/11.0.0/pnpm/bin/pnpm");
+    NodeAssert.match(advise(), /No copy found of: pnpm\./);
+    const pnpm = tool("home/.vite-plus/package_manager/pnpm/12.14.0/pnpm/bin/pnpm");
+    const vp = NodePath.join(worktree, "node_modules/.bin");
+    // One line covers both, because a checkout's own vp cannot install without pnpm.
+    NodeAssert.equal(
+      advise(),
+      `Not on PATH: vp, pnpm.\nFor this shell only: export PATH=${JSON.stringify(vp)}:${JSON.stringify(pnpm)}:"$PATH"`,
+    );
+    NodeAssert.match(advise({ searchPath: vp }), /^Not on PATH: pnpm\./);
+    NodeAssert.equal(advise({ searchPath: [vp, pnpm].join(NodePath.delimiter) }), "");
+  }),
+);
+
+NodeTest.test("missing-tool advice is reported and heads a command-not-found failure", () =>
+  fixture(async ({ project, worktree, onCleanup }) => {
+    const harness = lifecycleHarness(worktree, onCleanup);
+    const reports = [];
+    harness.dependencies.report = (message) => reports.push(message);
+    harness.dependencies.toolAdvice = () => "synthetic advice";
+    NodeAssert.equal(await harness.run([], project), 0);
+    NodeAssert.equal(reports[0], "synthetic advice");
+    const pending = harness.run(["--install"], project);
+    const child = await harness.started();
+    child.stderr.write("vp: not found\n");
+    await new Promise((resolve) => setImmediate(resolve));
+    child.emit("close", 127, null);
+    NodeAssert.equal(await pending, 127);
+    NodeAssert.equal(
+      NodeFS.readFileSync(harness.marker("failed"), "utf8"),
+      "Setup exited with code 127.\nsynthetic advice\n\nvp: not found\n",
+    );
+    harness.dependencies.toolAdvice = () => {
+      throw new Error("unreadable neighbor");
+    };
+    NodeAssert.equal(await harness.run([], project), 0);
   }),
 );
 
