@@ -10,6 +10,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -140,9 +141,11 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
         continue_run_id = NULL, continue_instance_id = NULL, goal_json = excluded.goal_json, updated_at = excluded.updated_at`;
   });
 
-  const settle = Effect.fnUntraced(function* (nativeThreadId: string) {
+  /** Removes only the restart this run holds. A newer limit saves its own, and that one stays. */
+  const settle = Effect.fnUntraced(function* (nativeThreadId: string, continueRunId: string) {
     if (!(yield* present)) return;
-    yield* sql`DELETE FROM jones_codex_goal_restarts WHERE native_thread_id = ${nativeThreadId}`;
+    yield* sql`DELETE FROM jones_codex_goal_restarts
+      WHERE native_thread_id = ${nativeThreadId} AND continue_run_id = ${continueRunId}`;
   });
 
   const read = Effect.fnUntraced(function* (nativeThreadId: string) {
@@ -189,10 +192,12 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     const row = yield* read(turn.nativeThreadId);
     if (row === undefined || row.thread_id !== turn.threadId) return undefined;
     if (row.continue_run_id !== null && (yield* stopped(turn.threadId, row.continue_run_id))) {
-      yield* settle(turn.nativeThreadId);
+      yield* settle(turn.nativeThreadId, row.continue_run_id);
       return undefined;
     }
     const account = turn.modelSelection.instanceId;
+    if (row.continue_run_id === turn.runId && row.continue_instance_id === account)
+      return yield* decodeRevision(row.goal_json);
     if (row.continue_run_id === null || row.continue_instance_id !== account) {
       const runs = [turn.runId, turn.restartContinuationOfRunId ?? turn.runId];
       // The limited run is continued first. Its continuation can then be moved on again.
@@ -215,24 +220,17 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     return yield* decodeRevision(row.goal_json);
   });
 
-  /** The saved goal, while this run still holds its restart. */
-  const claimedBy = Effect.fnUntraced(function* (turn: CodexGoalRestartTurn) {
-    const row = yield* read(turn.nativeThreadId);
-    if (row?.continue_run_id !== turn.runId || (yield* stopped(turn.threadId, turn.runId)))
-      return undefined;
-    return yield* decodeRevision(row.goal_json);
-  });
-
-  // Without its saved state a goal stays stopped; the turn itself must not fail.
+  // Without its saved state a goal stays stopped, and the caller says so; the turn must not fail.
   const quiet =
     <Args extends ReadonlyArray<unknown>, A, E>(
       operation: (...args: Args) => Effect.Effect<A, E>,
     ) =>
     (...args: Args) =>
       operation(...args).pipe(
+        Effect.retry({ times: 3, schedule: Schedule.exponential("50 millis") }),
         Effect.catchCause((cause) =>
           Effect.logWarning("Codex goal restart state is unavailable", { cause }).pipe(
-            Effect.as(undefined),
+            Effect.as("unavailable" as const),
           ),
         ),
       );
@@ -241,6 +239,5 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     settle: quiet(settle),
     limitReported: quiet(limitReported),
     claim: quiet(claim),
-    claimedBy: quiet(claimedBy),
   };
 };

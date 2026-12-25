@@ -2068,6 +2068,100 @@ describe("a Codex goal whose account hits its usage limit", () => {
     }).pipe(Failover.provideFailoverTest),
   );
 
+  it.live("still goes on when the next account runs out before it confirms the restart", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-late-reply", {
+        A: "--hold --goal",
+        B: "--goal-reply after-limit",
+        C: "--outcome success",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) =>
+              Failover.isIdle(projection) &&
+              projection.runs.length === 3 &&
+              projection.runs.at(-1)?.status === "completed",
+          );
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(goalOf(after)).toBe("complete");
+      expect(yield* goalTurns(server)).toEqual(["C"]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B", "C"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  const blockClaims = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER synthetic_claim_block BEFORE UPDATE ON jones_codex_goal_restarts
+      WHEN NEW.continue_run_id IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+  });
+  const allowClaims = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DROP TRIGGER synthetic_claim_block`;
+  });
+
+  it.live("is restarted as soon as a restart that could not be saved can be", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-claim-retried", {
+        A: "--hold --goal",
+        B: "--outcome success --hold-marker SYNTHETIC_CONTINUATION",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* blockClaims;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          const { nativeTurnId } = yield* Failover.awaitHeldOn("B");
+          yield* allowClaims;
+          yield* Failover.awaitThread((projection) => goalOf(projection) === "active");
+          yield* server.release(nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+      expect(yield* goalTurns(server)).toEqual(["B"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("stays stopped, and says so, when its restart could never be saved", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-claim-lost", movesToB);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* blockClaims;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 2,
+          );
+          yield* allowClaims;
+        }),
+      );
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_NEXT");
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 3,
+          );
+        }),
+      );
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(goalOf(after)).toBe("usage_limited");
+      expect(saysStopped(after)).toBe(1);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
   it.live("is not restarted by a later message the owner sends on another account", () =>
     Effect.gen(function* () {
       const server = yield* Failover.makeServer("goal-other-account", {

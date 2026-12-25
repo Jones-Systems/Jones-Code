@@ -281,6 +281,8 @@ turn on that same account does. Codex has no compare-and-set for goals, so a cha
 reported by the time of the update is not detected. A `blocked` goal also stays as it is: Codex uses that
 status both for an outage and for an agent that is stuck, and records no reason that tells them
 apart.
+A run settles only the restart it holds, so a late reply cannot remove one a newer limit saved. A
+restart that cannot be read or saved is tried again while the turn runs, and the same notice says so.
 
 Jones [goal continuity](../../apps/server/src/jones/goals/continuity/GoalContinuity.ts)
 stores semantic progress separately from native goal lifecycle. Its durable owner names the exact

@@ -13614,10 +13614,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const goalAfterStart = goalsByNativeThread.get(threadId);
             if (goalAfterStart !== goalBeforeStart && goalAfterStart?.status === "blocked") return;
             if (restart !== undefined && (!(yield* restart.admit) || activation.stopped)) return;
+            const goalAtRequest = goalsByNativeThread.get(threadId);
             const { goal } = yield* client.request("thread/goal/set", {
               threadId,
               status: "active",
             });
+            // Jones: the restarted goal can end before Codex confirms the restart.
+            const goalAtReply = goalsByNativeThread.get(threadId);
+            if (
+              restart !== undefined &&
+              goalAtReply !== goalAtRequest &&
+              goalAtReply?.status !== "active"
+            )
+              return;
             goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
             if (activation.stopped) {
               const paused = yield* client.request("thread/goal/set", {
@@ -13669,6 +13678,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           const goals = adapterOptions.failoverEvidence!.goals!;
           let started = false;
           let settled = false;
+          const saysStopped = (context: ActiveCodexTurnContext, message: string) =>
+            emitSystemNotice(
+              context,
+              `goal-not-restarted:${turnInput.runId}`,
+              "Goal still stopped",
+              message,
+              "warning",
+            );
           const ownContext = Ref.get(activeTurns).pipe(
             Effect.map((turns) =>
               Array.from(turns.values()).find(
@@ -13678,7 +13695,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
           // Nothing may run between the goal's read and its update, so the saved state comes first.
           const admit = Effect.gen(function* () {
-            const saved = yield* goals.claimedBy({ ...turnInput, nativeThreadId: threadId });
+            const saved = yield* goals.claim({ ...turnInput, nativeThreadId: threadId });
+            if (saved === "unavailable") {
+              const context = yield* ownContext;
+              if (context !== undefined)
+                yield* saysStopped(
+                  context,
+                  "The usage limit stopped this goal, and Jones Code could not save its restart. It keeps trying while this turn runs. If the goal stays stopped, send /goal resume to continue it.",
+                );
+              return false;
+            }
             if (saved === undefined) {
               settled = true;
               return false;
@@ -13712,12 +13738,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) return false;
             settled = true;
             if (goalsByNativeThread.get(threadId)?.status === "usage_limited")
-              yield* emitSystemNotice(
+              yield* saysStopped(
                 context,
-                `goal-not-restarted:${turnInput.runId}`,
-                "Goal still stopped",
                 "The usage limit stopped this goal. Jones Code could not confirm that it is unchanged since then, so it did not restart it. Send /goal resume to continue it.",
-                "warning",
               );
             return false;
           });
@@ -13734,7 +13757,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return Effect.logWarning("Codex goal restart is still pending", { cause });
                 },
               ),
-              Effect.tap(() => (settled ? goals.settle(threadId) : Effect.void)),
+              Effect.tap(() => (settled ? goals.settle(threadId, turnInput.runId) : Effect.void)),
             );
           yield* attempt(startTurn);
           const pending = Effect.gen(function* () {
@@ -14807,14 +14830,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 );
               }
               if (nativeThreadId != null) limitedGoals.turnStarted(nativeThreadId);
+              const claimed =
+                nativeThreadId == null
+                  ? undefined
+                  : yield* (
+                      adapterOptions.failoverEvidence?.goals?.claim({
+                        ...turnInput,
+                        nativeThreadId,
+                      }) ?? Effect.undefined
+                    );
               const restartsGoal =
                 nativeThreadId != null &&
-                (yield* (
-                  adapterOptions.failoverEvidence?.goals?.claim({
-                    ...turnInput,
-                    nativeThreadId,
-                  }) ?? Effect.undefined
-                )) !== undefined;
+                claimed !== undefined &&
+                (claimed !== "unavailable" ||
+                  (goalsByNativeThread.get(nativeThreadId) ?? projectedGoal)?.status ===
+                    "usage_limited");
               if (
                 !continuation &&
                 nativeThreadId != null &&

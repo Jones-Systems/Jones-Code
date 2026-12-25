@@ -10,6 +10,7 @@ import type { V2CodexErrorInfo, V2TurnStatus } from "effect-codex-app-server/sch
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -97,6 +98,8 @@ export const make = Effect.gen(function* () {
     },
     (effect, input) =>
       effect.pipe(
+        // Repeating is safe: the evidence is kept once and the goal's restart is replaced.
+        Effect.retry({ times: 2, schedule: Schedule.spaced("100 millis") }),
         // Catch outside the transaction so failed writes roll back before terminal
         // processing resumes. Do not log native payloads or SQL error text.
         Effect.catchCause(() =>
