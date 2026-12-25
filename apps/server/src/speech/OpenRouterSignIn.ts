@@ -7,10 +7,12 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -25,6 +27,8 @@ const EXCHANGE_URL = "https://openrouter.ai/api/v1/auth/keys";
 // OpenRouter's codes last ten minutes; a sign-in left open longer is abandoned.
 const SIGN_IN_LIFETIME = Duration.minutes(10);
 const MAX_PENDING = 16;
+// A status read answers by then even when OpenRouter has not, so a lost client is not held.
+const ANSWER_WAIT = Duration.seconds(10);
 
 const ExchangedKey = Schema.Struct({ key: Schema.String });
 
@@ -61,6 +65,8 @@ const make = Effect.gen(function* () {
       readonly expiresAt: number;
     }
   >();
+  // Sign-ins whose code OpenRouter has not answered yet.
+  const exchanging = new Map<string, Deferred.Deferred<void>>();
   const token = (size: number) => random.randomBytes(size).pipe(Effect.map(Base64Url.encode));
 
   const start = Effect.fn("OpenRouterSignIn.start")(function* (input: {
@@ -124,8 +130,7 @@ const make = Effect.gen(function* () {
       );
   });
 
-  const finish = Effect.fn("OpenRouterSignIn.finish")(function* (state: string, code: string) {
-    const known = pending.has(state);
+  const settle = Effect.fnUntraced(function* (state: string, code: string, known: boolean) {
     const result = yield* exchange(state, code).pipe(Effect.result);
     // A replayed or unknown state must not overwrite how the real sign-in ended.
     if (known)
@@ -136,7 +141,27 @@ const make = Effect.gen(function* () {
     if (result._tag === "Failure") return yield* result.failure;
   });
 
+  const finish = Effect.fn("OpenRouterSignIn.finish")(function* (state: string, code: string) {
+    if (!pending.has(state)) return yield* settle(state, code, false);
+    const answered = yield* Deferred.make<void>();
+    exchanging.set(state, answered);
+    yield* settle(state, code, true).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          exchanging.delete(state);
+          return Deferred.succeed(answered, undefined);
+        }),
+      ),
+    );
+  });
+
   const status = Effect.fn("OpenRouterSignIn.status")(function* (state: string) {
+    // The app asks once, when its window comes back, so say how a sign-in being saved ends.
+    const running = exchanging.get(state);
+    if (running) {
+      const answer = yield* Deferred.await(running).pipe(Effect.timeoutOption(ANSWER_WAIT));
+      if (Option.isNone(answer)) return "pending" as const;
+    }
     const now = yield* Clock.currentTimeMillis;
     const entry = pending.get(state);
     if (entry && entry.expiresAt > now) return "pending" as const;

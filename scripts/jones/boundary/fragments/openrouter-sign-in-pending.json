@@ -1,0 +1,11 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "openrouter-sign-in-pending",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "apps/server/src/speech/OpenRouterSignIn.ts",
+    "apps/server/src/speech/OpenRouterSignIn.test.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}
