@@ -24,6 +24,7 @@ for (let i = 0; i < args.length; i++) {
       "--shared-producer",
       "--reject-first-unsubscribe",
       "--archive",
+      "--refuse-stop",
     ].includes(arg)
   )
     options[arg] = true;
@@ -338,6 +339,7 @@ const markerTimer = setInterval(() => {
   }
 }, 50);
 const fail = () => {
+  if (options["--refuse-stop"]) process.exit(1);
   clearTimeout(timer);
   clearTimeout(closeTimer);
   process.stderr.write("Synthetic peer state or protocol failure\n");
@@ -608,6 +610,8 @@ const handle = ({ id, method, params = {} }) => {
     if (!active || params.threadId !== thread.id || params.turnId !== active.id)
       throw new Error("No matching synthetic active turn");
     trace(method);
+    if (options["--refuse-stop"])
+      return write({ id, error: { code: -32600, message: "Synthetic interrupt refusal" } });
     respond({});
     finish("interrupted");
     return;
@@ -652,6 +656,11 @@ const cleanup = () => {
   trace("synthetic/exit");
 };
 lines.on("close", () => {
+  // Work that outlives its launcher. The hold timer still bounds it.
+  if (options["--refuse-stop"] && active && process.exitCode === undefined) {
+    trace("synthetic/outlived-input");
+    return;
+  }
   cleanup();
   process.stdin.destroy();
 });

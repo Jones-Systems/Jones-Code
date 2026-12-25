@@ -1461,7 +1461,8 @@ export interface ProviderAdapterSessionRuntime {
   /**
    * True when a session close that succeeds, or later completes `awaitLateRetirement`, proves
    * that every native turn this session started has ended. Leave it unset when teardown ignores
-   * a failed abort or exit check, or when the work runs on a server that outlives the session.
+   * a failed abort or exit check, when the work runs on a server that outlives the session, or
+   * when only the spawned command's exit is seen: a launcher can exit before its child.
    */
   readonly closeProvesNativeExit?: boolean;
   /**

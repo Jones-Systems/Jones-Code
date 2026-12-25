@@ -217,7 +217,6 @@ const make = Effect.gen(function* () {
     readonly target: OldTarget;
     readonly binding: ProviderRuntimeBinding | undefined;
     readonly capture: CapturedRuntimeStop | null;
-    readonly retirement: CapturedRuntimeRetirement | null;
     readonly stage: "interrupt" | "detach";
     readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
     readonly writerEnded: Effect.Effect<boolean>;
@@ -261,13 +260,12 @@ const make = Effect.gen(function* () {
     // A caller interrupted here must not leave an observer the hold does not know about.
     (effect) => Effect.uninterruptible(effect),
   );
-  // A hold set without a captured retirement has no observer, and resolveAfterTeardown reports
-  // only a Stop that finishes later. So each start reads the exact proofs recorded since.
+  // A captured retirement can stay pending for good, and resolveAfterTeardown reports only a Stop
+  // that finishes later. So each start reads the exact proofs, whatever the hold captured.
   const clearIfRuntimeEnded = Effect.fn("RestartPreparation.clearIfRuntimeEnded")(function* (
     id: string,
     hold: Hold,
   ) {
-    if (hold.retirement !== null) return;
     const stopped =
       hold.binding !== undefined &&
       (yield* sink.hasStoppedRuntime(hold.binding).pipe(Effect.orElseSucceed(() => false)));
@@ -635,7 +633,6 @@ const make = Effect.gen(function* () {
               target: { threadId, ...request },
               binding,
               capture,
-              retirement,
               stage,
               readRetirement,
               writerEnded: proveWriterEnded?.(binding?.runtimeGeneration) ?? Effect.succeed(false),

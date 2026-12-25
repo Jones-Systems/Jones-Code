@@ -95,6 +95,9 @@ const Trace = Schema.Struct({
   textLength: Schema.optional(Schema.NullOr(Schema.Number)),
 });
 const decodeSettings = Schema.decodeEffect(CodexSettings);
+const decodeHolder = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ pid: Schema.Number })),
+);
 const decodeTrace = Schema.decodeUnknownEffect(Schema.fromJsonString(Trace));
 const startFailureLogger = Logger.make<unknown, void>((options) => {
   const { message } = options;
@@ -219,7 +222,8 @@ const scenario = (
     | "foreign"
     | "pending"
     | "speed"
-    | "source-released",
+    | "source-released"
+    | "launcher-outlived",
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -239,7 +243,8 @@ const scenario = (
     for (const directory of [stateDir, homePath, cwd]) yield* fs.makeDirectory(directory);
     const realNode = yield* fs.realPath(process.execPath);
     const delimiter = (yield* HostProcess.Platform) === "win32" ? ";" : ":";
-    const held = mode === "queued" || mode === "failover";
+    const outlived = mode === "launcher-outlived";
+    const held = mode === "queued" || mode === "failover" || outlived;
     const freshContext = mode === "idle-after-fresh-context";
     const rejectedIdle = mode === "idle-after-rejected-unsubscribe";
     const idleTransfer =
@@ -248,11 +253,22 @@ const scenario = (
       mode === "idle-before-transfer" ||
       mode === "idle-during-transfer";
     const threadId = ThreadId.make(`synthetic-account-transfer-${mode}`);
+    // A launcher that leaves its native child in another session, as a package wrapper can.
+    const launcherPath = path.join(config.baseDir, "launcher.cjs");
+    yield* fs.writeFileString(
+      launcherPath,
+      `#!/usr/bin/env node
+const child = require("node:child_process").spawn(${JSON.stringify(peerPath)}, process.argv.slice(2), { detached: true, stdio: "inherit" });
+child.once("exit", (code) => process.exit(code ?? 1));
+process.once("SIGTERM", () => process.exit(0));
+`,
+      { mode: 0o700 },
+    );
     const entries = yield* Effect.forEach(accounts, (account) =>
       decodeSettings({
-        binaryPath: peerPath,
+        binaryPath: outlived && account === "A" ? launcherPath : peerPath,
         homePath,
-        launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode chain${account !== "A" || mode !== "failover" ? " --outcome success" : ""}${account === "A" ? `${held ? " --hold" : ""}${freshContext ? "" : " --defer-close"}${rejectedIdle ? " --reject-first-unsubscribe" : ""}${idleTransfer ? " --hold-marker SYNTHETIC_SIBLING" : mode === "exclusive" ? "" : " --shared-producer"}` : ""}`,
+        launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode chain${account !== "A" || mode !== "failover" ? " --outcome success" : ""}${account === "A" ? `${held ? " --hold" : ""}${outlived ? " --refuse-stop" : ""}${freshContext ? "" : " --defer-close"}${rejectedIdle ? " --reject-first-unsubscribe" : ""}${idleTransfer ? " --hold-marker SYNTHETIC_SIBLING" : mode === "exclusive" ? "" : " --shared-producer"}` : ""}`,
       }).pipe(Effect.map((settings) => ({ account, settings }))),
     );
     const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
@@ -596,6 +612,65 @@ const scenario = (
         return;
       }
       const target = { ...initialSelection, instanceId: instanceId("B") };
+      if (outlived) {
+        const { pid } = yield* fs
+          .readFileString(path.join(stateDir, `lock-${nativeId}`))
+          .pipe(Effect.flatMap(decodeHolder));
+        const working = Effect.sync(() => process.kill(pid, 0));
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => process.kill(pid, "SIGKILL")).pipe(Effect.ignoreCause),
+        );
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("SYNTHETIC_RESTART"),
+          messageId: MessageId.make("SYNTHETIC_RESTART"),
+          threadId,
+          text: "SYNTHETIC_RESTART",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "restart_active", targetRunId: source.runs[0]!.id },
+        });
+        yield* awaitProjection(
+          threadId,
+          after,
+          (projection) => projection.runs.at(-1)?.status === "failed",
+          "the refused restart",
+        );
+        yield* sessions.close(sourceThread.providerSessionId!);
+        yield* awaitTrace("the closed launcher", (traces) =>
+          traces.some((trace) => trace.method === "synthetic/outlived-input"),
+        );
+        yield* working;
+        assert.isFalse(
+          yield* sessions.proveThreadWriterEnded!({
+            threadId,
+            providerSessionId: sourceThread.providerSessionId!,
+            runtimeGeneration: sourceThread.runtimeIdentity?.runtimeGeneration,
+          }),
+        );
+        const attempts = (yield* orchestrator.getThreadProjection(threadId)).runs.length;
+        yield* dispatch("SYNTHETIC_SECOND", target, false, threadId, true);
+        const refused = yield* awaitProjection(
+          threadId,
+          after,
+          (projection) => projection.runs.length > attempts && isIdle(projection),
+          "the held second turn",
+        );
+        assert.equal(refused.runs.at(-1)?.status, "failed");
+        assert.isTrue(
+          refused.turnItems.some(
+            (item) => item.type === "error" && item.title === "Provider restart is held",
+          ),
+        );
+        // The first turn still runs, so it must be the only one any provider received.
+        yield* working;
+        assert.lengthOf(
+          (yield* readTraces()).filter((trace) => trace.method === "turn/start"),
+          1,
+        );
+        return;
+      }
       if (mode === "source-released") {
         const providerSessionId = sourceThread.providerSessionId!;
         const runtimeGeneration = sourceThread.runtimeIdentity?.runtimeGeneration;
@@ -615,15 +690,8 @@ const scenario = (
           yield* prove({ threadId: bystander, providerSessionId, runtimeGeneration: earlier }),
         );
         assert.isFalse(yield* prove({ threadId, providerSessionId, runtimeGeneration: earlier }));
-        const proveEnded = sessions.proveThreadWriterEnded!;
-        assert.isFalse(yield* proveEnded({ threadId, providerSessionId, runtimeGeneration }));
         // The source runtime ends before any switch, so no retirement receipt is ever retained.
         yield* sessions.close(providerSessionId);
-        assert.isTrue(yield* proveEnded({ threadId, providerSessionId, runtimeGeneration }));
-        for (const unproved of [undefined, earlier])
-          assert.isFalse(
-            yield* proveEnded({ threadId, providerSessionId, runtimeGeneration: unproved }),
-          );
         yield* awaitTrace("source producer exit", (traces) =>
           traces.some(
             (trace) => trace.method === "synthetic/exit" && trace.processId === sourceProcess,
@@ -1179,6 +1247,9 @@ describe("Codex account transfer with synthetic producers and a shared writer re
   it.live("changes Codex speed on the original conversation and producer", () => scenario("speed"));
   it.live("switches accounts after the source runtime ended without a retirement receipt", () =>
     scenario("source-released"),
+  );
+  it.live("holds the thread while a turn outlives the launcher that started it", () =>
+    scenario("launcher-outlived"),
   );
   it.live.each([
     "selection",

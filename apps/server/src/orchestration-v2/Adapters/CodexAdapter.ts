@@ -14009,10 +14009,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           get providerSession() {
             return withStartupPhase(session);
           },
-          // Jones: without an exit readback, closing the scope says nothing about the process.
-          get closeProvesNativeExit() {
-            return currentProducer.retirement.processExit !== undefined;
-          },
           eventOriginMode: "captured",
           events: Stream.fromQueue(events),
           isUsageLoginCurrent,

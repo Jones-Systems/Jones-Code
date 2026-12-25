@@ -131,10 +131,11 @@ proof that its generation closed, or a receipt captured since. Elapsed time or
 proof for another runtime keeps the hold.
 
 A closed session is proof only when its adapter sets `closeProvesNativeExit`,
-which promises that a turn or process still running makes the close fail. Codex,
-Claude and Cursor set it. ACP, Pi, Muse and OpenCode do not: their teardown only
-logs a failed kill or abort, and OpenCode's server can outlive the session. Their
-held threads need a persisted end of the turn, a retirement receipt or Stop.
+which promises that a turn still running makes the close fail. Only Cursor sets
+it, because its worker reports how the run ended. Codex and Claude see only the
+exit of the command they started, and a launcher can exit before its child. ACP,
+Pi, Muse and OpenCode only log a failed kill or abort. Their held threads need a
+persisted end of the turn, a retirement receipt or Stop.
 
 A switch that opens a new conversation from the transcript shares no native
 history with the previous writer, so it needs proof only that the thread is

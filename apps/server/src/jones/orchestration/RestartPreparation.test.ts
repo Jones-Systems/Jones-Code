@@ -1052,3 +1052,46 @@ it.effect("an observer outlives the interrupted start that began it", () =>
     yield* f.preparation.assertThreadOpen(f.target.threadId);
   }).pipe(Effect.provide(testLayer)),
 );
+
+it.effect.each(["an earlier Stop", "later proof of closure", "neither"] as const)(
+  "a captured retirement that never completes does not hide %s",
+  (proof) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const waiting = yield* Deferred.make<void>();
+      let ended = false;
+      let observations = 0;
+      const stop = recordStop(f, "stop:exact", "stopped").pipe(
+        Effect.andThen(f.preparation.resolveAfterTeardown(f.binding)),
+        Effect.provideService(SqlClient.SqlClient, yield* SqlClient.SqlClient),
+      );
+      const failed = yield* holdWithoutRetirement(
+        f,
+        {
+          captureRetirement: () =>
+            Effect.succeed({
+              binding: f.binding,
+              awaitRetired: Effect.suspend(() => {
+                observations += 1;
+                return Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never));
+              }),
+            }),
+          proveWriterEnded: () => Effect.sync(() => ended),
+        },
+        proof === "an earlier Stop" ? stop : Effect.void,
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(waiting);
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(failed);
+      if (proof === "an earlier Stop")
+        return yield* f.preparation.assertThreadOpen(f.target.threadId);
+      yield* assertHeld(f);
+      yield* TestClock.adjust("1 hour");
+      yield* assertHeld(f);
+      // The restart's own wait and the hold's one observer.
+      assert.equal(observations, 2);
+      if (proof === "neither") return;
+      ended = true;
+      yield* f.preparation.assertThreadOpen(f.target.threadId);
+    }).pipe(Effect.provide(testLayer)),
+);
