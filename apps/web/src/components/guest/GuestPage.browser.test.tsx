@@ -129,7 +129,7 @@ const view: GuestShareView = {
   shareId: GuestShareId.make(SHARE_ID),
   title: "Fix login",
   guestName: "Sam",
-  expiresAt: "2026-10-24T10:00:00.000Z",
+  expiresAt: "2099-10-24T10:00:00.000Z",
   messages: [],
   model: { driver: ProviderDriverKind.make("codex"), name: "GPT-5.4", shortName: "5.4" },
 };
@@ -308,6 +308,98 @@ describe("GuestPage", () => {
     expect((form.get("file") as File).name).toBe("notes.txt");
     // Sent files leave the composer.
     await expect.element(screen.getByText("notes.txt")).not.toBeInTheDocument();
+  });
+
+  it("sends a message again under the same ID until the server has it", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    const sent: Array<FormDataEntryValue | null> = [];
+    const answers = [
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      () => Promise.resolve(new Response("<html>Bad gateway</html>", { status: 502 })),
+      () => Promise.resolve(Response.json({ message: "Bad Gateway" }, { status: 502 })),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    ];
+    using _fetch = vi.spyOn(window, "fetch").mockImplementation((url, init) => {
+      if (url !== `/api/guest/messages?share=${SHARE_ID}`) {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      sent.push(init?.body instanceof FormData ? init.body.get("submissionId") : null);
+      return answers[(sent.length - 1) % answers.length]!();
+    });
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);
+    await using screen = await render(<GuestPage />);
+
+    const composer = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: "Send" });
+    await userEvent.fill(composer, "Same text");
+    await userEvent.click(send);
+    await expect.element(screen.getByText("Could not reach the server.")).toBeVisible();
+    await userEvent.click(send);
+    await expect.element(screen.getByText("Something went wrong. Try again.")).toBeVisible();
+    // A changed mind that leaves the words as they were is still the same message.
+    await userEvent.fill(composer, "Other text");
+    await userEvent.fill(composer, "Same text");
+    await userEvent.click(send);
+    await expect.element(screen.getByText("Bad Gateway")).toBeVisible();
+    await userEvent.click(send);
+    await expect.element(composer).toHaveValue("");
+    expect(sent[0]).toEqual(expect.any(String));
+    expect(sent).toEqual([sent[0], sent[0], sent[0], sent[0]]);
+
+    // Once it arrived, the same words are a new message; so are other words after a failure.
+    await userEvent.fill(composer, "Same text");
+    await userEvent.click(send);
+    await expect.element(screen.getByText("Could not reach the server.")).toBeVisible();
+    await userEvent.fill(composer, "Other text");
+    await userEvent.click(send);
+    await vi.waitFor(() => expect(sent).toHaveLength(6));
+    expect(new Set(sent).size).toBe(3);
+  });
+
+  it("hides the thread when the computer wakes after the link's end, before it reconnects", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const frames = [...opening([run("run-1", 1, "completed")], items)];
+    const sources: Array<EventTarget & { readyState?: number }> = [];
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(fakeEventSource(frames, sources) as never);
+    await using screen = await render(<GuestPage />);
+    await expect.element(screen.getByText("All checks pass.")).toBeInTheDocument();
+
+    // The network is not back yet, so nothing the server says can end the page.
+    frames.length = 0;
+    using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(view.expiresAt) + 1);
+    await expect.element(screen.getByText("All checks pass.")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Connecting...")).toBeVisible();
+    expect(sources).toHaveLength(2);
+    expect(sources[0]!.readyState).toBe(2);
+
+    // The server refuses the connection.
+    sources[1]!.readyState = 2;
+    sources[1]!.dispatchEvent(new Event("error"));
+    await expect.element(screen.getByText("This link has ended")).toBeVisible();
+  });
+
+  it("keeps the thread open for a guest whose clock is wrong", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(view.expiresAt) + 1);
+    const sources: Array<EventTarget> = [];
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "completed")], items), sources) as never,
+      );
+    await using screen = await render(<GuestPage />);
+    await expect.element(screen.getByText("All checks pass.")).toBeInTheDocument();
+    expect(sources).toHaveLength(2);
   });
 
   it("keeps the same text retyped while the send is pending", async () => {

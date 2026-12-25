@@ -170,6 +170,11 @@ export const WorktreePublishResult = Schema.Struct({
   publishedAt: isoTimestamp,
   fenceId: Schema.NullOr(safeId),
   fenceGeneration: Schema.NullOr(count),
+  /**
+   * Set when another branch of the remote changed during the push and the remote cannot refuse a
+   * push for that, so it may have received commits the review did not show.
+   */
+  mayHoldUnreviewedCommits: Schema.optionalKey(Schema.Boolean),
 });
 export type WorktreePublishResult = typeof WorktreePublishResult.Type;
 
@@ -289,6 +294,8 @@ export const WorktreePublishOwnerDecideInput = Schema.Struct({
   decision: WorktreePublishDecision,
   /** Names the review being approved. Without it an approval is answered as stale. */
   expectedBindingDigest: Schema.optionalKey(sha256Hex),
+  /** Said by a card that can open every file and commit. Older cards cut long lists silently. */
+  fullListAvailable: Schema.optionalKey(Schema.Boolean),
   approvedUntrackedPaths: Schema.optionalKey(
     Schema.Array(safePath).check(Schema.isMaxLength(MAX_WORKTREE_PUBLISH_UNTRACKED_PATHS)),
   ),

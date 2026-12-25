@@ -52,7 +52,7 @@ it("matches thread titles regardless of accents and case, like the server search
   }
 });
 
-it("merges successful environments, and reports a failure only when none answered", () => {
+it("merges successful environments, and tells one that failed from none that answered", () => {
   const result: OrchestrationSearchThreadsResult = {
     matches: [
       {
@@ -82,6 +82,7 @@ it("merges successful environments, and reports a failure only when none answere
     matches: [{ ...result.matches[0], environmentId: envA }],
     isLoading: false,
     failed: false,
+    incomplete: true,
     rows: [],
   });
   expect(threadSearchMatchKey(state.matches[0]!)).toBe('["env-a","thread-a"]');
@@ -90,7 +91,12 @@ it("merges successful environments, and reports a failure only when none answere
     matches: [],
     isLoading: false,
     failed: true,
+    incomplete: false,
     rows: [],
+  });
+  expect(registry.get(searchAtom(makeThreadSearchKey([envA], "needle")))).toMatchObject({
+    failed: false,
+    incomplete: false,
   });
 
   registry.dispose();

@@ -1151,6 +1151,37 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("removes a deleted thread's rewind snapshots only once their folder is gone", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, repo, worktree, command, addThread, listRefs } =
+          yield* checkpointCleanupFixture();
+        const snapshotsBeside = (ordinalRef: string) => {
+          const scope = ordinalRef.slice(0, ordinalRef.lastIndexOf("/ordinal/"));
+          return [`${scope}/pre-rewind`, `${scope}/pre-rewind-${"0a".repeat(16)}`];
+        };
+        const deleted = snapshotsBeside((yield* addThread("deleted", { deleted: true }))[0]!);
+        const active = yield* addThread("active");
+        const activeSnapshots = snapshotsBeside(active[0]!);
+        for (const ref of [...deleted, ...activeSnapshots]) {
+          yield* command(repo, ["update-ref", ref, "HEAD"]);
+        }
+        const scopes = sql<{ readonly threadId: string }>`
+          SELECT thread_id AS "threadId" FROM orchestration_v2_projection_checkpoint_scopes
+          ORDER BY thread_id
+        `.pipe(Effect.map((rows) => rows.map((row) => row.threadId)));
+        // The folder may still lack what a failed rewind could not put back.
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([...deleted, ...active, ...activeSnapshots].sort());
+        expect(yield* scopes).toEqual(["active", "deleted"]);
+        yield* command(repo, ["worktree", "remove", worktree]);
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([...active, ...activeSnapshots].sort());
+        expect(yield* scopes).toEqual(["active"]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("keeps deleted fork ancestry while a live or archived descendant needs it", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -2542,6 +2573,63 @@ describe("deleted thread worktrees", () => {
         qualifiedDeletions: 1,
       });
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("keeps reporting a deleted thread's worktree whose removal did not finish", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const owner = parent(fixture.worktree);
+      fixture.setDeletedThreads([owner]);
+      fixture.setThreads([]);
+      fixture.lockAtRemoval();
+      const first = yield* fixture.service.runNow;
+      expect(first.entries).toMatchObject([{ path: fixture.worktree, outcome: "failed" }]);
+
+      const later = yield* fixture.service.runNow;
+      expect(fixture.deletionEvidence().worktreeRemovalCalls).toBe(1);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      expect(later.entries).toMatchObject([
+        {
+          path: fixture.worktree,
+          threadId: owner.id,
+          outcome: "kept",
+          reason: "An earlier removal was tried once and is not repeated",
+        },
+      ]);
+
+      // Someone takes the folder away, then uses its path for another project.
+      yield* fixture.fs.remove(fixture.worktree, { recursive: true });
+      expect((yield* fixture.service.runNow).entries).toEqual([]);
+      yield* fixture.command(fixture.repo, ["init", fixture.worktree]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/other.txt`, "another project\n");
+      expect((yield* fixture.service.runNow).entries).toEqual([]);
+      expect(yield* fixture.fs.exists(`${fixture.worktree}/other.txt`)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("says nothing about another project at a removed worktree's path", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      fixture.setDeletedThreads([parent(fixture.worktree)]);
+      fixture.setThreads([]);
+      const first = yield* fixture.service.runNow;
+      expect(first.entries).toMatchObject([{ path: fixture.worktree, outcome: "removed" }]);
+
+      yield* fixture.command(fixture.repo, ["init", fixture.worktree]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/other.txt`, "another project\n");
+      expect((yield* fixture.service.runNow).entries).toEqual([]);
+      expect(yield* fixture.fs.exists(`${fixture.worktree}/other.txt`)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
   it.effect("removes a deleted thread's worktree once a live thread's session in it stops", () =>

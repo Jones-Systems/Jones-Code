@@ -114,7 +114,8 @@ export function ThreadChecklistChatCardView(props: {
       .onAddItem({ checklistId: target, text, status: "open" })
       .catch(() => false);
     setSubmitting(false);
-    if (ok) setDraft("");
+    // Keep what was typed for the next item while this one was being added.
+    if (ok) setDraft((current) => (current === draft ? "" : current));
   };
 
   return shell(

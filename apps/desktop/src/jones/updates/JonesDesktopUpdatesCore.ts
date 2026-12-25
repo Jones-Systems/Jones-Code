@@ -17,7 +17,10 @@ import {
   RecoveryPreflightRefused,
   type RecoveryReview,
 } from "./recoveryPreflight.ts";
-import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
+import {
+  dropScratchName,
+  type JonesNativeWriterAdmission,
+} from "@t3tools/shared/jones/nativeWriterFence";
 import type {
   LaptopInstallBinding,
   LaptopNativeOutcome,
@@ -1524,6 +1527,7 @@ export class JonesDesktopUpdateController {
 
   async #hydrateStage() {
     const selectionFile = await this.#selectionFile();
+    dropScratchName(selectionFile);
     let raw: string;
     try {
       const info = await NodeFSP.lstat(selectionFile);
@@ -1921,6 +1925,7 @@ export class JonesDesktopUpdateController {
     let boundManifest = false;
     let helper: string | undefined;
     try {
+      dropScratchName(this.manifestPath);
       let active: ActiveInstall;
       try {
         active = decodeActiveInstall(JSON.parse(await NodeFSP.readFile(this.manifestPath, "utf8")));
@@ -2608,11 +2613,13 @@ export class JonesDesktopUpdateController {
     try {
       await writeJonesNativeFile(helper, jonesNativeHelperSource, 0o700);
     } catch (cause) {
-      if (
-        (cause as NodeJS.ErrnoException).code !== "EEXIST" ||
-        (await NodeFSP.readFile(helper, "utf8")) !== jonesNativeHelperSource
-      )
-        throw cause;
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+      const found = await NodeFSP.readFile(helper, "utf8");
+      if (found === jonesNativeHelperSource) return helper;
+      // Only an interrupted write of this exact source can have left just its beginning.
+      if (!jonesNativeHelperSource.startsWith(found)) throw cause;
+      await NodeFSP.unlink(helper);
+      await writeJonesNativeFile(helper, jonesNativeHelperSource, 0o700);
     }
     return helper;
   }
@@ -2623,9 +2630,21 @@ export class JonesDesktopUpdateController {
     entries: ReadonlyArray<string>,
   ): Promise<boolean> {
     let complete = true;
+    const journalPath = (transactionId: string) =>
+      NodePath.join(this.updaterRoot, "transactions", transactionId, "journal.json");
+    // The first window waits here, and only before the backend starts can the helper retire. It
+    // always protects the updates this install came from, so do not start Python for each of them.
+    const lineage = new Set([active.transactionId, active.generation]);
+    for (const transactionId of lineage) {
+      const journal = await NodeFSP.readFile(journalPath(transactionId), "utf8")
+        .then((raw) => decodeActivationJournal(JSON.parse(raw)))
+        .catch(() => undefined);
+      if (journal === undefined) continue;
+      lineage.add(journal.intent.expected.transactionId).add(journal.intent.expected.generation);
+    }
     for (const transactionId of entries) {
-      if (transactionId === active.transactionId || transactionId === active.generation) continue;
-      const path = NodePath.join(this.updaterRoot, "transactions", transactionId, "journal.json");
+      if (lineage.has(transactionId)) continue;
+      const path = journalPath(transactionId);
       try {
         const info = await NodeFSP.lstat(path);
         if (!info.isFile() || info.isSymbolicLink() || info.size > 1024 * 1024) continue;

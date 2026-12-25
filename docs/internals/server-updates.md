@@ -622,8 +622,43 @@ one fresh fence check.
 This journal-only settlement requires matching manifest and transaction evidence
 in intent/preparing/quiescent state, or a matching intent alone, before any state
 pairing or app swap. Trial, cold, paired, swapped, blocked, legacy and unknown states
-are not eligible. A valid candidate trial or later paired rollback still follows
+are not eligible. The fence recognizes fewer of these than the helper, for example
+not an update that used Clone, so startup also asks the helper once about an
+unsettled or unknown transaction that has an ID. If the helper refuses, the
+fence's own refusal stands. A claimed preparation without an activation intent is
+withdrawn and retired instead, under the owner lease, so not while another desktop
+holds it. A valid candidate trial or later paired rollback still follows
 its existing path. No automatic broad repair or artifact deletion is implied.
+
+The helper, the app and its server write a record beside its place first and then link
+it there, so a record under its own name is always complete. A write that is cut off
+leaves `<record>.json.<32 hex>` or `.jones-recovery-probe-*` beside the records. These are
+never evidence. The fence passes over them where nothing else is unfinished, and
+otherwise asks the helper as described above. The helper deletes them once it holds the
+activation lock, except when it only looks (startup inspection, database retirement,
+manual settlement, and the install doctor without `--fix`). The app and its server write
+without that lock, and write a record again if it was cleared away unfinished. Only the
+names in the helper's `UPDATE_RECORDS` count; the fence and the rescue tool list the same
+ones. A file with any other name, or a probe folder that holds anything but its own two
+files, stays, and is refused as before. The rescue tool clears the same leftovers itself,
+because the helper that is installed on the Mac may be older.
+
+A stop just after the link leaves a finished file with two names. The install record, a
+finished download and the helper are read where a file with two names is refused, so their
+readers first drop the second one. They drop only `<file>.<32 hex>` in the same folder, and
+only if it is the same file. Any other second name stays, and the file is refused.
+
+Earlier versions wrote six records of a preparation straight into place, so a full disk
+or a power cut could leave one empty. The rescue tool moves such a record aside, puts the
+preparation away through the helper and only then deletes it. If the helper refuses, the
+record goes back. It does this only while the update has neither an intent nor a journal.
+An older version's claim (`preparationClaimProtocol` 2) cannot be withdrawn, so there the
+helper's quiescent inspection has to prove that nothing runs any more. If such a claim
+was handed over (`prepare-dispatched`, `continuation` or `activation-request`, finished
+or not), it stays and the rescue tool stops. The app keeps refusing such a record.
+
+A stop between putting a preparation away and writing its receipt leaves it in
+`retired-preparations` without one. The rescue tool finishes the receipt.
 
 If the fence still refuses, startup reports **Jones Code could not start safely**
 with the code, optional transaction ID and the

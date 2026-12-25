@@ -213,6 +213,7 @@ import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegi
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as HubResets from "./jones/provider/codex/hubResets.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -791,6 +792,7 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
 const layerHostStartAdmission = withLaunchAdmissionObservation(HostStartAdmissionBroker.layer).pipe(
+  Layer.provide(layerNativeTelemetry),
   Layer.provide(PressureReading.layer),
   Layer.provide(layerServerEnvironment),
   Layer.provide(ProcessRunner.layer),
@@ -1019,7 +1021,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(DeviceDirectGrants.layer),
     Layer.provideMerge(layerPersistence),
     Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
-    Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
+    Layer.provideMerge(Layer.mergeAll(Keybindings.layer, HubResets.layer)),
   )
   .pipe(
     Layer.provideMerge(ProviderRegistry.layer),

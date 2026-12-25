@@ -1,7 +1,10 @@
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 /** How a durable subscription ended while its session may still be current. */
@@ -92,5 +95,51 @@ export function makeSessionResubscriber(input: {
           return sessionIsCurrent ? next() : Stream.empty;
         }),
       ),
+  };
+}
+
+const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+
+/**
+ * Keeps a callback subscription open for as long as its session stays current. `open` starts one
+ * attempt, reports its end through `onEnd` and returns how to close it. An attempt that ends or
+ * throws is opened again with the same backoff as above. A refused permission is not: a new grant
+ * arrives with a new session. Call the result when the session is replaced.
+ */
+export function keepSubscribed(open: (onEnd: (error?: unknown) => void) => () => void): () => void {
+  let stopped = false;
+  let attempts = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let close: (() => void) | undefined;
+  const start = () => {
+    const openedAt = DateTime.nowUnsafe().epochMilliseconds;
+    let ended = false;
+    const onEnd = (error?: unknown) => {
+      if (stopped || ended) return;
+      ended = true;
+      if (isAuthorizationError(error)) return;
+      if (DateTime.nowUnsafe().epochMilliseconds - openedAt >= HEALTHY_STREAM_MS) attempts = 0;
+      // oxlint-disable-next-line effecttsgo/global-timers -- Promise controllers call this outside an Effect runtime.
+      timer = setTimeout(
+        () => {
+          close?.();
+          close = undefined;
+          start();
+        },
+        Math.min(1_000 * 2 ** attempts, MAX_RESUBSCRIBE_DELAY_MS),
+      );
+      attempts += 1;
+    };
+    try {
+      close = open(onEnd);
+    } catch (error) {
+      onEnd(error);
+    }
+  };
+  start();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    close?.();
   };
 }

@@ -16,6 +16,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DraftId,
@@ -25,12 +26,16 @@ import {
 import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
 import { toastManager } from "../../components/ui/toast";
 import { trackPendingDraftCheckout } from "../../lib/draftWorkspaceDefaults";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
+import { environmentThreadDetails } from "../../state/threads";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
+import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
+import { recordDeliveryStep } from "./captureRecords";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { chooseCuts, splitTranscript, type QuestionMark } from "./splitTranscript";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
@@ -182,6 +187,7 @@ beforeEach(() => {
 
 afterEach(() => {
   useComposerDraftStore.persist.clearStorage();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -553,6 +559,130 @@ it.each(["disconnected", "rejected"] as const)(
     expect(toast?.actionProps).toBeUndefined();
     expect(options.navigate).not.toHaveBeenCalled();
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+  },
+);
+
+/** Storage as an earlier window left it, with this delivery at a step. */
+function reloadedDuring(step: "drafted" | "sending", id: string, left: string) {
+  const entries = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  });
+  const { store, draftId, target, threadId } = newDraft();
+  if (left) store.setPrompt(draftId, left);
+  const delivery = deliveryFixture(target, id);
+  recordDeliveryStep(delivery, step);
+  return { store, draftId, delivery, ref: scopeThreadRef(localId, threadId), ...createOptions() };
+}
+const lastToast = () => vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
+
+it.each(["", "My next message"])(
+  "after a reload, leaves a transcript its owner took out of the draft: %j",
+  async (left) => {
+    const { store, draftId, delivery, ...options } = reloadedDuring("drafted", `t-${left}`, left);
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt ?? "").toBe(left);
+    expect(lastToast()?.description).toMatch(/^Jones Code closed while sending it\. Check the/);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["accepted", "rejected", "accepted late"] as const)(
+  "after a reload during a send, repeats only the transcript beside the next message: %s",
+  async (outcome) => {
+    const { store, draftId, delivery, ref, ...options } = reloadedDuring(
+      "sending",
+      `beside-${outcome}`,
+      "Half",
+    );
+    // Typing goes on while the message is prepared.
+    vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+      store.setPrompt(draftId, "Half-typed");
+      return [];
+    });
+    if (outcome !== "accepted") {
+      options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+        await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+        return AsyncResult.failure(
+          Cause.fail(new OrchestrationDispatchCommandError({ message: "No reply" })),
+        );
+      });
+    }
+    const whenAccepted = vi.spyOn(pendingSends, "whenAccepted");
+    await dispatchSuperwhisperTranscript(delivery, options);
+    const messageId = `superwhisper:${delivery.deliveryId}`;
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          commandId: messageId,
+          message: expect.objectContaining({ messageId, text: delivery.text }),
+        }),
+      }),
+    );
+    if (outcome !== "accepted") {
+      expect(store.getComposerDraft(draftId)?.prompt).toBe(`Half-typed\n\n${delivery.text}`);
+      expect(lastToast()?.type).toBe("error");
+    }
+    if (outcome === "accepted late") whenAccepted.mock.calls[0]![3]();
+    if (outcome !== "rejected") {
+      expect(store.getComposerDraft(ref)?.prompt).toBe("Half-typed");
+      expect(lastToast()?.type).toBe("success");
+    }
+  },
+);
+
+it.each(["not created yet", "deleted", "deleted while open"] as const)(
+  "says a thread was deleted unless a draft is still becoming it: %s",
+  async (state) => {
+    vi.useFakeTimers();
+    const { store, draftId, threadId } = newDraft();
+    const ref = scopeThreadRef(localId, threadId);
+    if (state === "not created yet") store.markDraftThreadPromoting(draftId, ref);
+    else store.clearDraftThread(draftId);
+    // The client reports all three as deleted until the server sends the thread itself.
+    const status = Atom.keepAlive(Atom.make("deleted"));
+    const detail = Atom.keepAlive(Atom.make<unknown>(null));
+    vi.spyOn(environmentThreadDetails, "statusAtom").mockReturnValue(status as never);
+    vi.spyOn(environmentThreadDetails, "quietThreadAtom").mockReturnValue(detail as never);
+    for (const kind of ["thread", "question"] as const) {
+      const ask = { requestId: RuntimeRequestId.make("r"), questionId: "q" };
+      const target = { environmentId: localId, threadId, ...ask, kind };
+      const ids = { armId: kind, folderId: kind };
+      const delivery = { ...deliveryFixture(target, `${state}-${kind}`), ...ids };
+      const options = createOptions();
+      appAtomRegistry.set(status, "deleted");
+      appAtomRegistry.set(detail, null);
+      const sending = dispatchSuperwhisperTranscript(delivery, options);
+      await vi.advanceTimersByTimeAsync(100);
+      if (state === "deleted") {
+        const projection = makeThreadProjectionFixture();
+        const thread = { ...projection.thread, deletedAt: createdAt };
+        appAtomRegistry.set(detail, { projection: { ...projection, thread } });
+        appAtomRegistry.set(status, "live");
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+      await sending;
+      const kept = useComposerDraftStore.getState().getComposerDraft(ref)?.prompt;
+      const { title, description } = lastToast()!;
+      if (state !== "not created yet") {
+        expect(description).toMatch(/^This thread was deleted\. The recording is still available/);
+        // A link would make the title an element.
+        expect(title).toBe("Couldn't send Superwhisper recording");
+        expect(kept).toBeUndefined();
+      } else {
+        expect(description).toBe(
+          kind === "thread"
+            ? "The destination thread is unavailable."
+            : "The question couldn't be loaded.",
+        );
+        expect(kept).toBe(delivery.text);
+        useComposerDraftStore.getState().setPrompt(ref, "");
+      }
+      expect(options.sendTurn).not.toHaveBeenCalled();
+    }
   },
 );
 

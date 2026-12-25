@@ -833,9 +833,12 @@ function PoolSection({
 
 export function UsageLimitsPooled({
   presentations,
+  everywhere = presentations,
   now,
 }: {
   readonly presentations: LimitPresentations;
+  /** Also the computers and agents that are filtered out: one can hold an unconfirmed reset. */
+  readonly everywhere?: LimitPresentations;
   readonly now: number;
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
@@ -843,7 +846,7 @@ export function UsageLimitsPooled({
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
-  const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+  const pools = collectLimitPools(collectLimitAccounts(presentations, everywhere), now);
   const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
