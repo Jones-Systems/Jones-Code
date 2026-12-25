@@ -19,11 +19,11 @@ import { aroundEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
-import * as WorktreePublishRegistration from "./registration.ts";
 import { pushUrlFingerprint, sanitizeTransferBranchSlug } from "./secretScan.ts";
 import { assertBranchNotFenced } from "./takeoverGuard.ts";
 import * as WorktreePublish from "./WorktreePublishService.ts";
 import { makeWorktreePublishStore } from "./WorktreePublishStore.ts";
+import * as WorktreePublishRegistration from "./registration.ts";
 
 // Fault seam: the common-directory digest that keys takeover fences reports "unknown" (null)
 // when Git cannot resolve it, as it does under a timeout. `beforePush` runs between the last
