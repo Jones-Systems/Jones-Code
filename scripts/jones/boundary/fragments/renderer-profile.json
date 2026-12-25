@@ -4,9 +4,7 @@
   "jonesOwnedPaths": [
     "apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts",
     "apps/desktop/src/jones/rendererProfile/RendererProfiler.ts",
-    "apps/server/src/jones/performance/appProfileCli.test.ts",
     "apps/server/src/jones/performance/appProfileCli.ts",
-    "apps/server/src/jones/performance/cpuProfileSummary.test.ts",
     "apps/server/src/jones/performance/cpuProfileSummary.ts"
   ],
   "hookPaths": [],

@@ -132,6 +132,8 @@ import {
 import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { PrivateSignInBar } from "~/jones/previewPrivacy/PrivateSignInBar";
+import { usePrivateSignIn } from "~/jones/previewPrivacy/usePrivateSignIn";
 
 type SavedCaptureArtifact = Pick<
   DesktopPreviewScreenshotArtifact | SavedBrowserRecording,
@@ -530,13 +532,17 @@ export function PreviewView({
     void localApi.shell.openExternal(externalUrl).catch(() => undefined);
   };
 
-  const moveTarget = alternatePreviewRuntime(
-    threadRef.environmentId,
-    primaryEnvironmentId,
-    serverBrowser,
-    desktopLoadsLoopback,
-    snapshot,
-  );
+  const privateSignIn = usePrivateSignIn(threadRef, snapshot);
+  // Moving opens the page in a new tab, which agents could see.
+  const moveTarget = snapshot?.privateSignIn
+    ? null
+    : alternatePreviewRuntime(
+        threadRef.environmentId,
+        primaryEnvironmentId,
+        serverBrowser,
+        desktopLoadsLoopback,
+        snapshot,
+      );
   const moveLabel =
     moveTarget === "server"
       ? environmentLabel === null
@@ -1118,6 +1124,7 @@ export function PreviewView({
               {...(moveTarget
                 ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
                 : {})}
+              privateSignIn={privateSignIn}
               profileLabel={profileLabel}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
                 context: { previewFocus: true },
@@ -1138,6 +1145,7 @@ export function PreviewView({
         }
       />
 
+      <PrivateSignInBar threadRef={threadRef} snapshot={snapshot} />
       <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && isServerTab ? (
           <>
@@ -1177,6 +1185,7 @@ export function PreviewView({
                     : null
                 }
                 visible={visible}
+                privateSignIn={snapshot.privateSignIn === true}
                 onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                 onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
                 onControl={(control) =>
