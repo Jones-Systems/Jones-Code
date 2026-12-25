@@ -8,7 +8,12 @@ import {
 } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepoFreshnessStatus } from "@t3tools/contracts/jones/repoFreshness";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -286,13 +291,42 @@ it("applies a single cadence to the selected environments and only their chosen 
           environmentId,
           input: {
             patch: {
-              projectSettingsOverrides: { [projectId]: { repoFreshnessCadenceSeconds: 0 } },
+              projectSettingsOverrides: {
+                [projectId]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 0 },
+              },
             },
           },
         },
       ]),
     );
   expect(fixture.toast).not.toHaveBeenCalled();
+});
+
+it("keeps the project's other settings when the cadence changes", async () => {
+  setupFixture();
+  fixture.scopes.get(remote)!.add(AuthSettingsWriteScope);
+  const saved: ServerSettings[] = [];
+  fixture.settings.mockImplementation(
+    async ({ input }: { readonly input: { readonly patch: ServerSettingsPatch } }) => {
+      const settings = applyServerSettingsPatch(
+        fixture.environments[0]!.serverConfig!.settings,
+        input.patch,
+      );
+      saved.push(settings);
+      return AsyncResult.success(settings);
+    },
+  );
+  await using screen = await render(
+    <RepoFreshnessSettings members={settingsMembers.slice(0, 1)} />,
+  );
+  await expect
+    .element(screen.getByRole("combobox", { name: "Automatic fetch" }))
+    .toHaveTextContent("2 minutes");
+  await pickCadence("5 minutes");
+
+  await expect
+    .poll(() => saved.map((settings) => settings.projectSettingsOverrides[projectId]))
+    .toEqual([{ defaultAutoPull: true, repoFreshnessCadenceSeconds: 300 }]);
 });
 
 it("reports which environment could not confirm a bulk save", async () => {

@@ -5372,8 +5372,36 @@
     },
     {
       "id": "mobile-nitro-saved-drafts",
-      "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
-      "scope": "A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
+      "tests": [
+        "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"
+      ],
+      "scope": "Files attached to a thread's draft in the trial phone app are saved with the draft and restored after a restart. A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
+    },
+    {
+      "id": "phone-sign-out",
+      "tests": [
+        "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
+        "apps/mobile/src/jones/cloudSignOut/signOut.test.ts"
+      ],
+      "scope": "Signing out on either phone app removes the phone from the account's notifications with the token held before the session ends. The trial phone app also waits for a registration still under way and removes the account's relay computers before it ends the session, and says so when a step fails. Hooks: cloud.ts and pushRegistration.ts in apps/mobile-nitro; cloudAccountService.ts and remoteRegistration.ts in apps/mobile."
+    },
+    {
+      "id": "phone-git-shown-branch",
+      "tests": [
+        "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
+        "apps/mobile/src/jones/shownBranch/gitMenu.test.tsx"
+      ],
+      "scope": "A Git action started on either phone app sends the branch it showed as expectedBranch, so the server refuses it when the checkout has moved to another branch. Servers that predate the field ignore it. Hooks: threadGit.ts in apps/mobile-nitro; ThreadGitControls.tsx and GitOverviewSheet.tsx in apps/mobile."
+    },
+    {
+      "id": "web-client-writes",
+      "tests": [
+        "apps/web/src/jones/clientWrites/addChatGptAccount.browser.test.tsx",
+        "apps/web/src/jones/clientWrites/settingsNotSaved.test.ts",
+        "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx"
+      ],
+      "scope": "Adding a ChatGPT account creates only that account instead of sending back a copy of the whole provider list. A device setting that could not be stored shows an error. A browser reload asks first while typed file text is not saved. Hooks: AddCodexAccountDialog.tsx, useSettings.ts, fileSaveSessions.ts and projectFilesQueryState.ts."
     },
     {
       "id": "pending-input-priority",

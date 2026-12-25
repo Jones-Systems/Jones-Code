@@ -563,13 +563,16 @@ export default function DiffPanel({
       : (orderedTurnDiffSummaries.find((summary) => summary.runId === selectedRunId) ??
         orderedTurnDiffSummaries[0]);
   const selectedCheckpointTurnCount = selectedTurn?.checkpointTurnCount;
+  const gitSectionId =
+    selectedCommitSha !== null ? `commit:${selectedCommitSha}` : selectedGitScope;
   const reviewSectionId = toolCallSelection
     ? `tool-call:${toolCallSelection.threadId}:${toolCallSelection.itemId}`
     : selectedTurn
       ? `turn:${selectedTurn.runId}`
-      : selectedCommitSha !== null
-        ? `commit:${selectedCommitSha}`
-        : selectedGitScope;
+      : // Two repositories can change the same path, so each keeps its own comments and folds.
+        gitRepository === null
+        ? gitSectionId
+        : `${gitSectionId}:${gitRepository.repositoryPath}`;
   const collapseScopeKey = panelThreadRef
     ? `${panelThreadRef.environmentId}:${panelThreadRef.threadId}:${reviewSectionId}`
     : null;
@@ -1161,6 +1164,13 @@ export default function DiffPanel({
         (repository) => repository.repositoryPath === match.section.repositoryPath,
       )?.cwd,
     };
+  };
+  // The agent reads a comment's path from the thread's folder, or from the root when outside it.
+  const commentFilePath = (filePath: string) => {
+    if (!isGitSelection || gitRepository === null) return filePath;
+    return (
+      repositoryFileTarget(filePath)?.threadPath ?? joinDiffFilePath(gitRepository.cwd, filePath)
+    );
   };
   // Only uncommitted and branch changes end at the working tree, the one version that can be shown.
   const workingTreeImagePath = (filePath: string) => {
@@ -2102,6 +2112,7 @@ export default function DiffPanel({
                     renderCodeViewFooter={renderLoadingBoundary}
                     sectionId={reviewSectionId}
                     sectionTitle={reviewSectionTitle}
+                    commentFilePath={commentFilePath}
                     composerDraftTarget={composerDraftTarget}
                     renderHeaderFilenameSuffix={(fileDiff) => {
                       const path = resolveFileDiffPath(fileDiff);

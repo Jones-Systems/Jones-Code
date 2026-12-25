@@ -945,7 +945,10 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
     if (!deviceId) {
       return;
     }
-    yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
+    // After a registration already on its way, which would put the device back.
+    yield* deviceRegistrationSendLock.withPermit(
+      unregisterDeviceWithRelay({ deviceId, tokenProvider }),
+    );
   },
   Effect.catch((error) =>
     Effect.sync(() => {

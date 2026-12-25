@@ -13,6 +13,7 @@ import { environmentSession, readEnvironmentScopeAccess } from "../../state/sess
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useSettingsWriteDenied } from "./settingsWriteDenied";
 
 const initialConfigsAtom = Atom.family((ids: string) =>
   Atom.make(
@@ -43,6 +44,7 @@ function VisibleSidebarWorkModePill() {
   const initialConfigs = useAtomValue(
     initialConfigsAtom(environments.map(({ environmentId }) => environmentId).join("\n")),
   );
+  const denied = useSettingsWriteDenied(environments);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "change Work mode",
     reportFailure: false,
@@ -65,7 +67,9 @@ function VisibleSidebarWorkModePill() {
           : config.environment.capabilities.workMode !== true ||
               typeof config.settings.workModeEnabled !== "boolean"
             ? "Work unavailable on this server"
-            : null;
+            : denied.has(environment.environmentId)
+              ? "this connection cannot change its settings"
+              : null;
     return { ...environment, unavailable, enabled: config?.settings.workModeEnabled === true };
   });
   const eligible = targets.filter(({ unavailable }) => unavailable === null);
@@ -119,8 +123,12 @@ function VisibleSidebarWorkModePill() {
       setError(
         `Could not save Work mode on ${failed.map(({ label }) => label).join(", ")}.${saved.length > 0 ? ` Saved on ${saved.map(({ label }) => label).join(", ")}.` : ""} Reconnect to confirm the saved state before retrying.`,
       );
-      // A failed disable must retry off, even though the remaining state is mixed.
-      setRetry({ enabled: nextEnabled, targets: failed });
+      // A failed disable must retry off, even though the remaining state is mixed. A computer that
+      // no longer takes the change must not hold the switch in that direction for the others.
+      const reachable = failed.some(({ environmentId }) =>
+        eligible.some((target) => target.environmentId === environmentId),
+      );
+      setRetry(reachable ? { enabled: nextEnabled, targets: failed } : null);
     } else {
       setRetry(null);
     }

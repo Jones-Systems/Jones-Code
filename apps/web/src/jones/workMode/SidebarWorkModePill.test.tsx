@@ -41,6 +41,16 @@ vi.mock("../../state/session", () => ({
   environmentSession: { initialConfigValueAtom: () => "initial-config" },
   readEnvironmentScopeAccess: (...args: unknown[]) => state.access(...args),
 }));
+vi.mock("./settingsWriteDenied", () => ({
+  useSettingsWriteDenied: (environments: Array<{ environmentId: string }>) =>
+    new Set(
+      environments
+        .map(({ environmentId }) => environmentId)
+        .filter((environmentId) =>
+          ["scope_missing", "signed_out"].includes(state.access(environmentId).status),
+        ),
+    ),
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => {
     state.subscribeEnvironments();
@@ -266,6 +276,44 @@ describe("Work mode sidebar interaction", () => {
         expect(renderer.root.findByProps({ role: "status" }).children.join("")).toContain(
           state.environment.label,
         );
+      } finally {
+        await dispose(renderer);
+      }
+    },
+  );
+
+  it.each(["cannot change settings", "lost its connection"])(
+    "turns Work off again after a connected computer that %s missed the change",
+    async (kind) => {
+      const vps = structuredClone(state.environment);
+      vps.environmentId = "vps";
+      vps.label = "VPS";
+      state.environments.push(vps);
+      state.initialConfigs.set("vps", vps.serverConfig);
+      const save = state.update.getMockImplementation()!;
+      if (kind === "cannot change settings") {
+        state.access.mockImplementation((environmentId: string) => ({
+          status: environmentId === "vps" ? "scope_missing" : "granted",
+        }));
+      } else {
+        state.update.mockImplementation(async (request) => {
+          if (request.environmentId !== "vps") return save(request);
+          vps.connection.phase = "disconnected";
+          return { _tag: "Failure" };
+        });
+      }
+      const renderer = await mount();
+      const click = () => act(async () => renderer.root.findByType("button").props.onClick());
+      try {
+        await click();
+        expect(state.environment.serverConfig.settings.workModeEnabled).toBe(true);
+        // The first click after a lost connection reports it; the next one is a new choice.
+        for (let clicks = 0; clicks < 2; clicks += 1) {
+          if (state.environment.serverConfig.settings.workModeEnabled) await click();
+        }
+        expect(state.environment.serverConfig.settings.workModeEnabled).toBe(false);
+        expect(vps.serverConfig.settings.workModeEnabled).toBe(false);
+        expect(renderer.root.findByProps({ role: "status" }).children.join("")).toContain("VPS");
       } finally {
         await dispose(renderer);
       }

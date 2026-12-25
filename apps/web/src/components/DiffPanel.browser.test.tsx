@@ -131,18 +131,27 @@ vi.mock("./diffs/DiffCommentAnnotation", () => ({
     kind,
     text,
     onTextChange,
+    onComment,
   }: {
     kind: "draft" | "comment";
     text: string;
     onTextChange?: (text: string) => void;
+    onComment?: (text: string) => void;
   }) =>
     kind === "draft" ? (
-      <textarea
-        aria-label="Draft review comment"
-        value={text}
-        onChange={(event) => onTextChange?.(event.target.value)}
-      />
-    ) : null,
+      <>
+        <textarea
+          aria-label="Draft review comment"
+          value={text}
+          onChange={(event) => onTextChange?.(event.target.value)}
+        />
+        <button type="button" onClick={() => onComment?.("Check this")}>
+          Submit comment
+        </button>
+      </>
+    ) : (
+      <p>Saved comment</p>
+    ),
 }));
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
@@ -933,4 +942,68 @@ it("hides Latest turn in the diff scope menu until a turn completes", async () =
   await expect
     .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
     .toBeVisible();
+});
+
+// Jones: two repositories of a project can change the same path.
+it("names a comment's file by its repository, and keeps it off the thread folder's file", async () => {
+  using context = setup(null);
+  const path = "package.json";
+  const repository = `${cwd}/api`;
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    kind: "working-tree" as const,
+    files: [{ path, previousPath: null, additions: 1, deletions: 1 }],
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  state.patch = Atom.make(
+    AsyncResult.success({
+      ...source,
+      diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`,
+    }),
+  );
+  state.project = { ...state.project, trackedFolders: [{}] };
+  state.taskFolder = Atom.make(
+    AsyncResult.success({
+      taskFolder: {
+        root: cwd,
+        repositories: [{ repositoryPath: repository, name: "api", worktreePath: repository }],
+      },
+    }),
+  );
+  useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged");
+  useDiffPanelStore.getState().selectGitRepository(context.threadRef, repository);
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const addedLine = screen.getByText("after", { exact: true });
+  await expect.element(addedLine).toBeVisible();
+  await userEvent.hover(addedLine);
+  const gutterButton = await vi.waitFor(() => {
+    const button = screen.container
+      .querySelector("diffs-container")
+      ?.shadowRoot?.querySelector<HTMLButtonElement>("[data-utility-button]");
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  await userEvent.click(gutterButton);
+  await userEvent.click(screen.getByRole("button", { name: "Submit comment" }));
+
+  const comments = () =>
+    useComposerDraftStore.getState().getComposerDraft(context.threadRef)?.reviewComments ?? [];
+  expect(comments().map((comment) => comment.filePath)).toEqual([`api/${path}`]);
+  await expect.element(screen.getByText("Saved comment")).toBeVisible();
+
+  await act(() => useDiffPanelStore.getState().selectGitRepository(context.threadRef, null));
+  await expect.element(addedLine).toBeVisible();
+  expect(screen.getByText("Saved comment").elements()).toEqual([]);
 });

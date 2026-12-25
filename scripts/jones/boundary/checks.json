@@ -8220,9 +8220,45 @@
     },
     {
       "id": "jones-mobile-nitro-saved-drafts",
-      "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
+      "tests": [
+        "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"
+      ],
       "commands": [
-        "cd apps/mobile-nitro && vp test run src/jones/savedDrafts/failedRead.test.ts src/state --maxWorkers=1 --no-file-parallelism"
+        "cd apps/mobile-nitro && vp test run src/jones/savedDrafts src/state --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
+      "id": "jones-phone-sign-out",
+      "tests": [
+        "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
+        "apps/mobile/src/jones/cloudSignOut/signOut.test.ts"
+      ],
+      "commands": [
+        "cd apps/mobile-nitro && vp test run src/jones/signOut --maxWorkers=1 --no-file-parallelism",
+        "cd apps/mobile && vp test run --project unit src/jones/cloudSignOut src/features/agent-awareness/remoteRegistration.test.ts --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
+      "id": "jones-phone-git-shown-branch",
+      "tests": [
+        "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
+        "apps/mobile/src/jones/shownBranch/gitMenu.test.tsx"
+      ],
+      "commands": [
+        "cd apps/mobile-nitro && vp test run src/jones/shownBranch --maxWorkers=1 --no-file-parallelism",
+        "cd apps/mobile && vp test run --project react src/jones/shownBranch --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
+      "id": "jones-web-client-writes",
+      "tests": [
+        "apps/web/src/jones/clientWrites/addChatGptAccount.browser.test.tsx",
+        "apps/web/src/jones/clientWrites/settingsNotSaved.test.ts",
+        "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx"
+      ],
+      "commands": [
+        "cd apps/web && vp test run --project unit --project browser src/jones/clientWrites --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {

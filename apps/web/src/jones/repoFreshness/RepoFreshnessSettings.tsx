@@ -110,7 +110,10 @@ export function RepoFreshnessSettings({
           environmentId,
           input: {
             patch: {
-              projectSettingsOverrides: { [projectId]: { repoFreshnessCadenceSeconds: next } },
+              // A project's entry is replaced whole, so its other settings have to go along.
+              projectSettingsOverrides: {
+                [projectId]: { ...current, repoFreshnessCadenceSeconds: next },
+              },
             },
           },
         }).catch(() => null);

@@ -539,7 +539,12 @@ export async function runThreadGitActionWithPrompt(
     return;
   }
   returnToThread(navigation, git.target);
-  await runThreadGitAction(git.target, input, navigation);
+  await runThreadGitAction(
+    git.target,
+    // The server refuses when the checkout moved on from the branch shown here.
+    branchName ? { expectedBranch: branchName, ...input } : input,
+    navigation,
+  );
 }
 
 /**

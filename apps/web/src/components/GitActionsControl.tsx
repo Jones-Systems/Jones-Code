@@ -1268,6 +1268,8 @@ function CheckoutGitActionsControl({
       return false;
     const actionStatus = statusOverride ?? gitStatusForActions;
     const actionBranch = actionStatus?.refName ?? null;
+    // The server refuses when the checkout moved on from the branch the person sees here.
+    const targetBranch = expectedBranch ?? actionBranch;
     const actionIsDefaultBranch = featureBranch ? false : (actionStatus?.isDefaultRef ?? false);
     const actionCanCommit =
       action === "commit" || action === "commit_push" || action === "commit_push_pr";
@@ -1312,7 +1314,7 @@ function CheckoutGitActionsControl({
       action,
       ...(commitMessage ? { commitMessage } : {}),
       ...(featureBranch ? { featureBranch } : {}),
-      ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+      ...(targetBranch !== null ? { expectedBranch: targetBranch } : {}),
       ...(filePaths ? { filePaths } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
@@ -1373,7 +1375,14 @@ function CheckoutGitActionsControl({
       threadRef: activeThreadRef,
       // The CTA only starts the follow-up action; that run reports its own outcome.
       run: async (action) => {
-        await runGitActionWithToast({ action });
+        // The toast outlives this checkout, so it stays with the branch this result is about.
+        await runGitActionWithToast({
+          action,
+          statusOverride: actionStatus,
+          ...(actionResult.branch.status === "created" && actionResult.branch.name
+            ? { expectedBranch: actionResult.branch.name, skipDefaultBranchPrompt: true }
+            : {}),
+        });
       },
       openPullRequest: openResultPullRequest,
     });

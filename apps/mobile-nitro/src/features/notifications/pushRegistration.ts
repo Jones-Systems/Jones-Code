@@ -95,6 +95,7 @@ let lastPushToken: string | null = null;
 let running: Promise<boolean> | null = null;
 let rerun = false;
 let registrationQueue: Promise<unknown> = Promise.resolve();
+let registrationRequest: Promise<unknown> = Promise.resolve();
 let liveActivitiesOverride: boolean | undefined;
 let stopForegroundListener: (() => void) | null = null;
 let initialReconcileTimer: ReturnType<typeof setTimeout> | null = null;
@@ -217,10 +218,12 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
   // The relay can commit a send whose response is lost, so the old signature may no longer be
   // what it holds.
   acceptedSignature = null;
-  const result = await runAtomCommand(appAtomRegistry, registerDevice, {
+  const request = runAtomCommand(appAtomRegistry, registerDevice, {
     clerkToken,
     payload,
   }).finally(() => markStartupPhase("Push registration finished"));
+  registrationRequest = request;
+  const result = await request;
   if (expected !== generation) return true;
   if (result._tag === "Success") {
     acceptedSignature = signature;
@@ -551,12 +554,14 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
   }, INITIAL_RECONCILE_DELAY_MS);
 }
 
-/** Removes this device from the account before sign-out, so its pushes stop. Best effort. */
+/** Removes this device from the account that signed out, so its pushes stop. Best effort. */
 export async function unregisterPushDevice(readClerkToken: () => Promise<string | null>) {
   const deviceId = loadDeviceId();
   if (!deviceId) return;
   const clerkToken = await readClerkToken().catch(() => null);
   if (!clerkToken) return;
+  // A registration already on its way would put the device back.
+  await registrationRequest;
   await runAtomCommand(appAtomRegistry, unregisterDevice, { clerkToken, deviceId });
 }
 

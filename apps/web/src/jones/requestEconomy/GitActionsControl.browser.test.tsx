@@ -14,7 +14,12 @@ import "~/index.css";
 import { act, render as renderUi } from "../../../test/render";
 
 type Branched = { readonly branch: string };
-type GitActionInput = { featureBranch?: boolean; threadId?: string; action: string };
+type GitActionInput = {
+  featureBranch?: boolean;
+  threadId?: string;
+  action: string;
+  expectedBranch?: string;
+};
 type Toast = { actionProps?: { onClick: () => void } };
 
 const state = vi.hoisted(() => ({
@@ -269,6 +274,59 @@ describe("Git action targets across thread navigation", () => {
     expect(state.actions.at(-1)).toMatchObject({
       scope: { cwd: "/first" },
       input: { threadId: "first", action: "commit_push_pr" },
+    });
+  });
+});
+
+describe("The branch a Git action acts on", () => {
+  const followUp = async () => {
+    await vi.waitFor(() => expect(state.toasts.some((toast) => toast.actionProps)).toBe(true));
+    return state.toasts.find((toast) => toast.actionProps)!.actionProps!;
+  };
+
+  it("names the branch on screen, so a checkout in between stops it", async () => {
+    using _state = setup();
+    state.branch = "topic";
+    await using _screen = await renderControl();
+
+    await userEvent.click(button(/^Commit, push & /));
+
+    await vi.waitFor(() => expect(commits()).toBe(1));
+    expect(state.actions[0]?.input.expectedBranch).toBe("topic");
+  });
+
+  it("follows up on the branch the commit was made on, not the one checked out since", async () => {
+    using _state = setup();
+    state.branch = "topic";
+    await using screen = await renderControl();
+    await userEvent.click(button(/^Commit, push & /));
+    const { onClick } = await followUp();
+
+    state.branch = "main";
+    state.isDefaultRef = true;
+    await screen.rerender(control("thread", "/repo"));
+    await act(async () => onClick());
+
+    await vi.waitFor(() => expect(commits()).toBe(2));
+    expect(state.actions[1]?.input.expectedBranch).toBe("topic");
+  });
+
+  it("follows up on the new branch without asking about the default one", async () => {
+    using _state = setup();
+    state.isDefaultRef = true;
+    state.scopes.add(AuthOrchestrationOperateScope);
+    await using _screen = await renderControl();
+    await openCommitDialog();
+    await userEvent.click(button("Commit on new branch"));
+    const { onClick } = await followUp();
+    state.isDefaultRef = false;
+
+    await act(async () => onClick());
+
+    await vi.waitFor(() => expect(commits()).toBe(2));
+    expect(state.actions[1]?.input).toMatchObject({
+      action: "commit_push_pr",
+      expectedBranch: "feature",
     });
   });
 });
