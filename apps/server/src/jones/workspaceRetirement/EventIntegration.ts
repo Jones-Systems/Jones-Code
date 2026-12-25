@@ -1,3 +1,4 @@
+import { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import * as Schema from "effect/Schema";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Registration claims use the same per-acquisition native nonce as ordinary workspace duties.
 import * as NodeCrypto from "node:crypto";
@@ -18,6 +19,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { assertWritable, RetirementError, settlementClaimId, Receipts, layer } from "./Receipts.ts";
 import { dutyIdentity } from "./DutyIdentity.ts";
 import { unresolvedOwner } from "./NativeDutyOwner.ts";
+import { parentOwnsWorktree, settleScriptNotApplicable } from "./SharedParentWorktree.ts";
 
 // Called within EventSink's transaction, before projections change. Read-only native
 // binding performs no optional enrichment and acquires no common-store writer lock.
@@ -28,6 +30,7 @@ const encodeNativeDutyOwner = Schema.encodeEffect(NativeDutyOwnerJson);
 const compiledMain3acaCodec35 = Schema.encodeEffect(QueuedHolderJson);
 
 const encodeRegistration = Schema.encodeEffect(DutyHolderJson);
+const encodeOutcome = Schema.encodeEffect(Schema.fromJsonString(WorkspaceRetirementOutcome));
 
 // Settings owns a separate writer lock and can itself enter SQLite. Do not
 // hold a SQL transaction while waiting for that lock. Claim each new binding
@@ -110,6 +113,30 @@ export const events = Effect.fn("WorkspaceRetirement.admitRecordedEvents")(funct
           reason: "settlement_time_missing",
           target: prior.worktreePath,
         });
+      const parentThreadId = event.payload.lineage.parentThreadId;
+      if (parentThreadId !== null) {
+        const [parent] = yield* sql<{
+          worktreePath: string | null;
+          deletedAt: string | null;
+        }>`SELECT json_extract(payload_json,'$.worktreePath') AS worktreePath,json_extract(payload_json,'$.deletedAt') AS deletedAt FROM orchestration_v2_projection_threads WHERE thread_id=${parentThreadId}`;
+        const current =
+          parent && batchPaths.has(parentThreadId)
+            ? { ...parent, worktreePath: batchPaths.get(parentThreadId)! }
+            : (parent ?? null);
+        if (parentOwnsWorktree(current, prior.worktreePath)) {
+          // Born closed: no script can be issued, so there is no duty to claim or recover.
+          const outcome = yield* encodeOutcome(
+            settleScriptNotApplicable({
+              eventId: event.id,
+              threadId: event.threadId,
+              parentThreadId,
+              worktree: prior.worktreePath,
+            }),
+          );
+          yield* sql`INSERT INTO jones_workspace_retirement_intents (event_id,thread_id,worktree,settled_at,script_state,script_completed_at,outcome_json) VALUES (${event.id},${event.threadId},${prior.worktreePath},${DateTime.formatIso(event.payload.settledAt)},'cancelled',${DateTime.formatIso(event.occurredAt)},${outcome}) ON CONFLICT(event_id) DO NOTHING`;
+          continue;
+        }
+      }
       const inserted =
         yield* sql`INSERT INTO jones_workspace_retirement_intents (event_id,thread_id,worktree,settled_at) VALUES (${event.id},${event.threadId},${prior.worktreePath},${DateTime.formatIso(event.payload.settledAt)}) ON CONFLICT(event_id) DO NOTHING RETURNING event_id`;
       if (inserted.length) {
