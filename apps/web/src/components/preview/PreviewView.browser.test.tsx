@@ -8,6 +8,7 @@ import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   FILL_PREVIEW_VIEWPORT,
 } from "@t3tools/contracts/preview";
+import * as Cause from "effect/Cause";
 import { type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -37,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   loading: false,
   nativeServerTab: false,
   streamedServerTab: false,
+  privateSignIn: false,
+  setPrivateSignIn: vi.fn(),
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
   recordingTabIds: new Set<string>(),
@@ -150,6 +153,7 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
               canGoBack: false,
               canGoForward: false,
               updatedAt: "2026-07-13T00:00:00.000Z",
+              ...(mocks.privateSignIn ? { privateSignIn: true } : {}),
             },
           },
   })) as never,
@@ -167,6 +171,28 @@ vi.mock(import("~/connection/catalog"), async (original) => {
       ...actual.environmentCatalog,
       catalogValueAtom: catalogValueAtom as never,
     },
+  };
+});
+// Jones: only a server that says so can make a tab private.
+vi.mock(import("~/state/server"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await original();
+  const config = Atom.make({
+    environment: { platform: {}, capabilities: { previewPrivateSignIn: true } },
+  });
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },
+  };
+});
+vi.mock(import("~/state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((command: never, options: never) => {
+      const run = actual.useAtomCommand(command, options);
+      return options === "private sign-in" ? mocks.setPrivateSignIn : run;
+    }) as never,
   };
 });
 vi.mock(import("~/state/environments"), async (original) => ({
@@ -253,6 +279,7 @@ function setup() {
   mocks.loading = false;
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
+  mocks.privateSignIn = false;
   mocks.serverEpoch = null;
   mocks.servers = [];
   mocks.recordingTabIds = new Set();
@@ -333,5 +360,37 @@ describe("PreviewView", () => {
     await expect
       .element(page.getByRole("button", { name: "Float preview over chat" }))
       .toBeEnabled();
+  });
+
+  it("starts private sign-in from the menu and says so until the person ends it", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.setPrivateSignIn.mockResolvedValue({ _tag: "Success", value: undefined });
+    await using screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+    const end = page.getByRole("button", { name: "End private sign-in" });
+    await expect.element(end).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Preview menu" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Sign in privately" }));
+    const call = (active: boolean) => ({
+      environmentId: TEST_THREAD_REF.environmentId,
+      input: { threadId: TEST_THREAD_REF.threadId, tabId: "tab-1", private: active },
+    });
+    expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(true));
+    // Only the server's word turns the bar on or off.
+    await expect.element(end).not.toBeInTheDocument();
+
+    mocks.privateSignIn = true;
+    await screen.rerender(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+    await expect
+      .element(page.getByText("Agents can't see or use this tab until you end it."))
+      .toBeVisible();
+    mocks.setPrivateSignIn.mockResolvedValue({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("The connection dropped.")),
+    });
+    await userEvent.click(end);
+    expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(false));
+    await expect.element(page.getByText("Private sign-in is still on")).toBeVisible();
+    await expect.element(end).toBeEnabled();
   });
 });

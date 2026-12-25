@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
 import { ImageIcon, ImageOffIcon, ImagePlusIcon } from "lucide-react";
-import { useId } from "react";
+import { useId, type RefObject } from "react";
 import { ProjectFavicon, type ProjectFaviconProject } from "../../components/ProjectFavicon";
 import {
   MenuRadioGroup,
@@ -116,11 +116,14 @@ export function WorkstreamNameIconPicker({
   value,
   onChange,
   disabled,
+  rowRef,
 }: {
   projects: readonly WorkstreamNameIconProject[];
   value: string | null;
   onChange: (value: string | null) => void;
   disabled?: boolean;
+  /** The form row the list lines up with and never grows wider than. */
+  rowRef: RefObject<HTMLElement | null>;
 }) {
   const gt = useGT();
   const valueId = useId();
@@ -159,7 +162,13 @@ export function WorkstreamNameIconPicker({
           {value ? gt`Icon: ${{ name: current }}` : gt`Add an icon`}
         </TooltipPopup>
       </Tooltip>
-      <SelectPopup align="start" alignItemWithTrigger={false} className="max-w-[min(20rem,90vw)]">
+      <SelectPopup
+        align="start"
+        alignItemWithTrigger={false}
+        anchor={rowRef}
+        // The class lands inside the popup's 1px borders.
+        className="max-w-[min(20rem,var(--anchor-width)_-_2px)]"
+      >
         <SelectItem value="" label={gt`None`}>
           {gt`None`}
         </SelectItem>

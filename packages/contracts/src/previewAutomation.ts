@@ -11,6 +11,7 @@ import {
 } from "./preview.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
+import { PreviewDownloadState } from "./jones/previewDownloads.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
   .check(Schema.isNonEmpty())
@@ -51,6 +52,8 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "privateSignIn",
+  "saveDownload",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -92,6 +95,8 @@ export const PreviewAutomationStatus = Schema.Struct({
   tabId: Schema.NullOr(PreviewTabId),
   url: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
+  /** Jones: a person is signing in, so everything about the page is left out. */
+  privateSignIn: Schema.optional(Schema.Boolean),
   loading: Schema.Boolean,
   loadError: Schema.optional(PreviewAutomationLoadError),
   control: Schema.optional(
@@ -120,10 +125,15 @@ export const PreviewAutomationStatus = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         fileName: Schema.String,
-        path: Schema.String,
-        sizeBytes: Schema.Number,
         url: Schema.String,
-        completedAt: Schema.String,
+        /** Jones: `id` and `state` are missing from older servers, whose downloads are all complete. */
+        id: Schema.optional(Schema.String),
+        state: Schema.optional(PreviewDownloadState),
+        error: Schema.optional(Schema.String),
+        /** Only a complete download has these. */
+        path: Schema.optional(Schema.String),
+        sizeBytes: Schema.optional(Schema.Number),
+        completedAt: Schema.optional(Schema.String),
       }),
     ),
   ),
@@ -133,6 +143,7 @@ export const PreviewAutomationStatus = Schema.Struct({
       Schema.Struct({
         tabId: PreviewTabId,
         url: Schema.NullOr(Schema.String),
+        privateSignIn: Schema.optional(Schema.Boolean),
         openerTabId: Schema.optional(PreviewTabId),
         owner: Schema.optional(PreviewAutomationTabOwner),
         ownedByCaller: Schema.optional(Schema.Boolean),
@@ -823,6 +834,7 @@ export const PreviewAutomationControlReason = Schema.Literals([
   "interrupted",
   "dialogPending",
   "tabLimit",
+  "privateSignIn",
 ]);
 export type PreviewAutomationControlReason = typeof PreviewAutomationControlReason.Type;
 
@@ -836,11 +848,13 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
 ) {
   override get message(): string {
     if (this.reason === "agentMismatch")
-      return "This browser tab belongs to another agent session or a human. Open your own tab.";
+      return "Another agent session that is still running in this thread owns this browser tab. It frees up when that session ends. Until then you can read it with preview_snapshot, or open your own tab.";
     if (this.reason === "unclaimedTab")
       return "This tab has no agent owner. Ask the user to close it in the browser panel.";
     if (this.reason === "humanControl")
-      return "A human controls this browser tab. Wait until they release control.";
+      return "A person has control of this browser tab in the Browser panel. It frees up when they press Release control, or close or leave the tab. Then take a fresh preview_snapshot before acting.";
+    if (this.reason === "privateSignIn")
+      return "A person is signing in privately in this browser tab, so agents cannot see or use it. It frees up when they press End private sign-in in the Browser panel, or close the tab. Do not poll: end your turn and wait for them to say they are done. Then take a fresh preview_snapshot.";
     if (this.reason === "tabRequired")
       return "Multiple browser tabs belong to this session. Pass a tabId from preview_open or from the tabs listed by preview_status.";
     if (this.reason === "dialogPending")
@@ -849,7 +863,7 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
       return "Too many server browser tabs are open. Close one with t3_preview_close, or reuse a tabId from preview_status tabs.";
     if (this.reason === "closed") return "This browser tab is closed. Call preview_open.";
     if (this.reason === "interrupted")
-      return "Browser control changed. Take a fresh snapshot before trying again.";
+      return "This browser tab changed hands since your last look, and nothing was done. Take a fresh preview_snapshot before trying again.";
     return `Preview automation ${this.operation} was interrupted on client ${this.clientId}.`;
   }
 }
