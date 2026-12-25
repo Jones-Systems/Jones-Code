@@ -66,6 +66,7 @@ import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Personal from "../workstreams/personal/service.ts";
+import * as SettlementOrigins from "../settlementOrigins/SettlementOrigins.ts";
 import * as SettlementRestore from "../settlementRestore/SettlementRestore.ts";
 import * as GitManager from "../../git/GitManager.ts";
 import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
@@ -1112,6 +1113,108 @@ it.effect(
           assert.deepEqual(yield* Ref.get(forwarded), ["write_thread_unattached@linked-synthetic"]);
         }).pipe(Effect.provide(server));
       }),
+    ),
+);
+
+it.effect(
+  "an owner-selected agent settle resolves as the owner's own, and every other agent settle does not",
+  () =>
+    scenario(
+      ({ cwd }) =>
+        Effect.gen(function* () {
+          yield* startParent(cwd);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* Threads.ThreadManagementService;
+          const origins = yield* SettlementOrigins.SettlementOrigins.pipe(
+            Effect.provide(SettlementOrigins.layer),
+          );
+          const createPeer = Effect.fnUntraced(function* (name: string) {
+            const threadId = ThreadId.make(`composition:owner-selected:${name}`);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${threadId}`),
+              createdBy: "user",
+              creationSource: "web",
+              threadId,
+              projectId: f.parent.thread.projectId,
+              title: name,
+              modelSelection: f.parent.thread.modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: cwd,
+            });
+            return threadId;
+          });
+          const originOf = Effect.fnUntraced(function* (threadId: ThreadId) {
+            const { settledAt } = (yield* threads.getThreadProjection(threadId)).thread;
+            assert.isNotNull(settledAt);
+            const { items } = yield* origins.resolve({
+              items: [{ threadId, settledAtMs: DateTime.toEpochMillis(settledAt!) }],
+            });
+            return items[0]?.origin;
+          });
+          const organize = (args: Record<string, unknown>) =>
+            callJson("t3_thread_organize", scope, args);
+          const server = Http.layerThreadToolkit.pipe(
+            Layer.provideMerge(Http.layerInProcessMcpServer),
+            Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+            Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+          );
+
+          yield* Effect.gen(function* () {
+            const chosen = yield* createPeer("chosen");
+            assert.isNumber(
+              (yield* organize({ threadId: chosen, action: "settle", ownerSelected: true }))
+                .sequence,
+            );
+            assert.equal(yield* originOf(chosen), "client");
+
+            for (const [name, flag] of [
+              ["ordinary", {}],
+              ["declined", { ownerSelected: false }],
+            ] as const) {
+              const threadId = yield* createPeer(name);
+              yield* organize({ threadId, action: "settle", ...flag });
+              assert.equal(yield* originOf(threadId), "other");
+            }
+
+            // A rejected settle leaves the thread's next settlement unmarked.
+            const rejected = yield* createPeer("rejected");
+            yield* organize({ threadId: rejected, action: "archive" });
+            const refusal = yield* organize({
+              threadId: rejected,
+              action: "settle",
+              ownerSelected: true,
+            });
+            assert.isString(refusal.code);
+            yield* organize({ threadId: rejected, action: "unarchive" });
+            yield* organize({ threadId: rejected, action: "settle" });
+            assert.equal(yield* originOf(rejected), "other");
+
+            const callerId = scope.thread!.threadId;
+            for (const target of [{}, { threadId: callerId }]) {
+              const self = yield* organize({ ...target, action: "settle", ownerSelected: true });
+              assert.equal(self.code, "invalid_request");
+              assert.include(String(self.message), "calling thread");
+            }
+            const caller = (yield* threads.getThreadProjection(callerId)).thread;
+            assert.isNull(caller.selfSettlement ?? null);
+            assert.isNull(caller.settledAt);
+
+            const other = yield* createPeer("wrong-action");
+            for (const action of ["pin", "archive", "snooze"]) {
+              const wrong = yield* organize({ threadId: other, action, ownerSelected: true });
+              assert.equal(wrong.code, "invalid_request");
+              assert.include(String(wrong.message), "only to action settle");
+            }
+            const untouched = (yield* threads.getThreadProjection(other)).thread;
+            assert.isNull(untouched.pinnedAt ?? null);
+            assert.isNull(untouched.archivedAt);
+            assert.isNull(untouched.snoozedUntil ?? null);
+          }).pipe(Effect.provide(server));
+        }),
+      { isMcpCallerAttached: () => Effect.succeed(true) },
     ),
 );
 

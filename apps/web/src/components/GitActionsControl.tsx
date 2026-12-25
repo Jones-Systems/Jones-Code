@@ -43,6 +43,7 @@ import { RadioGroup } from "~/components/ui/radio-group";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { useCheckoutCatchUp } from "~/jones/popoutThreads/heldPaneChecks";
 import { cn } from "~/lib/utils";
 import {
   buildMenuItems,
@@ -116,6 +117,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { threadEnvironment } from "~/state/threads";
+import { usePausedWhileHeld } from "~/state/threadUpdateHold";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
 import { randomUUID } from "~/lib/utils";
@@ -1092,12 +1094,15 @@ function CheckoutGitActionsControl({
   const visibleInlineSuccess = inlineSuccessExpired ? null : inlineSuccess;
 
   const gitStatusQuery = useEnvironmentSubscription(
-    activeEnvironmentId !== null && gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId: activeEnvironmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
+    usePausedWhileHeld(
+      activeEnvironmentId !== null && gitCwd !== null
+        ? vcsEnvironment.status({
+            environmentId: activeEnvironmentId,
+            input: { cwd: gitCwd },
+          })
+        : null,
+      activeThreadRef,
+    ),
   );
   const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, {
     reportFailure: false,
@@ -1267,12 +1272,16 @@ function CheckoutGitActionsControl({
     : null;
 
   useAtomMount(
-    vcsStatusRevalidation(
-      activeEnvironmentId !== null && gitCwd !== null
-        ? { environmentId: activeEnvironmentId, cwd: gitCwd }
-        : null,
+    usePausedWhileHeld(
+      vcsStatusRevalidation(
+        activeEnvironmentId !== null && gitCwd !== null
+          ? { environmentId: activeEnvironmentId, cwd: gitCwd }
+          : null,
+      ),
+      activeThreadRef,
     ),
   );
+  useCheckoutCatchUp(activeEnvironmentId, gitCwd, activeThreadRef);
 
   async function runGitActionWithToast({
     action,
@@ -2301,9 +2310,12 @@ export default function ThreadGitActionsControl({
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   // The same subscription the control below holds, so this adds no read of its own.
   const { data: gitStatus } = useEnvironmentSubscription(
-    activeEnvironmentId !== null && gitCwd !== null
-      ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
-      : null,
+    usePausedWhileHeld(
+      activeEnvironmentId !== null && gitCwd !== null
+        ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
+        : null,
+      activeThreadRef,
+    ),
   );
   const isGitActionRunning = useSourceControlActionRunning(
     sourceControlScope,

@@ -7,7 +7,7 @@
 // rest of it being loadable.
 import * as NodeChildProcess from "node:child_process";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "./jones/cloud/shutdownBudget.ts";
-import { proposeRuntimeStagingRetention } from "./jones/cloud/runtimeStagingRetention.ts";
+import { runRuntimeRetention } from "./jones/cloud/runtimeStagingRetention.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -2267,7 +2267,7 @@ export class Launcher {
       await ownership.promise;
       if (this.#stopRequested) return;
       await this.#recover();
-      await this.#proposeRuntimeRetention();
+      await this.#reviewRuntimeBuilds();
     });
     const onSigterm = () => void this.stop("SIGTERM");
     const onSigint = () => void this.stop("SIGINT");
@@ -2358,12 +2358,13 @@ export class Launcher {
     } catch {}
   };
 
-  async #proposeRuntimeRetention(): Promise<void> {
-    try {
-      await proposeRuntimeStagingRetention(this.#baseDir);
-    } catch {
-      this.#log("[service-launcher] Runtime retention proposal held; generations preserved.\n");
-    }
+  async #reviewRuntimeBuilds(): Promise<void> {
+    await runRuntimeRetention({
+      baseDir: this.#baseDir,
+      launcherVersion: this.#launcherVersion,
+      log: this.#log,
+      shouldStop: () => this.#stopRequested,
+    });
   }
 
   #digestOptions(
@@ -3934,7 +3935,7 @@ export class Launcher {
         if (pending.qualified !== undefined) throw cause;
       });
       await cleanupTerminalDatabaseBackup(this.#baseDir, pending, "committed", false, this.#log);
-      await this.#proposeRuntimeRetention();
+      await this.#reviewRuntimeBuilds();
     } catch (cause) {
       const attempt = this.#qualifiedCommitAttempt;
       if (pending.qualified === undefined || attempt?.updateId !== pending.id) throw cause;

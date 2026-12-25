@@ -233,7 +233,8 @@ def historical_warm(identifier, prior, template, phase='rolled-back'):
     previous = stable.with_name(stable.name + '.jones-previous-' + prior['generation'])
     if not previous.exists(): shutil.copytree(previous_app, previous)
     seed_record(directory / 'journal.json', {'intent': historical_intent, 'phase': phase,
-        'pairedState': str(directory / 'previous-pair'), 'previousBundle': str(previous)}, True)
+        'pairedState': str(directory / 'previous-pair'), 'previousBundle': str(previous),
+        'incomingBundle': str(stable.with_name(stable.name + '.jones-incoming-' + identifier))}, True)
     return directory
 `;
 
@@ -506,7 +507,7 @@ def synthetic_launch(active, descriptor=None):
     if fault == 'invalid-backend': receipt['backendProcess'] = {'pid': True, 'identity': 'unqualified-process'}
     if fault == 'kernel-receipt': receipt['backendProcess'] = {'pid': 654, 'startSec': 101, 'startUsec': 0, 'executable': '/synthetic/backend'}
     if fault.startswith('missing-'): receipt.pop(fault.removeprefix('missing-'))
-    if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'): receipt['sourceSha'] = 'wrong-source'
+    if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied', 'copy-removal-failed'): receipt['sourceSha'] = 'wrong-source'
     if fault.startswith('authority-'): receipt['sourceSha'] = 'wrong-source'
     if fault == 'resume-dispatched': durable(tx / 'resume-dispatched.json', {'uncertain': True}, True)
     if fault.startswith('control-'):
@@ -565,6 +566,27 @@ def synthetic_launch(active, descriptor=None):
         durable(tx / 'trial-receipt.json', receipt, True)
     return {'pid': 456, 'startSec': 100, 'startUsec': 0, 'executable': active['executablePath']}
 launch = synthetic_launch
+staged_copy_path = previous_app.with_name(previous_app.name + '.jones-incoming-' + transaction_id)
+if fault == 'copy-occupied':
+    staged_copy_path.mkdir()
+    (staged_copy_path / 'keep').write_text('not-this-update')
+if fault == 'copy-partial':
+    native_clone = clone_tree
+    def partial_clone(source, destination, *args, **kwargs):
+        if pathlib.Path(destination) != staged_copy_path: return native_clone(source, destination, *args, **kwargs)
+        (staged_copy_path / 'Contents').mkdir(parents=True)
+        (staged_copy_path / 'Contents/partial').write_text('partial')
+        events.append('copy-stopped')
+        raise OSError('Synthetic copy failure')
+    clone_tree = partial_clone
+if fault == 'copy-removal-failed':
+    native_removal = remove_retention_tree
+    def refused_removal(path, *args, **kwargs):
+        if path != staged_copy_path: return native_removal(path, *args, **kwargs)
+        assert read(tx / 'journal.json')['phase'] == 'rolled-back'
+        events.append('copy-removal-refused')
+        raise PermissionError('Synthetic removal refusal')
+    remove_retention_tree = refused_removal
 def synthetic_identity(pid, deadline=None):
     events.append('identity:' + str(pid))
     if pid == 654:
@@ -648,6 +670,7 @@ else:
             assert app_digest(incoming) == staged['appDigest']
         else:
             assert app_digest(previous_app) == staged['appDigest']
+    if signing_fault: assert app_digest(staged_copy_path) == staged['appDigest'], 'A blocked update lost its staged copy'
     if fault == 'stable-digest-changed' or bootstrap_digest_fault or signing_fault:
         assert 'restart-previous' not in events
         assert 'candidate-launch' not in events
@@ -727,8 +750,13 @@ else:
         assert (profile / 'opaque').read_text() == ('advanced-profile' if 'candidate-launch' in events else 'same-host-profile')
         assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
         assert not os.path.lexists(runtime_previous.parent)
-        if 'candidate-launch' in events:
-            assert pathlib.Path(journal['incomingBundle']).joinpath('Contents/MacOS/Jones').read_text() == 'candidate-executable'
+        # A settled rollback leaves no second app beside the installed one, except what it did not make or could not remove.
+        if fault == 'copy-occupied': assert (staged_copy_path / 'keep').read_text() == 'not-this-update'
+        elif fault == 'copy-removal-failed': assert app_digest(staged_copy_path) == staged['appDigest'] and events.count('copy-removal-refused') == 1
+        else: assert not os.path.lexists(staged_copy_path), 'A settled rollback left its staged copy beside the app'
+        if fault in ('copy-partial', 'copy-occupied'): assert events[-1] == 'restart-previous' and 'candidate-launch' not in events
+        if fault == 'copy-partial': assert 'copy-stopped' in events
+        if fault == 'copy-removal-failed': assert events[-1] == 'restart-previous' and 'relaunch' not in journal
         if 'preEffect' not in journal and fault not in ('snapshot-failed', 'snapshot-restart-refused', 'state-grew'):
             with sqlite3.connect(tx / 'advanced-state' / 'state.sqlite') as db:
                 assert db.execute('SELECT value FROM identity').fetchone()[0] == ('previous-state' if fault.startswith('bundle-') else 'advanced-state')
@@ -3378,6 +3406,8 @@ with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_l
         assert read(tx / 'journal.json')['phase'] == 'rolled-back'
         live_bindings = {path: path.read_bytes() for path in (selection_path, attempt_path)}
         live_transaction = tx
+        # The journal still names the removed copy; neither cleanup may refuse over it.
+        assert 'incomingBundle' in read(tx / 'journal.json') and not os.path.lexists(read(tx / 'journal.json')['incomingBundle'])
         if retirement_fault != 'stage':
             tx = historical_warm('8' * 64, dict(expected, generation='historical', transactionId='bootstrap'), live_transaction)
             transaction_id = tx.name
@@ -4258,6 +4288,9 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
     ["authority-retention-sync", "blocked"],
     ["authority-advance-failed", "blocked"],
     ["authority-advance-lost", "blocked"],
+    ["copy-partial", "rolled-back"],
+    ["copy-occupied", "rolled-back"],
+    ["copy-removal-failed", "rolled-back"],
     ["bundle-denied", "rolled-back"],
     ["bundle-second-rename-denied", "rolled-back"],
     ["retained-removed", "blocked"],

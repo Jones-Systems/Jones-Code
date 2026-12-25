@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { useState, type CSSProperties } from "react";
-import { SettingsSection } from "../../components/settings/settingsLayout";
+import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -17,6 +17,7 @@ import { sidebarAppearanceScope, type SidebarAppearance } from "./model";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
 import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
 import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
+import { ThreadStatusIconControls } from "./ThreadStatusIconControls";
 import {
   THREAD_BOARD_MEASUREMENTS,
   ThreadBoardColor,
@@ -30,6 +31,8 @@ import { useSidebarAppearanceStore } from "./useSidebarAppearanceStore";
 import { useThreadBoardAppearanceControls } from "./useThreadBoardAppearance";
 import "./sidebarAppearance.cards.css";
 import "./sidebarAppearance.workstreams.css";
+
+const STATUS_ICONS_ANCHOR = "thread-status-icons";
 
 const measurementGroups = [
   {
@@ -527,6 +530,7 @@ export function ThreadBoardAppearanceSettings() {
   const { appearance, set, patch, reset, saveFailed } = useThreadBoardAppearanceControls();
   const { stored: sidebar } = useSidebarAppearanceStore();
   const [message, setMessage] = useState("");
+  const statusIconsTarget = useSettingsSearchTarget<HTMLFieldSetElement>(STATUS_ICONS_ANCHOR);
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: namedClipboardTarget("thread board appearance settings"),
     onCopy: () => setMessage("Appearance settings copied."),
@@ -580,6 +584,19 @@ export function ThreadBoardAppearanceSettings() {
             <ThreadBoardPreview board={appearance} sidebar={sidebar} />
           </aside>
           <div className="@container/controls min-w-0 space-y-6 @min-[48rem]/board:col-start-1 @min-[48rem]/board:row-start-1">
+            <fieldset
+              id={STATUS_ICONS_ANCHOR}
+              ref={statusIconsTarget}
+              tabIndex={-1}
+              className="min-w-0 border-t border-border pb-1"
+            >
+              <legend className="pr-2 text-sm font-semibold">
+                <T>Status icons</T>
+              </legend>
+              <div className="pt-3">
+                <ThreadStatusIconControls appearance={appearance} onSet={set} />
+              </div>
+            </fieldset>
             <fieldset className="min-w-0 border-t border-border pb-1">
               <legend className="pr-2 text-sm font-semibold">
                 <T>Status filter pills</T>

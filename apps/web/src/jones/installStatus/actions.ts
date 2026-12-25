@@ -137,6 +137,20 @@ function latestPanelOperation(device: JonesInstallPlanDevice, archived: boolean)
   return operations.find(operationOutstanding) ?? operations.at(-1);
 }
 
+/**
+ * Compares the active-plan state of a single device across a user confirmation window so peer
+ * devices reporting progress (which bumps whole-plan `plan.revision`) do not abort this device.
+ */
+function sameActiveDeviceState(before: JonesInstallPlanDevice, after: JonesInstallPlanDevice) {
+  return (
+    after.addedAt === before.addedAt &&
+    after.ended === undefined &&
+    after.verifiedElsewhere === undefined &&
+    after.archivedOperationCount === before.archivedOperationCount &&
+    JSON.stringify(deviceActiveOperations(before)) === JSON.stringify(deviceActiveOperations(after))
+  );
+}
+
 export function canFenceArchivedOperation(operation: JonesInstallPlanHostOperation, now: number) {
   return (
     (operation.request.kind === "plan-directive"
@@ -1365,12 +1379,17 @@ export async function performPanelAction(
 
   if (target.archived || target.preview !== undefined)
     throw new Error("Select the current plan to change the queue.");
+  const activeDeviceAction = action === "download" || action === "install";
   const readDisplayed = async (displayed: PanelActionTarget) => {
     const { state, plan } = await readWritableTarget(binding, displayed);
+    if (activeDeviceAction && plan.cancelled === true)
+      throw new Error("This update plan or attempt changed. Refresh Install status.");
     const device = plan.devices.find((d) => d.environmentId === environmentId);
     if (
       device?.membership !== "selected" ||
       device.abandoning ||
+      (activeDeviceAction &&
+        (device.ended !== undefined || device.verifiedElsewhere !== undefined)) ||
       (target.operationId !== undefined &&
         target.operationId !== (latestPanelOperation(device, false)?.operationId ?? null))
     )
@@ -1400,9 +1419,11 @@ export async function performPanelAction(
       );
     return;
   }
-  if (action !== "download" && action !== "install")
-    throw new Error("This action is only available on Laptop.");
-  const { plan, device } = await readDisplayed(target);
+  if (!activeDeviceAction) throw new Error("This action is only available on Laptop.");
+  // Another device's progress raises the plan's revision, so only what was shown can refuse here.
+  const { plan, device } = await readDisplayed(
+    target.shown === undefined ? { planId: target.planId, archived: false } : target,
+  );
   const observed = await services.observe(environmentId);
   const host = executorHostFor(binding, device, overrides);
   const authority = () => currentPlanHostAuthority(binding, device);
@@ -1435,40 +1456,45 @@ export async function performPanelAction(
     (!isNativeJonesInstallReview(nativeReview) || nativeReview.stagedHandle !== target.stagedHandle)
   )
     throw new Error("The displayed stage changed or its native review is unavailable.");
-  const { claim, result } = await requestLatestPlan(async () => {
-    const refreshed = await readDisplayed({
-      ...target,
-      expectedRevision: plan.revision,
-      shown: plan,
-    });
-    const live = authority();
-    const latest = live.status;
-    if (live.enrollment === "route-changed")
-      throw new Error(operationAdmissionMessage("admission-route-changed"));
-    if (
-      !live.canDispatch ||
-      !allowsOperationRecovery(live.enrollment, "start") ||
-      latest?.installedSource === undefined ||
-      (action === "install" && latest.stagedHandle !== target.stagedHandle)
-    )
-      throw new Error(
-        "Permission, capability, or the staged build changed. Review the device again.",
-      );
-    const claim = {
-      type: "claim" as const,
-      planId: target.planId,
-      environmentId,
-      claimant: `window:${claimantId()}`,
-      step: action,
-      explicit: true,
-      action: proposed.action,
-      ...revisionFor(refreshed.state, refreshed.plan),
-      ...claimAdmission(refreshed.state, live),
-      ...(nativeReview === undefined ? {} : { review: nativeReview }),
-      expectedInstalledSource: latest.installedSource.sha,
-    };
-    return { claim, result: await requestInstallPlan(claim, binding) };
+  const refreshed = await readWritableTarget(binding, {
+    planId: target.planId,
+    archived: false,
+    expectedRevision: plan.revision,
+    shown: plan,
   });
+  const refreshedDevice = issuedDevice(refreshed.plan, plan, device);
+  if (
+    refreshed.plan.cancelled === true ||
+    refreshedDevice === undefined ||
+    !sameActiveDeviceState(device, refreshedDevice)
+  )
+    throw new Error("This update plan or attempt changed. Refresh Install status.");
+  const live = authority();
+  const latest = live.status;
+  if (live.enrollment === "route-changed")
+    throw new Error(operationAdmissionMessage("admission-route-changed"));
+  if (
+    !live.canDispatch ||
+    !allowsOperationRecovery(live.enrollment, "start") ||
+    latest?.installedSource === undefined ||
+    (action === "install" && latest.stagedHandle !== target.stagedHandle)
+  )
+    throw new Error(
+      "Permission, capability, or the staged build changed. Review the device again.",
+    );
+  const claim = {
+    type: "claim" as const,
+    planId: target.planId,
+    environmentId,
+    claimant: `window:${claimantId()}`,
+    step: action,
+    explicit: true,
+    action: proposed.action,
+    ...claimAdmission(refreshed.state, live),
+    ...(nativeReview === undefined ? {} : { review: nativeReview }),
+    expectedInstalledSource: latest.installedSource.sha,
+  };
+  const result = await requestInstallPlan(claim, binding);
   requireWritablePlan(binding, result);
   const grant = result.grant;
   if (
@@ -1478,7 +1504,8 @@ export async function performPanelAction(
   )
     throw new Error("The native grant does not match this attempt.");
   const grantedInput = grant.request.input;
-  const issue = () => planStartIssue(binding, plan, device, grant, claim, grantedInput);
+  const issue = () =>
+    planStartIssue(binding, refreshed.plan, refreshedDevice, grant, claim, grantedInput);
   const initialIssue = issue();
   if (initialIssue !== undefined) throw new Error(initialIssue);
   const executed = await executeJonesAction({
@@ -1490,7 +1517,14 @@ export async function performPanelAction(
       ...host,
       planGate: async () => ({ kind: "grant", grant }),
       start: async (input, beforeSend) => {
-        const currentIssue = planStartIssue(binding, plan, device, grant, claim, input);
+        const currentIssue = planStartIssue(
+          binding,
+          refreshed.plan,
+          refreshedDevice,
+          grant,
+          claim,
+          input,
+        );
         if (currentIssue !== undefined) throw new JonesOperationNotSentError({});
         const receipt = await services.operation(environmentId, {
           action: "operationStart",
