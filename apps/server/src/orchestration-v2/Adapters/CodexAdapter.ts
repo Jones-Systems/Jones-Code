@@ -19,6 +19,7 @@ import {
   historyInjectionRejection,
 } from "../../jones/provider/codex/HistoryDeliveryOutcome.ts";
 import { codexCommandApprovalOptions } from "../../jones/threadMonitor/codexCommandApprovalOptions.ts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { GoalNotificationNotDelivered } from "../../jones/goals/GoalNotificationDelivery.ts";
@@ -5254,6 +5255,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const emitProviderEvent = Effect.fn("CodexAdapter.emitProviderEvent")(
           (event: ProviderAdapterEvent, capturedTurn?: ActiveCodexTurnContext) =>
             Effect.gen(function* () {
+              yield* Effect.annotateCurrentSpan(routineSpan);
               const producer = (yield* CodexProducerContext) ?? currentProducer;
               if (!(yield* canEmitFor(producer))) return;
               if (event.type === "runtime_identity.observed") {

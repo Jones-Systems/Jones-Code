@@ -16,7 +16,6 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import packageJson from "../package.json" with { type: "json" };
 import type { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
-import type { appCommand } from "./cli/app.ts";
 import type { authCommand } from "./cli/auth.ts";
 import type { browserCommand } from "./cli/browser.ts";
 import type { claudeHistoryCommand } from "./cli/claudeHistory.ts";
@@ -53,6 +52,7 @@ import {
 } from "./outboundHttp.ts";
 import type { routingCommand } from "./jones/cli/accountRouting.ts";
 import type { settingsCommand } from "./jones/cli/settings.ts";
+import type { jonesAppCommand } from "./jones/performance/appProfileCli.ts";
 import type { requestsCommand } from "./jones/remoteAdmissionIntegration/requestManagementCli.ts";
 import type { checklistCommand } from "./jones/threadChecklists/cli.ts";
 
@@ -133,7 +133,7 @@ type LoadedCliSubcommand =
   | typeof acpMcpCallCommand
   | typeof startCommand
   | typeof serveCommand
-  | typeof appCommand
+  | typeof jonesAppCommand
   | typeof pairCommand
   | typeof authCommand
   | typeof environmentCommand
@@ -212,7 +212,7 @@ function makeSubcommandEntries(
     {
       name: "app",
       description: "Open a project in the running T3 Code desktop app.",
-      load: () => import("./cli/app.ts").then((m) => m.appCommand),
+      load: () => import("./jones/performance/appProfileCli.ts").then((m) => m.jonesAppCommand),
     },
     {
       name: "pair",

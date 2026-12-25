@@ -1,4 +1,5 @@
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { isPrivateSignInShown } from "~/jones/previewPrivacy/privateSignInTyping";
 import { eventDocument, isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { splitTransferredFiles } from "./workspaceFileDrop";
 
@@ -118,6 +119,7 @@ export function shouldRedirectInputToComposer(event: Event): boolean {
   const doc = eventDocument(event);
   if (doc.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return false;
   if (doc.querySelector('[data-chat-column-maximized-away="true"]')) return false;
+  if (isPrivateSignInShown(doc)) return false;
   return true;
 }
 
