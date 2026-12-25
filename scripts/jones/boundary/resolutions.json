@@ -171,7 +171,7 @@
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "8cdfb00c198aeba3c2dcdf039ddb7f7bf307997524b2ef90a162e2ab7ae6aea6"
+          "sha256": "d464237ecd9efa48f0b547d86b13067690c35a68e032d06a09838ad0a2daabd0"
         }
       ],
       "targets": []
