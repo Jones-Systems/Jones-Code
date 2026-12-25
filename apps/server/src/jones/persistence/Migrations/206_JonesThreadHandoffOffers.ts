@@ -7,11 +7,12 @@ export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE TABLE jones_thread_handoff_offers (
     owner TEXT NOT NULL,
+    environment_id TEXT NOT NULL,
     request_key TEXT NOT NULL,
     input_json TEXT NOT NULL,
     message TEXT NOT NULL,
     handoff_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    PRIMARY KEY (owner, request_key)
+    PRIMARY KEY (owner, environment_id, request_key)
   ) STRICT`;
 });

@@ -175,8 +175,13 @@ const make = Effect.gen(function* () {
     const offer = yield* links
       .offer({
         owner: callerKeyNamespace(scope),
-        requestKey: input.clientRequestId,
-        input: canonicalJson({ ...input, sourceRefs: handoff.sourceRefs }),
+        environmentId: destinationEnvironmentId,
+        requestKey: handoffRequestKey(input.clientRequestId, input.to.type === "existing"),
+        input: canonicalJson({
+          ...input,
+          to: { ...input.to, environmentId: destinationEnvironmentId },
+          sourceRefs: handoff.sourceRefs,
+        }),
         handoff,
         message: initialText,
       })
@@ -201,7 +206,7 @@ const make = Effect.gen(function* () {
           environmentId: remote ? destinationEnvironmentId : null,
         },
         delivery: "rejected",
-        detail: "This key already named another handoff, so nothing was sent. Use a new key.",
+        detail: "This key belongs to a different request, so nothing was sent. Use a new key.",
       };
     handoff = offer.handoff;
     initialText = offer.message;

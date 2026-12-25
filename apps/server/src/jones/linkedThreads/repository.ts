@@ -129,6 +129,9 @@ const encodeHandoff = Schema.encodeSync(Schema.fromJsonString(LinkedThreadHandof
 export interface HandoffOffer {
   /** The calling thread's key namespace, so callers cannot meet each other's keys. */
   readonly owner: string;
+  /** Where it goes. Each computer keeps its own keys. */
+  readonly environmentId: EnvironmentId;
+  /** The key it is sent with, so a new thread and a message to one cannot meet. */
   readonly requestKey: string;
   /** What the caller asked for. Titles and labels read here may change between retries. */
   readonly input: string;
@@ -140,6 +143,7 @@ export const offer = Effect.fn("LinkedThreadsRepository.offer")(function* (value
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT OR IGNORE INTO jones_thread_handoff_offers ${sql.insert({
     owner: value.owner,
+    environment_id: value.environmentId,
     request_key: value.requestKey,
     input_json: value.input,
     message: value.message,
@@ -148,7 +152,8 @@ export const offer = Effect.fn("LinkedThreadsRepository.offer")(function* (value
   })}`;
   const [row] = yield* sql<{ input_json: string; message: string; handoff_json: string }>`
     SELECT input_json, message, handoff_json FROM jones_thread_handoff_offers
-    WHERE owner = ${value.owner} AND request_key = ${value.requestKey}`;
+    WHERE owner = ${value.owner} AND environment_id = ${value.environmentId}
+      AND request_key = ${value.requestKey}`;
   if (row === undefined) return yield* storageFailure();
   if (row.input_json !== value.input) return null;
   const handoff = yield* Effect.try({

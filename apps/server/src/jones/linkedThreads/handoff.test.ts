@@ -195,8 +195,9 @@ function fixture(
       ? Layer.mock(Links.LinkedThreads)({
           offer: (value) =>
             Effect.sync(() => {
-              const first = offers.get(value.requestKey) ?? value;
-              offers.set(value.requestKey, first);
+              const key = [value.owner, value.environmentId, value.requestKey].join("\n");
+              const first = offers.get(key) ?? value;
+              offers.set(key, first);
               return first.input === value.input ? first : null;
             }),
           link: (_actor, value) => {

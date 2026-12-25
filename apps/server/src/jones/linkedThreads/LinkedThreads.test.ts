@@ -142,13 +142,21 @@ it.effect("a key keeps its first handoff, and an older one never replaces a newe
       });
       const older = handoff("Older", "2026-12-25T01:00:00.000Z");
       const newer = handoff("Newer", "2026-12-25T02:00:00.000Z");
-      const offer = { owner: "thread:a", requestKey: "key", input: "older", message: "Older text" };
+      const offer = {
+        owner: "thread:a",
+        environmentId: here,
+        requestKey: "key",
+        input: "older",
+        message: "Older text",
+      };
       const first = { handoff: older, message: "Older text" };
       expect(yield* service.offer({ ...offer, handoff: older })).toEqual(first);
       const renamed = { ...offer, handoff: newer, message: "Renamed text" };
       expect(yield* service.offer(renamed)).toEqual(first);
       expect(yield* service.offer({ ...renamed, input: "newer" })).toBeNull();
       expect((yield* service.offer({ ...renamed, owner: "thread:c" }))?.handoff).toEqual(newer);
+      const elsewhere = { ...renamed, environmentId: away };
+      expect((yield* service.offer(elsewhere))?.handoff).toEqual(newer);
 
       const link = (value: LinkedThreadHandoff) =>
         service.link(user, {
