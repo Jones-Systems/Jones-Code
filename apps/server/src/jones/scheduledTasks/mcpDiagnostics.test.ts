@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -142,27 +142,15 @@ it.effect("creates a gated task, then keeps, replaces and clears its gate", () =
     expect(yield* stored).toMatchObject({ title: "Renamed", gateScript: "./check.sh" });
 
     // One call, one save: the task is never enabled with the old gate.
-    const saves: Array<unknown> = [];
-    const watched = yield* Mcp.OrchestratorMcpService.pipe(
-      Effect.provide(Mcp.layer),
-      Effect.provideService(
-        Schedules.ScheduledTaskService,
-        Schedules.ScheduledTaskService.of({
-          ...schedules,
-          upsert: (input) =>
-            Effect.suspend(() => {
-              saves.push(input);
-              return schedules.upsert(input);
-            }),
-        }),
-      ),
-    );
-    yield* watched.updateScheduledTask(client, {
+    using saves = vi.spyOn(schedules, "upsert");
+    yield* mcp.updateScheduledTask(client, {
       scheduledTaskId,
       gateScript: "./other.sh",
       enabled: true,
     });
-    expect(saves).toHaveLength(1);
+    expect(saves).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ enabled: true, gateScript: "./other.sh" }),
+    );
     expect(yield* stored).toMatchObject({ enabled: true, gateScript: "./other.sh" });
 
     // The list shows the gate and why it last stopped a run.
