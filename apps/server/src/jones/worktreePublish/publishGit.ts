@@ -1452,15 +1452,19 @@ export async function reclaimFastForwardLocalBranch(input: {
   const early = await findObstacle();
   if (early !== null) return early;
   const destination = await resolvePushRemote(git, root, branch);
+  const pushedTip = await readRemoteRefOid(root, destination, fullRef);
   await runNetworkGit(root, ["fetch", "--", DESTINATION, fullRef], { destination });
   const fetched = openGit();
-  if ((await readCommit(fetched, root, releaseSha)) === null) {
+  const contains = async (tip: string | null, sha: string) =>
+    tip !== null &&
+    (await readCommit(fetched, root, tip)) !== null &&
+    (await readCommit(fetched, root, sha)) !== null &&
+    (await fetched.text(root, ["rev-list", "-1", sha, `^${tip}`], { limit: 256 })).trim() === "";
+  // The commit can also be here because another local branch has it.
+  if (!(await contains(pushedTip, releaseSha))) {
     return skip(`The released commit (${releaseSha.slice(0, 8)}) is not on the pushed branch`);
   }
-  const missing = await fetched.text(root, ["rev-list", "-1", handoffSha, `^${releaseSha}`], {
-    limit: 256,
-  });
-  if (missing.trim() !== "") {
+  if (!(await contains(releaseSha, handoffSha))) {
     return skip(`The released commit (${releaseSha.slice(0, 8)}) does not build on the handoff`);
   }
   return (
