@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { WORKTREE_PUBLISH_OUTCOME_UNKNOWN } from "@t3tools/contracts/jones/worktreePublish";
 import type {
   WorktreePublishActiveConsumer,
   WorktreePublishDecision,
@@ -15,6 +16,7 @@ import type {
   WorktreePublishPeerSubmitInput,
   WorktreePublishPolicySnapshot,
   WorktreePublishPolicyUpdateInput,
+  WorktreePublishPreflight,
   WorktreePublishReclaimInput,
   WorktreePublishReclaimResult,
   WorktreePublishResult,
@@ -36,7 +38,7 @@ import { protectedRoots } from "../workspaceInspection/disclosure.ts";
 import { makeBoundedGit } from "../workspaceInspection/git.ts";
 import { resolveWorktrees } from "../workspaceInspection/worktrees.ts";
 import {
-  compareRemoteRef,
+  readEarlierPush,
   computeCommonDirDigest,
   inspectCheckoutForPublish,
   pushCleanBranch,
@@ -54,6 +56,16 @@ import {
 const PENDING_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const MAX_PENDING_PER_SESSION = 5;
 const MAX_REQUESTS_PER_HOUR = 20;
+/** Something changed between the review and the push, so nothing was sent. */
+const CHANGED_SINCE_REVIEW = new Set([
+  "stale_preflight",
+  "remote_default_changed",
+  "remote_tip_changed",
+  "unpushed_commits_changed",
+]);
+
+/** What a card showed at most before it could open the whole list. */
+const OLDER_CARD = { commits: 8, files: 12 };
 
 export class WorktreePublishError extends Schema.TaggedError<WorktreePublishError>()(
   "WorktreePublishError",
@@ -495,7 +507,9 @@ const make = Effect.gen(function* () {
       readonly stored: StoredWorktreePublishRequest;
       readonly decision: Exclude<WorktreePublishDecision, "deny">;
       readonly decidedBy: "owner" | "policy";
-      readonly expectedBindingDigest?: string | undefined;
+      /** What was approved; undefined when an older client did not say. */
+      readonly expectedBindingDigest: string | undefined;
+      readonly fullListAvailable: boolean;
       readonly approvedUntrackedPaths: readonly string[];
     }): Effect.fn.Return<WorktreePublishOwnerDecideResult, WorktreePublishError> {
       return yield* executeGate.withPermits(1)(
@@ -516,22 +530,38 @@ const make = Effect.gen(function* () {
             });
           }
 
-          const { resolved, inspection } = yield* runPreflightForStored(latest);
-          const { preflight } = inspection;
-
-          // TOCTOU binding digest verification for owner approvals
-          if (
-            input.expectedBindingDigest !== undefined &&
-            preflight.bindingDigest !== input.expectedBindingDigest
+          const askAgain = Effect.fn("WorktreePublish.askAgain")(function* (
+            current: WorktreePublishPreflight,
           ) {
             const refreshed = yield* store
               .savePreflight({
                 requestId: latest.item.requestId,
-                preflight,
+                preflight: current,
                 incrementStale: true,
               })
               .pipe(Effect.mapError(mapSqlError));
             return { item: refreshed!.item, stale: true };
+          });
+
+          const { resolved, inspection } = yield* runPreflightForStored(latest);
+          const { preflight } = inspection;
+
+          // Every approval names the review it is for. Anything else gets the current one back.
+          if (preflight.bindingDigest !== input.expectedBindingDigest) {
+            return yield* askAgain(preflight);
+          }
+          const { stagedFiles, stagedCount, unstagedFiles, unstagedCount } = preflight;
+          if (
+            !input.fullListAvailable &&
+            (preflight.unpushedCount > OLDER_CARD.commits ||
+              (input.decision === "push_wip_snapshot" &&
+                Math.max(stagedCount ?? 0, unstagedCount ?? 0) > OLDER_CARD.files))
+          ) {
+            return yield* new WorktreePublishError({
+              code: "precondition_failed",
+              reason:
+                "This version of the app does not show everything that would be sent. Nothing was published. Update the app, then review the request again.",
+            });
           }
 
           // Validate preconditions
@@ -544,13 +574,14 @@ const make = Effect.gen(function* () {
           if (
             preflight.branch === null ||
             preflight.headSha === null ||
-            preflight.remoteName === null
+            inspection.destination === null
           ) {
             return yield* new WorktreePublishError({
               code: "precondition_failed",
               reason: "Checkout requires a named branch, commit, and configured push remote.",
             });
           }
+          const destination = inspection.destination;
           const commitSecrets = preflight.secretWarnings.filter((w) => w.source === "commit");
           if (commitSecrets.length > 0) {
             return yield* new WorktreePublishError({
@@ -606,6 +637,17 @@ const make = Effect.gen(function* () {
             }
           }
 
+          if (
+            input.decision === "push_wip_snapshot" &&
+            (stagedFiles.length !== stagedCount || unstagedFiles.length !== unstagedCount)
+          ) {
+            return yield* new WorktreePublishError({
+              code: "precondition_failed",
+              reason:
+                "A snapshot would send more changed files than a review can list. Commit some of them first.",
+            });
+          }
+
           // Validate approved untracked paths are strictly a subset of safe candidates
           const safeUntrackedSet = new Set(preflight.untrackedCandidates.map((c) => c.path));
           const validatedUntracked: string[] = [];
@@ -632,6 +674,7 @@ const make = Effect.gen(function* () {
               approvedUntrackedPaths:
                 input.decision === "push_wip_snapshot" ? validatedUntracked : [],
               preflight,
+              destinationFingerprint: destination.fingerprint,
               fencedBranch: publishesBranch
                 ? { commonDirDigest: inspection.commonDirDigest, branchRef }
                 : null,
@@ -680,16 +723,18 @@ const make = Effect.gen(function* () {
                     requestId: latest.item.requestId,
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
-                    remoteName: preflight.remoteName!,
+                    destination,
+                    defaultBranch: inspection.defaultBranch,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
+                    reviewedCommits: preflight.unpushedSubjects,
+                    content: inspection.content,
                     approvedUntrackedPaths: validatedUntracked,
-                    expectedFileStats: inspection.fileStatFingerprints,
                   });
                   return {
-                    repository: inspection.repositoryFingerprint!,
-                    remoteName: preflight.remoteName!,
-                    remoteDisplay: preflight.remoteDisplay!,
+                    repository: destination.repositoryFingerprint,
+                    remoteName: destination.remoteName,
+                    remoteDisplay: destination.remoteDisplay,
                     ref: wip.fullRef,
                     branch: preflight.branch!,
                     sha: wip.workingCommit,
@@ -698,24 +743,27 @@ const make = Effect.gen(function* () {
                     workingCommit: wip.workingCommit,
                     mode: "wip_snapshot",
                     ownership: "origin",
-                    omissionCounts: wip.omissionCounts,
-                    includedUntrackedCount: wip.includedUntrackedCount,
+                    omissionCounts: inspection.content.omissionCounts,
+                    includedUntrackedCount: validatedUntracked.length,
                     publishedAt,
                     fenceId: null,
                     fenceGeneration: null,
+                    ...(wip.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
                   };
                 }
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
-                  remoteName: preflight.remoteName!,
+                  destination,
+                  defaultBranch: inspection.defaultBranch,
                   branch: preflight.branch!,
                   pinnedHeadSha: preflight.headSha!,
+                  reviewedCommits: preflight.unpushedSubjects,
                   expectedRemoteTipSha: preflight.remoteTipSha,
                 });
                 return {
-                  repository: inspection.repositoryFingerprint!,
-                  remoteName: preflight.remoteName!,
-                  remoteDisplay: preflight.remoteDisplay!,
+                  repository: destination.repositoryFingerprint,
+                  remoteName: destination.remoteName,
+                  remoteDisplay: destination.remoteDisplay,
                   ref: pushed.fullRef,
                   branch: preflight.branch!,
                   sha: pushed.verifiedSha,
@@ -731,6 +779,7 @@ const make = Effect.gen(function* () {
                   publishedAt,
                   fenceId: null,
                   fenceGeneration: null,
+                  ...(pushed.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
                 };
               },
               // An unexpected failure cannot say whether the push was sent.
@@ -749,7 +798,7 @@ const make = Effect.gen(function* () {
             const gitErr = pushAttempt.failure;
             // A branch push that may have reached the remote stays executing with its fence,
             // so recovery can read the remote and settle it. A WIP transfer ref has no
-            // such recovery; its failure is settled now.
+            // such recovery and is settled now.
             if (publishesBranch && gitErr.remoteOutcome === "unknown") {
               yield* Effect.logWarning("WorktreePublish push outcome is unknown", {
                 requestId: latest.item.requestId,
@@ -762,10 +811,22 @@ const make = Effect.gen(function* () {
                 ),
               });
             }
+            // A snapshot's branch that is taken stays taken, so a new review could not help.
+            const canAskAgain = publishesBranch || gitErr.code !== "remote_tip_changed";
+            if (CHANGED_SINCE_REVIEW.has(gitErr.code) && canAskAgain) {
+              yield* store
+                .returnToPending(latest.item.requestId)
+                .pipe(Effect.mapError(mapSqlError));
+              const current = yield* runPreflightForStored(latest);
+              return yield* askAgain(current.inspection.preflight);
+            }
             yield* store
               .finalizeFailedExecution({
                 requestId: latest.item.requestId,
-                failureCode: gitErr.code,
+                failureCode:
+                  gitErr.remoteOutcome === "unknown"
+                    ? WORKTREE_PUBLISH_OUTCOME_UNKNOWN
+                    : gitErr.code,
                 fenceId: fence?.fenceId ?? null,
               })
               .pipe(
@@ -786,7 +847,7 @@ const make = Effect.gen(function* () {
                 ),
               );
             return yield* new WorktreePublishError({
-              code: gitErr.code === "stale_preflight" ? "conflict" : "git_failed",
+              code: "git_failed",
               reason: gitErr.message,
             });
           }
@@ -929,7 +990,7 @@ const make = Effect.gen(function* () {
     if (canAttemptAuto) {
       const preflighted = yield* Effect.result(runPreflightForStored(stored));
       if (preflighted._tag === "Success") {
-        const { preflight } = preflighted.success.inspection;
+        const { preflight, defaultBranch } = preflighted.success.inspection;
         yield* store
           .savePreflight({ requestId: stored.item.requestId, preflight })
           .pipe(Effect.ignore);
@@ -937,6 +998,8 @@ const make = Effect.gen(function* () {
         const safeCommon =
           preflight.blockers.length === 0 &&
           preflight.existingFence === null &&
+          // Only the owner decides for a repository that does not say which branch is its default.
+          defaultBranch !== null &&
           !preflight.isDefaultBranch &&
           preflight.secretWarnings.length === 0 &&
           preflight.untrackedCandidates.length === 0 &&
@@ -962,6 +1025,8 @@ const make = Effect.gen(function* () {
               decision: autoDecision,
               decidedBy: "policy",
               expectedBindingDigest: preflight.bindingDigest,
+              // The policy decides without a card.
+              fullListAvailable: true,
               approvedUntrackedPaths: [],
             }),
           );
@@ -1106,6 +1171,31 @@ const make = Effect.gen(function* () {
     return found.item;
   });
 
+  /**
+   * Lets the owner end a request whose outcome recovery cannot read. Holding the execute gate waits
+   * for a push that is still running here, which then settles the request itself.
+   */
+  const closeInterruptedRequest = Effect.fn("WorktreePublish.closeInterruptedRequest")(
+    function* (requestId: string) {
+      const latest = yield* store.findById(requestId);
+      if (latest?.item.status !== "executing") {
+        return yield* new WorktreePublishError({
+          code: "conflict",
+          reason: `Publish request is already ${latest?.item.status ?? "gone"}.`,
+        });
+      }
+      const fence = yield* store.findFenceByRequestId(requestId);
+      const closed = yield* store.finalizeFailedExecution({
+        requestId,
+        failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
+        fenceId: fence?.fenceId ?? null,
+      });
+      return { item: (closed ?? latest).item, stale: false };
+    },
+    executeGate.withPermits(1),
+    Effect.mapError((error) => (error._tag === "WorktreePublishError" ? error : mapSqlError())),
+  );
+
   const decideOwnerRequest: WorktreePublish["Service"]["decideOwnerRequest"] = Effect.fn(
     "WorktreePublish.decideOwnerRequest",
   )(function* (requestId, input) {
@@ -1116,6 +1206,9 @@ const make = Effect.gen(function* () {
         code: "not_found",
         reason: "Publish request not found.",
       });
+    }
+    if (input.decision === "deny" && found.item.status === "executing") {
+      return yield* closeInterruptedRequest(requestId);
     }
     if (found.item.status !== "pending") {
       return yield* new WorktreePublishError({
@@ -1137,6 +1230,7 @@ const make = Effect.gen(function* () {
       decision: input.decision,
       decidedBy: "owner",
       expectedBindingDigest: input.expectedBindingDigest,
+      fullListAvailable: input.fullListAvailable === true,
       approvedUntrackedPaths: input.approvedUntrackedPaths ?? [],
     });
   });
@@ -1327,10 +1421,13 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.ignore);
       }
       const fence = yield* store.findFenceByRequestId(requestId).pipe(Effect.mapError(mapSqlError));
-      // Reconcile clean branch push if remote already has the pinned commit
+      // Reconcile clean branch push if remote already has the pinned commit. Nothing recorded says
+      // whether a snapshot was sent, or where an older server pushed a branch.
       const pf = stored.item.preflight;
+      let failureCode: string = WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
       if (
         (stored.item.decision === "push_branch" || stored.item.decision === "hand_over") &&
+        stored.destinationFingerprint !== null &&
         pf !== null &&
         pf.remoteName !== null &&
         pf.branch !== null &&
@@ -1348,17 +1445,24 @@ const make = Effect.gen(function* () {
           stored.item.checkoutId,
         ).pipe(Effect.mapError((error) => remoteUnknown(error.reason)));
         const remote = yield* Effect.promise(() =>
-          compareRemoteRef(
-            resolved.checkout.root,
-            pf.remoteName!,
-            `refs/heads/${pf.branch!}`,
-            pf.headSha!,
-          ),
+          readEarlierPush({
+            root: resolved.checkout.root,
+            remoteName: pf.remoteName!,
+            destinationFingerprint: stored.destinationFingerprint,
+            branch: pf.branch!,
+            headSha: pf.headSha!,
+            reviewedCommits: pf.unpushedSubjects,
+            sha: pf.headSha!,
+            fullRef: `refs/heads/${pf.branch!}`,
+            expectedTip: pf.remoteTipSha,
+          }),
         );
         if (remote === "unknown") {
-          return yield* remoteUnknown("the remote branch could not be read.");
+          return yield* remoteUnknown(
+            "the remote branch could not be read, or nothing proves the remote still pushes where it did.",
+          );
         }
-        if (remote === "matches") {
+        if (remote.arrived) {
           // A takeover counts as transferred only with its own fence verifiably held at
           // the pushed commit. Without that evidence the push stands, but ownership stays.
           let heldFence: WorktreeTakeoverFence | null = null;
@@ -1408,6 +1512,7 @@ const make = Effect.gen(function* () {
             publishedAt,
             fenceId: null,
             fenceGeneration: null,
+            ...(remote.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
           };
           yield* store
             .markPublished({
@@ -1417,13 +1522,14 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(mapSqlError));
           return;
         }
+        failureCode = "interrupted_during_publish";
       }
-      // The remote is readable and lacks the pinned commit, or the request did not push a
-      // branch: abort any preparing fence and fail the request together.
+      // The remote is readable and lacks the pinned commit, or nothing can ever tell: abort any
+      // preparing fence and settle the request together.
       yield* store
         .finalizeFailedExecution({
           requestId,
-          failureCode: "interrupted_during_publish",
+          failureCode,
           fenceId: fence?.fenceId ?? null,
         })
         .pipe(Effect.mapError(mapSqlError));

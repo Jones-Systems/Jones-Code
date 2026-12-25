@@ -82,6 +82,15 @@ export function remoteUrlFingerprint(rawUrl: string): string {
   return NodeCrypto.createHash("sha256").update(normalizeGitRemoteUrl(rawUrl)).digest("hex");
 }
 
+/**
+ * Names one exact push address. Letter case, the port and an SSH user can each lead to another
+ * repository, so they all count. A web login does not, and is left out.
+ */
+export function pushUrlFingerprint(pushUrl: string): string {
+  const address = pushUrl.replace(/^(https?:\/\/)[^/?#]*@/i, "$1");
+  return NodeCrypto.createHash("sha256").update(address).digest("hex");
+}
+
 export function inferRemoteVisibility(rawUrl: string): WorktreePublishVisibility {
   const trimmed = rawUrl.trim();
   if (
@@ -96,15 +105,14 @@ export function inferRemoteVisibility(rawUrl: string): WorktreePublishVisibility
 }
 
 export function isSupportedPushUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (trimmed === "" || /[\r\n\0]/.test(trimmed)) return false;
-  if (trimmed.startsWith("ext::")) return false;
-  if (/^https?:\/\//i.test(trimmed)) return true;
-  if (/^ssh:\/\//i.test(trimmed)) return true;
-  if (/^file:\/\//i.test(trimmed)) return true;
-  if (/^[^@\s/:]+@[^:\s]+:.+$/.test(trimmed)) return true;
+  if (/[\r\n\0]/.test(rawUrl)) return false;
+  if (rawUrl.startsWith("ext::")) return false;
+  if (/^https?:\/\//i.test(rawUrl)) return true;
+  if (/^ssh:\/\//i.test(rawUrl)) return true;
+  if (/^file:\/\//i.test(rawUrl)) return true;
+  if (/^[^@\s/:]+@[^:\s]+:.+$/.test(rawUrl)) return true;
   // Absolute or relative local filesystem path (bare repo remotes)
-  if (trimmed.startsWith("/") || trimmed.startsWith("./") || trimmed.startsWith("../")) return true;
+  if (rawUrl.startsWith("/") || rawUrl.startsWith("./") || rawUrl.startsWith("../")) return true;
   return false;
 }
 
