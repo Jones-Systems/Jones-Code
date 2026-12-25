@@ -163,6 +163,7 @@ overrides:
   electron-updater: 6.8.9
   "@opencode-ai/sdk": 1.15.13
   expo-modules-core: 58.1.0
+  expo-modules-jsi: 58.0.23
   # Keep jsdom's optional peer consistent so Vite+ has one test-runner instance.
   "@exodus/bytes>@noble/hashes": "1.8.0"
   # Earlier React Navigation declarations create a circular type alias in TypeScript 7.
@@ -320,6 +321,8 @@ patchedDependencies:
   # Android: a Compose host that requests layout in a mount (a new screen's app bar) is laid out
   # before that frame is drawn, instead of a frame later.
   expo-modules-core@58.1.0: patches/expo-modules-core@58.1.0.patch
+  # iOS: the xcodebuild nested in its script phase takes the job cap of a bounded local build.
+  expo-modules-jsi@58.0.23: patches/expo-modules-jsi@58.0.23.patch
   # Observe the owned host exit independently of descendants retaining its stdio.
   "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch
   app-builder-lib@26.16.1: patches/app-builder-lib@26.16.1.patch
