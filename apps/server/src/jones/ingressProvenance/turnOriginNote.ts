@@ -23,9 +23,6 @@ export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "rea
   Partial<Pick<IngressProvenanceService["Service"], "readBoundDispatcherThreadId">>;
 
 /**
- * Server-authored routing contract for owner turns in the bound Dispatcher thread. The general
- * orchestration instructions prefer delegated children, so without this note a Dispatcher runs
- * independent jobs itself or as hidden children instead of routing them to visible threads.
  * Dispatchers may skip the general startup documents, so every safety and routing rule they need
  * is here. It also overrides the routing rules that installed phone builds still send.
  */
