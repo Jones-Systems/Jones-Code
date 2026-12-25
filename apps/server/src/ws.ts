@@ -1971,6 +1971,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       input.acceptThreadRefresh === true && Option.isSome(dependencyChanges)
         ? yield* dependencyChanges.value.subscribe
         : undefined;
+    let baselineSequence = 0;
     const loadProjectMetadataSnapshot = Effect.fn("ws.orchestrationV2.loadProjectMetadataSnapshot")(
       function* (snapshotSequence: number) {
         const enriched = yield* enrichProjectShells(yield* projects.listShells());
@@ -2132,7 +2133,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                   for (const threadId of change.threadIds) {
                     requested.set(
                       threadId,
-                      Math.max(change.sequence, requested.get(threadId) ?? 0),
+                      Math.max(baselineSequence, change.sequence, requested.get(threadId) ?? 0),
                     );
                   }
                 }
@@ -2264,6 +2265,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const stream = yield* Effect.gen(function* () {
       if (input.afterSequence === undefined) {
         const loaded = yield* loadSnapshot();
+        baselineSequence = loaded.snapshot.snapshotSequence;
         return composeShellStreamWithEnrichment({
           initial: initialSnapshotItems(loaded),
           tail: completionThenLive(loaded.snapshot.snapshotSequence),
@@ -2279,6 +2281,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           ? Effect.succeed(snapshotRequired)
           : Effect.gen(function* () {
               const loaded = yield* loadSnapshot();
+              baselineSequence = loaded.snapshot.snapshotSequence;
               return composeShellStreamWithEnrichment({
                 initial: initialSnapshotItems(loaded),
                 tail: completionThenLive(loaded.snapshot.snapshotSequence),
@@ -2330,6 +2333,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         }
       }
       const loaded = yield* Fiber.join(projectMetadata);
+      baselineSequence = highWater;
       return composeShellStreamWithEnrichment({
         initial: initialEnrichmentItems({
           snapshot: loaded.snapshot,

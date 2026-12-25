@@ -306,7 +306,6 @@ export const make = Effect.gen(function* () {
             tool: "orchestrator_capabilities",
             arguments: {},
             limits,
-            reuseForSession: true,
             success: OrchestratorMcpCapabilitiesResult,
           });
           const observes =

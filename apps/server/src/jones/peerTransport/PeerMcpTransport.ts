@@ -553,17 +553,20 @@ export const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpTransport.call")(
     function* (input) {
       if (input.reuseForSession) {
-        if (input.expectedGeneration !== undefined) {
-          const held = answers.read(input.environmentId, input.expectedGeneration, input.tool);
+        const current = yield* links
+          .currentGeneration(input.environmentId)
+          .pipe(Effect.mapError(fromLinkError));
+        const cachedGeneration =
+          Option.isSome(current) &&
+          (input.expectedGeneration === undefined || current.value === input.expectedGeneration)
+            ? current.value
+            : undefined;
+        if (
+          cachedGeneration !== undefined &&
+          hasLiveSession(input.environmentId, cachedGeneration)
+        ) {
+          const held = answers.read(input.environmentId, cachedGeneration, input.tool);
           if (held !== undefined) return held.value as (typeof input.success)["Type"];
-        } else {
-          const current = yield* links
-            .currentGeneration(input.environmentId)
-            .pipe(Effect.mapError(fromLinkError));
-          if (Option.isSome(current) && hasLiveSession(input.environmentId, current.value)) {
-            const held = answers.read(input.environmentId, current.value, input.tool);
-            if (held !== undefined) return held.value as (typeof input.success)["Type"];
-          }
         }
       }
       let outcomeGeneration: string | undefined;

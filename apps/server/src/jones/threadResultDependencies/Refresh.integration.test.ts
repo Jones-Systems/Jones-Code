@@ -500,3 +500,123 @@ it.effect(
       }).pipe(Effect.provide(shellServices));
     }).pipe(Effect.provide(runtime)),
 );
+
+it.effect(
+  "pre-snapshot buffered dependency changes materialize at or above snapshotSequence instead of reusing stale cached versions",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const changes = yield* Changes.DependencyChanges;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const child = {
+        ...f.waiter,
+        lineage: {
+          rootThreadId: f.receiver.id,
+          parentThreadId: f.receiver.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const laterId = ThreadId.make("later-thread-for-seq");
+      yield* f.sink.write({
+        events: [f.event({ type: "thread.metadata-updated", threadId: child.id, payload: child })],
+      });
+      const enrichment = yield* PubSub.unbounded<Enrichment.ProjectEnrichmentChange>();
+      let armRace = false;
+      let seqBefore = 0;
+      let seqAfter = 0;
+      let materializationRef: Materialization.ShellMaterialization["Service"] | undefined;
+      const threadReads = Layer.mock(Threads.ThreadManagementService)({
+        readShellSnapshot: (options) => orchestrator.readShellSnapshot(options),
+        listActiveShellIndex: () => orchestrator.listActiveShellIndex(),
+        getThreadShell: (threadId) => orchestrator.getThreadShell(threadId),
+        listActiveSubagentThreadIds: () =>
+          f.projection.listActiveSubagentThreadIds().pipe(Effect.orDie),
+      });
+      const racingChanges = Layer.succeed(Changes.DependencyChanges, {
+        ...changes,
+        subscribe: Effect.gen(function* () {
+          const subscription = yield* changes.subscribe;
+          if (armRace) {
+            armRace = false;
+            seqBefore = yield* f.store.sequence;
+            // Publish a dependency change after subscribeOrchestrationV2Shell subscribed,
+            // let ShellMaterialization process invalidation, then warm ShellMaterialization.newest
+            // at seqBefore before advancing the event log.
+            yield* changes.publish({ threadIds: [child.id], sequence: seqBefore });
+            yield* Effect.yieldNow;
+            const reader = yield* materializationRef!.forSubscription;
+            const warmed = yield* reader.getManyVersioned([
+              { threadId: child.id, sequence: seqBefore },
+            ]);
+            assert.equal(warmed.get(child.id)?.version, seqBefore);
+            yield* f.sink.write({
+              events: [
+                f.event({
+                  type: "thread.created",
+                  threadId: laterId,
+                  payload: {
+                    ...f.waiter,
+                    id: laterId,
+                    title: "Later event",
+                    lineage: {
+                      parentThreadId: null,
+                      relationshipToParent: null,
+                      rootThreadId: laterId,
+                    },
+                  },
+                }),
+              ],
+            });
+            seqAfter = yield* f.store.sequence;
+          }
+          return subscription;
+        }).pipe(Effect.orDie),
+      });
+      const shellServices = Layer.mergeAll(
+        Materialization.layer.pipe(Layer.provide(threadReads), Layer.provide(Events.layer)),
+        racingChanges,
+        threadReads,
+        Events.layer,
+        Layer.mock(Projects.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
+        Layer.mock(ProjectService.ProjectService)({ getShell: () => Effect.succeedNone }),
+        Layer.mock(Enrichment.ProjectEnrichmentService)({
+          subscribeChanges: PubSub.subscribe(enrichment),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        materializationRef = yield* Materialization.ShellMaterialization;
+        armRace = true;
+        const output = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        const fiber = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const stream = yield* subscribeOrchestrationV2Shell({
+              omitIdleSubagents: true,
+              acceptThreadRefresh: true,
+              requestCompletionMarker: true,
+            });
+            yield* stream.pipe(Stream.runForEach((item) => Queue.offer(output, item)));
+          }),
+        ).pipe(Effect.forkScoped);
+        const initial = yield* Queue.take(output);
+        assert(initial.kind === "snapshot");
+        const snapshotSequence = initial.snapshot.snapshotSequence;
+        assert.isFalse(initial.snapshot.threads.some((thread) => thread.id === child.id));
+        assert.isAbove(snapshotSequence, seqBefore);
+        assert.equal(snapshotSequence, seqAfter);
+        assert.equal((yield* Queue.take(output)).kind, "synchronized");
+        yield* TestClock.adjust("25 millis");
+        const refreshed = Option.getOrThrow(
+          yield* Stream.fromQueue(output).pipe(
+            Stream.filter(
+              (item) => item.kind === "thread.refreshed" && item.thread.id === child.id,
+            ),
+            Stream.runHead,
+          ),
+        );
+        assert(refreshed.kind === "thread.refreshed");
+        assert.isAtLeast(refreshed.sequence, snapshotSequence);
+        assert.equal(refreshed.sequence, seqAfter);
+        yield* Fiber.interrupt(fiber);
+      }).pipe(Effect.provide(shellServices));
+    }).pipe(Effect.provide(runtime)),
+);
