@@ -730,6 +730,29 @@ const handle = ({ id, method, params = {} }) => {
     const refuse = () => write({ id, error: { code: -32600, message: "no active turn to steer" } });
     if (!active || params.threadId !== thread.id) return refuse();
     if (options["--steer"] === "refuse") return refuse();
+    // Codex records a message it reads as an item of the running turn, with the sender's id.
+    const read = () => {
+      const item = {
+        type: "userMessage",
+        id: NodeCrypto.randomUUID(),
+        clientId: params.clientUserMessageId,
+        content: params.input,
+      };
+      active.items.push(item);
+      persist();
+      trace("synthetic/steer-read", { inputMarker: currentInputMarker(params.input?.[0]?.text) });
+      const scope = { threadId: thread.id, turnId: active.id, item };
+      notify("item/started", { startedAtMs: Date.now(), ...scope });
+      notify("item/completed", { completedAtMs: Date.now(), ...scope });
+    };
+    if (options["--steer"] === "read-then-refuse") {
+      read();
+      return refuse();
+    }
+    if (options["--steer"] === "refuse-then-read") {
+      refuse();
+      return read();
+    }
     if (options["--steer"] === "refuse-then-end") {
       refuse();
       return finish("completed");

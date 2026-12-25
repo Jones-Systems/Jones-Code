@@ -3742,7 +3742,6 @@
         "apps/server/src/jones/goals/GoalControl.integration.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailoverEligibility.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailoverAdmission.test.ts",
-        "apps/server/src/jones/codexFailover/CodexFailoverNativeEvidence.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailoverEvidence.adapter.test.ts",
         "apps/server/src/serverRuntimeStartup.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
