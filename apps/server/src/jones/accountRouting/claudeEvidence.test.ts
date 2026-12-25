@@ -173,10 +173,13 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           environment: { HOME: root, PATH: "/usr/bin:/bin" },
           catalog: BUNDLED_CLAUDE_MODEL_CATALOG,
         });
+        const started = yield* Clock.currentTimeMillis;
         const evidence = yield* probe;
         if (typeof evidence === "string") assert.fail(evidence);
         const now = yield* Clock.currentTimeMillis;
-        assert.deepEqual(evidence.billingSafety(now), { status: "verified_off" });
+        const billing = evidence.billingSafety(now);
+        assert.equal(billing.status, "verified_off");
+        assert.isTrue(billing.offAt! >= started && billing.offAt! <= now);
         assert.deepEqual(evidence.allowance(model, now), {
           status: "eligible",
           session: { usedPercent: 23, resetsAt: Date.parse(reset), durationMs: 5 * 3_600_000 },
@@ -349,9 +352,12 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         Effect.provideService(HostProcess.Environment, { HOME: home }),
         Effect.provideService(HostProcess.Hostname, hostname),
       );
+      const started = yield* Clock.currentTimeMillis;
       const matched = yield* observe;
       assert.equal(matched.allowance?.status, "eligible");
-      assert.deepEqual(matched.billing, { status: "unknown", attestationAllowed: true });
+      assert.include(matched.billing, { status: "unknown", attestationAllowed: true });
+      // The launcher cannot read billing, but its companion just found extra usage off.
+      assert.isAtLeast(matched.billing.offAt ?? 0, started);
       const veto = claudeCompanionVeto(
         { ...launch, settings, cwd: home },
         accountIdentityDigest("claudeAgent", verified!),
@@ -361,9 +367,34 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         Effect.provideService(HostProcess.Environment, { HOME: home }),
         Effect.provideService(HostProcess.Hostname, hostname),
       );
-      assert.isUndefined(yield* veto);
+      assert.isUndefined((yield* veto)?.refusal);
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        const store = yield* RoutingPolicyStore;
+        const accountKey = accountIdentityDigest("claudeAgent", verified!);
+        const check = claudeAutoAllowanceRefusal({
+          digest: accountKey,
+          model,
+          usageAccess: Effect.succeed(true),
+          store,
+          launch: { ...launch, settings, cwd: home },
+          readUsage: Effect.succeed({ rate_limits_available: false, rate_limits: null }),
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+          Effect.provideService(HostProcess.Hostname, hostname),
+        );
+        yield* store.billing.record({ accountKey, state: "on", observedAt: started - 1 });
+        assert.isUndefined(yield* check);
+        const later = (yield* Clock.currentTimeMillis) + 60_000;
+        yield* store.billing.record({ accountKey, state: "on", observedAt: later });
+        assert.equal(yield* check, "paid_on");
+      }).pipe(
+        Effect.provide(
+          policyLayer.pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        ),
+      );
       paid = true;
-      assert.equal(yield* veto, "paid_on");
+      assert.equal((yield* veto)?.refusal, "paid_on");
       assert.deepEqual((yield* observe).billing, { status: "on" });
       nativeEmail = "different@example.invalid";
       assert.isUndefined(yield* veto);
@@ -709,16 +740,17 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped();
         type Identities = NonNullable<Parameters<typeof claudeLaunchFixture>[3]>;
+        let foundOff: number | undefined;
         const accounts = (...identities: Identities[number][]) => {
           const fixture = claudeLaunchFixture(
             root,
             fleetOwner.model,
             undefined,
             identities,
-            () => ({
-              status: "unknown",
-              attestationAllowed: true,
-            }),
+            (index) =>
+              index === foundOff
+                ? { status: "verified_off", offAt: 1 }
+                : { status: "unknown", attestationAllowed: true },
           );
           return Effect.provide(claudeRoutingLayer(fixture.layer, fixture.providerInstances));
         };
@@ -756,6 +788,28 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           true,
           true,
         ]);
+
+        // A live check of one organization clears nothing that may be about the other.
+        foundOff = 0;
+        const remains = Effect.gen(function* () {
+          const vetoed = yield* vetoes(receiptKey);
+          const store = yield* RoutingPolicyStore;
+          yield* selectAutoAccount({
+            projectId: ProjectId.make("synthetic"),
+            modelSelection: { family: "claudeAgent", model: fleetOwner.model },
+            runtimeMode: "full-access",
+            routingPolicyStore: store,
+          });
+          return { vetoed, saved: (yield* store.billing.read(0)).size };
+        });
+        assert.deepEqual(yield* remains.pipe(accounts(full, second)), {
+          vetoed: [false, true],
+          saved: 1,
+        });
+        assert.deepEqual(yield* remains.pipe(accounts(full, bare)), {
+          vetoed: [false, false],
+          saved: 0,
+        });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
@@ -799,13 +853,36 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
             fleetOwner.model,
             Effect.succeed(true),
           ).pipe(host.onHost);
-          assert.isUndefined(yield* veto);
+          assert.equal((yield* veto)?.safety.status, "verified_off");
           host.state.companionPaid = true;
-          assert.equal(yield* veto, "paid_on");
+          assert.equal((yield* veto)?.refusal, "paid_on");
           assert.equal((yield* Effect.flip(selectFleet())).reason, "paid_usage_enabled");
           host.state.companionEmail = other;
           assert.isUndefined(yield* veto, "someone else's usage says nothing about this account");
           assert.equal((yield* selectFleet()).binding.digest, receiptKey);
+        }),
+      ),
+    );
+
+    it.live("lets a newer live check clear a paid report saved under either key", () =>
+      onFleet({ role: "controller" }, (host) =>
+        Effect.gen(function* () {
+          yield* host.writeFullRecord;
+          const { billing } = yield* RoutingPolicyStore;
+          const start = yield* Clock.currentTimeMillis;
+          const report = Effect.forEach([receiptKey, recordKey], (accountKey, index) =>
+            billing.record({ accountKey, state: "on", observedAt: start - 1 - index }),
+          );
+          const saved = billing.read(start).pipe(Effect.map((readings) => readings.size));
+          for (const digest of [receiptKey, recordKey]) {
+            yield* report;
+            assert.equal(yield* saved, 2);
+            assert.deepEqual(yield* refusals(host, digest), [undefined, undefined]);
+            assert.equal(yield* saved, 0);
+          }
+          yield* report;
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          assert.equal(yield* saved, 0);
         }),
       ),
     );
@@ -872,6 +949,10 @@ describe("extra usage Claude reports on its turns", () => {
     "failed probe": undefined,
   } as unknown as Record<string, Parameters<typeof claudeObservedPaidSafety>[0]>;
 
+  /** One launcher's native check of its account, started at `checkedAt`. */
+  const live = (observed: keyof typeof USAGE, checkedAt?: number) =>
+    claudeObservedPaidSafety(USAGE[observed], checkedAt);
+
   const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 
   const openStore = Effect.gen(function* () {
@@ -881,13 +962,14 @@ describe("extra usage Claude reports on its turns", () => {
   const migratedStore = billingMigration.pipe(Effect.andThen(openStore));
 
   /** Every gate that decides whether Claude Auto may use an account. */
-  const gates = (usage: () => (typeof USAGE)[string], identities?: readonly string[]) =>
+  const gates = (
+    observe: Parameters<typeof claudeLaunchFixture>[4],
+    identities?: readonly string[],
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped();
-      const fixture = claudeLaunchFixture(root, model, undefined, identities, () =>
-        claudeObservedPaidSafety(usage()),
-      );
+      const fixture = claudeLaunchFixture(root, model, undefined, identities, observe);
       return RoutingControl.layer.pipe(
         Layer.provideMerge(
           Layer.mergeAll(
@@ -915,7 +997,7 @@ describe("extra usage Claude reports on its turns", () => {
     return yield* control.preview({ family: "claudeAgent", projectId, model });
   });
 
-  const promptCheck = (usage: (typeof USAGE)[string]) =>
+  const promptCheck = (usage: (typeof USAGE)[string], during: Effect.Effect<void> = Effect.void) =>
     Effect.gen(function* () {
       return yield* claudeAutoAllowanceRefusal({
         digest: fixtureKey,
@@ -923,13 +1005,46 @@ describe("extra usage Claude reports on its turns", () => {
         usageAccess: Effect.succeed(true),
         store: yield* RoutingPolicyStore,
         launch: undefined,
-        readUsage: Effect.succeed(usage),
+        readUsage: during.pipe(Effect.as(usage)),
       });
     });
 
+  /** Starts a worker on the first launcher. The result is what the running-worker check says. */
+  const startWorker = Effect.gen(function* () {
+    yield* clientLaunchMigration;
+    yield* bindingMigration;
+    const sql = yield* SqlClient.SqlClient;
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const thread = {
+      id: ThreadId.make("bound"),
+      projectId,
+      modelSelection: { instanceId, model },
+      runtimeMode: "full-access" as const,
+      worktreePath: null,
+    };
+    yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit(
+      { instanceId, digest: fixtureKey },
+      [{ threadId: thread.id, payload: thread }],
+    );
+    const control = yield* RoutingControl.AccountRoutingControlService;
+    return control.advisory(thread).pipe(Effect.map(({ routingStale }) => routingStale));
+  });
+  const workerStale = Effect.flatten(startWorker);
+
+  /** Saves what a turn reported, and reads back what the server still holds. */
+  const report = (state: ReportedBilling, observedAt: number) =>
+    Effect.gen(function* () {
+      const { billing } = yield* RoutingPolicyStore;
+      yield* billing.record({ accountKey: fixtureKey, state, observedAt });
+    });
+  const held = Effect.gen(function* () {
+    const { billing } = yield* RoutingPolicyStore;
+    return (yield* billing.read(yield* Clock.currentTimeMillis)).get(fixtureKey)?.state;
+  });
+
   it.effect("starts a setup-token account that nobody attested", () =>
     Effect.gen(function* () {
-      const layer = yield* gates(() => USAGE["setup token"]);
+      const layer = yield* gates(() => live("setup token"));
       yield* Effect.gen(function* () {
         assert.equal((yield* select).binding.digest, fixtureKey);
         assert.isUndefined(yield* promptCheck(USAGE["setup token"]));
@@ -992,7 +1107,7 @@ describe("extra usage Claude reports on its turns", () => {
       yield* Effect.gen(function* () {
         const store = yield* openStore;
         const day = 86_400_000;
-        assert.deepEqual([...(yield* store.read(400 * day))], [[fixtureKey, "off"]]);
+        assert.equal((yield* store.read(400 * day)).get(fixtureKey)?.state, "off");
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -1004,7 +1119,7 @@ describe("extra usage Claude reports on its turns", () => {
       const at = (state: ReportedBilling, observedAt: number) =>
         store.record({ accountKey: fixtureKey, state, observedAt });
       const read = (now: number) =>
-        store.read(now).pipe(Effect.map((saved) => saved.get(fixtureKey)));
+        store.read(now).pipe(Effect.map((saved) => saved.get(fixtureKey)?.state));
       yield* TestClock.adjust("10 hours");
 
       yield* at("on", 2 * hour);
@@ -1034,7 +1149,7 @@ describe("extra usage Claude reports on its turns", () => {
 
   it.effect("saves nothing, and blocks nothing, without its table", () =>
     Effect.gen(function* () {
-      const layer = yield* gates(() => USAGE["setup token"]);
+      const layer = yield* gates(() => live("setup token"));
       yield* Effect.gen(function* () {
         const { billing } = yield* RoutingPolicyStore;
         yield* billing.record({ accountKey: fixtureKey, state: "on", observedAt: 0 });
@@ -1071,7 +1186,9 @@ describe("extra usage Claude reports on its turns", () => {
     });
     const report = (process: Process, info: ClaudeSdk.SDKRateLimitInfo) =>
       learner.learn(process, info).pipe(Effect.flatMap(Fiber.join));
-    const saved = store.read(0).pipe(Effect.map((readings) => [...readings]));
+    const saved = store
+      .read(0)
+      .pipe(Effect.map((readings) => [...readings].map(([key, { state }]) => [key, state])));
     return { learner, report, saved, state };
   });
 
@@ -1081,13 +1198,7 @@ describe("extra usage Claude reports on its turns", () => {
       const off = rejected("org_level_disabled");
 
       yield* report({ name: "never bound" }, off);
-      state.signedIn = undefined;
-      const unverified = { name: "unverified" };
-      yield* learner.bind(unverified);
-      yield* report(unverified, off);
-      state.signedIn = fixtureKey;
-      yield* report(unverified, off);
-      assert.deepEqual(yield* saved, [], "a later sign-in says nothing about this process");
+      assert.deepEqual(yield* saved, []);
 
       const pinned = { name: "pinned" };
       yield* learner.bind(pinned);
@@ -1107,6 +1218,58 @@ describe("extra usage Claude reports on its turns", () => {
     }).pipe(Effect.provide(memory)),
   );
 
+  const on = { status: "allowed", overageStatus: "allowed" } as const;
+
+  it.effect("checks a process's account again after a failure, and never once verified", () =>
+    Effect.gen(function* () {
+      const { learner, report, saved, state } = yield* learning({ settings: fleetSettings });
+      state.signedIn = undefined;
+      const pinned = { name: "pinned" };
+      yield* learner.bind(pinned);
+      yield* Effect.yieldNow;
+      assert.equal(state.verified, 1);
+
+      yield* report(pinned, on);
+      assert.equal(state.verified, 1, "an event right after the failure does not check again");
+      // The wait grows with each failure, but an event 15 minutes later always checks again.
+      for (let hour = 0; hour < 3; hour++) {
+        const before = state.verified;
+        for (let event = 0; event < 60; event++) {
+          yield* TestClock.adjust("1 minute");
+          yield* report(pinned, on);
+        }
+        assert.isAtMost(state.verified - before, hour === 0 ? 8 : 4);
+        assert.isAtLeast(state.verified - before, 4);
+      }
+      assert.deepEqual(yield* saved, []);
+
+      state.signedIn = fixtureKey;
+      yield* TestClock.adjust("15 minutes");
+      const verified = state.verified + 1;
+      yield* Effect.all([report(pinned, on), report(pinned, on)], { concurrency: "unbounded" });
+      assert.deepEqual(yield* saved, [[fixtureKey, "on"]]);
+      yield* TestClock.adjust("1 hour");
+      yield* report(pinned, rejected("org_level_disabled"));
+      assert.deepEqual(yield* saved, [[fixtureKey, "off"]]);
+      assert.equal(state.verified, verified, "one check for both events, and none afterwards");
+    }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("checks again after the first check timed out", () =>
+    Effect.gen(function* () {
+      let checks = 0;
+      const { learner, report, saved } = yield* learning({
+        settings: fleetSettings,
+        verify: () => Effect.suspend(() => (checks++ ? Effect.succeed(fixtureKey) : Effect.never)),
+      });
+      const pinned = { name: "pinned" };
+      yield* learner.bind(pinned);
+      yield* TestClock.adjust("7 minutes");
+      yield* report(pinned, on);
+      assert.deepEqual(yield* saved, [[fixtureKey, "on"]]);
+    }).pipe(Effect.provide(memory)),
+  );
+
   it.effect("uses the account a fleet launcher or Auto opened with", () =>
     Effect.gen(function* () {
       const { learner, report, saved, state } = yield* learning({ settings: fleetSettings });
@@ -1115,7 +1278,7 @@ describe("extra usage Claude reports on its turns", () => {
       yield* report(pinned, rejected("org_level_disabled"));
       // The alias moved to another account, but this process still holds its first token.
       state.signedIn = otherKey;
-      yield* report(pinned, { status: "allowed", overageStatus: "allowed" });
+      yield* report(pinned, on);
       assert.deepEqual(yield* saved, [[fixtureKey, "on"]]);
       assert.equal(state.verified, 1);
 
@@ -1153,7 +1316,7 @@ describe("extra usage Claude reports on its turns", () => {
       const store = yield* openStore;
       const slow = { name: "slow" };
       yield* learner.bind(slow);
-      const early = yield* learner.learn(slow, { status: "allowed", overageStatus: "allowed" });
+      const early = yield* learner.learn(slow, on);
       yield* TestClock.adjust("1 minute");
       yield* store.record({ accountKey: fixtureKey, state: "off", observedAt: 30_000 });
       yield* Deferred.succeed(verified, fixtureKey);
@@ -1178,31 +1341,10 @@ describe("extra usage Claude reports on its turns", () => {
   )("decides $outcome at every gate for $observed with $reported saved", (scenario) =>
     Effect.gen(function* () {
       const usage = USAGE[scenario.observed];
-      const layer = yield* gates(() => usage);
+      const layer = yield* gates(() => claudeObservedPaidSafety(usage, 0));
       yield* Effect.gen(function* () {
-        yield* clientLaunchMigration;
-        yield* bindingMigration;
         yield* billingMigration;
-        const store = yield* RoutingPolicyStore;
-        const sql = yield* SqlClient.SqlClient;
-        const instanceId = (yield* preview).billingSafety![0]!.instanceId;
-        const thread = {
-          id: ThreadId.make("bound"),
-          projectId,
-          modelSelection: { instanceId, model },
-          runtimeMode: "full-access" as const,
-          worktreePath: null,
-        };
-        yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit(
-          { instanceId, digest: fixtureKey },
-          [{ threadId: thread.id, payload: thread }],
-        );
-        if (scenario.reported !== "nothing")
-          yield* store.billing.record({
-            accountKey: fixtureKey,
-            state: scenario.reported as ReportedBilling,
-            observedAt: 0,
-          });
+        if (scenario.reported !== "nothing") yield* report(scenario.reported as ReportedBilling, 0);
 
         const admitted = scenario.outcome === "admitted";
         const shown = yield* preview;
@@ -1221,18 +1363,138 @@ describe("extra usage Claude reports on its turns", () => {
         }
         assert.equal((yield* promptCheck(usage)) ?? "admitted", scenario.outcome);
 
-        const control = yield* RoutingControl.AccountRoutingControlService;
-        const advisory = yield* control.advisory(thread);
         // A failed read says nothing about a worker that already runs.
-        if (scenario.outcome === "billing") assert.notProperty(advisory, "routingStale");
-        else assert.propertyVal(advisory, "routingStale", !admitted);
+        assert.equal(yield* workerStale, scenario.outcome === "billing" ? undefined : !admitted);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  const GATES = {
+    selection: Effect.result(select).pipe(Effect.map(({ _tag }) => _tag === "Success")),
+    preview: preview.pipe(Effect.map(({ eligible }) => eligible)),
+    "the check before a prompt": promptCheck(USAGE["verified off"]).pipe(
+      Effect.map((refusal) => refusal === undefined),
+    ),
+    "the running-worker check": workerStale.pipe(Effect.map((stale) => stale === false)),
+  };
+  const minute = 60_000;
+
+  // Each gate starts from the saved report, so none passes because another cleared it first.
+  it.effect.each(
+    (Object.keys(GATES) as (keyof typeof GATES)[]).flatMap((gate) => [
+      { gate, order: "newer than", reported: 9, checked: 10, admitted: true },
+      { gate, order: "as old as", reported: 10, checked: 10, admitted: false },
+      { gate, order: "older than", reported: 10, checked: 9, admitted: false },
+    ]),
+  )("$gate: a live check that finds extra usage off, $order a report that it is on", (scenario) =>
+    Effect.gen(function* () {
+      const layer = yield* gates(() => live("verified off", scenario.checked * minute));
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        yield* TestClock.adjust("10 minutes");
+        yield* report("on", scenario.reported * minute);
+        assert.equal(yield* GATES[scenario.gate], scenario.admitted);
+        // Only a launch may change what is saved.
+        const launches =
+          scenario.gate === "selection" || scenario.gate === "the check before a prompt";
+        assert.equal(yield* held, scenario.admitted && launches ? undefined : "on");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("starts a launcher that cannot read billing once a sibling finds it off", () =>
+    Effect.gen(function* () {
+      const siblings = ["setup token", "verified off"];
+      const layer = yield* gates((index) => live(siblings[index]!, minute), ["fixture", "fixture"]);
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        yield* TestClock.adjust("1 minute");
+        yield* report("on", 0);
+        assert.deepEqual(
+          (yield* preview).billingSafety?.map((row) => [row.decision, row.paidOnVeto]),
+          [
+            ["unreported", false],
+            ["verified_off", false],
+          ],
+        );
+        yield* select;
+        assert.isUndefined(yield* promptCheck(USAGE["setup token"]));
+
+        yield* report("on", minute + 1);
+        assert.equal(yield* promptCheck(USAGE["setup token"]), "paid_on", "a newer report");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a report while any launcher on the account finds extra usage on", () =>
+    Effect.gen(function* () {
+      const siblings = ["verified off", "verified on"];
+      const layer = yield* gates((index) => live(siblings[index]!, minute), ["fixture", "fixture"]);
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        yield* TestClock.adjust("1 minute");
+        yield* report("on", 0);
+        assert.equal((yield* Effect.flip(select)).reason, "paid_usage_enabled");
+        assert.equal(yield* held, "on");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses when a report arrives while the check before a prompt runs", () =>
+    Effect.gen(function* () {
+      const layer = yield* gates(() => live("verified off", 0));
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        const { billing } = yield* RoutingPolicyStore;
+        const during = TestClock.adjust("1 second").pipe(
+          Effect.andThen(
+            billing.record({ accountKey: fixtureKey, state: "on", observedAt: 1_000 }),
+          ),
+          Effect.orDie,
+        );
+        assert.equal(yield* promptCheck(USAGE["verified off"], during), "paid_on");
+        assert.equal(yield* held, "on");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    { saved: "on", stale: true },
+    { saved: "limited", stale: true },
+    { saved: "off", stale: undefined },
+    { saved: "nothing", stale: undefined },
+  ])("reports $stale for a running worker whose own check failed with $saved saved", (scenario) =>
+    Effect.gen(function* () {
+      const layer = yield* gates(() => "probeError");
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        if (scenario.saved !== "nothing") yield* report(scenario.saved as ReportedBilling, 0);
+        assert.equal(yield* workerStale, scenario.stale);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("gives no answer for that worker once a sibling finds extra usage off", () =>
+    Effect.gen(function* () {
+      const layer = yield* gates(
+        (index) => (index === 0 ? "probeError" : live("verified off", minute)),
+        ["fixture", "fixture"],
+      );
+      yield* Effect.gen(function* () {
+        yield* billingMigration;
+        yield* TestClock.adjust("1 minute");
+        yield* report("on", 0);
+        const stale = yield* startWorker;
+        assert.isUndefined(yield* stale);
+        yield* report("on", minute);
+        assert.isTrue(yield* stale);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("vetoes every alias of an account Claude reported on, for a day", () =>
     Effect.gen(function* () {
-      const layer = yield* gates(() => USAGE["setup token"], ["fixture", "fixture", "other"]);
+      const layer = yield* gates(() => live("setup token"), ["fixture", "fixture", "other"]);
       yield* Effect.gen(function* () {
         yield* billingMigration;
         const store = yield* RoutingPolicyStore;
@@ -1260,7 +1522,7 @@ describe("extra usage Claude reports on its turns", () => {
 
   it.effect("refuses when another session reports paid usage after the native check", () =>
     Effect.gen(function* () {
-      const layer = yield* gates(() => USAGE["setup token"]);
+      const layer = yield* gates(() => live("setup token"));
       yield* Effect.gen(function* () {
         yield* billingMigration;
         const store = yield* RoutingPolicyStore;

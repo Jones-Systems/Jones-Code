@@ -10,17 +10,39 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import { ClaimAbsence } from "./ClaimReconciliation.ts";
 import { DutyIdentityJson, SettlementHolderJson } from "./DurableCodecs.ts";
 import { dutyIdentity } from "./DutyIdentity.ts";
+import { hostEvidenceComplete, NativeObservations } from "./NativeObservations.ts";
+import { parentOwnsWorktree, settleScriptNotApplicable } from "./SharedParentWorktree.ts";
 import {
   settlementClaimId,
   SettlementRecoveryGuard,
   type Receipts,
   RetirementError,
+  type RecoverableSettlement,
   type SettlementIntent,
 } from "./Receipts.ts";
 
 const isRetirementError = Schema.is(RetirementError);
 const decodeSettlementHolder = Schema.decodeEffect(SettlementHolderJson);
 const decodeDutyIdentity = Schema.decodeEffect(DutyIdentityJson);
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const MAX_PROPOSALS_PER_PASS = 3;
+const growingDelay = (firstMs: number, maxMs: number, attempts: number) =>
+  Math.min(firstMs * 2 ** Math.min(attempts, 30), maxMs);
+// A proposal costs seconds of Git and host reads; the other checks cost milliseconds.
+const retryDelay = (intent: RecoverableSettlement, attempts: number) =>
+  intent.script_state === "completed"
+    ? growingDelay(5 * MINUTE_MS, 24 * HOUR_MS, attempts)
+    : growingDelay(MINUTE_MS, HOUR_MS, attempts);
+// A change to any of these makes a waiting intent due at once.
+const retrySignature = (intent: RecoverableSettlement) =>
+  JSON.stringify([
+    intent.script_state,
+    intent.thread_updated_at,
+    intent.holder_json,
+    intent.identity_json,
+  ]);
 
 export const held = (
   intent: SettlementIntent,
@@ -59,21 +81,44 @@ export const make = Effect.fn("WorkspaceRetirement.makeSettlementRecovery")(func
   const absence = yield* ClaimAbsence;
   const projects = yield* Projects.ProjectStoreV2;
   const observe = yield* TargetObservation;
-  const retryAfter = new Map<string, number>();
+  const observations = yield* NativeObservations;
+  // Process-local on purpose: a restart rechecks everything once, in the same bounded batches.
+  const retries = new Map<string, { signature: string; attempts: number; dueAt: number }>();
+  let visited = new Set<string>();
+  const host = { complete: false, attempts: 0, dueAt: 0 };
+  const hostReady = Effect.fn("WorkspaceRetirement.settlementHostReady")(function* (
+    worktree: string,
+    now: number,
+  ) {
+    if (host.dueAt > now) return host.complete;
+    host.complete = yield* Effect.tryPromise({
+      try: () => hostEvidenceComplete(observations, worktree),
+      catch: (cause) =>
+        new RetirementError({ target: worktree, reason: "consumer_evidence_unavailable", cause }),
+    }).pipe(Effect.orElseSucceed(() => false));
+    host.attempts = host.complete ? 0 : host.attempts + 1;
+    host.dueAt = now + growingDelay(5 * MINUTE_MS, HOUR_MS, Math.max(0, host.attempts - 1));
+    return host.complete;
+  });
   let cursor = 0;
   return Effect.fn("WorkspaceRetirement.recoverSettlements")(function* () {
     const batch = yield* store.recoveryBatch(cursor);
     cursor = batch.length === 100 ? batch[batch.length - 1]!.cursor : 0;
-    let completedPasses = 0;
-    const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+    let proposals = 0;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
     for (const intent of batch) {
-      if (intent.script_state === "completed") {
-        if (completedPasses >= 3 || (retryAfter.get(intent.event_id) ?? 0) > now) continue;
-        completedPasses++;
-        // Bounded memory and a five-minute cooldown; no durable scheduler or script retry.
-        if (retryAfter.size >= 300) retryAfter.delete(retryAfter.keys().next().value!);
-        retryAfter.set(intent.event_id, now + 5 * 60 * 1000);
-      }
+      visited.add(intent.event_id);
+      const signature = retrySignature(intent);
+      const waiting = retries.get(intent.event_id);
+      const attempts = waiting?.signature === signature ? waiting.attempts : 0;
+      if (waiting?.signature === signature && waiting.dueAt > now) continue;
+      if (intent.script_state === "completed" && proposals >= MAX_PROPOSALS_PER_PASS) continue;
+      // Recorded before the work so a failing check waits too.
+      retries.set(intent.event_id, {
+        signature,
+        attempts: attempts + 1,
+        dueAt: now + retryDelay(intent, attempts),
+      });
       yield* Effect.gen(function* () {
         const holder =
           intent.holder_json === null
@@ -233,6 +278,41 @@ export const make = Effect.fn("WorkspaceRetirement.makeSettlementRecovery")(func
           return;
         }
         if (intent.script_state === "pending") {
+          const { parentThreadId } = thread.lineage;
+          if (parentThreadId !== null) {
+            const parentOwns = projections.findThread(parentThreadId).pipe(
+              Effect.map((parent) => parentOwnsWorktree(parent, intent.worktree)),
+              Effect.mapError(
+                (cause) =>
+                  new RetirementError({
+                    target: intent.worktree,
+                    reason: "settlement_recovery_unavailable",
+                    cause,
+                  }),
+              ),
+            );
+            // The script can never run here, so the original checkout identity it would need is moot.
+            if (yield* parentOwns) {
+              yield* store.cancelPendingScript(
+                intent.event_id,
+                Effect.gen(function* () {
+                  yield* revalidate;
+                  if (!(yield* parentOwns))
+                    return yield* new RetirementError({
+                      target: intent.worktree,
+                      reason: "settlement_superseded",
+                    });
+                }),
+                settleScriptNotApplicable({
+                  eventId: intent.event_id,
+                  threadId: intent.thread_id,
+                  parentThreadId,
+                  worktree: intent.worktree,
+                }),
+              );
+              return;
+            }
+          }
           const native = yield* Effect.promise(() => dutyIdentity(intent.worktree));
           if (
             holder?.eventId !== intent.event_id ||
@@ -275,11 +355,17 @@ export const make = Effect.fn("WorkspaceRetirement.makeSettlementRecovery")(func
           return;
         }
         if (intent.needs_outcome) {
-          if (current && intent.script_state === "completed")
+          if (current && intent.script_state === "completed") {
+            if (intent.awaits_host === 1 && !(yield* hostReady(intent.worktree, now))) {
+              // Nothing about this intent was evaluated: it is due again with the host's next check.
+              retries.set(intent.event_id, { signature, attempts, dueAt: host.dueAt });
+              return;
+            }
+            proposals++;
             yield* propose(thread, intent.worktree).pipe(
               Effect.provideService(SettlementRecoveryGuard, revalidate),
             );
-          else
+          } else
             yield* store.recoveryOutcome(
               intent.event_id,
               intent.script_state,
@@ -316,6 +402,11 @@ export const make = Effect.fn("WorkspaceRetirement.makeSettlementRecovery")(func
               ),
         ),
       );
+    }
+    if (cursor === 0) {
+      // A full cycle ended: forget intents that left recovery.
+      for (const id of retries.keys()) if (!visited.has(id)) retries.delete(id);
+      visited = new Set();
     }
   });
 });

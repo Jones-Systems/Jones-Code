@@ -1879,17 +1879,20 @@ describe("ClaudeAdapter background wake turns", () => {
     });
 
     it.effect.each([
-      "signed-in account",
-      "fleet launcher",
-      "fleet launcher without a local record",
-    ] as const)("learns extra usage from a pinned %s during and between turns", (launcher) =>
+      "a pinned signed-in account",
+      "a pinned fleet launcher",
+      "a pinned fleet launcher without a local record",
+      "Auto on a fleet launcher",
+      "Auto on a fleet launcher without a local record",
+    ] as const)("learns extra usage from %s during and between turns", (launcher) =>
       Effect.gen(function* () {
+        const signedIn = launcher === "a pinned signed-in account";
+        const auto = launcher.startsWith("Auto");
         const bound = yield* boundClaudeHome;
         const { home, environment, initialAccount, path } = bound;
-        const onFleet = launcher !== "signed-in account";
         const emailDigest = ClaudeFleet.claudeEmailDigest(initialAccount.email);
         let { identity } = bound;
-        if (launcher === "fleet launcher without a local record") {
+        if (launcher.endsWith("without a local record")) {
           identity = ClaudeFleet.claudeReceiptIdentity(emailDigest);
           yield* (yield* FileSystem.FileSystem).remove(path.join(home, ".claude.json"));
         }
@@ -1899,21 +1902,24 @@ describe("ClaudeAdapter background wake turns", () => {
         const start = yield* Clock.currentTimeMillis;
         const store = (yield* availableRoutingPolicyStore)!;
         const digest = accountIdentityDigest("claudeAgent", identity);
+        // Auto verifies the account before it opens Claude. Nothing can read it after that, so
+        // only the account Auto opened with can name these reports.
+        const receipt = Effect.succeed({ identity: emailDigest });
         const fleet = vi
           .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
-          .mockReturnValue(Effect.succeed({ identity: emailDigest }));
+          .mockReturnValue(auto ? Effect.undefined : receipt)
+          .mockReturnValueOnce(receipt);
         yield* Effect.addFinalizer(() => Effect.sync(() => fleet.mockRestore()));
         const harness = yield* makeWakeHarnessWithOptions({
           environment,
           // A setup token names no email, organization or plan.
-          initialAccount: onFleet ? {} : initialAccount,
+          initialAccount: signedIn ? initialAccount : {},
           settings: {
             ...DEFAULT_CLAUDE_SETTINGS,
-            ...(onFleet && {
-              binaryPath: path.join(home, "claude-fleet-default"),
-            }),
+            ...(!signedIn && { binaryPath: path.join(home, "claude-fleet-default") }),
           },
           usageAccess: Effect.succeed(true),
+          readUsage: Effect.succeed({ rate_limits_available: false, rate_limits: null }),
         }).pipe(
           Effect.provideService(HostProcess.Environment, environment),
           Effect.provideService(HostProcess.HomeDirectory, home),
@@ -1928,8 +1934,16 @@ describe("ClaudeAdapter background wake turns", () => {
         const turn = yield* turnFor(harness);
         yield* harness.runtime.startTurn({
           ...turn,
-          runtimePolicy: { ...turn.runtimePolicy, cwd: home },
+          runtimePolicy: {
+            ...turn.runtimePolicy,
+            cwd: home,
+            ...(auto && { autoAccountDigest: digest }),
+          },
         });
+        // Auto reads it to open Claude and again before the prompt. Learning adds a read only
+        // for a pinned launcher.
+        const identityReads = fleet.mock.calls.length;
+        assert.equal(identityReads, auto ? 2 : signedIn ? 0 : 1);
         yield* report("801", {
           overageStatus: "rejected",
           overageDisabledReason: "org_level_disabled",
@@ -1940,7 +1954,7 @@ describe("ClaudeAdapter background wake turns", () => {
           state: "off",
           observedAt: start,
         });
-        assert.deepEqual([...(yield* store.billing.read(start))], [[digest, "off"]]);
+        assert.equal((yield* store.billing.read(start)).get(digest)?.state, "off");
         yield* harness.offerAndWait(turnOneResult);
         assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
 
@@ -1951,9 +1965,9 @@ describe("ClaudeAdapter background wake turns", () => {
           state: "on",
           observedAt: start + 1_000,
         });
-        assert.deepEqual([...(yield* store.billing.read(start + 1_000))], [[digest, "on"]]);
-        // A fleet token cannot change while Claude runs. A login can, so it is read again.
-        assert.equal(fleet.mock.calls.length, onFleet ? 1 : 0);
+        assert.equal((yield* store.billing.read(start + 1_000)).get(digest)?.state, "on");
+        // A fleet token cannot change while Claude runs, so its reports read nothing again.
+        assert.equal(fleet.mock.calls.length, identityReads);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 

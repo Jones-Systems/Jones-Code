@@ -114,7 +114,9 @@ export const claudeLaunchFixture = (
   identities: ReadonlyArray<
     string | Pick<AccountObservation, "accountIdentity" | "earlierIdentity">
   > = ["fixture"],
-  billingSafety: () => ObservedPaidSafety = () => ({ status: "verified_off" }),
+  billingSafety: (index: number) => ObservedPaidSafety | "probeError" = () => ({
+    status: "verified_off",
+  }),
 ) => {
   const provider = launchProvider(model);
   const { driver, instanceId } = provider;
@@ -123,11 +125,15 @@ export const claudeLaunchFixture = (
       provider,
       index === 0 ? instanceId : ProviderInstanceId.make(`claudeAgent_${index}`),
       () =>
-        Effect.succeed({
-          ...(typeof identity === "string" ? { accountIdentity: identity } : identity),
-          models: provider.models,
-          allowance,
-          billingSafety,
+        Effect.sync(() => {
+          const safety = billingSafety(index);
+          if (safety === "probeError") return safety;
+          return {
+            ...(typeof identity === "string" ? { accountIdentity: identity } : identity),
+            models: provider.models,
+            allowance,
+            billingSafety: () => safety,
+          };
         }),
     ),
   );

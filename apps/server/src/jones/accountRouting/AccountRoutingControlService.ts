@@ -25,8 +25,10 @@ import { makeAccountBindingStore } from "./accountBindingStore.ts";
 import { currentKey } from "./accountLinks.ts";
 import { candidateDrop } from "./accountObservation.ts";
 import { matchingLimit } from "./reactiveAccountLimits.ts";
+import { paidSafety } from "./policy.ts";
 import {
   billingSnapshot,
+  UNOBSERVED,
   activeRoutingRule,
   deduplicateCandidatesByAccount,
   isAccountInPreferredSet,
@@ -89,10 +91,17 @@ function boundAccountStaleness(
   const [observedAccount] = deduplicateCandidatesByAccount(
     observed.members.filter((candidate) => candidate.accountIdentityDigest === boundKey),
   );
+  const billing =
+    evaluation.billingSafety.find(
+      (row) => row.instanceId === instanceId && row.accountKey === boundKey,
+    )?.decision ?? paidSafety(UNOBSERVED, evaluation.reportedBilling.get(boundKey)?.state);
   if (
     previewPolicy?.exclude.includes(boundKey) ||
     (evaluation.preferenceSource === "rule" && !isAccountInPreferredSet(evaluation, boundKey)) ||
     evaluation.billingSafety.some((row) => row.accountKey === boundKey && row.paidOnVeto) ||
+    // A worker whose own check failed has no row above. Its account's saved report still counts.
+    billing === "on" ||
+    billing === "reported_limited" ||
     matchingLimit(previewLimits, { accountIdentityDigest: boundKey, allowanceKey: model }) ||
     member?.allowance.status === "blocked" ||
     (observedAccount?.evidence?.zeroAllowance ?? observedAccount?.allowance)?.status === "blocked"
@@ -107,12 +116,9 @@ function boundAccountStaleness(
   }
   const bound = observed.members.find((candidate) => candidate.instanceId === instanceId);
   if (bound && bound.accountIdentityDigest !== boundKey) return true;
-  if (evaluation.billingDrops.has(instanceId)) {
-    // A paid-on account returned above. A failed usage read also blocks new
-    // launches, but says nothing about a running worker.
-    const billing = evaluation.billingSafety.find((row) => row.instanceId === instanceId);
-    return billing?.decision === "reported_limited" ? true : undefined;
-  }
+  // A paid-on account returned above. A failed usage read also blocks new
+  // launches, but says nothing about a running worker.
+  if (evaluation.billingDrops.has(instanceId)) return undefined;
   // An alias can supply allowance for selection, but cannot complete the
   // running instance's missing probe. Only a verified winner settles identity.
   if (

@@ -559,6 +559,8 @@ Use traces when the question is:
    described in [Separate lifetimes from request latency](#separate-lifetimes-from-request-latency).
 2. Check child spans for sqlite, git, provider, or terminal work.
 3. Look at the matching duration metrics to see whether the slowness is systemic.
+4. If the server looks healthy, run `t3 app profile` to see what keeps the desktop app's window busy.
+   See [Renderer CPU profile](./jones-performance-diagnostics.md#renderer-cpu-profile-of-the-running-app).
 
 ### "Are git hooks causing latency?"
 

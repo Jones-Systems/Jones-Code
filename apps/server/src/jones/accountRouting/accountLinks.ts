@@ -37,6 +37,12 @@ export function currentKey(links: AccountLinks, key: AccountKey): AccountKey {
   return only !== undefined && others.length === 0 ? only : key;
 }
 
+/** Every key under which something may be saved for this account and no other. */
+export const savedKeys = (links: AccountLinks, key: AccountKey): ReadonlyArray<AccountKey> => [
+  key,
+  ...[...links.keys()].filter((earlier) => earlier !== key && currentKey(links, earlier) === key),
+];
+
 /** Whether a saved key now means this account. */
 export const namesAccount = (links: AccountLinks, saved: AccountKey, current: AccountKey) =>
   currentKeys(links, saved).includes(current);

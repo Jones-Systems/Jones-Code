@@ -7,13 +7,16 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/claudeEvaluatorLaunch.ts";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import { NO_ACCOUNT_LINKS, relink } from "./accountLinks.ts";
+import { NO_ACCOUNT_LINKS, relink, savedKeys } from "./accountLinks.ts";
 import { claudeFleetLauncherAlias } from "./claudeFleetIdentity.ts";
 import type { ReportedBilling } from "./policy.ts";
 
 const ENABLED_READING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // Claude can take minutes to start and name its account.
 const VERIFY_TIMEOUT = "6 minutes";
+// A failed check waits 30 seconds, then twice as long each time.
+const VERIFY_RETRY_MS = 30_000;
+const VERIFY_RETRY_MAX_MS = 15 * 60_000;
 
 type OverageDisabledReason = NonNullable<SDKRateLimitInfo["overageDisabledReason"]>;
 
@@ -57,7 +60,7 @@ export interface ClaudeBillingReading {
   readonly observedAt: number;
 }
 
-export type ReportedBillingByAccount = ReadonlyMap<AccountKey, ReportedBilling>;
+export type ReportedBillingByAccount = ReadonlyMap<AccountKey, ClaudeBillingReading>;
 
 /** Whether a reading saved under one of an account's keys replaces one saved under another. */
 function supersedes(row: ClaudeBillingReading, other: ClaudeBillingReading, now: number) {
@@ -89,7 +92,7 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
             // Either side of now, so a clock set back cannot drop or extend a veto.
             state === "off" || Math.abs(now - observedAt) < ENABLED_READING_MAX_AGE_MS,
         )
-        .map(({ accountKey, state }) => [accountKey, state]),
+        .map((reading) => [reading.accountKey, reading]),
     ) as ReportedBillingByAccount;
   });
 
@@ -105,7 +108,26 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
         OR (observed_at = excluded.observed_at AND excluded.state <> 'off')`;
   });
 
-  return { available, read, record };
+  /** Forgets a report that a newer live check contradicts. A report saved since then stays. */
+  const clear = Effect.fn("ClaudeBilling.clear")(function* (
+    { accountKey, state, observedAt }: ClaudeBillingReading,
+    links = NO_ACCOUNT_LINKS,
+  ) {
+    if (!(yield* available)) return;
+    // The account's earlier key can hold this report, or an older one that would resurface.
+    yield* sql`DELETE FROM jones_claude_billing_readings
+      WHERE ${sql.in("account_key", savedKeys(links, accountKey))}
+        AND state = ${state} AND observed_at <= ${observedAt}`;
+  });
+
+  return { available, read, record, clear };
+}
+
+interface ProcessAccount {
+  account: Effect.Effect<AccountKey | undefined>;
+  failures: number;
+  /** When an event may start another check. Infinity while one runs, and once one succeeds. */
+  retryAt: number;
 }
 
 /**
@@ -133,30 +155,43 @@ export function makeClaudeBillingLearner<Process extends object>(input: {
       Effect.timeout(VERIFY_TIMEOUT),
       Effect.orElseSucceed(() => undefined),
     );
-  const accounts = new WeakMap<Process, Effect.Effect<AccountKey | undefined>>();
+  const accounts = new WeakMap<Process, ProcessAccount>();
+  const check = Effect.fnUntraced(function* (process: Process, bound: ProcessAccount) {
+    bound.retryAt = Infinity;
+    bound.account = yield* Effect.cached(
+      verify(process).pipe(
+        Effect.tap(
+          Effect.fnUntraced(function* (account) {
+            if (account !== undefined) return;
+            const wait = Math.min(VERIFY_RETRY_MS * 2 ** bound.failures++, VERIFY_RETRY_MAX_MS);
+            bound.retryAt = (yield* Clock.currentTimeMillis) + wait;
+          }),
+        ),
+      ),
+    );
+  });
 
   /** Call once for each process that opens. Verification runs beside the turn, not before it. */
   const bind = Effect.fn("ClaudeBilling.bind")(function* (process: Process) {
     if (store === undefined || !verifiable) return;
     if (!(yield* store.available.pipe(Effect.orElseSucceed(() => false)))) return;
     const opened = openedAs(process);
-    if (opened !== undefined) {
-      accounts.set(process, Effect.succeed(opened));
-      return;
-    }
-    const account = yield* Effect.cached(verify(process));
-    accounts.set(process, account);
-    yield* account.pipe(Effect.forkDetach);
+    const bound = { account: Effect.succeed(opened), failures: 0, retryAt: Infinity };
+    accounts.set(process, bound);
+    if (opened !== undefined) return;
+    yield* check(process, bound);
+    yield* bound.account.pipe(Effect.forkDetach);
   });
 
   /** Call for every rate limit event, with or without an active turn. Never delays the caller. */
   const learn = Effect.fn("ClaudeBilling.learn")(
     function* (process: Process, info: SDKRateLimitInfo) {
       const state = claudeReportedBilling(info);
-      const account = accounts.get(process);
-      if (store === undefined || state === undefined || account === undefined) return;
+      const bound = accounts.get(process);
+      if (store === undefined || state === undefined || bound === undefined) return;
       const observedAt = yield* Clock.currentTimeMillis;
-      const accountKey = yield* account;
+      if (observedAt >= bound.retryAt) yield* check(process, bound);
+      const accountKey = yield* bound.account;
       if (accountKey === undefined) return;
       if (followsLogin && (yield* verify(process)) !== accountKey) return;
       if (!(yield* usageAccess)) return;

@@ -264,14 +264,15 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     const activeLimits = (rows: typeof stored) =>
       reconciledLimits(relink(links, rows), input.candidates, now);
     for (const row of stored) if (activeLimits([row]).length === 0) yield* limits.clear(row);
+    const reportedBilling = input.traits?.requiresPaidSafety
+      ? yield* billing.read(now, links)
+      : undefined;
     // Read and evaluate under the same transaction as the latch writes so concurrent
     // edits and admissions cannot commit results calculated for a different phase.
     const evaluation = evaluateRoutingPolicy({
       ...input,
       limits: activeLimits(stored),
-      ...(input.traits?.requiresPaidSafety
-        ? { reportedBilling: yield* billing.read(now, links) }
-        : {}),
+      ...(reportedBilling === undefined ? {} : { reportedBilling }),
       ...(saved
         ? {
             policy: relinkPolicy(links, saved.policy),
@@ -280,6 +281,9 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
         : {}),
       now,
     });
+    // The check before the prompt reads what is saved, and its launcher may not see this itself.
+    for (const [accountKey, reading] of reportedBilling ?? [])
+      if (!evaluation.reportedBilling.has(accountKey)) yield* billing.clear(reading, links);
     if (!saved) return { ...evaluation, policyRevision: 0, familyEpoch: 0 };
     for (const {
       ruleId,

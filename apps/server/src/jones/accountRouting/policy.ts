@@ -19,13 +19,45 @@ export type PaidSafety = NonNullable<
 >;
 
 /** `attestationAllowed` marks a verified launcher that cannot report billing at all. */
-export type ObservedPaidSafety =
+export type ObservedPaidSafety = (
   | { readonly status: "verified_off" | "on" }
-  | { readonly status: "unknown"; readonly attestationAllowed: boolean };
+  | { readonly status: "unknown"; readonly attestationAllowed: boolean }
+) & {
+  /** When a live check of this account that found extra usage off began. */
+  readonly offAt?: number;
+};
 
 /**
- * The one billing decision for an account. Selection, preview, the check before a prompt and the
- * running-worker check all use it, so none can refuse a launch that another admitted.
+ * Saved reports without each "on" that a newer live check found off, so turning extra usage off
+ * takes effect at once. The check covers every launcher on the account, unless one still finds it
+ * on. A live off can also mean out of credits, so it removes a report and never stands in for one.
+ */
+export function reconciledBilling<
+  Reading extends { readonly state: ReportedBilling; readonly observedAt: number },
+>(
+  saved: ReadonlyMap<string, Reading>,
+  live: ReadonlyArray<{ readonly accountKey: string; readonly safety: ObservedPaidSafety }>,
+): ReadonlyMap<string, Reading> {
+  const paid = new Set(
+    live.flatMap(({ accountKey, safety }) => (safety.status === "on" ? [accountKey] : [])),
+  );
+  const contradicted = (key: string, observedAt: number) =>
+    !paid.has(key) &&
+    live.some(
+      ({ accountKey, safety }) =>
+        accountKey === key && safety.offAt !== undefined && safety.offAt > observedAt,
+    );
+  return new Map(
+    [...saved].filter(
+      ([key, { state, observedAt }]) => state !== "on" || !contradicted(key, observedAt),
+    ),
+  );
+}
+
+/**
+ * The one billing decision for an account, from a live check and its reconciled saved report.
+ * Selection, preview, the check before a prompt and the running-worker check all use it, so none
+ * can refuse a launch that another admitted.
  */
 export function paidSafety(
   observed: ObservedPaidSafety,

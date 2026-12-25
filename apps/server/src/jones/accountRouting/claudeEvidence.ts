@@ -36,6 +36,7 @@ import {
   isReportedUsagePercent,
   paidSafety,
   readRoutingEvidence,
+  reconciledBilling,
   withRoutingEvidence,
   type AllowanceWindow,
   type AccountAllowance,
@@ -537,13 +538,16 @@ export const claudeCompanionVeto = Effect.fn("AccountRouting.claudeCompanionVeto
     const observedAt = yield* Clock.currentTimeMillis;
     const probe = yield* probeCompanion(input, wrapper, usageAccess);
     const now = yield* Clock.currentTimeMillis;
-    if (!probe || !currentObservation(Date.parse(probe.usageCheckedAt ?? ""), now)) return;
-    if (claudeObservedPaidSafety(probe.usage).status === "on") return "paid_on" as const;
+    const checkedAt = Date.parse(probe?.usageCheckedAt ?? "");
+    if (!probe || !currentObservation(checkedAt, now)) return;
+    const safety = claudeObservedPaidSafety(probe.usage, checkedAt);
+    if (safety.status === "on") return { safety, refusal: "paid_on" as const };
     const allowance = claudeProbeAllowance(probe, model, observedAt, now);
     // Admission reserves can be relaxed by a drain phase or an expiring week.
     // Only actual exhaustion vetoes a launch that already passed selection.
     if (allowance && readRoutingEvidence(allowance)?.zeroAllowance?.status === "blocked")
-      return "exhausted" as const;
+      return { safety, refusal: "exhausted" as const };
+    return { safety };
   },
   Effect.timeout("10 seconds"),
   Effect.orElseSucceed(() => undefined),
@@ -576,21 +580,33 @@ export const claudeAutoAllowanceRefusal = Effect.fn("AccountRouting.claudeAutoAl
   ) {
     const { launch, digest, model, usageAccess, store } = input;
     if (!usageAccess || !(yield* usageAccess)) return "usage_access" as const;
-    const veto = launch && (yield* claudeCompanionVeto(launch, digest, model, usageAccess));
+    const companion = launch && (yield* claudeCompanionVeto(launch, digest, model, usageAccess));
     if (!(yield* usageAccess)) return "usage_access" as const;
-    const usage = yield* input.readUsage ?? Effect.undefined;
+    const checkedAt = yield* Clock.currentTimeMillis;
+    const observed = claudeObservedPaidSafety(
+      yield* input.readUsage ?? Effect.undefined,
+      checkedAt,
+    );
     if (!(yield* usageAccess)) return "usage_access" as const;
     const links = yield* claudeAccountLinks(launch);
-    const reported = yield* readReportedBilling(store, links);
-    if (reported === undefined) return "billing" as const;
-    const safety = paidSafety(
-      claudeObservedPaidSafety(usage),
-      reported.get(currentKey(links, digest)),
+    const key = currentKey(links, digest);
+    const saved = yield* readReportedBilling(store, links);
+    if (saved === undefined) return "billing" as const;
+    const reported = reconciledBilling(
+      saved,
+      [observed, ...(companion ? [companion.safety] : [])].map((safety) => ({
+        accountKey: key,
+        safety,
+      })),
     );
-    if (veto === "paid_on" || safety === "on" || safety === "reported_limited")
+    const safety = paidSafety(observed, reported.get(key)?.state);
+    if (companion?.refusal === "paid_on" || safety === "on" || safety === "reported_limited")
       return "paid_on" as const;
     if (!admitsPaidSafety(safety)) return "billing" as const;
-    if (veto === "exhausted") return "exhausted" as const;
+    if (companion?.refusal === "exhausted") return "exhausted" as const;
+    const contradicted = reported.has(key) ? undefined : saved.get(key);
+    // If this fails, the report stays and the last check below refuses.
+    if (store && contradicted) yield* store.billing.clear(contradicted, links).pipe(Effect.ignore);
 
     return yield* claudeAutoOfferRefusal(input);
   },
@@ -613,7 +629,7 @@ export const claudeAutoOfferRefusal = Effect.fn("AccountRouting.claudeAutoOfferR
     // Another session can report paid usage on after this one's native check.
     const reported = yield* readReportedBilling(store, links);
     if (reported === undefined) return "billing" as const;
-    if (!admitsPaidSafety(paidSafety({ status: "verified_off" }, reported.get(key))))
+    if (!admitsPaidSafety(paidSafety({ status: "verified_off" }, reported.get(key)?.state)))
       return "paid_on" as const;
     if (
       matchingLimit(reconciledLimits(relink(links, limits), [], now), {
@@ -696,7 +712,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     const nativeBilling = (now: number): ObservedPaidSafety =>
       currentObservation(observedAt, now) &&
       currentObservation(Date.parse(verified.usageCheckedAt ?? ""), now)
-        ? claudeObservedPaidSafety(verified.usage)
+        ? claudeObservedPaidSafety(verified.usage, Date.parse(verified.usageCheckedAt ?? ""))
         : { status: "unknown", attestationAllowed: false };
     if (nativeBilling(yield* Clock.currentTimeMillis).status === "on")
       input.recordPaid?.({ accountIdentity, earlierIdentity, billingSafety: nativeBilling });
@@ -726,14 +742,16 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
       accountIdentity,
       earlierIdentity,
       billingSafety: (now: number): ObservedPaidSafety => {
-        if (
-          currentObservation(observedAt, now) &&
-          currentObservation(Date.parse(companion?.usageCheckedAt ?? ""), now) &&
-          claudeObservedPaidSafety(companion?.usage).status === "on"
-        )
-          return { status: "on" };
+        const checkedAt = Date.parse(companion?.usageCheckedAt ?? "");
+        const paired =
+          currentObservation(observedAt, now) && currentObservation(checkedAt, now)
+            ? claudeObservedPaidSafety(companion?.usage, checkedAt)
+            : undefined;
+        if (paired?.status === "on") return paired;
         // The running wrapper still has to pass its own pre-prompt billing check.
-        return nativeBilling(now);
+        return paired?.offAt === undefined
+          ? nativeBilling(now)
+          : { offAt: paired.offAt, ...nativeBilling(now) };
       },
       models: claudeAutoModels(input.catalog, draft.models, {
         ...verified,
@@ -745,8 +763,10 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
   },
 );
 
+/** `checkedAt` is when the usage read began. Without it, a check cannot outrank a saved report. */
 export function claudeObservedPaidSafety(
   usage: ClaudeCapabilitiesProbe["usage"],
+  checkedAt?: number,
 ): ObservedPaidSafety {
   const limits = usage?.rate_limits as
     | (NonNullable<NonNullable<ClaudeCapabilitiesProbe["usage"]>["rate_limits"]> & {
@@ -764,7 +784,7 @@ export function claudeObservedPaidSafety(
     (limits?.extra_usage == null || extra === false) &&
     (limits?.spend == null || spending === false)
   )
-    return { status: "verified_off" };
+    return { status: "verified_off", ...(checkedAt === undefined ? {} : { offAt: checkedAt }) };
   return {
     status: "unknown",
     attestationAllowed: usage?.rate_limits_available === false && limits === null,
