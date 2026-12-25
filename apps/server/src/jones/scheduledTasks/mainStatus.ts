@@ -46,7 +46,7 @@ function displayFailure(text: string | null): string | null {
 }
 
 /** The first valid report line in a gate's output, normalized for storage. */
-export function readMainStatusReport(stdout: string): Option.Option<MainStatusReport> {
+function readMainStatusReport(stdout: string): Option.Option<MainStatusReport> {
   for (const line of stdout.split("\n")) {
     if (!line.includes(MAIN_STATUS_REPORT_SCHEMA)) continue;
     const decoded = decodeReportLine(line);
