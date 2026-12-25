@@ -47,7 +47,6 @@ function makeRepositoryService(
           remoteUrl: input.remoteUrl ?? "",
           repository: null,
         }),
-      discardClone: () => Effect.void,
       publishRepository: () => Effect.die("unused in ProjectCloneTracker tests"),
       publishHost: () => Effect.die("unused in ProjectCloneTracker tests"),
       ...overrides,
@@ -61,7 +60,6 @@ function makeHarness(options?: {
 }) {
   const created: Array<{ projectId: ProjectId; workspaceRoot: string }> = [];
   const cloned: Array<ProjectId> = [];
-  const discarded: Array<string> = [];
   const hooks: ProjectCloneTracker.ProjectCloneHooks = {
     createProject: (input) =>
       Effect.sync(() => {
@@ -74,11 +72,10 @@ function makeHarness(options?: {
       makeRepositoryService({
         ...(options?.prepare === undefined ? {} : { prepareClone: options.prepare }),
         ...(options?.clone === undefined ? {} : { cloneRepository: options.clone }),
-        discardClone: (destination) => Effect.sync(() => void discarded.push(destination)),
       }),
     ),
   );
-  return { layer, hooks, created, cloned, discarded };
+  return { layer, hooks, created, cloned };
 }
 
 const awaitPhase = (
@@ -172,7 +169,6 @@ describe("ProjectCloneTracker", () => {
       expect(failed).toMatchObject({ phase: "failed", error: "fatal: repository not found" });
 
       expect(yield* tracker.retry(projectId)).toBe(true);
-      expect(harness.discarded).toEqual(["/workspace/t3code"]);
       expect((yield* awaitPhase(tracker, projectId, "done")).phase).toBe("done");
       expect(protocols).toEqual(["ssh", "ssh"]);
     }).pipe(Effect.provide(harness.layer));
@@ -197,7 +193,7 @@ describe("ProjectCloneTracker", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("cancel interrupts the clone and removes the partial checkout", () => {
+  it.effect("cancel interrupts the clone, which can then be retried", () => {
     const hanging = hangingClone();
     const harness = makeHarness({ clone: hanging.clone });
     return Effect.gen(function* () {
@@ -207,7 +203,6 @@ describe("ProjectCloneTracker", () => {
 
       expect(yield* tracker.cancel(projectId)).toBe(true);
       expect((yield* tracker.get(projectId))?.phase).toBe("cancelled");
-      expect(harness.discarded).toEqual(["/workspace/t3code"]);
       expect(yield* tracker.cancel(projectId)).toBe(false);
       expect(yield* tracker.retry(projectId)).toBe(true);
     }).pipe(Effect.provide(harness.layer));
@@ -240,7 +235,25 @@ describe("ProjectCloneTracker", () => {
       yield* Deferred.succeed(settled, undefined);
       expect(yield* Fiber.join(cancelled)).toBe(true);
       expect((yield* tracker.get(projectId))?.phase).toBe("done");
-      expect(harness.discarded).toEqual([]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("keeps a clone that reached its folder just before it was cancelled", () => {
+    const placed = Deferred.makeUnsafe<void>();
+    const harness = makeHarness({
+      clone: (_input, options) =>
+        (options?.onPlaced ?? Effect.void).pipe(
+          Effect.andThen(Deferred.succeed(placed, undefined)),
+          Effect.andThen(Effect.never),
+        ),
+    });
+    return Effect.gen(function* () {
+      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      yield* tracker.start(startInput, harness.hooks);
+      yield* Deferred.await(placed);
+      expect(yield* tracker.cancel(projectId)).toBe(true);
+      expect((yield* tracker.get(projectId))?.phase).toBe("done");
+      expect(harness.cloned).toEqual([projectId]);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -278,7 +291,6 @@ describe("ProjectCloneTracker", () => {
       yield* Deferred.await(hanging.started);
       yield* tracker.discard(projectId);
       expect(yield* tracker.get(projectId)).toBeNull();
-      expect(harness.discarded).toEqual(["/workspace/t3code"]);
     }).pipe(Effect.provide(harness.layer));
   });
 
