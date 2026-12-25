@@ -191,6 +191,21 @@ durable retirement releases a generation's charges. Keep paths, SQL, content and
 credentials out of all pool metric labels. The adapter swallows sink failure and
 retains no observation queue.
 
+### History Mirror Syncs
+
+`history-mirror-syncs.ndjson`, next to the trace file, has one line for each sync of a history
+mirror and one for each page a source sends. It holds counts, times and environment ids, never
+titles or text, and rotates at 1 MiB with one backup.
+
+- A `mirror` line splits the sync's `durationMs` into `waitMs` for the source and main-thread time
+  by step in `steps`. `longestBlockMs` and `longestBlockStep` name the longest stretch that let
+  nothing else run. `refetchReasons` says why threads were fetched whole after a delta.
+- A `source` line has the time to select, export and serialize the page, and `messagesSent` against
+  `messagesInWindow`, which is what whole threads would have sent.
+
+`t3 jones history-mirror status` shows the last sync and the slowest of the last 50 since the server
+started.
+
 ### Event Loop Stalls
 
 `apps/server/src/observability/EventLoopMonitor.ts` samples the server's event loop every 30 s. When
@@ -203,6 +218,10 @@ The trace file rotates in well under an hour on a busy server, so each stall is 
 NDJSON line to `event-loop-stalls.ndjson`, next to the trace file. A line has `time` and the span
 attributes. The file keeps the last 1000 or more stalls, with one rotated backup
 (`event-loop-stalls.ndjson.1`). Use it to see how often a server stalls over days.
+
+A line also has `activity` and `activityMs` when one named piece of work filled at least half of the
+stall. Only the history mirror names its work so far (`history-mirror: <step>`), so a stall without
+them can still have any other cause.
 
 Some delay is not recorded:
 

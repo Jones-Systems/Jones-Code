@@ -7,8 +7,12 @@ import type {
   HistoryMirrorReaderPolicy,
   HistoryMirrorSyncResponse,
   HistoryMirrorThread,
+  HistoryMirrorThreadDelta,
 } from "@t3tools/contracts/jones/historyMirror";
 import { HISTORY_MIRROR_LIMITS } from "@t3tools/contracts/jones/historyMirror";
+
+import { type RefetchReason, SyncMeter } from "./syncMeter.ts";
+import { storedText, windowDigest } from "./windowDigest.ts";
 
 /** Replica schema version, independent of `statev2.sqlite` migrations. */
 const REPLICA_SCHEMA_VERSION = 1;
@@ -79,7 +83,72 @@ CREATE TABLE IF NOT EXISTS mirror_reader_policies (
   excluded_project_ids TEXT NOT NULL,
   expires_at TEXT NOT NULL
 ) STRICT;
+-- Finds a message's row in mirror_messages_fts, which cannot look up a thread without reading every
+-- message. Position -1 is the title.
+CREATE TABLE IF NOT EXISTS mirror_search_rows (
+  thread_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  search_rowid INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, position)
+) STRICT, WITHOUT ROWID;
+-- What eviction took: a thread's window digest when its bodies went, its size when it went whole.
+CREATE TABLE IF NOT EXISTS mirror_evictions (
+  thread_id TEXT PRIMARY KEY NOT NULL,
+  updated_at TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  window_digest TEXT
+) STRICT, WITHOUT ROWID;
 `;
+
+/**
+ * An older build can write this file without maintaining `mirror_search_rows` and
+ * `mirror_evictions`. It stamps `synced_at` first, so this records the stamp they belong to.
+ */
+const SEARCH_MAP_KEY = "search_map";
+interface SearchMapState {
+  readonly syncedAt: string;
+  readonly phase: "clear" | "fill" | "ready";
+  /** The last search row already mapped. */
+  readonly after: number;
+}
+
+/** Work that pauses at each `yield`, always between transactions. */
+export type Slices<A> = Generator<void, A, void>;
+
+/** Well under the 50 ms target: the last thread of a slice and its commit still run past this. */
+const SLICE_MS = 20;
+/** Copy the write-ahead log back once it holds this much; the copy ends in a disk flush. */
+const CHECKPOINT_BYTES = 2 * 1024 * 1024;
+const SEARCH_MAP_BATCH = 100;
+const VACUUM_PAGES = 32;
+/** A thread's file size over its text: the text, its search copy and the search index. */
+const STORED_PER_TEXT_BYTE = 3;
+
+export interface SliceOptions {
+  readonly meter?: SyncMeter;
+  readonly sliceMs?: number;
+}
+
+/** Runs sliced work without pausing. */
+const drain = <A>(slices: Slices<A>): A => {
+  while (true) {
+    const step = slices.next();
+    if (step.done === true) return step.value;
+  }
+};
+
+/** The search map did not describe the search table; it is rebuilt before the next write. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- crosses the synchronous replica boundary like ReplicaCorruptError
+class SearchMapError extends Error {
+  constructor() {
+    super("The history mirror search map is stale.");
+  }
+}
+
+export interface ApplyResult {
+  /** Threads this page did not bring up to date; each must be fetched whole. */
+  readonly refetch: ReadonlyArray<{ readonly threadId: string; readonly reason: RefetchReason }>;
+}
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ReplicaCorruptError extends Error {
@@ -211,6 +280,78 @@ export interface ItemRow {
   readonly updated_at: string;
 }
 
+const ITEM_COLUMNS = [
+  "item_id",
+  "message_id",
+  "run_id",
+  "role",
+  "created_by",
+  "creation_source",
+  "text",
+  "text_truncated",
+  "attachments_json",
+  "created_at",
+  "updated_at",
+] as const satisfies ReadonlyArray<keyof ItemRow>;
+const RUN_COLUMNS = [
+  "ordinal",
+  "status",
+  "provider_instance_id",
+  "model",
+  "requested_at",
+  "started_at",
+  "completed_at",
+] as const satisfies ReadonlyArray<keyof RunRow>;
+
+const isExcluded = (excluded: ReadonlySet<string>, projectId: string) =>
+  excluded.has("*") || excluded.has(projectId);
+
+const nullableText = (text: string | null) => (text === null ? null : storedText(text));
+
+const itemRow = (threadId: string, item: HistoryMirrorItem): ItemRow => ({
+  thread_id: threadId,
+  // Items carry their position in the source's message list, so a trimmed thread keeps gaps.
+  position: item.position,
+  item_id: storedText(item.itemId),
+  message_id: storedText(item.messageId),
+  run_id: nullableText(item.runId),
+  role: item.role,
+  created_by: nullableText(item.createdBy),
+  creation_source: nullableText(item.creationSource),
+  text: storedText(item.text),
+  text_truncated: item.textTruncated ? 1 : 0,
+  attachments_json: storedText(JSON.stringify(item.attachments)),
+  created_at: item.createdAt,
+  updated_at: item.updatedAt,
+});
+
+/** Null when a body is gone: a digest over it would mean nothing. */
+const rowsDigest = (rows: ReadonlyArray<ItemRow>) =>
+  rows.some((row) => row.text === null)
+    ? null
+    : windowDigest(
+        rows.map((row) => ({
+          position: row.position,
+          itemId: row.item_id,
+          messageId: row.message_id,
+          runId: row.run_id,
+          role: row.role,
+          createdBy: row.created_by,
+          creationSource: row.creation_source,
+          text: row.text!,
+          textTruncated: row.text_truncated === 1,
+          attachments: JSON.parse(row.attachments_json) as HistoryMirrorItem["attachments"],
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        })),
+      );
+
+const textBytes = (rows: ReadonlyArray<ItemRow>) =>
+  rows.reduce((sum, row) => sum + Buffer.byteLength(row.text ?? "", "utf8"), 0);
+
+const sameRow = <Row>(left: Row, right: Row, columns: ReadonlyArray<keyof Row>) =>
+  columns.every((column) => left[column] === right[column]);
+
 export interface EvictionResult {
   readonly bodiesEvicted: number;
   readonly withinBudget: boolean;
@@ -230,6 +371,7 @@ const NOT_EXCLUDED = `NOT EXISTS (SELECT 1 FROM json_each(:excluded) e
 export class Replica {
   readonly path: string;
   #db: NodeSqlite.DatabaseSync;
+  readonly #statements = new Map<string, NodeSqlite.StatementSync>();
 
   private constructor(path: string, db: NodeSqlite.DatabaseSync) {
     this.path = path;
@@ -262,6 +404,9 @@ export class Replica {
       db.exec("PRAGMA secure_delete = ON");
       db.exec("PRAGMA synchronous = NORMAL");
       db.exec("PRAGMA foreign_keys = OFF");
+      // SQLite would checkpoint inside whichever commit crosses its limit. The sliced writers do it
+      // as a step of their own; closing the file copies back whatever is left.
+      db.exec("PRAGMA wal_autocheckpoint = 0");
       const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
         user_version: number;
       };
@@ -313,20 +458,66 @@ export class Replica {
     }
   }
 
-  #transaction<A>(effect: () => A): A {
+  #transaction<A>(effect: () => A, meter: SyncMeter): A {
     return this.#run(() => {
       this.#db.exec("BEGIN IMMEDIATE");
       try {
         const result = effect();
-        this.#db.exec("COMMIT");
+        meter.step("commit", () => this.#db.exec("COMMIT"));
         return result;
       } catch (error) {
         try {
           this.#db.exec("ROLLBACK");
+          if (error instanceof SearchMapError)
+            this.#db.exec(`DELETE FROM mirror_meta WHERE key = '${SEARCH_MAP_KEY}'`);
         } catch {}
         throw error;
       }
     });
+  }
+
+  /** A statement kept for the life of the connection; for the ones run per thread or message. */
+  #statement(sql: string) {
+    let statement = this.#statements.get(sql);
+    if (statement === undefined) this.#statements.set(sql, (statement = this.#db.prepare(sql)));
+    return statement;
+  }
+
+  /**
+   * Handles `units` one at a time, as many per transaction as fit in a slice, and pauses between
+   * transactions. A unit is never split, so a reader sees a thread before or after its change.
+   */
+  *#eachInSlices<Unit>(
+    units: Iterable<Unit>,
+    { meter = new SyncMeter(), sliceMs = SLICE_MS }: SliceOptions,
+    handle: (unit: Unit) => void,
+  ): Slices<void> {
+    const remaining = units[Symbol.iterator]();
+    let next = remaining.next();
+    while (next.done !== true) {
+      const endsAt = performance.now() + sliceMs;
+      this.#transaction(() => {
+        do {
+          handle((next as IteratorYieldResult<Unit>).value);
+          next = remaining.next();
+        } while (next.done !== true && performance.now() < endsAt);
+      }, meter);
+      yield;
+      yield* this.#checkpointSlices(meter, CHECKPOINT_BYTES);
+    }
+  }
+
+  /** Copies the write-ahead log into the file and empties it once it passes `minBytes`. */
+  *#checkpointSlices(meter: SyncMeter, minBytes: number): Slices<void> {
+    let bytes = 0;
+    try {
+      bytes = NodeFS.statSync(`${this.path}-wal`).size;
+    } catch {}
+    if (bytes === 0 || bytes < minBytes) return;
+    this.#run(() =>
+      meter.step("checkpoint", () => this.#db.exec("PRAGMA wal_checkpoint(TRUNCATE)")),
+    );
+    yield;
   }
 
   meta(): ReplicaMeta {
@@ -349,6 +540,76 @@ export class Replica {
     });
   }
 
+  #searchMap(): SearchMapState | null {
+    const row = this.#statement("SELECT value FROM mirror_meta WHERE key = ?").get(
+      SEARCH_MAP_KEY,
+    ) as { value: string } | undefined;
+    return row === undefined ? null : (JSON.parse(row.value) as SearchMapState);
+  }
+
+  #setSearchMap(state: SearchMapState) {
+    this.#setMeta({ [SEARCH_MAP_KEY]: JSON.stringify(state) });
+  }
+
+  /**
+   * Makes the search map describe the search table: fills it for a copy that never had one, and
+   * replaces it after an older build wrote the file. Every writer runs it first; it resumes where
+   * a stopped server left off, and costs one lookup when the map is ready.
+   */
+  *searchMapSlices(options: SliceOptions = {}): Slices<void> {
+    const { meter = new SyncMeter() } = options;
+    const syncedAt = this.meta().syncedAt ?? "";
+    let state = this.#run(() => this.#searchMap());
+    if (state?.syncedAt === syncedAt && state.phase === "ready") return;
+    if (state?.syncedAt !== syncedAt) {
+      const cleared: SearchMapState = { syncedAt, phase: "clear", after: 0 };
+      this.#transaction(
+        () =>
+          meter.step("searchMap", () => {
+            this.#setSearchMap(cleared);
+            this.#db.exec("DELETE FROM mirror_evictions");
+          }),
+        meter,
+      );
+      state = cleared;
+      yield;
+    }
+    let current: SearchMapState = state!;
+    // One unit is one batch; the next is offered only while the map is unfinished.
+    const batches = function* (): Generator<void> {
+      while (current.phase !== "ready") yield;
+    };
+    yield* this.#eachInSlices(batches(), options, () =>
+      meter.step("searchMap", () => {
+        current = this.#searchMapBatch(current);
+        this.#setSearchMap(current);
+      }),
+    );
+  }
+
+  #searchMapBatch(state: SearchMapState): SearchMapState {
+    if (state.phase === "clear") {
+      const { changes } = this.#statement(
+        `DELETE FROM mirror_search_rows WHERE (thread_id, position) IN
+          (SELECT thread_id, position FROM mirror_search_rows LIMIT ${SEARCH_MAP_BATCH})`,
+      ).run();
+      return Number(changes) > 0 ? state : { ...state, phase: "fill" };
+    }
+    // The table FTS5 keeps its rows in: a `rowid > ?` on the search table itself walks every row
+    // before it, on every batch.
+    const rows = this.#statement(
+      `SELECT id, c0 AS thread_id, c1 AS position FROM mirror_messages_fts_content WHERE id > ?
+        ORDER BY id LIMIT ${SEARCH_MAP_BATCH}`,
+    ).all(state.after) as Array<{ id: number; thread_id: string; position: number }>;
+    const insert = this.#statement(
+      "INSERT OR REPLACE INTO mirror_search_rows (thread_id, position, search_rowid) VALUES (?, ?, ?)",
+    );
+    for (const row of rows) insert.run(row.thread_id, row.position, row.id);
+    return rows.length < SEARCH_MAP_BATCH
+      ? { ...state, phase: "ready" }
+      : { ...state, after: rows.at(-1)!.id };
+  }
+
   #setMeta(entries: Record<string, string>) {
     const statement = this.#db.prepare(
       "INSERT INTO mirror_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -356,28 +617,190 @@ export class Replica {
     for (const [key, value] of Object.entries(entries)) statement.run(key, value);
   }
 
-  #deleteThread(threadId: string) {
-    this.#db.prepare("DELETE FROM mirror_threads WHERE thread_id = ?").run(threadId);
-    this.#db.prepare("DELETE FROM mirror_runs WHERE thread_id = ?").run(threadId);
-    this.#db.prepare("DELETE FROM mirror_timeline_items WHERE thread_id = ?").run(threadId);
-    this.#db.prepare("DELETE FROM mirror_messages_fts WHERE thread_id = ?").run(threadId);
+  #searchRows(threadId: string) {
+    const rows = this.#statement(
+      "SELECT position, search_rowid FROM mirror_search_rows WHERE thread_id = ?",
+    ).all(threadId) as Array<{ position: number; search_rowid: number }>;
+    return new Map(rows.map((row) => [row.position, row.search_rowid]));
   }
 
-  #upsertThread(thread: HistoryMirrorThread, syncedAt: string) {
-    this.#deleteThread(thread.threadId);
-    const bounded = boundThreadItems(thread.items);
-    this.#db
-      .prepare(
+  /** The thread and position must match too, so a wrong map can never delete another message. */
+  #deleteSearchRow(threadId: string, position: number, rowid: number) {
+    const { changes } = this.#statement(
+      "DELETE FROM mirror_messages_fts WHERE rowid = ? AND thread_id = ? AND position = ?",
+    ).run(rowid, threadId, position);
+    if (Number(changes) !== 1) throw new SearchMapError();
+    this.#statement("DELETE FROM mirror_search_rows WHERE thread_id = ? AND position = ?").run(
+      threadId,
+      position,
+    );
+  }
+
+  #insertSearchRow(threadId: string, position: number, kind: string, text: string) {
+    const { lastInsertRowid } = this.#statement(
+      "INSERT INTO mirror_messages_fts (thread_id, position, kind, text) VALUES (?, ?, ?, ?)",
+    ).run(threadId, position, kind, text);
+    this.#statement(
+      "INSERT INTO mirror_search_rows (thread_id, position, search_rowid) VALUES (?, ?, ?)",
+    ).run(threadId, position, lastInsertRowid);
+  }
+
+  #threadItems(threadId: string) {
+    return this.#statement(
+      "SELECT * FROM mirror_timeline_items WHERE thread_id = ? ORDER BY position",
+    ).all(threadId) as unknown as ItemRow[];
+  }
+
+  #threadRow(threadId: string) {
+    return this.#statement("SELECT * FROM mirror_threads WHERE thread_id = ?").get(
+      threadId,
+    ) as unknown as ThreadRow | undefined;
+  }
+
+  #deleteThread(threadId: string, meter: SyncMeter) {
+    meter.step("searchDeletes", () => {
+      for (const [position, rowid] of this.#searchRows(threadId))
+        this.#deleteSearchRow(threadId, position, rowid);
+    });
+    meter.step("itemWrites", () => {
+      this.#statement("DELETE FROM mirror_threads WHERE thread_id = ?").run(threadId);
+      this.#statement("DELETE FROM mirror_runs WHERE thread_id = ?").run(threadId);
+      this.#statement("DELETE FROM mirror_evictions WHERE thread_id = ?").run(threadId);
+      const { changes } = this.#statement(
+        "DELETE FROM mirror_timeline_items WHERE thread_id = ?",
+      ).run(threadId);
+      meter.messagesDeleted += Number(changes);
+    });
+  }
+
+  /** Stores a whole thread, writing only what differs from the copy. */
+  #applyThread(thread: HistoryMirrorThread, syncedAt: string, meter: SyncMeter) {
+    meter.full++;
+    meter.messagesReceived += thread.items.length;
+    const { rows, truncatedOlder } = meter.step("compare", () => {
+      const bounded = boundThreadItems(thread.items);
+      return {
+        rows: bounded.items.map((item) => itemRow(thread.threadId, item)),
+        truncatedOlder: thread.truncatedOlder || bounded.truncatedOlder,
+      };
+    });
+    this.#writeThread({ ...thread, truncatedOlder }, rows, syncedAt, meter);
+  }
+
+  /**
+   * Applies a delta only if the copy then holds exactly the source's window. The digest is checked
+   * over the rows as they would be stored, before anything is written, so a mismatch leaves the
+   * thread as it was.
+   */
+  #applyDelta(
+    delta: HistoryMirrorThreadDelta,
+    syncedAt: string,
+    meter: SyncMeter,
+  ): RefetchReason | null {
+    meter.delta++;
+    meter.messagesReceived += delta.items.length;
+    const stored = this.#threadRow(delta.threadId);
+    if (stored?.body_evicted === 1) {
+      // Only what the digest said when the bodies went can vouch for them now.
+      const kept = this.#statement(
+        "SELECT window_digest FROM mirror_evictions WHERE thread_id = ?",
+      ).get(delta.threadId) as { window_digest: string | null } | undefined;
+      if (kept?.window_digest !== delta.window.digest) return "body_evicted";
+      this.#writeThread(delta, null, syncedAt, meter);
+      return null;
+    }
+    const rows = meter.step("compare", (): ReadonlyArray<ItemRow> | RefetchReason => {
+      const merged = new Map<number, ItemRow>();
+      const ranges = delta.window.positions;
+      let range = 0;
+      for (const row of this.#threadItems(delta.threadId)) {
+        while (range < ranges.length && ranges[range]![1] < row.position) range++;
+        if (range < ranges.length && ranges[range]![0] <= row.position)
+          merged.set(row.position, row);
+      }
+      for (const item of delta.items) merged.set(item.position, itemRow(delta.threadId, item));
+      const result = [...merged.values()].toSorted((left, right) => left.position - right.position);
+      if (rowsDigest(result) !== delta.window.digest)
+        return stored === undefined ? "missing_thread" : "digest_mismatch";
+      // The bounds `boundThreadItems` applies to a whole thread, for a source that allows more.
+      const overLimits =
+        textBytes(result) > HISTORY_MIRROR_LIMITS.threadTextBytes ||
+        delta.items.some(
+          (item) =>
+            item.attachments.length > HISTORY_MIRROR_LIMITS.attachmentsPerItem ||
+            Buffer.byteLength(item.text, "utf8") > HISTORY_MIRROR_LIMITS.itemTextBytes,
+        );
+      return overLimits ? "over_limits" : result;
+    });
+    if (typeof rows === "string") return rows;
+    this.#writeThread(delta, rows, syncedAt, meter);
+    return null;
+  }
+
+  /** Writes what differs. Null `rows` keeps the stored items, for a thread without its bodies. */
+  #writeThread(
+    thread: Omit<HistoryMirrorThread, "items">,
+    rows: ReadonlyArray<ItemRow> | null,
+    syncedAt: string,
+    meter: SyncMeter,
+  ) {
+    const threadId: string = thread.threadId;
+    const title = storedText(thread.title);
+    const { titleDiffers, runs, goneRuns } = meter.step("compare", () => {
+      const storedRuns = new Map(
+        (
+          this.#statement("SELECT * FROM mirror_runs WHERE thread_id = ?").all(
+            threadId,
+          ) as unknown as RunRow[]
+        ).map((row) => [row.run_id, row]),
+      );
+      const desired = thread.runs
+        .toSorted((left, right) => right.ordinal - left.ordinal)
+        .slice(0, HISTORY_MIRROR_LIMITS.runsPerThread)
+        .map((run): RunRow => ({
+          run_id: run.runId,
+          thread_id: threadId,
+          ordinal: run.ordinal,
+          status: run.status,
+          provider_instance_id: run.providerInstanceId,
+          model: run.model,
+          requested_at: run.requestedAt,
+          started_at: run.startedAt,
+          completed_at: run.completedAt,
+        }));
+      const kept = new Set(desired.map((run) => run.run_id));
+      return {
+        titleDiffers: this.#threadRow(threadId)?.title !== title,
+        runs: desired.filter((run) => {
+          const before = storedRuns.get(run.run_id);
+          return before === undefined || !sameRow(before, run, RUN_COLUMNS);
+        }),
+        goneRuns: [...storedRuns.keys()].filter((runId) => !kept.has(runId)),
+      };
+    });
+    meter.step("itemWrites", () => {
+      this.#statement(
         `INSERT INTO mirror_threads (thread_id, project_id, title, created_by, creation_source,
           provider_instance_id, model, runtime_mode, interaction_mode, parent_thread_id,
           relationship_to_parent, archived_at, settled_at, snoozed_until, created_at, updated_at,
           run_count, item_count, truncated_older, body_evicted, synced_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      )
-      .run(
-        thread.threadId,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(thread_id) DO UPDATE SET project_id = excluded.project_id,
+          title = excluded.title, created_by = excluded.created_by,
+          creation_source = excluded.creation_source,
+          provider_instance_id = excluded.provider_instance_id, model = excluded.model,
+          runtime_mode = excluded.runtime_mode, interaction_mode = excluded.interaction_mode,
+          parent_thread_id = excluded.parent_thread_id,
+          relationship_to_parent = excluded.relationship_to_parent,
+          archived_at = excluded.archived_at, settled_at = excluded.settled_at,
+          snoozed_until = excluded.snoozed_until, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, run_count = excluded.run_count,
+          item_count = excluded.item_count, truncated_older = excluded.truncated_older,
+          body_evicted = excluded.body_evicted, synced_at = excluded.synced_at`,
+      ).run(
+        threadId,
         thread.projectId,
-        thread.title,
+        title,
         thread.createdBy,
         thread.creationSource,
         thread.providerInstanceId,
@@ -393,98 +816,169 @@ export class Replica {
         thread.updatedAt,
         thread.runCount,
         thread.itemCount,
-        thread.truncatedOlder || bounded.truncatedOlder ? 1 : 0,
+        thread.truncatedOlder ? 1 : 0,
+        rows === null ? 1 : 0,
         syncedAt,
       );
-    const run = this.#db.prepare(
-      `INSERT OR REPLACE INTO mirror_runs (run_id, thread_id, ordinal, status, provider_instance_id,
-        model, requested_at, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const entry of thread.runs
-      .toSorted((left, right) => right.ordinal - left.ordinal)
-      .slice(0, HISTORY_MIRROR_LIMITS.runsPerThread))
-      run.run(
-        entry.runId,
-        thread.threadId,
-        entry.ordinal,
-        entry.status,
-        entry.providerInstanceId,
-        entry.model,
-        entry.requestedAt,
-        entry.startedAt,
-        entry.completedAt,
+      for (const runId of goneRuns)
+        this.#statement("DELETE FROM mirror_runs WHERE run_id = ? AND thread_id = ?").run(
+          runId,
+          threadId,
+        );
+      const run = this.#statement(
+        `INSERT OR REPLACE INTO mirror_runs (run_id, thread_id, ordinal, status,
+          provider_instance_id, model, requested_at, started_at, completed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-    const item = this.#db.prepare(
-      `INSERT INTO mirror_timeline_items (thread_id, position, item_id, message_id, run_id, role,
-        created_by, creation_source, text, text_truncated, attachments_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const fts = this.#db.prepare(
-      "INSERT INTO mirror_messages_fts (thread_id, position, kind, text) VALUES (?, ?, ?, ?)",
-    );
-    fts.run(thread.threadId, -1, "title", thread.title);
-    // Items carry their position in the source's message list, so a trimmed thread keeps gaps.
-    for (const entry of bounded.items) {
-      const stored = entry.position;
-      item.run(
-        thread.threadId,
-        stored,
-        entry.itemId,
-        entry.messageId,
-        entry.runId,
-        entry.role,
-        entry.createdBy,
-        entry.creationSource,
-        entry.text,
-        entry.textTruncated ? 1 : 0,
-        JSON.stringify(entry.attachments),
-        entry.createdAt,
-        entry.updatedAt,
-      );
-      fts.run(thread.threadId, stored, entry.role, entry.text);
-    }
-  }
-
-  /** Applies one sync page atomically. Excluded projects are dropped, never stored. */
-  applyPage(page: HistoryMirrorSyncResponse, syncedAt: string) {
-    this.#transaction(() => {
-      const excluded = new Set<string>(page.excludedProjectIds);
-      const projects = this.#db.prepare(
-        "INSERT INTO mirror_projects (project_id, title) VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET title = excluded.title",
-      );
-      for (const project of page.projects)
-        if (!excluded.has(project.projectId)) projects.run(project.projectId, project.title);
-      for (const thread of page.threads) {
-        if (excluded.has(thread.projectId)) this.#deleteThread(thread.threadId);
-        else this.#upsertThread(thread, syncedAt);
-      }
-      for (const threadId of page.deletedThreadIds) this.#deleteThread(threadId);
-      this.#applyExclusions(page.excludedProjectIds);
-      this.#replacePolicies(page.readerPolicies);
-      this.#setMeta({
-        source_environment_id: page.sourceEnvironmentId,
-        source_epoch: page.sourceEpoch,
-        grant_revision: String(page.grantRevision),
-        excluded_project_ids: JSON.stringify(page.excludedProjectIds),
-        offline_retention_days: String(page.offlineRetentionDays),
-        synced_at: syncedAt,
-      });
+      for (const entry of runs)
+        run.run(entry.run_id, threadId, ...RUN_COLUMNS.map((column) => entry[column]));
     });
+    if (titleDiffers) this.#replaceSearchRow(threadId, -1, { kind: "title", text: title }, meter);
+    const itemsChanged = rows !== null && this.#writeItems(threadId, rows, meter);
+    if (!titleDiffers && !itemsChanged && runs.length === 0 && goneRuns.length === 0)
+      meter.unchanged++;
   }
 
-  #applyExclusions(excludedProjectIds: ReadonlyArray<string>) {
-    if (excludedProjectIds.length === 0) return;
+  #replaceSearchRow(
+    threadId: string,
+    position: number,
+    next: { readonly kind: string; readonly text: string } | null,
+    meter: SyncMeter,
+  ) {
+    meter.step("searchDeletes", () => {
+      const row = this.#statement(
+        "SELECT search_rowid FROM mirror_search_rows WHERE thread_id = ? AND position = ?",
+      ).get(threadId, position) as { search_rowid: number } | undefined;
+      if (row !== undefined) this.#deleteSearchRow(threadId, position, row.search_rowid);
+    });
+    if (next !== null)
+      meter.step("searchInserts", () =>
+        this.#insertSearchRow(threadId, position, next.kind, next.text),
+      );
+  }
+
+  /** Whether anything differed. An unchanged message costs no item write and no search write. */
+  #writeItems(threadId: string, rows: ReadonlyArray<ItemRow>, meter: SyncMeter) {
+    const { gone, writes } = meter.step("compare", () => {
+      const stored = new Map(this.#threadItems(threadId).map((row) => [row.position, row]));
+      const writes = rows.flatMap((row) => {
+        const before = stored.get(row.position);
+        stored.delete(row.position);
+        if (before === undefined) return [{ row, searchDiffers: true }];
+        if (sameRow(before, row, ITEM_COLUMNS)) return [];
+        return [{ row, searchDiffers: before.text !== row.text || before.role !== row.role }];
+      });
+      return { gone: [...stored.keys()], writes };
+    });
+    for (const position of gone) {
+      this.#replaceSearchRow(threadId, position, null, meter);
+      meter.step("itemWrites", () =>
+        this.#statement(
+          "DELETE FROM mirror_timeline_items WHERE thread_id = ? AND position = ?",
+        ).run(threadId, position),
+      );
+    }
+    for (const { row, searchDiffers } of writes) {
+      meter.step("itemWrites", () =>
+        this.#statement(
+          `INSERT OR REPLACE INTO mirror_timeline_items (thread_id, position, ${ITEM_COLUMNS.join(", ")})
+            VALUES (?, ?, ${ITEM_COLUMNS.map(() => "?").join(", ")})`,
+        ).run(threadId, row.position, ...ITEM_COLUMNS.map((column) => row[column])),
+      );
+      if (searchDiffers)
+        this.#replaceSearchRow(threadId, row.position, { kind: row.role, text: row.text! }, meter);
+    }
+    // Whole again: whatever eviction took from this thread is back.
+    this.#statement("DELETE FROM mirror_evictions WHERE thread_id = ?").run(threadId);
+    meter.messagesDeleted += gone.length;
+    meter.messagesWritten += writes.length;
+    return gone.length > 0 || writes.length > 0;
+  }
+
+  /** Applies one sync page without pausing. */
+  applyPage(page: HistoryMirrorSyncResponse, syncedAt: string): ApplyResult {
+    return drain(this.applyPageSlices(page, syncedAt));
+  }
+
+  /**
+   * Applies one sync page in slices: the policy and exclusions first, so every read from then on
+   * obeys them, then deletions, then threads. Stopping between slices is safe: the caller's cursor
+   * still points at this page, and applying it again changes nothing already applied.
+   */
+  *applyPageSlices(
+    page: HistoryMirrorSyncResponse,
+    syncedAt: string,
+    options: SliceOptions = {},
+  ): Slices<ApplyResult> {
+    const { meter = new SyncMeter() } = options;
+    yield* this.searchMapSlices(options);
+    const excluded = new Set<string>(page.excludedProjectIds);
+    const doomed = this.#transaction(
+      () => meter.step("policy", () => this.#applyPolicy(page, excluded, syncedAt)),
+      meter,
+    );
+    yield;
+    // Excluded projects are dropped, never stored; a tombstone outranks a page that still has it.
+    const tombstoned = new Set<string>(page.deletedThreadIds);
+    const deltas = page.threadDeltas ?? [];
+    const barred = [...page.threads, ...deltas].flatMap((thread) =>
+      isExcluded(excluded, thread.projectId) ? [thread.threadId as string] : [],
+    );
+    const wanted = (thread: { readonly threadId: string; readonly projectId: string }) =>
+      !isExcluded(excluded, thread.projectId) && !tombstoned.has(thread.threadId);
+    yield* this.#eachInSlices(new Set([...doomed, ...barred, ...tombstoned]), options, (threadId) =>
+      this.#deleteThread(threadId, meter),
+    );
+    yield* this.#eachInSlices(page.threads.filter(wanted), options, (thread) =>
+      this.#applyThread(thread, syncedAt, meter),
+    );
+    const refetch: Array<ApplyResult["refetch"][number]> = [];
+    yield* this.#eachInSlices(deltas.filter(wanted), options, (delta) => {
+      const reason = this.#applyDelta(delta, syncedAt, meter);
+      if (reason !== null) refetch.push({ threadId: delta.threadId, reason });
+    });
+    return { refetch };
+  }
+
+  /** Returns the stored threads of excluded projects, which `meta` already hides from reads. */
+  #applyPolicy(
+    page: HistoryMirrorSyncResponse,
+    excluded: ReadonlySet<string>,
+    syncedAt: string,
+  ): ReadonlyArray<string> {
+    const projects = this.#statement(
+      `INSERT INTO mirror_projects (project_id, title) VALUES (?, ?)
+        ON CONFLICT(project_id) DO UPDATE SET title = excluded.title`,
+    );
+    for (const project of page.projects)
+      if (!isExcluded(excluded, project.projectId)) projects.run(project.projectId, project.title);
+    const doomed = this.#applyExclusions(page.excludedProjectIds);
+    this.#replacePolicies(page.readerPolicies);
+    this.#setMeta({
+      source_environment_id: page.sourceEnvironmentId,
+      source_epoch: page.sourceEpoch,
+      grant_revision: String(page.grantRevision),
+      excluded_project_ids: JSON.stringify(page.excludedProjectIds),
+      offline_retention_days: String(page.offlineRetentionDays),
+      synced_at: syncedAt,
+    });
+    this.#setSearchMap({ syncedAt, phase: "ready", after: 0 });
+    return doomed;
+  }
+
+  #applyExclusions(excludedProjectIds: ReadonlyArray<string>): ReadonlyArray<string> {
+    if (excludedProjectIds.length === 0) return [];
     const doomed = this.#db
       .prepare(
         `SELECT thread_id FROM mirror_threads t WHERE NOT (${NOT_EXCLUDED.replaceAll(":excluded", "?")})`,
       )
       .all(exclusionJson(excludedProjectIds)) as Array<{ thread_id: string }>;
-    for (const row of doomed) this.#deleteThread(row.thread_id);
     this.#db
       .prepare(
         "DELETE FROM mirror_projects WHERE project_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM json_each(?) WHERE value = '*')",
       )
       .run(exclusionJson(excludedProjectIds), exclusionJson(excludedProjectIds));
+    return doomed.map((row) => row.thread_id);
   }
 
   #replacePolicies(policies: ReadonlyArray<HistoryMirrorReaderPolicy>) {
@@ -503,10 +997,16 @@ export class Replica {
 
   /** Drops threads the source no longer lists. */
   deleteThreads(threadIds: ReadonlyArray<string>) {
+    drain(this.deleteThreadsSlices(threadIds));
+  }
+
+  *deleteThreadsSlices(threadIds: ReadonlyArray<string>, options: SliceOptions = {}): Slices<void> {
     if (threadIds.length === 0) return;
-    this.#transaction(() => {
-      for (const threadId of threadIds) this.#deleteThread(threadId);
-    });
+    const { meter = new SyncMeter() } = options;
+    yield* this.searchMapSlices(options);
+    yield* this.#eachInSlices(threadIds, options, (threadId) =>
+      this.#deleteThread(threadId, meter),
+    );
   }
 
   inventory(): Map<string, string> {
@@ -573,19 +1073,29 @@ export class Replica {
   }
 
   /**
-   * Two-tier eviction once the replica passes 90% of `maxBytes`, down to 80%: first message
-   * bodies of the oldest archived, then settled, threads (metadata stays searchable by title);
-   * then, only if still over, whole archived threads, oldest first. `inventoried` says an
-   * inventory just brought back every missing thread, so only this call's evictions are missing.
+   * Past 90% of `maxBytes`, evicts down to 80%: bodies of the oldest archived, then settled,
+   * threads, then whole archived threads. `leftOut` is what an inventory just found missing and
+   * did not bring back: with it, only those and this call's evictions are missing.
    */
-  evict(maxBytes: number, inventoried = false): EvictionResult {
-    const { evicted, ...result } = this.#evict(maxBytes);
-    const before = inventoried ? [] : this.#evictedThreadIds();
-    if (before === null) return result;
-    const known = new Set([...before, ...evicted]);
-    if (known.size > 0) for (const threadId of this.inventory().keys()) known.delete(threadId);
-    this.#run(() => this.#setMeta({ evicted_thread_ids: JSON.stringify([...known]) }));
-    return { ...result, evictedThreadCount: known.size };
+  evict(maxBytes: number, leftOut?: ReadonlyArray<string>): EvictionResult {
+    return drain(this.evictSlices(maxBytes, leftOut));
+  }
+
+  *evictSlices(
+    maxBytes: number,
+    leftOut?: ReadonlyArray<string>,
+    options: SliceOptions = {},
+  ): Slices<EvictionResult> {
+    const { meter = new SyncMeter() } = options;
+    const { evicted, ...result } = yield* this.#evictSlices(maxBytes, options);
+    return meter.step("evict", () => {
+      const before = leftOut ?? this.#evictedThreadIds();
+      if (before === null) return result;
+      const known = new Set([...before, ...evicted]);
+      if (known.size > 0) for (const threadId of this.inventory().keys()) known.delete(threadId);
+      this.#run(() => this.#setMeta({ evicted_thread_ids: JSON.stringify([...known]) }));
+      return { ...result, evictedThreadCount: known.size };
+    });
   }
 
   /** Null in a replica whose evictions were never recorded. */
@@ -598,66 +1108,143 @@ export class Replica {
     });
   }
 
-  #evict(maxBytes: number) {
+  /**
+   * Whole threads eviction took that have not changed since and that `maxBytes` has no room for.
+   * Fetching them again would only evict them again. The newest are given the room there is.
+   */
+  evictedWithoutRoom(source: ReadonlyMap<string, string>, maxBytes: number): ReadonlySet<string> {
+    return this.#run(() => {
+      const rows = this.#db
+        .prepare(
+          `SELECT thread_id, updated_at, bytes FROM mirror_evictions e
+            WHERE NOT EXISTS (SELECT 1 FROM mirror_threads t WHERE t.thread_id = e.thread_id)
+            ORDER BY updated_at DESC, thread_id`,
+        )
+        .all() as Array<{ thread_id: string; updated_at: string; bytes: number }>;
+      let room = maxBytes * 0.8 - this.liveBytes();
+      const leftOut = new Set<string>();
+      for (const row of rows) {
+        if (source.get(row.thread_id) !== row.updated_at) continue;
+        if (row.bytes > room) leftOut.add(row.thread_id);
+        else room -= row.bytes;
+      }
+      return leftOut;
+    });
+  }
+
+  #recordEviction(threadId: string, updatedAt: string, bytes: number, digest: string | null) {
+    this.#statement(
+      `INSERT OR REPLACE INTO mirror_evictions (thread_id, updated_at, bytes, window_digest)
+        VALUES (?, ?, ?, ?)`,
+    ).run(threadId, updatedAt, bytes, digest);
+  }
+
+  #evictBodies(threadId: string) {
+    const rows = this.#threadItems(threadId);
+    const first = rows.find((row) => row.role === "user")?.position ?? null;
+    this.#recordEviction(
+      threadId,
+      this.#threadRow(threadId)!.updated_at,
+      textBytes(rows) * STORED_PER_TEXT_BYTE,
+      rowsDigest(rows),
+    );
+    this.#statement(
+      "UPDATE mirror_timeline_items SET text = NULL WHERE thread_id = ? AND position IS NOT ?",
+    ).run(threadId, first);
+    for (const [position, rowid] of this.#searchRows(threadId))
+      if (position >= 0 && position !== first) this.#deleteSearchRow(threadId, position, rowid);
+    this.#statement("UPDATE mirror_threads SET body_evicted = 1 WHERE thread_id = ?").run(threadId);
+  }
+
+  #evictThread(threadId: string, meter: SyncMeter) {
+    const kept = this.#statement("SELECT bytes FROM mirror_evictions WHERE thread_id = ?").get(
+      threadId,
+    ) as { bytes: number } | undefined;
+    const updatedAt = this.#threadRow(threadId)!.updated_at;
+    const bytes = kept?.bytes ?? textBytes(this.#threadItems(threadId)) * STORED_PER_TEXT_BYTE;
+    this.#deleteThread(threadId, meter);
+    this.#recordEviction(threadId, updatedAt, bytes, null);
+  }
+
+  *#evictSlices(
+    maxBytes: number,
+    options: SliceOptions,
+  ): Slices<{ bodiesEvicted: number; evicted: string[]; withinBudget: boolean }> {
+    const { meter = new SyncMeter(), sliceMs = SLICE_MS } = options;
     const high = maxBytes * 0.9;
     const low = maxBytes * 0.8;
     const evicted: string[] = [];
     if (this.liveBytes() <= high) return { bodiesEvicted: 0, evicted, withinBudget: true };
-    let bodiesEvicted = 0;
-    const candidates = this.#run(
-      () =>
-        this.#db
-          .prepare(
-            `SELECT thread_id FROM mirror_threads WHERE body_evicted = 0
-              AND (archived_at IS NOT NULL OR settled_at IS NOT NULL)
-            ORDER BY CASE WHEN archived_at IS NOT NULL THEN 0 ELSE 1 END, updated_at, thread_id`,
-          )
-          .all() as Array<{ thread_id: string }>,
+    yield* this.searchMapSlices(options);
+    const bodiesEvicted = yield* this.#evictWhileOver(
+      low,
+      `SELECT thread_id FROM mirror_threads WHERE body_evicted = 0
+        AND (archived_at IS NOT NULL OR settled_at IS NOT NULL)
+      ORDER BY CASE WHEN archived_at IS NOT NULL THEN 0 ELSE 1 END, updated_at, thread_id`,
+      { meter, sliceMs },
+      (threadId) => this.#evictBodies(threadId),
     );
-    for (const { thread_id: threadId } of candidates) {
-      if (this.liveBytes() <= low) break;
-      this.#transaction(() => {
-        const first = this.#db
-          .prepare(
-            "SELECT MIN(position) AS position FROM mirror_timeline_items WHERE thread_id = ? AND role = 'user'",
-          )
-          .get(threadId) as { position: number | null };
-        this.#db
-          .prepare(
-            "UPDATE mirror_timeline_items SET text = NULL WHERE thread_id = ? AND position IS NOT ?",
-          )
-          .run(threadId, first.position);
-        this.#db
-          .prepare(
-            "DELETE FROM mirror_messages_fts WHERE thread_id = ? AND kind != 'title' AND position IS NOT ?",
-          )
-          .run(threadId, first.position);
-        this.#db
-          .prepare("UPDATE mirror_threads SET body_evicted = 1 WHERE thread_id = ?")
-          .run(threadId);
-      });
-      bodiesEvicted++;
-    }
-    if (this.liveBytes() > low) {
-      const archived = this.#run(
-        () =>
-          this.#db
-            .prepare(
-              "SELECT thread_id FROM mirror_threads WHERE archived_at IS NOT NULL ORDER BY updated_at, thread_id",
-            )
-            .all() as Array<{ thread_id: string }>,
-      );
-      for (const { thread_id: threadId } of archived) {
-        if (this.liveBytes() <= low) break;
-        this.#transaction(() => this.#deleteThread(threadId));
+    yield* this.#evictWhileOver(
+      low,
+      "SELECT thread_id FROM mirror_threads WHERE archived_at IS NOT NULL ORDER BY updated_at, thread_id",
+      { meter, sliceMs },
+      (threadId) => {
+        this.#evictThread(threadId, meter);
         evicted.push(threadId);
-      }
-    }
-    this.#run(() => {
-      this.#db.exec("PRAGMA incremental_vacuum");
-      this.#db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    });
+      },
+    );
+    yield* this.#vacuumSlices(meter, sliceMs);
     return { bodiesEvicted, evicted, withinBudget: this.liveBytes() <= high };
+  }
+
+  /** Evicts the threads `sql` lists until the copy is down to `low`; returns how many it took. */
+  *#evictWhileOver(
+    low: number,
+    sql: string,
+    { meter, sliceMs }: Required<SliceOptions>,
+    evict: (threadId: string) => void,
+  ): Slices<number> {
+    const rows = meter.step("evict", () =>
+      this.#run(() => this.#db.prepare(sql).all() as Array<{ thread_id: string }>),
+    );
+    yield;
+    let count = 0;
+    let endsAt = performance.now() + sliceMs;
+    for (const { thread_id: threadId } of rows) {
+      if (this.liveBytes() <= low) break;
+      // One transaction per thread: only a commit shows how much an eviction freed.
+      meter.step("evict", () => this.#transaction(() => evict(threadId), meter));
+      count++;
+      if (performance.now() < endsAt) continue;
+      yield;
+      yield* this.#checkpointSlices(meter, CHECKPOINT_BYTES);
+      endsAt = performance.now() + sliceMs;
+    }
+    return count;
+  }
+
+  /** Returns every freed page to the disk, a few at a time. */
+  *#vacuumSlices(meter: SyncMeter, sliceMs: number): Slices<void> {
+    const freePages = () =>
+      (this.#db.prepare("PRAGMA freelist_count").get() as { freelist_count: number })
+        .freelist_count;
+    let free = this.#run(freePages);
+    while (free > 0) {
+      const endsAt = performance.now() + sliceMs;
+      const before = free;
+      this.#run(() =>
+        meter.step("vacuum", () => {
+          do {
+            this.#db.exec(`PRAGMA incremental_vacuum(${VACUUM_PAGES})`);
+            free = freePages();
+          } while (free > 0 && performance.now() < endsAt);
+        }),
+      );
+      yield;
+      yield* this.#checkpointSlices(meter, CHECKPOINT_BYTES);
+      if (free >= before) break;
+    }
+    yield* this.#checkpointSlices(meter, 0);
   }
 
   listThreads(input: {
@@ -771,7 +1358,8 @@ export class Replica {
     if (terms.length === 0) return [];
     return this.#run(() => {
       // Read hits until enough threads are found: a limit on hits would let one thread that
-      // matches many times hide every other.
+      // matches many times hide every other. Equal hits go to the earliest message, whatever order
+      // the search rows were written in.
       const hits = this.#db
         .prepare(
           `SELECT f.thread_id, f.kind, f.position, t.project_id, t.title,
@@ -784,7 +1372,7 @@ export class Replica {
             AND (:project IS NULL OR t.project_id = :project)
             AND t.relationship_to_parent IS NOT 'subagent'
           ORDER BY CASE f.kind WHEN 'title' THEN 0 ELSE 1 END, bm25(mirror_messages_fts),
-            t.updated_at DESC`,
+            t.updated_at DESC, t.thread_id, f.position`,
         )
         .iterate({
           match: terms.join(" "),

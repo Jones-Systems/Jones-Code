@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -35,6 +36,7 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import { listFromReplica, type MirrorContext } from "./reads.ts";
 import { boundThreadItems, Replica, replicaPath, truncateUtf8 } from "./replica.ts";
 import { inventoryDigest, makeSourceExport } from "./sourceExport.ts";
+import { SyncMeter } from "./syncMeter.ts";
 import {
   encodeKey,
   mirrorKeyName,
@@ -776,6 +778,395 @@ it.layer(SourceDb)("history mirror source export properties", (it) => {
           expect(replica.thread(threadId, [])?.title).toBe(source.get(threadId)!.title);
       }),
     checks(150),
+  );
+});
+
+// The real exporter over a migrated source database, feeding real copies. Each case makes a change
+// at the source, syncs one copy by delta, and compares it with a copy made from whole threads.
+
+const KIB = 1024;
+
+const WORDS = ["needle", "alpha", "edited", "moved"];
+const trackedReplica = () => {
+  const replica = freshReplica(stateDir());
+  replicas.push(replica);
+  return replica;
+};
+
+/** Everything a reader can see of a copy, and whether its search map is exact. */
+const copyContents = (replica: Replica) => {
+  const db = new NodeSqlite.DatabaseSync(replica.path, { readOnly: true });
+  try {
+    const all = (sql: string) => db.prepare(sql).all();
+    expect(
+      all(`SELECT f.rowid FROM mirror_messages_fts f LEFT JOIN mirror_search_rows m
+        ON m.thread_id = f.thread_id AND m.position = f.position WHERE m.search_rowid IS NOT f.rowid`),
+    ).toEqual([]);
+    expect(all("SELECT COUNT(*) AS n FROM mirror_search_rows")).toEqual(
+      all("SELECT COUNT(*) AS n FROM mirror_messages_fts"),
+    );
+    return {
+      threads: all("SELECT * FROM mirror_threads ORDER BY thread_id").map(
+        ({ synced_at: _, ...row }) => row,
+      ),
+      runs: all("SELECT * FROM mirror_runs ORDER BY run_id"),
+      items: all("SELECT * FROM mirror_timeline_items ORDER BY thread_id, position"),
+      search: all(
+        "SELECT thread_id, position, kind, text FROM mirror_messages_fts ORDER BY thread_id, position",
+      ),
+      found: WORDS.map((query) =>
+        replica
+          .search({ query, excluded: [], limit: 50 })
+          .toSorted((left, right) => (left.thread_id < right.thread_id ? -1 : 1)),
+      ),
+    };
+  } finally {
+    db.close();
+  }
+};
+
+/** A source with its clock, and one copy kept up to date by deltas. */
+const makeWorld = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`DELETE FROM orchestration_v2_projection_messages`;
+  yield* sql`DELETE FROM orchestration_v2_projection_runs`;
+  yield* sql`DELETE FROM orchestration_v2_projection_threads`;
+  yield* sql`DELETE FROM projection_projects`;
+  yield* sql`INSERT INTO projection_projects
+    (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+    VALUES ('p1', 'Project', '/synthetic/p1', '[]', ${iso(START)}, ${iso(START)})`;
+  const exporter = makeSourceExport(sql);
+  const replica = trackedReplica();
+  let clock = START;
+  let since: string | null = null;
+  let created = 0;
+
+  const bump = (threadId: string) =>
+    sql`UPDATE orchestration_v2_projection_threads SET updated_at = ${iso(clock)}
+      WHERE thread_id = ${threadId}`;
+  const response = (
+    page: Effect.Success<ReturnType<typeof exporter.page>>,
+    deletedThreadIds: HistoryMirrorSyncResponse["deletedThreadIds"] = [],
+  ): HistoryMirrorSyncResponse =>
+    syncResponse({
+      generatedAt: iso(clock),
+      projects: page.projects,
+      threads: page.threads,
+      threadDeltas: page.threadDeltas,
+      deletedThreadIds,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+    });
+  const whole = (threadIds?: ReadonlyArray<string>) =>
+    exporter.page({
+      excludedProjectIds: [],
+      cursor: null,
+      since: null,
+      threadIds,
+      limit: 50,
+      acceptsThreadDeltas: true,
+    });
+
+  return {
+    sql,
+    replica,
+    advance: (ms: number) => void (clock += ms),
+    addThread: (threadId: string) =>
+      sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+         created_at, updated_at, payload_json)
+        VALUES (${threadId}, 'p1', ${`Thread ${threadId}`}, 'codex', 'full-access', 'default',
+          ${iso(START)}, ${iso(clock)},
+          '{"createdBy":"user","creationSource":"web","modelSelection":{"model":"synthetic"}}')`,
+    /** `at` places the message in the thread's order; it is written now. */
+    addMessage: (threadId: string, text: string, at = clock) =>
+      Effect.gen(function* () {
+        const index = created++;
+        const id = `m-${String(index).padStart(6, "0")}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (${id}, ${threadId}, 'run-1', ${index % 2 === 0 ? "user" : "assistant"}, 0,
+            ${iso(at)}, ${iso(clock)}, ${JSON.stringify({ text, attachments: [] })})`;
+        yield* bump(threadId);
+        return id;
+      }),
+    /** The thread shows it changed; `stamped` says whether the message does too. */
+    editMessage: (threadId: string, messageId: string, text: string, stamped: boolean) =>
+      Effect.andThen(
+        stamped
+          ? sql`UPDATE orchestration_v2_projection_messages
+              SET payload_json = ${JSON.stringify({ text, attachments: [] })}, updated_at = ${iso(clock)}
+              WHERE message_id = ${messageId}`
+          : sql`UPDATE orchestration_v2_projection_messages
+              SET payload_json = ${JSON.stringify({ text, attachments: [] })}
+              WHERE message_id = ${messageId}`,
+        bump(threadId),
+      ),
+    moveMessage: (threadId: string, messageId: string, at: number) =>
+      Effect.andThen(
+        sql`UPDATE orchestration_v2_projection_messages SET created_at = ${iso(at)}
+          WHERE message_id = ${messageId}`,
+        bump(threadId),
+      ),
+    removeMessages: (threadId: string, messageIds: ReadonlyArray<string>) =>
+      Effect.andThen(
+        Effect.forEach(
+          messageIds,
+          (id) => sql`DELETE FROM orchestration_v2_projection_messages WHERE message_id = ${id}`,
+        ),
+        bump(threadId),
+      ),
+    messageIds: (threadId: string) =>
+      sql<{ message_id: string }>`SELECT message_id FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId} ORDER BY created_at, message_id`.pipe(
+        Effect.map((rows) => rows.map((row) => row.message_id)),
+      ),
+    /** One round as the mirror runs it: the changes, then whole threads for what they left. */
+    sync: Effect.gen(function* () {
+      const meter = new SyncMeter();
+      const startedAt = iso(clock);
+      const page = yield* exporter.page({
+        excludedProjectIds: [],
+        cursor: null,
+        since,
+        limit: 50,
+        acceptsThreadDeltas: true,
+      });
+      expect(page.hasMore).toBe(false);
+      expect(page.threads.length === 0 || since === null).toBe(true);
+      const { refetch } = drain(
+        replica.applyPageSlices(response(page), startedAt, { meter, sliceMs: 0 }),
+      );
+      if (refetch.length > 0) {
+        const fetched = yield* whole(refetch.map((entry) => entry.threadId));
+        expect(fetched.threadDeltas).toEqual([]);
+        expect(replica.applyPage(response(fetched), startedAt).refetch).toEqual([]);
+      }
+      since = startedAt;
+      return { meter, page, refetch: refetch.map((entry) => entry.reason) };
+    }),
+    /** The delta-fed copy holds exactly what whole threads would have given. */
+    expectWhole: Effect.gen(function* () {
+      const reference = trackedReplica();
+      reference.applyPage(response(yield* whole()), iso(clock));
+      expect(copyContents(replica)).toEqual(copyContents(reference));
+      reference.destroy();
+    }),
+  };
+});
+
+const drain = <A>(slices: Generator<void, A, void>): A => {
+  while (true) {
+    const step = slices.next();
+    if (step.done === true) return step.value;
+  }
+};
+
+/** Two threads of ten messages, synced once, with the clock well past the overlap. */
+const seeded = Effect.gen(function* () {
+  const world = yield* makeWorld;
+  for (const threadId of ["t-1", "t-2"]) {
+    yield* world.addThread(threadId);
+    for (let index = 0; index < 10; index++) {
+      world.advance(1000);
+      yield* world.addMessage(threadId, `needle ${index} in ${threadId}`);
+    }
+  }
+  world.advance(60_000);
+  yield* world.sync;
+  yield* world.expectWhole;
+  world.advance(60_000);
+  return world;
+});
+
+it.layer(SourceDb)("history mirror thread deltas", (it) => {
+  it.effect("sends and writes only the message a thread gained", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      yield* world.addMessage("t-1", "alpha arrives");
+      world.advance(1000);
+      const { meter, page, refetch } = yield* world.sync;
+      expect(refetch).toEqual([]);
+      expect(page.threadDeltas).toHaveLength(1);
+      expect(page.threadDeltas[0]!.items.map((item) => item.text)).toEqual(["alpha arrives"]);
+      expect(page.threadDeltas[0]!.window.positions).toEqual([[0, 10]]);
+      expect(page.stats).toMatchObject({ messagesSent: 1, messagesInWindow: 11 });
+      expect(meter).toMatchObject({ messagesWritten: 1, messagesDeleted: 0, unchanged: 0 });
+      yield* world.expectWhole;
+
+      // The overlap sends the thread again; nothing in it differs, so nothing is written.
+      const again = yield* world.sync;
+      expect(again.page.threadDeltas).toHaveLength(1);
+      expect(again.refetch).toEqual([]);
+      expect(again.meter).toMatchObject({ messagesWritten: 0, messagesDeleted: 0, unchanged: 1 });
+    }),
+  );
+
+  it.effect("applies an edit and an edited title that carry a timestamp without a refetch", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      const ids = yield* world.messageIds("t-1");
+      yield* world.editMessage("t-1", ids[4]!, "edited text", true);
+      yield* world.sql`UPDATE orchestration_v2_projection_threads SET title = 'alpha title'
+        WHERE thread_id = 't-1'`;
+      const { meter, refetch } = yield* world.sync;
+      expect(refetch).toEqual([]);
+      expect(meter.messagesWritten).toBe(1);
+      yield* world.expectWhole;
+    }),
+  );
+
+  it.effect("fetches a thread whole after an edit that no timestamp shows", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      const ids = yield* world.messageIds("t-1");
+      yield* world.editMessage("t-1", ids[4]!, "edited silently", false);
+      expect((yield* world.sync).refetch).toEqual(["digest_mismatch"]);
+      yield* world.expectWhole;
+    }),
+  );
+
+  it.effect("drops what a rewind removed from the end", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      yield* world.removeMessages("t-1", (yield* world.messageIds("t-1")).slice(-4));
+      const { meter, refetch } = yield* world.sync;
+      // The kept positions are still right, so the list of them is enough.
+      expect(refetch).toEqual([]);
+      expect(meter).toMatchObject({ messagesDeleted: 4, messagesWritten: 0 });
+      yield* world.expectWhole;
+
+      // Rewound and written again before the next sync: the same positions, other messages.
+      world.advance(60_000);
+      yield* world.removeMessages("t-1", (yield* world.messageIds("t-1")).slice(-2));
+      for (const text of ["alpha one", "alpha two", "alpha three"])
+        yield* world.addMessage("t-1", text);
+      expect((yield* world.sync).refetch).toEqual([]);
+      yield* world.expectWhole;
+    }),
+  );
+
+  it.effect("never keeps a message removed or reordered in the middle", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      yield* world.removeMessages("t-1", [(yield* world.messageIds("t-1"))[3]!]);
+      yield* world.moveMessage("t-2", (yield* world.messageIds("t-2"))[7]!, START - 1000);
+      expect((yield* world.sync).refetch).toEqual(["digest_mismatch", "digest_mismatch"]);
+      yield* world.expectWhole;
+    }),
+  );
+
+  it.effect("follows the window when a long thread pushes older messages out", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      const reasons: Array<string> = [];
+      // 256 KiB fits four of these beside the first prompt; each new one pushes another out.
+      for (let index = 0; index < 8; index++) {
+        yield* world.addMessage("t-1", `alpha ${index} ${"x".repeat(60 * KIB)}`);
+        world.advance(60_000);
+        reasons.push(...(yield* world.sync).refetch);
+        yield* world.expectWhole;
+      }
+      expect(reasons).toEqual([]);
+      const kept = world.replica.items("t-1", { kind: "newest", before: 1e9, limit: 50 });
+      expect(kept.map((row) => row.position)).toEqual([0, 14, 15, 16, 17]);
+      expect(world.replica.thread("t-1", [])?.truncated_older).toBe(1);
+
+      // Rewinding makes room again: messages that had left the window return to it.
+      yield* world.removeMessages("t-1", (yield* world.messageIds("t-1")).slice(-3));
+      expect((yield* world.sync).refetch).toEqual(["digest_mismatch"]);
+      yield* world.expectWhole;
+    }),
+  );
+
+  it.effect("asks for a thread the copy lost", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      world.replica.deleteThreads(["t-1"]);
+      yield* world.addMessage("t-1", "alpha arrives");
+      expect((yield* world.sync).refetch).toEqual(["missing_thread"]);
+      yield* world.expectWhole;
+    }),
+  );
+
+  it.effect("keeps evicted bodies out until the thread really changes", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      yield* world.sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${iso(START)}
+        WHERE thread_id = 't-1'`;
+      for (let index = 0; index < 3; index++)
+        yield* world.addMessage("t-1", `alpha ${index} ${"x".repeat(60 * KIB)}`);
+      yield* world.sync;
+      const { bodiesEvicted } = world.replica.evict(Math.floor(world.replica.liveBytes() / 1.1));
+      expect(bodiesEvicted).toBe(1);
+      expect(world.replica.thread("t-1", [])?.body_evicted).toBe(1);
+
+      // The overlap sends it again and again. Nothing changed, so it is never fetched for that.
+      for (let round = 0; round < 3; round++) {
+        const { page, refetch, meter } = yield* world.sync;
+        expect(page.threadDeltas).toHaveLength(1);
+        expect(refetch).toEqual([]);
+        expect(meter.messagesWritten).toBe(0);
+        expect(world.replica.thread("t-1", [])?.body_evicted).toBe(1);
+      }
+
+      world.advance(60_000);
+      yield* world.addMessage("t-1", "needle after eviction");
+      expect((yield* world.sync).refetch).toEqual(["body_evicted"]);
+      yield* world.expectWhole;
+      expect((yield* world.sync).refetch).toEqual([]);
+    }),
+  );
+
+  it.effect("text SQLite or the wire would change still matches", () =>
+    Effect.gen(function* () {
+      const world = yield* seeded;
+      yield* world.addMessage("t-1", "alpha \u0000 nul, \ud83d\ude00 emoji,\u2028separator  ");
+      yield* world.sync;
+      world.advance(60_000);
+      yield* world.addMessage("t-1", "alpha again");
+      expect((yield* world.sync).refetch).toEqual([]);
+      yield* world.expectWhole;
+    }),
+  );
+
+  // Any mix of changes, most of which no message timestamp shows.
+  const change = Arbitrary.all({
+    kind: integer(0, 7),
+    thread: integer(0, 2),
+    target: integer(0, 30),
+    size: integer(0, 4),
+    advance: integer(0, 3),
+  });
+  it.effect.prop(
+    "a copy fed by deltas always equals one made from whole threads",
+    { changes: Arbitrary.array(change, { minLength: 1, maxLength: 24 }) },
+    ({ changes }) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        for (const threadId of ["t-0", "t-1", "t-2"]) yield* world.addThread(threadId);
+        for (const [index, { kind, thread, target, size, advance }] of changes.entries()) {
+          // Inside the 2 s overlap, at its edge, or well past it.
+          world.advance([0, 500, 2000, 30_000][advance]!);
+          const threadId = `t-${thread}`;
+          const text = `${WORDS[target % WORDS.length]} ${index} ${"x".repeat(size === 4 ? 70 * KIB : size === 3 ? 50 * KIB : 0)}`;
+          const ids = yield* world.messageIds(threadId);
+          const chosen = ids[target % Math.max(1, ids.length)];
+          if (kind <= 1 || chosen === undefined) yield* world.addMessage(threadId, text);
+          else if (kind === 2) yield* world.addMessage(threadId, text, START - target * 1000);
+          else if (kind === 3) yield* world.editMessage(threadId, chosen, text, true);
+          else if (kind === 4) yield* world.editMessage(threadId, chosen, text, false);
+          else if (kind === 5) yield* world.removeMessages(threadId, ids.slice(-1 - (target % 5)));
+          else if (kind === 6) yield* world.removeMessages(threadId, [chosen]);
+          else yield* world.moveMessage(threadId, chosen, START - target * 1000);
+          if (index % 3 !== 2) continue;
+          yield* world.sync;
+          yield* world.expectWhole;
+        }
+        yield* world.sync;
+        yield* world.expectWhole;
+      }),
+    checks(40),
   );
 });
 

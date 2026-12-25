@@ -2,6 +2,8 @@
    migrate them to Story or real in-memory layers before adding cases. */
 /* oxlint-disable effecttsgo/node-builtin-import -- synthetic replica files are inspected byte for byte. */
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -625,6 +627,7 @@ const poolSourceLayer = (dbPath: string, backgroundQueueTimeoutMs: number) =>
     }),
     Layer.mock(HistoryMirror.HistoryMirror)({}),
     Sqlite.layerFromPath(dbPath, { ...readerPoolOptions(2), backgroundQueueTimeoutMs }),
+    Config.layerTest("/unused", { prefix: "jones-history-mirror-pool-" }),
   ).pipe(Layer.provideMerge(NodeServices.layer));
 
 interface PoolSource {
@@ -857,7 +860,7 @@ describe("thread history mirror across synthetic environments", () => {
       Effect.gen(function* () {
         const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
         yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
-        // More than 20 pages of 50, older than the seeded threads so they page first.
+        // More than 100 pages of 10, older than the seeded threads so they page first.
         const BULK = 1_020;
         yield* sourceSql(
           laptop,
@@ -874,9 +877,9 @@ describe("thread history mirror across synthetic environments", () => {
         );
         yield* subscribe();
 
-        // One burst: 20 pages, then it stops without an inventory and without calling it fresh.
+        // One burst: 100 pages, then it stops without an inventory and without calling it fresh.
         expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("syncing");
-        expect(syncHits(network)).toBe(20);
+        expect(syncHits(network)).toBe(100);
         expect(inventoryHits(network)).toBe(0);
         const partial = yield* subscription(mirror, laptop);
         expect(partial).toMatchObject({
@@ -893,7 +896,7 @@ describe("thread history mirror across synthetic environments", () => {
         expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
         expect(inventoryHits(network)).toBe(1);
         // The snapshot left nothing for the inventory to refetch.
-        expect(syncHits(network)).toBe(21);
+        expect(syncHits(network)).toBe(103);
         const done = yield* subscription(mirror, laptop);
         expect(done?.syncState).toBe("fresh");
         expect(done?.lastSyncedAt).not.toBeNull();
@@ -910,8 +913,8 @@ describe("thread history mirror across synthetic environments", () => {
         yield* subscribe();
         expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
 
-        // Older than any delta window, so only the next inventory finds them. Three of these
-        // exceed the source's 8 MiB page budget, so a targeted page returns two at a time.
+        // Older than any delta window, so only the next inventory finds them. Each of these
+        // exceeds the page size the mirror asks for, so a targeted page returns one at a time.
         const big = ["t-big-0", "t-big-1", "t-big-2", "t-big-3"];
         for (const id of big)
           yield* insertThread(laptop, {
@@ -949,7 +952,9 @@ describe("thread history mirror across synthetic environments", () => {
         // Each retry asks only for what is still missing; an empty answer ends the batch.
         expect(targeted).toEqual([
           [...big, "t-ghost"],
+          ["t-big-1", "t-big-2", "t-big-3", "t-ghost"],
           ["t-big-2", "t-big-3", "t-ghost"],
+          ["t-big-3", "t-ghost"],
           ["t-ghost"],
         ]);
         const listed = threadIds(yield* listLocal(mirror, laptop));
@@ -1315,7 +1320,7 @@ describe("thread history mirror across synthetic environments", () => {
 
   it.effect("counts each evicted thread once, however often the inventory brings it back", () =>
     Effect.gen(function* () {
-      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
       yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
       for (let index = 0; index < 3; index++)
         yield* insertThread(laptop, {
@@ -1335,7 +1340,10 @@ describe("thread history mirror across synthetic environments", () => {
       yield* TestClock.adjust("1 hour");
       expect(yield* evicted).toBe(3);
       yield* TestClock.adjust("1 day");
+      const asked = syncHits(network);
       expect(yield* evicted).toBe(3);
+      // The inventory lists them again; fetching them would only evict them again.
+      expect(syncHits(network)).toBe(asked + 1);
       // With room again, the next inventory brings them back for good.
       yield* subscribe(64 * 1024 * 1024);
       yield* TestClock.adjust("1 day");
@@ -1473,30 +1481,304 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  /** Records every sync request and answer, optionally changing the request or refusing it. */
+  const tapSync = (
+    network: Network,
+    source: Node,
+    change?: (body: Record<string, unknown>) => Record<string, unknown> | number,
+  ) => {
+    const answers: Array<{
+      readonly request: Record<string, any>;
+      readonly bytes: number;
+      readonly body: HistoryMirrorSyncResponse;
+    }> = [];
+    const serve = network.handlers.get(source.origin)!;
+    network.handlers.set(source.origin, async (request, clock) => {
+      if (new URL(request.url).pathname !== HISTORY_MIRROR_SYNC_ROUTE) return serve(request, clock);
+      const sent = (await request.clone().json()) as Record<string, unknown>;
+      const changed = change === undefined ? sent : change(sent);
+      if (typeof changed === "number")
+        return Response.json({ code: "busy", message: "Synthetic refusal." }, { status: changed });
+      const response = await serve(
+        new Request(request.url, {
+          method: "POST",
+          headers: request.headers,
+          body: JSON.stringify(changed),
+        }),
+        clock,
+      );
+      const text = await response.clone().text();
+      if (response.ok)
+        answers.push({
+          request: changed,
+          bytes: Buffer.byteLength(text),
+          body: JSON.parse(text) as HistoryMirrorSyncResponse,
+        });
+      return response;
+    });
+    return answers;
+  };
+
+  const syncLog = (node: Node) =>
+    NodeFS.readFileSync(
+      NodePath.join(
+        NodePath.dirname(Context.get(node.context, Config.ServerConfig).serverTracePath),
+        "history-mirror-syncs.ndjson",
+      ),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, any>);
+
+  it.effect("sends one new message as one message, and reports what the sync did", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      const answers = tapSync(network, laptop);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const snapshotBytes = answers.reduce((sum, answer) => sum + answer.bytes, 0);
+      expect((yield* subscription(mirror, laptop))?.lastSync).toMatchObject({
+        mode: "snapshot",
+        threads: { delta: 0, full: 3, refetched: 0 },
+      });
+
+      yield* TestClock.adjust("5 minutes");
+      yield* insertMessage(laptop, {
+        id: "m-alpha-4",
+        threadId: "t-alpha",
+        role: "assistant",
+        text: "SHORT_NEW_REPLY",
+        at: (yield* Clock.currentTimeMillis) - 1000,
+      });
+      answers.length = 0;
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(answers).toHaveLength(1);
+      expect(answers[0]!.body.threads).toEqual([]);
+      expect(answers[0]!.body.threadDeltas!.map((delta) => delta.items.length)).toEqual([1]);
+      expect(answers[0]!.bytes).toBeLessThan(snapshotBytes / 2);
+      const alpha = yield* readLocal(mirror, laptop, { threadId: "t-alpha" });
+      expect(alpha.items.map((entry) => entry.text)).toContain("SHORT_NEW_REPLY");
+      expect(alpha.items).toHaveLength(3);
+
+      const state = yield* subscription(mirror, laptop);
+      expect(state?.lastSync).toMatchObject({
+        outcome: "fresh",
+        mode: "delta",
+        responses: 1,
+        responseBytes: answers[0]!.bytes,
+        threads: { seen: 1, delta: 1, full: 0, unchanged: 0, refetched: 0 },
+        refetchReasons: {},
+        messagesReceived: 1,
+        messagesWritten: 1,
+        messagesDeleted: 0,
+      });
+      expect(state?.lastSync?.sourceExportMs).toBeGreaterThanOrEqual(0);
+      expect(state?.slowestRecentSync).toBeDefined();
+
+      // One line per sync beside the server's other logs, and one per answer at the source.
+      const mirrorLines = syncLog(mirror);
+      expect(mirrorLines.map((line) => [line.role, line.mode, line.outcome])).toEqual([
+        ["mirror", "snapshot", "fresh"],
+        ["mirror", "delta", "fresh"],
+      ]);
+      const sourceLines = syncLog(laptop);
+      expect(sourceLines.at(-1)).toMatchObject({
+        role: "source",
+        mode: "delta",
+        bytes: answers[0]!.bytes,
+        threads: 0,
+        threadDeltas: 1,
+        messagesSent: 1,
+        messagesInWindow: 3,
+      });
+      const logged = JSON.stringify([mirrorLines, sourceLines]);
+      for (const secret of ["SHORT_NEW_REPLY", "Needle plan", "needle", "token-", "t-alpha"])
+        expect(logged).not.toContain(secret);
+    }),
+  );
+
+  it.effect("copies whole threads from a source that predates deltas", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      // Such a source ignores what it does not know, so it is as if the mirror never asked. The
+      // same answer is what an older mirror, which does not ask, gets from this source.
+      const answers = tapSync(
+        network,
+        laptop,
+        ({ acceptsThreadDeltas: _, pageBytes: __, ...body }) => body,
+      );
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      yield* TestClock.adjust("5 minutes");
+      yield* insertMessage(laptop, {
+        id: "m-alpha-4",
+        threadId: "t-alpha",
+        role: "assistant",
+        text: "A new reply",
+        at: (yield* Clock.currentTimeMillis) - 1000,
+      });
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const last = answers.at(-1)!.body;
+      expect(last.threads.map((thread) => thread.items.length)).toEqual([3]);
+      expect(last).not.toHaveProperty("threadDeltas");
+      expect(last).not.toHaveProperty("sourceTimings");
+      const alpha = yield* readLocal(mirror, laptop, { threadId: "t-alpha" });
+      expect(alpha.items.map((entry) => entry.text)).toContain("A new reply");
+      // The whole thread came, but only the message it gained was written.
+      const report = (yield* subscription(mirror, laptop))?.lastSync;
+      expect(report).toMatchObject({
+        threads: { delta: 0, full: 1 },
+        messagesReceived: 3,
+        messagesWritten: 1,
+      });
+      expect(report).not.toHaveProperty("sourceExportMs");
+    }),
+  );
+
+  it.effect("saves no cursor until a thread its delta could not update was fetched whole", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const cursor = mirror
+        .run(
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            makeHistoryMirrorControl(sql).getSubscription(laptop.id),
+          ),
+        )
+        .pipe(Effect.map((row) => row?.cursor_json));
+      const before = yield* cursor;
+
+      yield* TestClock.adjust("5 minutes");
+      // The text changes and the message keeps its timestamp.
+      yield* sourceSql(
+        laptop,
+        (sql) => sql`UPDATE orchestration_v2_projection_messages
+          SET payload_json = ${json({ text: "Rewritten question", attachments: [] })}
+          WHERE message_id = 'm-beta-1'`,
+      );
+      yield* touchThread(laptop, "t-beta", (yield* Clock.currentTimeMillis) - 1000, "touch");
+      let refuse = true;
+      const answers = tapSync(network, laptop, (body) =>
+        refuse && body.threadIds !== undefined ? 503 : body,
+      );
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).not.toBe("fresh");
+      expect(yield* cursor).toEqual(before);
+      const texts = readLocal(mirror, laptop, { threadId: "t-beta" }).pipe(
+        Effect.map((result) => result.items.map((entry) => entry.text)),
+      );
+      // Still the old copy, whole: nothing was written from the delta that did not match.
+      expect(yield* texts).toEqual(["Beta question"]);
+
+      refuse = false;
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(yield* texts).toEqual(["Rewritten question"]);
+      expect(yield* cursor).not.toEqual(before);
+      expect(answers.at(-1)!.request.threadIds).toEqual(["t-beta"]);
+      expect(answers.at(-1)!.body.threads).toHaveLength(1);
+      expect((yield* subscription(mirror, laptop))?.lastSync).toMatchObject({
+        threads: { delta: 1, full: 1, refetched: 1 },
+        refetchReasons: { digest_mismatch: 1 },
+      });
+      // And once is enough.
+      yield* TestClock.adjust("5 minutes");
+      const asked = answers.length;
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(answers).toHaveLength(asked + 1);
+    }),
+  );
+
+  it.effect("answers reads while it deletes, never with a project excluded meanwhile", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      const BULK = 900;
+      const text = "several words of synthetic text ".repeat(300);
+      yield* sourceSql(laptop, (sql) =>
+        Effect.gen(function* () {
+          yield* sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${BULK - 1})
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+               created_at, updated_at, archived_at, deleted_at, payload_json)
+            SELECT printf('t-bulk-%04d', i), ${P2}, printf('Bulk %d', i), 'codex', 'full-access',
+              'default', ${iso(START)}, ${iso(START)}, NULL, NULL,
+              ${json({ createdBy: "user", creationSource: "web", modelSelection: { model: "synthetic" } })}
+            FROM n`;
+          yield* sql`INSERT INTO orchestration_v2_projection_messages
+            (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+            SELECT thread_id || '-m', thread_id, NULL, 'user', 0, ${iso(START)}, ${iso(START)},
+              ${json({ text, attachments: [] })}
+            FROM orchestration_v2_projection_threads WHERE thread_id LIKE 't-bulk-%'`;
+        }),
+      );
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const db = new NodeSqlite.DatabaseSync(replicaPath(mirror.stateDir, laptop.id), {
+        readOnly: true,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+      const count = db.prepare("SELECT COUNT(*) AS n FROM mirror_threads WHERE project_id = ?");
+      const rows = () => (count.get(P2) as { readonly n: number }).n;
+      expect(rows()).toBe(BULK + 1);
+
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, excludedProjectIds: [P2] });
+      const syncing = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      let duringDeletion = 0;
+      for (let left = rows(); left > 0; left = rows()) {
+        const listed = (yield* mirror.mirror.mirrorRead(laptop.id, {
+          type: "list",
+          input: { limit: 50, projectId: P2 },
+        })) as OrchestratorMcpThreadListResult;
+        // Rows of the project are going and some are still there, so the exclusion is in force.
+        if (left <= BULK) {
+          duringDeletion++;
+          expect(listed.threads).toEqual([]);
+        }
+        yield* settle;
+      }
+      expect(duringDeletion).toBeGreaterThan(1);
+      expect(yield* Fiber.join(syncing)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual(["t-alpha", "t-beta"]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("polls on cadence, backs off while offline and wakes on reconnect", () =>
     Effect.gen(function* () {
       const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
       yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
       yield* subscribe();
       const worker = yield* Effect.forkChild(mirror.mirror.run);
-      yield* eventually(() => syncHits(network) >= 1);
-      // The source yields between exported threads, so let the first round finish before the
-      // clock moves: the debounce below must start before it is adjusted.
-      for (let turn = 0; turn < 2000; turn++) {
-        if ((yield* subscription(mirror, laptop))?.lastSyncedAt) break;
-        yield* settle;
-      }
+      // The source and the mirror pause between slices, so let each sync finish before the clock
+      // moves: the worker sets its debounce and the next due time only then.
+      let finished: string | undefined;
+      const nextSyncFinished = Effect.gen(function* () {
+        for (let turn = 0; turn < 2000; turn++) {
+          const last = (yield* subscription(mirror, laptop))?.lastSync?.startedAt;
+          if (last !== finished) {
+            finished = last;
+            for (let rest = 0; rest < 20; rest++) yield* settle;
+            return;
+          }
+          yield* settle;
+        }
+        expect.fail("The sync did not finish.");
+      });
+      yield* nextSyncFinished;
       // The wake queued when the subscription was enabled runs once after its 2 s debounce.
       yield* TestClock.adjust("3 seconds");
-      yield* eventually(() => syncHits(network) >= 2);
-      yield* settle;
+      yield* nextSyncFinished;
       const afterFirst = syncHits(network);
-      // 240 s ± 15%: nothing before 204 s, a sync by 276 s.
-      yield* TestClock.adjust("200 seconds");
+      // 420 s ± 15%: nothing before 357 s, a sync by 483 s.
+      yield* TestClock.adjust("350 seconds");
       for (let turn = 0; turn < 20; turn++) yield* settle;
       expect(syncHits(network)).toBe(afterFirst);
-      yield* TestClock.adjust("80 seconds");
+      yield* TestClock.adjust("140 seconds");
       yield* eventually(() => syncHits(network) > afterFirst);
+      yield* nextSyncFinished;
 
       // Offline: attempts back off 15, 30, 60 s. Step the clock 5 s at a time and time them.
       network.offline.add(laptop.origin);
@@ -1525,6 +1807,7 @@ describe("thread history mirror across synthetic environments", () => {
       yield* settle;
       yield* TestClock.adjust("3 seconds");
       yield* eventually(() => attempts() === offlineAttempts + 1, "reconnect");
+      yield* nextSyncFinished;
       expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
       yield* Fiber.interrupt(worker);
     }),
