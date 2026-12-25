@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type { WebContents } from "electron";
 
 import * as DesktopShutdown from "../../app/DesktopShutdown.ts";
 
@@ -28,6 +29,37 @@ export class DesktopDeviceMediaTunnelError extends Schema.TaggedError<DesktopDev
 export interface DeviceMediaRendererLifetime {
   readonly isDisposed: () => boolean;
   readonly subscribe: (dispose: () => void) => () => void;
+}
+
+export function rendererLifetime(
+  renderer: Pick<WebContents, "isDestroyed" | "once" | "on" | "removeListener">,
+): DeviceMediaRendererLifetime {
+  let disposed = false;
+  return {
+    isDisposed: () => disposed || renderer.isDestroyed(),
+    subscribe: (dispose) => {
+      const stop = () => {
+        disposed = true;
+        dispose();
+      };
+      const navigate = (
+        _event: Electron.Event,
+        _url: string,
+        isInPlace: boolean,
+        isMainFrame: boolean,
+      ) => {
+        if (isMainFrame && !isInPlace) stop();
+      };
+      renderer.once("destroyed", stop);
+      renderer.once("render-process-gone", stop);
+      renderer.on("did-start-navigation", navigate);
+      return () => {
+        renderer.removeListener("destroyed", stop);
+        renderer.removeListener("render-process-gone", stop);
+        renderer.removeListener("did-start-navigation", navigate);
+      };
+    },
+  };
 }
 
 export class DesktopDeviceMediaTunnel extends Context.Service<
