@@ -271,6 +271,8 @@ interface ThreadSwipeableProps {
   readonly enableTrackpadSwipe?: boolean;
   /** Omitted uses Delete only with the built-in Delete secondary action; otherwise it uses primary. */
   readonly fullSwipeAction?: "delete" | "primary" | "none";
+  /** Share of `fullSwipeWidth` that commits a full swipe; omitted keeps the shared default. */
+  readonly fullSwipeFraction?: number;
   readonly fullSwipeWidth: number;
   /** The list animates item layout; collapse in one step so its transition moves siblings once. */
   readonly listAnimatesLayout?: boolean;
@@ -295,7 +297,10 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
   const swipeableRef = useRef<SwipeableMethods | null>(null);
   const hasSecondaryAction = props.secondaryAction !== null;
   const actionsWidth = swipeActionsWidth(hasSecondaryAction);
-  const fullSwipeThreshold = Math.max(actionsWidth + 44, props.fullSwipeWidth * 0.58);
+  const fullSwipeThreshold =
+    props.fullSwipeFraction === undefined
+      ? Math.max(actionsWidth + 44, props.fullSwipeWidth * 0.58)
+      : Math.max(actionsWidth, props.fullSwipeWidth * props.fullSwipeFraction);
   const fullSwipeAction =
     props.fullSwipeAction ?? (props.secondaryAction === undefined ? "delete" : "primary");
   const close = useCallback(() => swipeableRef.current?.close(), []);

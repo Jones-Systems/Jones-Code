@@ -143,6 +143,7 @@ const mocks = vi.hoisted(() => ({
   savePreferences: vi.fn(),
   bindSlot: vi.fn(),
   rotateSlot: vi.fn(),
+  hostChoosesModel: false,
   dispatcherUnavailable: false,
   manualOverride: undefined as Preferences["manualThreadOverride"],
   failoverOrder: undefined as Preferences["dispatcherFailoverOrder"],
@@ -164,6 +165,7 @@ const mocks = vi.hoisted(() => ({
   drag: undefined as (() => void) | undefined,
   swipeEnd: undefined as SwipeEnd | undefined,
   dismissModal: undefined as (() => void) | undefined,
+  copyText: vi.fn<typeof import("../../lib/copyTextWithHaptic").tryCopyTextWithHaptic>(),
 }));
 const screenState = createContext({
   keyboardShowing: false,
@@ -654,6 +656,7 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
       <div>{markdown}</div>
     ),
 }));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: mocks.copyText }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: vi.fn() }));
 vi.mock("../../native/T3ComposerEditor", () => ({
   ComposerEditor: (props: ComposerEditorProps) => {
@@ -1006,6 +1009,7 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
         modelSelection: typeof thread.modelSelection;
         runtimeMode: "approval-required";
       },
+      hostChoosesModel: boolean,
     ) => void;
   }) => (
     <button
@@ -1013,6 +1017,7 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
         onCreate(
           { environmentId: target.environmentId, id: ProjectId.make("project-1") },
           { modelSelection: thread.modelSelection, runtimeMode: "approval-required" },
+          mocks.hostChoosesModel,
         )
       }
     >
@@ -1065,6 +1070,7 @@ beforeEach(() => {
   mocks.savedTarget = target;
   mocks.manualOverride = undefined;
   mocks.failoverOrder = undefined;
+  mocks.hostChoosesModel = false;
   mocks.dispatcherUnavailable = false;
   mocks.bindSlot.mockReset();
   mocks.rotateSlot.mockReset();
@@ -1084,6 +1090,7 @@ beforeEach(() => {
   mocks.dispatching = {};
   mocks.window = { height: 667, width: 375, fontScale: 1 };
   mocks.cadenceStorage.clear();
+  mocks.copyText.mockReset().mockResolvedValue(true);
   mocks.dispatch.mockReset();
   mocks.goBack.mockReset();
   mocks.answerInput.mockReset();
@@ -3822,6 +3829,71 @@ describe("Dispatcher failure and selection", () => {
     expect(screen.container.textContent).toContain("Unsure if delivered");
   });
 
+  it("copies the whole message from a failed request and leaves the card and draft alone", async () => {
+    const text = "Check the preview build.\n\n  Keep this indentation.\nAnd the last line.";
+    const record = { ...originalFailure, text };
+    mocks.recoveries = [record];
+    const draft = { text: "A separate draft", attachments: [] };
+    drafts[draftKey] = draft;
+    using screen = mountScreen();
+    const status = () => screen.container.querySelector('[role="status"]')?.textContent;
+
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(mocks.copyText).toHaveBeenCalledExactlyOnceWith(text, { target: "message" });
+    expect(status()).toBe("Copied");
+    expect(button(screen.container, "Dispatcher failed")).toBeDefined();
+    expect(mocks.recoveries).toEqual([record]);
+    expect(drafts[draftKey]).toBe(draft);
+    expect(mocks.dispatchPrepared).not.toHaveBeenCalled();
+
+    mocks.copyText.mockResolvedValueOnce(false);
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(status()).toBe("Could not copy");
+  });
+
+  it("offers Copy message for undelivered requests but not for sending or needs-input ones", async () => {
+    const queued = {
+      ...target,
+      messageId: MessageId.make("maybe-delivered"),
+      commandId: CommandId.make("maybe-delivered"),
+      createdAt: "2026-12-02T09:00:00Z",
+      fromOrchestrator: true,
+      text: orchestratorRequest("Maybe delivered", "maybe-delivered"),
+      attachments: [],
+    } satisfies QueuedThreadMessage;
+    const outboxKey = `${target.environmentId}:${target.threadId}`;
+    mocks.outbox = { [outboxKey]: [queued] };
+    using screen = mountScreen();
+    expect(screen.container.textContent).toContain("Delivery unconfirmed");
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(mocks.copyText).toHaveBeenLastCalledWith("Maybe delivered", { target: "message" });
+
+    mocks.outbox = { [outboxKey]: [{ ...queued, issuance: { state: "unissued" } }] };
+    mocks.dispatching = { [queued.messageId]: true };
+    screen.render();
+    expect(button(screen.container, "Copy message")).toBeUndefined();
+
+    mocks.outbox = {};
+    drafts[draftKey] = {
+      text: "Rejected send",
+      attachments: [],
+      orchestratorFailure: {
+        text: "Rejected send",
+        messageId: MessageId.make("rejected"),
+        reason: "Delivery was rejected",
+      },
+    };
+    screen.render();
+    await act(async () => button(screen.container, "Copy message")!.click());
+    expect(mocks.copyText).toHaveBeenLastCalledWith("Rejected send", { target: "message" });
+
+    delete drafts[draftKey];
+    dispatcherReceiptFixture(target);
+    screen.render();
+    expect(button(screen.container, "Dispatcher needs your input")).toBeDefined();
+    expect(button(screen.container, "Copy message")).toBeUndefined();
+  });
+
   it("preserves selection on unconfirmed creation and retries the same identity", async () => {
     mocks.recoveries = [originalFailure];
     mocks.create.mockResolvedValueOnce({ _tag: "Failure" });
@@ -3835,4 +3907,23 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.create.mock.calls[1]).toEqual(mocks.create.mock.calls[0]);
     expect(mocks.savedTarget).toEqual(newTarget);
   });
+
+  it.each([true, false])(
+    "leaves the model to a host with a Dispatcher default: %s",
+    async (hostChoosesModel) => {
+      mocks.hostChoosesModel = hostChoosesModel;
+      mocks.dispatcherSlot = readySlot;
+      mocks.rotateSlot.mockResolvedValue(AsyncResult.success(readySlot));
+      using screen = mountScreen();
+      await act(async () =>
+        button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+      );
+      act(() => button(screen.container, "Start new Dispatcher thread")!.click());
+      await act(async () => button(screen.container, "Create dispatcher")!.click());
+      expect(mocks.rotateSlot).toHaveBeenCalledOnce();
+      const { input } = mocks.rotateSlot.mock.calls[0]![0];
+      expect(input).toMatchObject({ projectId: "project-1", expectedRevision: 1 });
+      expect(input.modelSelection).toEqual(hostChoosesModel ? undefined : thread.modelSelection);
+    },
+  );
 });
