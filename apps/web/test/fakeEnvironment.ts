@@ -1137,17 +1137,6 @@ export function deferFakeSends(): {
 export async function refreshFakeShell(): Promise<void> {
   sequence += 1;
   for (const queue of shellSubscribers) {
-    await Effect.runPromise(
-      Queue.offer(queue, {
-        kind: "snapshot",
-        snapshot: {
-          schemaVersion: 1,
-          snapshotSequence: sequence,
-          projects,
-          threads: threads.map(shellOf),
-          archivedThreads: [],
-        },
-      }),
-    );
+    await Effect.runPromise(Queue.offer(queue, shellSnapshot()));
   }
 }

@@ -46,7 +46,9 @@ function isJarvisStatusSnapshot(value: unknown): value is JarvisStatusSnapshot {
     (record.captureState === null ||
       (typeof record.captureState === "string" && CAPTURE_STATES.has(record.captureState))) &&
     (record.activeCaptureId == null || typeof record.activeCaptureId === "string") &&
-    (record.lastDelivery == null || isDeliverySnapshot(record.lastDelivery))
+    (record.lastDelivery == null || isDeliverySnapshot(record.lastDelivery)) &&
+    (record.missedReportAvailable === undefined ||
+      typeof record.missedReportAvailable === "boolean")
   );
 }
 

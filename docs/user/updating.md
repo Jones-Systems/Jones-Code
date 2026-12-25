@@ -413,6 +413,11 @@ successful copy command alone does not prove shared storage. Available-space
 measurements are not reservations; installation checks again. An initial install
 with no existing state has no existing-data backup to claim.
 
+Laptop auto-install makes the same choice without asking: a full backup copy
+when it fits, otherwise a proved clone. If neither is available, it pauses and
+says the Laptop needs more free space. Other machines pause for manual review
+when a full copy will not fit.
+
 ## Update everything at once
 
 The sidebar update action lists the connected machines and providers it can

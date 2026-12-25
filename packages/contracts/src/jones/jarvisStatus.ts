@@ -148,6 +148,8 @@ export const JarvisStatusSnapshotSchema = Schema.Struct({
   captureState: Schema.NullOr(JarvisCaptureStateSchema),
   activeCaptureId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   lastDelivery: Schema.optionalKey(Schema.NullOr(JarvisDeliverySnapshotSchema)),
+  /** Whether Jarvis can save a missed-phrase report now. Absent on versions without the command. */
+  missedReportAvailable: Schema.optionalKey(Schema.Boolean),
 });
 export type JarvisStatusSnapshot = typeof JarvisStatusSnapshotSchema.Type;
 
@@ -159,6 +161,7 @@ export function sameJarvisStatus(
     a?.availability === b?.availability &&
     a?.captureState === b?.captureState &&
     a?.activeCaptureId === b?.activeCaptureId &&
+    a?.missedReportAvailable === b?.missedReportAvailable &&
     a?.lastDelivery?.captureId === b?.lastDelivery?.captureId &&
     a?.lastDelivery?.code === b?.lastDelivery?.code &&
     a?.lastDelivery?.retryAllowed === b?.lastDelivery?.retryAllowed &&
@@ -168,7 +171,14 @@ export function sameJarvisStatus(
   );
 }
 
-const JARVIS_CONTROL_ACTIONS = ["pause", "resume", "cancel", "off", "start"] as const;
+const JARVIS_CONTROL_ACTIONS = [
+  "pause",
+  "resume",
+  "cancel",
+  "off",
+  "start",
+  "report_missed",
+] as const;
 export const JarvisControlActionSchema = Schema.Literals(JARVIS_CONTROL_ACTIONS);
 
 export const JarvisControlRequestSchema = Schema.Struct({
@@ -185,10 +195,40 @@ export const JarvisControlOutcomeSchema = Schema.Literals([
 ]);
 export type JarvisControlOutcome = typeof JarvisControlOutcomeSchema.Type;
 
+const JARVIS_HEARD_TEXT_MAX_CHARS = 64;
+// Jarvis counts Unicode characters, so an emoji is one here rather than two UTF-16 units.
+const JarvisHeardTextSchema = Schema.String.check(
+  Schema.makeFilter((text) => Array.from(text).length <= JARVIS_HEARD_TEXT_MAX_CHARS, {
+    expected: `at most ${JARVIS_HEARD_TEXT_MAX_CHARS} characters`,
+  }),
+);
+
+/**
+ * What Jarvis kept and thought it heard, closest first. The heard text is private speech: show it
+ * to the owner, and never log, store or send it anywhere else.
+ */
+export const JarvisMissedReportSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isUUID()),
+  seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 120 })),
+  heard: Schema.Array(JarvisHeardTextSchema).check(Schema.isMaxLength(5)),
+});
+export type JarvisMissedReport = typeof JarvisMissedReportSchema.Type;
+
+export const JarvisMissedReasonSchema = Schema.Literals([
+  "history_off",
+  "nothing_recorded",
+  "storage_full",
+]);
+export type JarvisMissedReason = typeof JarvisMissedReasonSchema.Type;
+
 export const JarvisControlResultSchema = Schema.Struct({
   ok: Schema.Boolean,
   outcome: JarvisControlOutcomeSchema,
   status: JarvisStatusSnapshotSchema,
+  /** Present only when `report_missed` applied. */
+  missedReport: Schema.optionalKey(JarvisMissedReportSchema),
+  /** Present only when Jarvis refused `report_missed`. */
+  missedReason: Schema.optionalKey(JarvisMissedReasonSchema),
 });
 export type JarvisControlResult = typeof JarvisControlResultSchema.Type;
 

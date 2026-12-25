@@ -53,6 +53,13 @@ runtime that installed it. Until a deferred local upgrade restarts, systemd (bef
 daemon-reload) and launchd (before bootstrap) can respawn the old launcher, which
 rejects the state the new installer wrote.
 
+On macOS the launch agent runs a copy of `t3` in `runtime/service-launcher`, so its program
+path never changes. A Jones Mac runtime's `t3` is a script that opens `Jones Code.app` in its
+own folder, so [linkLauncherApp](../../apps/server/src/jones/cloud/launcherPointer.ts) links the
+active runtime's app beside the copy. Without the link, the next login cannot start the service.
+The 0.1.17 launcher does not add it and keeps running after updates, so each managed server
+adds it at startup too.
+
 Task Scheduler tracks only the console host it started, not the launcher. `schtasks /End`
 kills that host and nothing else; the launcher takes its closed console as SIGTERM. The task
 reads as stopped at once, and `/Run` then starts a second launcher beside the first, so a

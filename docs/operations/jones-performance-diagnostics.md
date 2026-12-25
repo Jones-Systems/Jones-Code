@@ -15,6 +15,41 @@ outside the checkout. Source binding requires a clean checkout, so writing an
 untracked request into it makes the candidate invalid. Choose disk-backed scratch
 with an explicit cleanup owner; do not use shared `/tmp` or live `.t3` state.
 
+## Renderer CPU profile of the running app
+
+Use this when the desktop app feels slow, or its renderer process uses a lot of CPU. Run it on
+the same machine as the app. It needs no Developer Tools, restart or action from the owner:
+
+```sh
+t3 app profile --seconds 10 --json
+```
+
+The app records its main window and saves a `.cpuprofile` in `renderer-profiles` inside its state
+folder, readable only by the owner. It keeps the ten newest. The command prints:
+
+- `path`: the saved file. The Performance panel in Chrome's Developer Tools can open it.
+- `mainThread`: Chromium's own time counters. Busy share is `taskMs / windowMs`.
+- `longTasks`: count, longest and total time of tasks of 50 ms or more.
+- `cpu`: sampled time, the top functions by self and by inclusive time, and the heaviest call paths.
+
+Record while the slowness is happening; an idle window gives an idle profile. `--seconds` accepts
+1 to 60. Pass `--base-dir` for an app that uses its own state folder.
+
+**Reading names.** Packaged apps ship no source maps, so the web build keeps function and class
+names when it minifies ([the plugin](../../scripts/jones/readable-function-names.ts)). Search the
+source for a name at the commit of the reported `appVersion`. File, line and column refer to the
+built chunk. For an `(anonymous)` function, use its named callers in `heaviestPaths`, or read the
+chunk at that column. Apps built before this change show short, meaningless names.
+
+**What it records.** Function names, script addresses and timings. It leaves out page content,
+console output, network data and memory contents, and it sends nothing off the machine.
+
+**When it refuses.** One recording runs at a time. It does not start while Developer Tools or
+another debugger is attached to the window, and it stops if the window closes or the command
+exits. An app without this feature answers with a request to update it. Requests use the same
+owner-only local socket as `t3 app`, so linked environments and guests cannot reach it. SSH
+sessions and Windows are not supported.
+
 ## Default checks and metadata
 
 From the repository root, these focused native suites leave their heavy cases

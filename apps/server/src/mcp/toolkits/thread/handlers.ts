@@ -1,6 +1,7 @@
 import { isRetirementQuestion } from "../../../jones/workspaceRetirement/AgentProposal.ts";
 import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
+import * as OwnerSelectedSettle from "../../../jones/settlementOrigins/ownerSelectedSettle.ts";
 import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
 import { selectionWithBooleanOptionValues } from "../../../jones/mcp/booleanOptionValues.ts";
 import {
@@ -256,13 +257,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.readsHistory((input) =>
+  t3_thread_search: McpToolAccess.readsHistory(({ allProjects, ...input }) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+        .searchThreads({
+          ...input,
+          projectId: input.projectId ?? (allProjects ? undefined : caller?.projectId),
+        })
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
@@ -608,6 +612,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) =>
       Effect.gen(function* () {
         const { threads, projection, caller } = yield* readThread(input.threadId);
+        const byOwnAgent = caller?.id === projection.thread.id;
+        yield* OwnerSelectedSettle.assertOwnerSelectedAllowed({ ...input, byOwnAgent });
         if (input.placement !== undefined) {
           return yield* JonesPinPlacement.pinWithPlacement({
             threads,
@@ -617,7 +623,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
         }
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-        const byOwnAgent = caller?.id === projection.thread.id;
         if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           // The durable Jones intent only settles.
@@ -625,6 +630,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             input.action === "settle"
               ? SelfSettlementCaller.capture(scope, projection.thread.id)
               : undefined;
+          yield* OwnerSelectedSettle.recordOwnerSelectedSettle({
+            ...common,
+            ownerSelected: input.ownerSelected,
+          });
           return yield* threads
             .closeThread({
               ...common,

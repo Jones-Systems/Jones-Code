@@ -8,6 +8,8 @@ const TRANSCRIBING_MS = 120_000;
 // idle. This matches the longest capture an arm allows.
 const QUIET_RECORDING_MS = 600_000;
 const CLOCK_SKEW_MS = 300_000;
+// Jarvis imports nothing while an unfinished recording was written to this recently.
+const JARVIS_LIVE_MS = 240_000;
 
 export interface RecordingActivity {
   readonly phase: "empty" | "recording" | "transcribing" | "finished";
@@ -25,6 +27,14 @@ export function recordingPhase(
   if (result.kind !== "ready") return result.kind === "invalid" ? null : "recording";
   if (result.completion !== null) return "finished";
   return result.metadata.rawResult === null ? "recording" : "transcribing";
+}
+
+/** Whether Jarvis would still wait for this recording before importing another one. */
+export function delaysImport(
+  { phase, lastWriteAtMs }: Pick<RecordingActivity, "phase" | "lastWriteAtMs">,
+  nowMs: number,
+): boolean {
+  return phase !== "finished" && nowMs - lastWriteAtMs < JARVIS_LIVE_MS;
 }
 
 /**

@@ -61,10 +61,12 @@ export function createJonesDesktopPreparation(input: {
     attach: (
       controller: BackgroundPreparationController & { readonly updaterRoot: string },
       suppressed?: (source: string) => Promise<boolean>,
+      laptopWorkActive?: () => boolean,
     ) =>
       (background = new JonesBackgroundPreparation({
         controller,
         ...(suppressed === undefined ? {} : { suppressed }),
+        ...(laptopWorkActive === undefined ? {} : { laptopWorkActive }),
         store: fileBackgroundPreparationStore(
           NodePath.join(input.stateDirectory, JONES_DESKTOP_UPDATES_SETTINGS_FILE),
         ),
