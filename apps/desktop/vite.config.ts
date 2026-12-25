@@ -4,8 +4,6 @@ import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite resolves the fixed custody artifact synchronously outside an Effect runtime.
-import * as NodePath from "node:path";
 import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
@@ -74,7 +72,6 @@ const sharedForkTests = [
   "src/jones/updates/backgroundPreparationPolicy.test.ts",
   "src/jones/updates/installRetentionGc.test.ts",
   "src/jones/updates/installStageTotality.test.ts",
-  "src/jones/updates/jonesColdDarwinLayout.test.ts",
   "src/jones/updates/previewUpdateTarget.test.ts",
   "src/jones/updates/recoveryPreflight.test.ts",
   "src/jones/updates/stageSweep.test.ts",
@@ -121,26 +118,6 @@ const sharedForkTests = [
 // Install only bundle externals; the server bundle already carries its dependency tree.
 const isMainProcessExternal = (id: string) =>
   id === "electron" || id.startsWith("electron/") || isDesktopRuntimeExternalDependency(id);
-// Both independently bundled entry points must use Node's one module cache entry.
-const coldCustodyExternal = {
-  name: "jones-cold-custody-single-instance",
-  resolveId(id: string, importer?: string) {
-    if (!importer || !id.startsWith(".")) return null;
-    const normalizedImporter = importer.replaceAll("\\", "/");
-    const offset = normalizedImporter.lastIndexOf("/src/");
-    if (offset < 0) return null;
-    const canonical = NodePath.posix.join(
-      normalizedImporter.slice(0, offset),
-      "src/jones/updates/jonesColdBackendCustody.ts",
-    );
-    return NodePath.posix.join(
-      NodePath.posix.dirname(normalizedImporter),
-      id.replaceAll("\\", "/"),
-    ) === canonical
-      ? { id: "./jones-cold-backend-custody.cjs", external: true }
-      : null;
-  },
-};
 const shouldLaunchElectronAfterPack = process.env.T3CODE_DESKTOP_DEV === "1";
 // tsdown runs onSuccess through a shell. dash forks instead of exec'ing the last command, which
 // would leave an `sh` between `vp pack` and the supervisor and hide `vp pack` dying from it.
@@ -250,7 +227,7 @@ export default defineConfig({
       },
       outputOptions: { codeSplitting: false },
       entry: ["src/main.ts"],
-      plugins: [coldCustodyExternal, rawAssets],
+      plugins: [rawAssets],
       clean: true,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
@@ -318,7 +295,6 @@ export default defineConfig({
       },
     },
     {
-      // boot and main require the same custody artifact; its private permits must never be duplicated.
       format: "cjs",
       outDir: "dist-electron",
       dts: false,
@@ -328,18 +304,11 @@ export default defineConfig({
         boot: "src/boot.ts",
         compileCache: "src/compileCache.ts",
         serverCompileCache: "src/serverCompileCache.ts",
-        "jones-cold-backend-custody": "src/jones/updates/jonesColdBackendCustody.ts",
       },
-      plugins: [coldCustodyExternal],
       clean: false,
       deps: {
         alwaysBundle: (id) => id === "@t3tools/shared/jones/nativeWriterFence",
-        neverBundle: (id) =>
-          id === "ffi-rs" ||
-          id.startsWith("@yuuang/ffi-rs-") ||
-          id === "./main.cjs" ||
-          id === "./compileCache.cjs" ||
-          id === "./jones-cold-backend-custody.cjs",
+        neverBundle: (id) => id === "./main.cjs" || id === "./compileCache.cjs",
       },
     },
     {
