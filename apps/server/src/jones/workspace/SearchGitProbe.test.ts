@@ -90,7 +90,6 @@ it("fixes all command and helper controls while preserving Git excludes", () => 
   expect(input.command).toBe("git");
   expect(input.args).toEqual([
     "--no-pager",
-    "--no-lazy-fetch",
     "--no-optional-locks",
     "-c",
     "core.fsmonitor=false",
@@ -120,6 +119,8 @@ it("fixes all command and helper controls while preserving Git excludes", () => 
     "-e",
     "x\ny",
   ]);
+  // The option needs Git 2.45; older Git rejects it and answers nothing.
+  expect(input.env).toMatchObject({ GIT_NO_LAZY_FETCH: "1" });
   expect(input.timeoutMs).toBe(1500);
   const ignored = probeCommand({ kind: "ignoredPaths" }, "/workspace", 30_000);
   expect(ignored.args).toContain("--exclude-standard");
@@ -299,6 +300,72 @@ it.effect("uses real fixed Git operations without repository fsmonitor/textconv 
       expect(found.stdout).not.toContain("hidden.txt");
       expect(yield* fs.exists(`${helper}.called`)).toBe(false);
       yield* probe.acknowledge(token, searchOwner, 2);
+    }),
+  ).pipe(Effect.provide(VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+it.effect("declines re-included paths it cannot verify without faulting the search worker", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem,
+        path = yield* Path.Path;
+      const cwd = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "jones-search-reincluded-" }),
+      );
+      const vcs = yield* VcsProcess.VcsProcess;
+      yield* vcs.run({ operation: "probe.init", command: "git", args: ["init", "-q"], cwd });
+      yield* fs.writeFileString(path.join(cwd, ".gitignore"), "local.txt\nlinked.txt\n");
+      yield* fs.writeFileString(path.join(cwd, ".ignore"), "!local.txt\n!linked.txt\n");
+      yield* fs.writeFileString(path.join(cwd, "local.txt"), "probe-needle\n");
+      yield* fs.symlink("local.txt", path.join(cwd, "linked.txt"));
+      const time = virtualClock();
+      const probe = yield* make.pipe(Effect.provideService(SearchProbeClock, time.clock));
+      yield* probe.bind({ bootstrap: boot, token, key: { cwd, variant: "content" } });
+      yield* probe.foregroundBegin({
+        token,
+        requestId: 1,
+        operation: "open",
+        input: { cwd, variant: "content" },
+        deadlineMonotonicMs: time.clock.now() + 30_000,
+      });
+      // The worker re-includes what Git lists as ignored and `.ignore` allows, links among them.
+      const ignored = yield* probe.run(token, owner, 1, { kind: "ignoredPaths" });
+      expect(ignored.stdout.split("\0")).toEqual(
+        expect.arrayContaining(["linked.txt", "local.txt"]),
+      );
+      yield* probe.acknowledge(token, owner, 1);
+      yield* probe.opened(token);
+      yield* probe.foregroundEnd(token, 1);
+      yield* probe.foregroundBegin({
+        token,
+        requestId: 2,
+        operation: "searchContents",
+        input: { query: "probe-needle", caseSensitive: true, useRegex: false },
+        deadlineMonotonicMs: time.clock.now() + 30_000,
+      });
+      const grep = (probeId: number, reincludedPaths: ReadonlyArray<string>) =>
+        probe
+          .run(token, { kind: "foreground", requestId: 2 }, probeId, {
+            kind: "grep",
+            pattern: "probe-needle",
+            ignoreCase: false,
+            regexMode: false,
+            onlyMatching: false,
+            reincludedPaths,
+          })
+          .pipe(
+            Effect.map((result) => result.stdout),
+            Effect.catch((failure) => Effect.succeed(failure.reason)),
+            Effect.tap(() =>
+              probe.acknowledge(token, { kind: "foreground", requestId: 2 }, probeId),
+            ),
+          );
+      expect(yield* grep(2, ["local.txt"])).toContain("probe-needle");
+      // "protocol" makes the search worker kill itself, and every index it holds is lost.
+      expect(yield* grep(3, ["local.txt", "linked.txt"])).not.toBe("protocol");
+      // `.ignore` changed after the worker read it.
+      yield* fs.writeFileString(path.join(cwd, ".ignore"), "");
+      expect(yield* grep(4, ["local.txt"])).not.toBe("protocol");
     }),
   ).pipe(Effect.provide(VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
 );

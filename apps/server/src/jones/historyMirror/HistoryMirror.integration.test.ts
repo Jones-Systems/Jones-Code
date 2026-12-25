@@ -1206,6 +1206,29 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  it.effect("fetches a reader ticket as soon as an offline route is set", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mini, mirrorSession, miniSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* setGrant(laptop, miniSession, { allowOfflineMirrorRead: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const worker = yield* Effect.forkChild(mini.mirror.run);
+      for (let turn = 0; turn < 50; turn++) yield* settle;
+      yield* mini.mirror.setRoute(laptop.id, mirror.id, true);
+      yield* settle;
+      const ticket = mini.mirror.listRoutes.pipe(Effect.map(([route]) => route?.ticketExpiresAt));
+      yield* TestClock.adjust("1 minute");
+      for (let turn = 0; turn < 50; turn++) yield* settle;
+      const early = yield* ticket;
+      yield* TestClock.adjust("30 minutes");
+      for (let turn = 0; turn < 50; turn++) yield* settle;
+      expect(yield* ticket).not.toBeNull();
+      expect(early).not.toBeNull();
+      yield* Fiber.interrupt(worker);
+    }),
+  );
+
   it.effect("evicts within the byte budget and rebuilds a corrupt replica", () =>
     Effect.gen(function* () {
       const { laptop, mirror, mirrorSession, subscribe } = yield* world();

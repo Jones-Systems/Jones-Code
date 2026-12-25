@@ -695,7 +695,10 @@ export const make = Effect.gen(function* () {
         .setRoute(source, mirror, enabled)
         .pipe(Effect.mapError(unavailable));
       if (row === null) return null;
-      if (enabled) yield* wake(source);
+      // The signal worker fetches the ticket this route needs; the ticket worker's next pass can be
+      // half an hour away.
+      if (enabled && signals !== undefined)
+        yield* signals.publish({ _tag: "reachable", environmentId: source });
       return yield* routeView(row);
     },
   );

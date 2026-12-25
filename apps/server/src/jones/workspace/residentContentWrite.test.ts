@@ -146,3 +146,42 @@ it.effect(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+it.effect.each([
+  { reason: "unavailable", lookups: 2 },
+  { reason: "queue-timeout", lookups: 2 },
+  { reason: "finder-create", lookups: 1 },
+])("a failed open with $reason is looked up $lookups time(s) over two searches", (failure) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const found = { entries: [], truncated: false };
+      const lookup = vi.fn(
+        (
+          _key: string,
+        ): Layer.Layer<
+          Index.WorkspaceSearchIndex,
+          Index.WorkspaceSearchIndexCreateFailed | Index.WorkspaceSearchIndexScanTimedOut
+        > =>
+          lookup.mock.calls.length > 1
+            ? Layer.mock(Index.WorkspaceSearchIndex)({ search: () => Effect.succeed(found) })
+            : Layer.effect(
+                Index.WorkspaceSearchIndex,
+                Effect.fail(
+                  new Index.WorkspaceSearchIndexCreateFailed({
+                    cwd: "/canonical",
+                    reason: failure.reason,
+                  }),
+                ),
+              ),
+      );
+      const indexes = yield* LayerMap.make(lookup, { idleTimeToLive: "15 minutes" });
+      const entries = yield* Entries.make.pipe(
+        Effect.provideService(Index.WorkspaceSearchIndexMap, indexes),
+      );
+      const search = entries.search({ cwd: "/canonical", query: "a", limit: 5 });
+      expect(Result.isFailure(yield* search.pipe(Effect.result))).toBe(true);
+      expect(Result.isSuccess(yield* search.pipe(Effect.result))).toBe(failure.lookups === 2);
+      expect(lookup).toHaveBeenCalledTimes(failure.lookups);
+    }),
+  ).pipe(Effect.provide(layer)),
+);

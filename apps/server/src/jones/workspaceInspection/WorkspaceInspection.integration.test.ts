@@ -19,6 +19,8 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
+import { makeBoundedGit } from "./git.ts";
+import { diff, read } from "./inspect.ts";
 import * as Inspection from "./WorkspaceInspection.ts";
 
 const projectId = ProjectId.make("fixture-project");
@@ -160,6 +162,143 @@ const baseLayer = Layer.mergeAll(
 ).pipe(Layer.provide(NodeServices.layer));
 
 const testLayer = Inspection.layer.pipe(Layer.provideMerge(baseLayer));
+
+const scratchDirectory = Effect.acquireRelease(
+  Effect.sync(() =>
+    NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-workspaceinspection-")),
+    ),
+  ),
+  (path) => Effect.sync(() => NodeFS.rmSync(path, { recursive: true })),
+);
+const gitForTest = () => makeBoundedGit(Infinity, new AbortController().signal, 15_000);
+
+function createSimpleRepo(scratch: string) {
+  const root = NodePath.join(scratch, "simple");
+  NodeFS.mkdirSync(root);
+  const git = (args: readonly string[], input?: string) =>
+    NodeChildProcess.execFileSync("git", ["-C", root, ...args], {
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      },
+      encoding: "utf8",
+      input,
+      stdio: ["pipe", "pipe", "pipe"],
+    }).trim();
+  const commit = (path: string, content: string) => {
+    NodeFS.writeFileSync(NodePath.join(root, path), content);
+    git(["add", "."]);
+    git(["commit", "-m", "fixture " + path]);
+    return git(["rev-parse", "HEAD"]);
+  };
+  git(["init", "--initial-branch=main"]);
+  const checkout = () => ({
+    root,
+    head: git(["rev-parse", "HEAD"]),
+    branch: "topic",
+    detached: false,
+    checkoutId: "fixture",
+    threadIds: [rootId],
+  });
+  return { git, commit, checkout };
+}
+
+it.effect("leaves out of a branch's committed changes what only its base has since gained", () =>
+  Effect.gen(function* () {
+    const { git, commit, checkout } = createSimpleRepo(yield* scratchDirectory);
+    commit("shared.txt", "one\n");
+    git(["checkout", "-b", "topic"]);
+    const own = commit("own.txt", "own\n");
+    git(["checkout", "main"]);
+    commit("shared.txt", "one\ntwo\n");
+    const base = commit("base-only.txt", "base\n");
+    git(["checkout", "topic"]);
+    const input = { threadId: rootId, checkoutId: "fixture", mode: "committed", base } as const;
+    const result = yield* Effect.promise(() =>
+      diff(gitForTest(), checkout(), { ...input, log: true }, []),
+    );
+    expect(result.base).toBe(base);
+    expect(result.commits).toEqual([{ id: own, paths: ["own.txt"] }]);
+    expect(result.patches.map((patch) => patch.path)).toEqual(["own.txt"]);
+  }),
+);
+
+it.effect(
+  "lists every top-level name of a repository with more files than one listing checks",
+  () =>
+    Effect.gen(function* () {
+      const { git, commit, checkout } = createSimpleRepo(yield* scratchDirectory);
+      commit("zz-last.txt", "last\n");
+      const blob = git(["rev-parse", "HEAD:zz-last.txt"]);
+      // Entries of a folder that sorts first; the index is enough, so nothing has to be written out.
+      git(
+        ["update-index", "--index-info"],
+        Array.from({ length: 20_001 }, (_, i) => `100644 ${blob}\taa/${i}.txt\n`).join(""),
+      );
+      NodeFS.mkdirSync(NodePath.join(checkout().root, "aa"));
+      const result = yield* Effect.promise(() =>
+        read(gitForTest(), checkout(), { threadId: rootId, checkoutId: "fixture", path: "" }, []),
+      );
+      expect(result).toMatchObject({
+        kind: "directory",
+        entries: [
+          { name: "aa", kind: "directory" },
+          { name: "zz-last.txt", kind: "file" },
+        ],
+        nextOffset: null,
+      });
+    }),
+);
+
+it.effect(
+  "lists a folder for any permitted file in it and never one that holds only hidden files",
+  () =>
+    Effect.gen(function* () {
+      const { git, commit, checkout } = createSimpleRepo(yield* scratchDirectory);
+      commit(".gitignore", "*.log\nlogs/\n");
+      const { root } = checkout();
+      const write = (path: string) => {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, path)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(root, path), "fixture\n");
+      };
+      // More hidden files than the first two rounds of checks reach, then a permitted one.
+      for (let i = 10; i < 30; i++) write(`late/${i}.pem`);
+      write("late/nested/z.txt");
+      for (const path of ["secrets/a.pem", "secrets/deep/id_rsa", ".env", "logs/a.log"])
+        write(path);
+      write("tracked-logs/a.log");
+      write("linked/a.txt");
+      git(["add", "--force", "tracked-logs", "linked"]);
+      write("hard/a.txt");
+      NodeFS.linkSync(NodePath.join(root, "hard/a.txt"), NodePath.join(root, "hard/b.txt"));
+      // A tracked folder replaced by a link: the link has a name, what is behind it does not.
+      NodeFS.rmSync(NodePath.join(root, "linked"), { recursive: true });
+      NodeFS.symlinkSync("secrets", NodePath.join(root, "linked"));
+      const list = (path: string) =>
+        Effect.promise(() =>
+          read(gitForTest(), checkout(), { threadId: rootId, checkoutId: "fixture", path }, []),
+        );
+      expect(yield* list("")).toMatchObject({
+        kind: "directory",
+        entries: [
+          { name: ".gitignore", kind: "file" },
+          { name: "late", kind: "directory" },
+          { name: "linked", kind: "symlink" },
+        ],
+      });
+      expect(yield* list("late")).toMatchObject({
+        entries: [{ name: "nested", kind: "directory" }],
+      });
+      for (const path of ["secrets", "logs", "tracked-logs", "hard"])
+        expect(yield* list(path)).toMatchObject({ kind: "omitted", path: "" });
+    }),
+);
 
 it.effect(
   "enforces the current inbound grant, attributable checkout scope and a shared disclosure policy",

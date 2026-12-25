@@ -250,6 +250,19 @@ export const make = Effect.gen(function* () {
     return yield* workspacePaths.normalizeWorkspaceRoot(cwd);
   });
 
+  // Jones: the map keeps a failed index as long as an idle one, and every retry restarts that timer.
+  // A worker that was busy or died says nothing about the workspace, so the next search asks again.
+  const searchIndexLayer = (indexKey: string) =>
+    workspaceSearchIndexes
+      .get(indexKey)
+      .pipe(
+        Layer.tapError((error) =>
+          error._tag === "WorkspaceSearchIndexCreateFailed" && error.reason !== "finder-create"
+            ? workspaceSearchIndexes.invalidate(indexKey)
+            : Effect.void,
+        ),
+      );
+
   // Refreshing goes through `get`, which restarts the map's idle timer, so idleness is measured
   // from the last search, not the last refresh.
   const lastSearchedAt = new Map<string, number>();
@@ -415,7 +428,7 @@ export const make = Effect.gen(function* () {
       const result = yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.search(normalizedQuery, input.limit, input.kind, input.imageOnly);
-      }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      }).pipe(Effect.provide(searchIndexLayer(indexKey)));
       if (input.kind === "directory" || input.imageOnly) return result;
       const worktreeFiles = yield* findNestedWorktreeFiles(
         normalizedCwd,
@@ -526,7 +539,7 @@ export const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
       return yield* searchIndex.searchContents(input);
-    }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+    }).pipe(Effect.provide(searchIndexLayer(indexKey)));
   });
 
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
@@ -818,7 +831,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.list();
-      }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      }).pipe(Effect.provide(searchIndexLayer(indexKey)));
     },
   );
 

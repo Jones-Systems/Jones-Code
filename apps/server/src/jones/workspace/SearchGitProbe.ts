@@ -193,7 +193,6 @@ const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExc
       cwd,
       args: [
         "--no-pager",
-        "--no-lazy-fetch",
         "--no-optional-locks",
         "-c",
         "core.fsmonitor=false",
@@ -205,7 +204,7 @@ const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExc
           ? ["--exclude-standard"]
           : ["--", ...input.reincludedPaths.map((path) => `:(literal)${path}`)]),
       ],
-      env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+      env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
       allowNonZeroExit: true,
       timeoutMs: Math.max(1, Math.min(30_000, Math.floor(remainingMs))),
       maxOutputBytes: 0,
@@ -298,13 +297,7 @@ export function probeCommand(
   oversizedExcludes: ReadonlyArray<string> = [],
 ): VcsProcess.VcsProcessInput {
   validateInput(input);
-  const prefix = [
-    "--no-pager",
-    "--no-lazy-fetch",
-    "--no-optional-locks",
-    "-c",
-    "core.fsmonitor=false",
-  ];
+  const prefix = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false"];
   const grep = input.kind === "grep";
   const args =
     input.kind === "ignoredPaths"
@@ -365,7 +358,7 @@ export function probeCommand(
     cwd,
     args: [...prefix, ...args],
     ...(input.kind === "ignoredCandidates" ? { stdin: `${input.paths.join("\0")}\0` } : {}),
-    env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+    env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
     allowNonZeroExit: true,
     timeoutMs: Math.max(1, Math.min(grep ? 30_000 : 10_000, Math.floor(remainingMs))),
     maxOutputBytes: grep
@@ -391,14 +384,15 @@ export const make = Effect.gen(function* () {
     for (const relative of paths) {
       const segments = relative.split("/");
       const target = path.join(root, ...segments);
-      if (
-        path.relative(root, target).split(path.sep).join("/") !== relative ||
-        (yield* fs.realPath(target)) !== target
-      )
+      if (path.relative(root, target).split(path.sep).join("/") !== relative)
         return yield* Effect.fail(probeFailure("protocol"));
+      // The worker lists links too, and files change after it read them. Those are not its fault,
+      // and a protocol failure would make it end itself.
+      if ((yield* fs.realPath(target)) !== target)
+        return yield* Effect.fail(probeFailure("process-failed"));
       const entry = yield* fs.stat(target);
       if (entry.type !== "File" && entry.type !== "Directory")
-        return yield* Effect.fail(probeFailure("protocol"));
+        return yield* Effect.fail(probeFailure("process-failed"));
       let included = false;
       for (let depth = segments.length - 1; depth >= 0; depth--) {
         const directory = path.join(root, ...segments.slice(0, depth));
@@ -427,7 +421,7 @@ export const make = Effect.gen(function* () {
           break;
         }
       }
-      if (!included) return yield* Effect.fail(probeFailure("protocol"));
+      if (!included) return yield* Effect.fail(probeFailure("process-failed"));
     }
   });
   const scope = yield* Effect.scope;
