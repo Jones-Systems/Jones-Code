@@ -44,6 +44,7 @@ export interface PushRegistrationSession {
 }
 
 const PUSH_TOKEN_WAIT_MS = 15_000;
+const LATE_PUSH_TOKEN_RETRY_DELAY_MS = 15_000;
 const ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS = 60_000;
 const INITIAL_RECONCILE_DELAY_MS = 600;
 const LIVE_ACTIVITY_RETRY_DELAY_MS = 15_000;
@@ -134,7 +135,7 @@ function readPushToken(): Promise<string | null> {
             // Apple answers only online, so this can come after the phone registered without it.
             const missed = !waiting && token !== lastPushToken;
             lastPushToken = token;
-            if (missed) void refreshPushRegistration();
+            if (missed) void registerLatePushToken();
           }
           resolve(token);
         },
@@ -143,6 +144,16 @@ function readPushToken(): Promise<string | null> {
       )
       .finally(() => clearTimeout(timer));
   });
+}
+
+/** Tries until the relay has the token: nothing else sends it before the app is opened again. */
+async function registerLatePushToken(): Promise<void> {
+  const expected = generation;
+  let delay = LATE_PUSH_TOKEN_RETRY_DELAY_MS;
+  while (expected === generation && !(await refreshPushRegistration())) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    delay *= 2;
+  }
 }
 
 function isLiveActivitiesEnabled(): boolean {

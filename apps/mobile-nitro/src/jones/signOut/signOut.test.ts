@@ -29,6 +29,8 @@ const relay = vi.hoisted(() => ({
   servers: new Set<string>(),
   storageFails: false,
   registering: false,
+  /** While true the relay takes no registration. */
+  down: false,
   beforeRegister: Promise.resolve(),
   beforeUnregister: Promise.resolve(),
 }));
@@ -36,11 +38,14 @@ const relay = vi.hoisted(() => ({
 /** The relay as the account's row for this device sees it. */
 const relayClient = {
   registerDevice: (input: { clerkToken: string; payload: { pushToken?: string } }) =>
-    Effect.promise(async () => {
+    Effect.suspend(() => {
       relay.registering = true;
-      await relay.beforeRegister;
-      relay.devices.add(input.clerkToken);
-      relay.pushToken = input.payload.pushToken;
+      if (relay.down) return Effect.fail("The relay is down.");
+      return Effect.promise(async () => {
+        await relay.beforeRegister;
+        relay.devices.add(input.clerkToken);
+        relay.pushToken = input.payload.pushToken;
+      });
     }),
   unregisterDevice: ({ clerkToken }: { clerkToken: string }) =>
     Effect.promise(() => relay.beforeUnregister).pipe(
@@ -162,6 +167,7 @@ beforeEach(async () => {
   relay.devices.clear();
   relay.servers = new Set(["server-of-ada"]);
   relay.storageFails = false;
+  relay.down = false;
   relay.beforeRegister = Promise.resolve();
   relay.beforeUnregister = Promise.resolve();
   phone.alerts.length = 0;
@@ -349,6 +355,38 @@ it("sends the relay a push token that Apple answers late, but not after a sign-o
     answers[1].resolve("later-token");
     await vi.advanceTimersByTimeAsync(20_000);
     expect([...relay.devices]).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("sends a late push token again when the relay did not take it, until a sign-out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const signsOut of [false, true]) {
+      phone.signOutFromSheet();
+      await vi.waitFor(() => expect([...relay.devices]).toEqual([]));
+      const late = Promise.withResolvers<string>();
+      phone.pushToken = late.promise;
+      signIn("bob");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(relay.pushToken).toBeUndefined();
+
+      relay.down = true;
+      relay.registering = false;
+      late.resolve("late-token");
+      await vi.waitFor(() => expect(relay.registering).toBe(true));
+      if (signsOut) phone.signOutFromSheet();
+      relay.down = false;
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect(relay.pushToken).toBe(signsOut ? undefined : "late-token");
+      expect(appAtomRegistry.get(pushRegistrationAtom)).toEqual(
+        signsOut
+          ? { status: "unknown", withPushToken: false }
+          : { status: "registered", withPushToken: true },
+      );
+    }
   } finally {
     vi.useRealTimers();
   }
