@@ -681,12 +681,10 @@ const makeLauncher = Effect.gen(function* () {
     }
 
     const child = childResult.success;
-    const childRun =
-      (slot.childRunId === null
-        ? undefined
-        : child.runs.find((run) => run.id === slot.childRunId)) ??
-      child.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+    // Only the task row above says the leaf ended. An open task outlives its first run when the leaf
+    // carries on in a new one after a restart or an account change, or waits on work it started.
     const activeRun = ThreadManagementService.latestActiveRun(child);
+    const childRun = activeRun ?? child.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
     const hasPendingQuestion = child.runtimeRequests.some(
       (req) => req.status === "pending" && req.kind === "user_input",
     );
@@ -695,27 +693,6 @@ const makeLauncher = Effect.gen(function* () {
         req.status === "pending" && isPendingApprovalKind(req.kind),
     );
     const runStatus = childRun?.status;
-    if (
-      runStatus === "completed" ||
-      runStatus === "failed" ||
-      runStatus === "cancelled" ||
-      runStatus === "interrupted"
-    ) {
-      return {
-        kind: "terminal",
-        taskId: task.id,
-        childThreadId: task.childThreadId,
-        childRunId: childRun?.id ?? slot.childRunId,
-        status: runStatus,
-        error: runStatus === "failed" ? (task.result ?? "Delegated leaf run failed.") : null,
-        lastEvidenceAt: latestIsoTimestamp([
-          childRun?.completedAt,
-          task.completedAt,
-          task.updatedAt,
-        ]),
-      };
-    }
-
     const { liveness, lastEvidenceAt } = deriveLocalTaskLiveness({
       task,
       childLoaded: true,

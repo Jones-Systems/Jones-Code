@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
-import { hostPressureWarningKinds } from "@t3tools/contracts/resourceTelemetry";
+import { type HostPressure, hostPressureWarningKinds } from "@t3tools/contracts/resourceTelemetry";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -10,11 +10,13 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../config.ts";
+import * as DatabaseLog from "../jones/resourceTelemetry/DatabaseLog.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as WindowsFixedDrives from "./windowsFixedDrives.ts";
@@ -134,12 +136,20 @@ const unlimitedCgroup = {
 const linuxHost = (
   files: Record<string, ReadonlyArray<string>>,
   probes: ReturnType<typeof makeHostProbes> = makeHostProbes(),
+  databaseLogBytes: () => number = () => 0,
 ) => {
   const reads = new Map<string, number>();
   return HostResources.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         FileSystem.layerNoop({
+          stat: (path) =>
+            path.endsWith("statev2.sqlite-wal")
+              ? Effect.sync(() => ({
+                  ...({} as FileSystem.File.Info),
+                  size: BigInt(databaseLogBytes()) as FileSystem.File.Info["size"],
+                }))
+              : Effect.die(`unexpected stat ${path}`),
           readFileString: (path) => {
             const values = files[path];
             if (!values) {
@@ -720,6 +730,7 @@ describe("HostResources pressure on Linux", () => {
   const pressured = (
     overrides: Record<string, ReadonlyArray<string>>,
     probes: ReturnType<typeof makeHostProbes> = makeHostProbes(),
+    databaseLogBytes?: () => number,
   ) =>
     linuxHost(
       {
@@ -732,6 +743,7 @@ describe("HostResources pressure on Linux", () => {
         ...overrides,
       },
       probes,
+      databaseLogBytes,
     ).pipe(
       Layer.provide(
         Layer.succeed(AgentScope.AgentScope, {
@@ -1184,6 +1196,122 @@ describe("HostResources pressure on Linux", () => {
         ),
       ),
     ),
+  );
+
+  it.effect("warns while the disk could not take back a database log that cannot shrink", () => {
+    let logBytes = 9 * GiB;
+    return Effect.gen(function* () {
+      const host = yield* HostResources.HostResources;
+      const readings = yield* Queue.unbounded<HostPressure>();
+      yield* host.pressure.pipe(
+        Stream.runForEach((reading) => Queue.offer(readings, reading)),
+        Effect.forkScoped,
+      );
+      expect(yield* Queue.take(readings)).toMatchObject({
+        disk: "severe",
+        diskFreeBytes: 8 * GiB,
+        databaseLog: { bytes: 9 * GiB, freeBytes: 8 * GiB },
+        severeSince: { disk: 0 },
+      });
+      logBytes = 0;
+      yield* TestClock.adjust("5 seconds");
+      const recovered = yield* Queue.take(readings);
+      expect(recovered.disk).toBe("elevated");
+      expect(recovered.severeSince).toEqual({});
+      expect(recovered).not.toHaveProperty("databaseLog");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        pressured(
+          {
+            "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          },
+          makeHostProbes({
+            disk: { bavail: 8 * 1024 * 1024 * 2, blocks: 1024 * 1024 * 1024, bsize: 512 },
+          }),
+          () => logBytes,
+        ),
+      ),
+    );
+  });
+
+  const freeDisk = (free: number) => ({
+    bavail: free / 512,
+    blocks: (2 * 1024 ** 4) / 512,
+    bsize: 512,
+  });
+  it.effect.each([
+    {
+      name: "a full worktree disk beside a roomy database disk",
+      database: 1024 * GiB,
+      worktrees: 3 * GiB,
+      log: 300 * MiB,
+      expected: { disk: "severe", diskFreeBytes: 3 * GiB },
+    },
+    {
+      name: "one full disk with a log it can still take back",
+      database: 3 * GiB,
+      worktrees: 3 * GiB,
+      log: 300 * MiB,
+      expected: { disk: "severe", diskFreeBytes: 3 * GiB },
+    },
+    {
+      name: "a log too large for the database disk beside a shorter worktree disk",
+      database: 8 * GiB,
+      worktrees: 3 * GiB,
+      log: 9 * GiB,
+      expected: {
+        disk: "severe",
+        diskFreeBytes: 3 * GiB,
+        databaseLog: { bytes: 9 * GiB, freeBytes: 8 * GiB },
+      },
+    },
+    {
+      name: "a log too large for the database disk beside a roomy worktree disk",
+      database: 40 * GiB,
+      worktrees: 1024 * GiB,
+      log: 48 * GiB,
+      expected: {
+        disk: "severe",
+        diskFreeBytes: 40 * GiB,
+        databaseLog: { bytes: 48 * GiB, freeBytes: 40 * GiB },
+      },
+    },
+  ])("blames the database log only for its own disk: $name", (disks) =>
+    Effect.gen(function* () {
+      const { disk, diskFreeBytes, databaseLog } = yield* (yield* HostResources.HostResources)
+        .readPressure;
+      expect({ disk, diskFreeBytes, ...(databaseLog && { databaseLog }) }).toEqual(disks.expected);
+    }).pipe(
+      Effect.provide(
+        pressured(
+          { "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"] },
+          makeHostProbes({
+            disk: freeDisk(disks.database),
+            worktreesDisk: freeDisk(disks.worktrees),
+          }),
+          () => disks.log,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("finds the log and its disk when the database file is a symlink", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const state = yield* fs.makeTempDirectoryScoped({ prefix: "database-log-state-" });
+      const other = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "database-log-other-" }),
+      );
+      yield* fs.writeFileString(`${other}/real.sqlite`, "");
+      yield* fs.writeFileString(`${other}/real.sqlite-wal`, "");
+      yield* fs.truncate(`${other}/real.sqlite-wal`, 300 * MiB);
+      yield* fs.symlink(`${other}/real.sqlite`, `${state}/statev2.sqlite`);
+      const log = yield* DatabaseLog.readThreat(fs, `${state}/statev2.sqlite`, (directory) =>
+        Effect.succeed({ free: directory === other ? 400 * MiB : 900 * GiB }),
+      );
+      expect(log).toEqual({ bytes: 300 * MiB, freeBytes: 400 * MiB });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("falls back from a missing agents io.pressure to the root cgroup, not the host's", () =>

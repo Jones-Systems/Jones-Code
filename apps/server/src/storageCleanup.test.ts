@@ -1151,6 +1151,37 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("removes a deleted thread's rewind snapshots only once their folder is gone", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, repo, worktree, command, addThread, listRefs } =
+          yield* checkpointCleanupFixture();
+        const snapshotsBeside = (ordinalRef: string) => {
+          const scope = ordinalRef.slice(0, ordinalRef.lastIndexOf("/ordinal/"));
+          return [`${scope}/pre-rewind`, `${scope}/pre-rewind-${"0a".repeat(16)}`];
+        };
+        const deleted = snapshotsBeside((yield* addThread("deleted", { deleted: true }))[0]!);
+        const active = yield* addThread("active");
+        const activeSnapshots = snapshotsBeside(active[0]!);
+        for (const ref of [...deleted, ...activeSnapshots]) {
+          yield* command(repo, ["update-ref", ref, "HEAD"]);
+        }
+        const scopes = sql<{ readonly threadId: string }>`
+          SELECT thread_id AS "threadId" FROM orchestration_v2_projection_checkpoint_scopes
+          ORDER BY thread_id
+        `.pipe(Effect.map((rows) => rows.map((row) => row.threadId)));
+        // The folder may still lack what a failed rewind could not put back.
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([...deleted, ...active, ...activeSnapshots].sort());
+        expect(yield* scopes).toEqual(["active", "deleted"]);
+        yield* command(repo, ["worktree", "remove", worktree]);
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([...active, ...activeSnapshots].sort());
+        expect(yield* scopes).toEqual(["active"]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("keeps deleted fork ancestry while a live or archived descendant needs it", () =>
     runCleanupTest(
       Effect.gen(function* () {

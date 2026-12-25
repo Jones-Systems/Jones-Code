@@ -138,8 +138,23 @@ const layerAnalytics = Layer.succeed(
   AnalyticsService.AnalyticsService,
   makeTestAnalytics(() => Effect.succeed(true)),
 );
-const makeLayerTest = (getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test")) =>
+const makeLayerTest = (
+  getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test"),
+  /** What guests' own commands go through. */
+  aroundDispatch: (
+    dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"],
+  ) => Orchestrator.OrchestratorV2["Service"]["dispatch"] = (dispatch) => dispatch,
+) =>
   GuestShareService.layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        Orchestrator.OrchestratorV2,
+        Effect.map(Orchestrator.OrchestratorV2, (orchestrator) => ({
+          ...orchestrator,
+          dispatch: aroundDispatch(orchestrator.dispatch),
+        })),
+      ),
+    ),
     Layer.provideMerge(
       CommandOutputHub.layer.pipe(
         Layer.provideMerge(layerOrchestration.pipe(Layer.provide(layerCleanup))),
@@ -1008,6 +1023,44 @@ it.effect("deletes a waiting message's files when the owner dismisses it or stop
     yield* worker.drain();
     assert.isFalse((yield* storedFiles).some((entry) => entry.startsWith(fileOf(second))));
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("keeps a waiting message's files when the guest leaves as it is stored", () =>
+  Effect.gen(function* () {
+    const stored = yield* Deferred.make<void>();
+    const answered = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const { guestShares, session, shareId } = yield* joinedGuest;
+      const submitting = yield* guestShares
+        .submit(session, { shareId, text: "See this" }, yield* uploadsOf([png("a.png")]))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(stored);
+      // Closing the page cancels the request.
+      const leaving = yield* Fiber.interrupt(submitting).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(answered, undefined);
+      yield* Fiber.join(leaving);
+      const [message] = yield* waitingMessages;
+      const file = yield* Effect.exit(
+        guestShares.attachment(session, message!.attachments![0]!.id),
+      );
+      assert.isTrue(Exit.isSuccess(file), "the file the waiting message shows still opens");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        makeLayerTest(
+          undefined,
+          (dispatch) => (command) =>
+            command.type === "thread.guest-message.submit"
+              ? dispatch(command).pipe(
+                  Effect.tap(() => Deferred.succeed(stored, undefined)),
+                  Effect.tap(() => Deferred.await(answered)),
+                )
+              : dispatch(command),
+        ),
+      ),
+    );
+  }),
 );
 
 it.effect("sends a guest's files as the guest's message and keeps them the guest's to load", () =>
