@@ -18,8 +18,7 @@ const confirmed = new Set([
   "claude_silence_stop_confirmed",
   "acp_silence_stop_confirmed",
 ]);
-const isConfirmedSilence = (code: string | null | undefined) =>
-  code != null && confirmed.has(code);
+const isConfirmedSilence = (code: string | null | undefined) => code != null && confirmed.has(code);
 
 export function isSilenceFailure(
   run: OrchestrationV2Run,
