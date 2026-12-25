@@ -812,6 +812,7 @@ export function OrchestratorComposer(props: {
                       key={orchestratorFailure.messageId}
                       title={gt`Send failed · Draft recovered`}
                       text={orchestratorFailure.text}
+                      copyMessage
                       detail={orchestratorFailure.reason}
                       actions={[
                         {
@@ -880,6 +881,7 @@ export function OrchestratorComposer(props: {
                       ) : undefined
                     }
                     text={recoverOrchestratorDraft(message.text)}
+                    copyMessage={unconfirmed}
                     detail={
                       unconfirmed
                         ? gt`The original submission is kept for delivery reconciliation.`

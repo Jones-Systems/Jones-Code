@@ -21,6 +21,14 @@
       "to": "apps/web/src/jones/sidebarAppearance/useSidebarDevicePresentation.ts"
     },
     {
+      "from": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "to": "apps/web/src/jones/sidebarAppearance/ThreadStatusIcon.tsx"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "to": "apps/web/src/jones/sidebarAppearance/threadStatusIconStyle.ts"
+    },
+    {
       "from": "apps/web/src/routes/_chat.settings.jones-code_.appearance.tsx",
       "to": "apps/web/src/jones/settings/JonesCodeAppearanceSettings.tsx"
     }

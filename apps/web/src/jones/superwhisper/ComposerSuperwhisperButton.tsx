@@ -12,7 +12,10 @@ import type { MessageResolver } from "../../i18n/messages";
 import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
 import { superwhisperArmLabel } from "./superwhisperPresentation";
 import { useSuperwhisperCaptureForTarget, useSuperwhisperSupported } from "./superwhisperStore";
-import { useSuperwhisperEnterShortcut } from "./useSuperwhisperEnterShortcut";
+import {
+  useSuperwhisperEnterShortcut,
+  type CanCaptureOnEnter,
+} from "./useSuperwhisperEnterShortcut";
 
 const keepFocus = (event: PointerEvent) => event.preventDefault();
 
@@ -48,7 +51,7 @@ export function ComposerSuperwhisperButton({
   compact?: boolean;
   disabled?: boolean;
   /** Lets plain Enter capture a running recording while this returns true. */
-  canCaptureOnEnter?: () => boolean;
+  canCaptureOnEnter?: CanCaptureOnEnter;
 }) {
   const supported = useSuperwhisperSupported();
   if (!supported) return null;
@@ -71,7 +74,7 @@ function SupportedComposerSuperwhisperButton({
   target: SuperwhisperTarget;
   compact: boolean;
   disabled: boolean;
-  canCaptureOnEnter: (() => boolean) | undefined;
+  canCaptureOnEnter: CanCaptureOnEnter | undefined;
 }) {
   const router = useRouter();
   const buttonRef = useRef<HTMLButtonElement>(null);

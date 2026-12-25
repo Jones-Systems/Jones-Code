@@ -3531,6 +3531,8 @@ export function createInstallPlanCoordinator(options: {
             (target) => target.targetSource === sourceSha && isPlanManagedDisposition(target),
           ),
       })),
+    /** Continuous from a Laptop download's reservation through its automatic install. */
+    laptopWorkActive: (): boolean => active.size > 0,
     backgroundSuppressed: async (sourceSha: string): Promise<boolean> =>
       transact(async (snapshot) => ({
         ...snapshot,
