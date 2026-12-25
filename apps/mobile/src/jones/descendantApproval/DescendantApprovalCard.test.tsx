@@ -39,9 +39,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: "div" }));
-vi.mock("../../components/ui/SheetScrollView", () => ({
-  SheetScrollView: ({ children }: { children: ReactNode }) => children,
-}));
+vi.mock("../../components/ui/SheetScrollView", () => ({ SheetScrollView: "div" }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ title, children }: { title: string; children: ReactNode }) => (
     <section aria-label={title}>{children}</section>
@@ -406,14 +404,11 @@ describe("ThreadChecklistRow", () => {
     screen.render(parent, <ThreadChecklistRow {...parent} />);
     act(() => screen.button("QA · 0/1").click());
     const input = screen.container.querySelector("input")!;
-    const type = (text: string) =>
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-          input,
-          text,
-        );
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+    const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    const type = (text: string) => {
+      value.set!.call(input, text);
+      act(() => void input.dispatchEvent(new Event("input", { bubbles: true })));
+    };
     type("Echo");
     await act(async () => screen.button("Add").click());
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({

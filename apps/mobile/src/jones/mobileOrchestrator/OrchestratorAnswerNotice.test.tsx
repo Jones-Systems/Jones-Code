@@ -280,27 +280,16 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
 vi.mock("../../state/threads", async () => {
   const Effect = await import("effect/Effect");
-  const command = (label: string, run: (input: unknown) => unknown = () => undefined) => ({
-    label,
-    run: (_registry: unknown, input: unknown) => Effect.sync(() => run(input)),
-  });
+  const run = (_registry: unknown, input: unknown) => Effect.sync(() => mocks.loadHistory(input));
+  const load = { label: "history", run };
   return {
     environmentThreadDetails: { stateAtom: vi.fn() },
-    threadEnvironment: {
-      prepareTurn: command("prepare"),
-      dispatchPreparedTurn: command("dispatch"),
-      loadEarlierHistory: command("history", mocks.loadHistory),
-    },
+    threadEnvironment: { prepareTurn: load, dispatchPreparedTurn: load, loadEarlierHistory: load },
     useEnvironmentThread: () => ({
       data: Option.some(projection),
       status: "live",
       error: Option.none(),
-      history: {
-        hasMoreHistory: mocks.hasMoreHistory,
-        historyCursor: mocks.hasMoreHistory ? "older" : null,
-        loading: false,
-        error: null,
-      },
+      history: { hasMoreHistory: mocks.hasMoreHistory, historyCursor: "older", loading: false },
     }),
   };
 });
@@ -991,31 +980,34 @@ describe("Orchestrator answer and dispatcher status", () => {
       terminalStatus: "completed",
     };
     const outOfView = { ...completed, runs: [later], messages: [] };
-    const showRecovery = () =>
-      act(async () =>
+    const actions = {
+      onChangeModel: vi.fn(),
+      onChangeDispatcher: vi.fn(),
+      onOpenDispatcher: vi.fn(),
+    };
+    const show = async (view: typeof projection) => {
+      projection = view;
+      const receipt = { thread, latestSubmitted: null, onStartOnFallback: vi.fn() };
+      await act(async () =>
         root.render(
           <RegistryContext.Provider value={registry}>
             <DispatcherFailureRecovery
-              receipt={{ thread, latestSubmitted: null, onStartOnFallback: vi.fn() }}
+              {...actions}
+              receipt={receipt}
               retryDispatcher={() => null}
-              onChangeModel={vi.fn()}
-              onChangeDispatcher={vi.fn()}
-              onOpenDispatcher={vi.fn()}
             />
           </RegistryContext.Provider>,
         ),
       );
-    const open = async (...records: readonly DispatcherRecovery[]) => {
+    };
+    const open = async (records: readonly DispatcherRecovery[], view = outOfView) => {
       await remount();
-      mocks.persisted = {
-        payload: JSON.stringify({ mobileDispatcherRecoveries: records }),
-        updatedAt: 1,
-      };
-      await showRecovery();
+      const payload = JSON.stringify({ mobileDispatcherRecoveries: records });
+      mocks.persisted = { payload, updatedAt: 1 };
+      await show(view);
     };
 
     beforeEach(() => {
-      projection = outOfView;
       mocks.loadHistory.mockReset().mockReturnValue({ _tag: "loaded" });
       mocks.hasMoreHistory = true;
       mocks.storageFails = false;
@@ -1028,56 +1020,47 @@ describe("Orchestrator answer and dispatcher status", () => {
         routingRequestId: `old-request-${index}`,
         destinations: [destination],
       }));
-      await open(...older);
+      await open(older);
       await click("Routing receipts");
       expect(container.textContent?.match(/Hide receipts|Routing receipt/g)).toHaveLength(4);
       expect(mocks.loadHistory).not.toHaveBeenCalled();
       const { runId: _runId, terminalStatus: _status, ...accepted } = finished;
-      await open(...older, accepted);
-      expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({
-        environmentId: dispatcher.environmentId,
-        input: { threadId: dispatcher.threadId, throughEntryId: request.id },
-      });
+      await open([...older, accepted]);
+      const { environmentId, threadId } = dispatcher;
+      const input = { threadId, throughEntryId: request.id };
+      expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({ environmentId, input });
     });
 
     it.each([
       [{ deliveryDisposition: "destination_unreachable" }, "Start on vps instead"],
       [{ code: "remote_admission_pending" }, "holding this request for review"],
     ])("still shows that a later run could not send %j", async (refusal, offered) => {
-      await open(finished);
+      await open([finished]);
       expect(container.textContent).toBe("");
       const output = { structuredContent: refusal, isError: true };
       const turnItems = [{ ...routedItem, runId: later.id, output: output as never }];
-      projection = { ...outOfView, turnItems };
-      await showRecovery();
+      await show({ ...outOfView, turnItems });
       expect(container.textContent).toContain("Dispatcher routing blocked");
       expect(container.textContent).toContain(offered);
       // The original run is loaded to save the notice, which then outlives the refusal in view.
       expect(mocks.loadHistory).toHaveBeenCalledOnce();
-      projection = { ...completed, runs: [...completed.runs, later], turnItems };
-      await showRecovery();
-      projection = outOfView;
-      await showRecovery();
+      await show({ ...completed, runs: [...completed.runs, later], turnItems });
+      await show(outOfView);
       expect(container.textContent).toContain("Dispatcher routing blocked");
     });
 
     it("keeps a card with an unconfirmed retry or an unsaved result", async () => {
-      const retry = {
-        ...dispatcher,
-        messageId: MessageId.make("retry"),
-        routingRequestId: "request-id",
-      };
-      await open({ ...finished, retry });
+      const messageId = MessageId.make("retry");
+      const retry = { ...dispatcher, messageId, routingRequestId: "request-id" };
+      await open([{ ...finished, retry }]);
       expect(container.textContent).toContain("Retry delivery is unconfirmed");
 
-      projection = { ...outOfView, turnItems: [{ ...routedItem, runId: later.id }] };
       mocks.storageFails = true;
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      await open(finished);
+      for (const level of ["warn", "error"] as const) vi.spyOn(console, level).mockReturnValue();
+      const turnItems = [{ ...routedItem, runId: later.id }];
+      await open([finished], { ...outOfView, turnItems });
       expect(container.textContent).toContain("Could not save dispatcher recovery.");
-      projection = outOfView;
-      await showRecovery();
+      await show(outOfView);
       expect(container.textContent).toContain("Could not save dispatcher recovery.");
     });
   });

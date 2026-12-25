@@ -660,6 +660,10 @@ describe("ThreadChecklist web components", () => {
     onTestFinished(() => registry.dispose());
     const toast = vi.spyOn(toastManager, "add").mockReturnValue("");
     onTestFinished(() => toast.mockRestore());
+    const saysItCouldNot = (change: string) =>
+      vi.waitFor(() =>
+        expect(toast).toHaveBeenLastCalledWith({ type: "error", title: `Could not ${change}` }),
+      );
     function CutOffPanel() {
       const threadRef = { environmentId: EnvironmentId.make("environment-1"), threadId };
       return (
@@ -682,22 +686,12 @@ describe("ThreadChecklist web components", () => {
     const input = screen.getByTestId("thread-checklist-add-input");
     await userEvent.fill(input, "Call the landlord");
     await screen.getByTestId("thread-checklist-add-submit").click();
-    await vi.waitFor(() =>
-      expect(toast).toHaveBeenLastCalledWith({
-        type: "error",
-        title: "Could not add checklist item",
-      }),
-    );
+    await saysItCouldNot("add checklist item");
     await expect.element(input).toHaveValue("Call the landlord");
 
     const checkbox = screen.getByRole("checkbox", { name: 'Mark "Alpha" as done' });
     await checkbox.click();
-    await vi.waitFor(() =>
-      expect(toast).toHaveBeenLastCalledWith({
-        type: "error",
-        title: "Could not update checklist item",
-      }),
-    );
+    await saysItCouldNot("update checklist item");
     await expect.element(checkbox).not.toBeChecked();
 
     await screen
@@ -705,12 +699,7 @@ describe("ThreadChecklist web components", () => {
       .filter({ hasText: "Alpha" })
       .getByRole("button", { name: "Remove item" })
       .click();
-    await vi.waitFor(() =>
-      expect(toast).toHaveBeenLastCalledWith({
-        type: "error",
-        title: "Could not remove checklist item",
-      }),
-    );
+    await saysItCouldNot("remove checklist item");
     // No "Removed" notice with an Undo for an item that may still be there.
     expect(toast).toHaveBeenCalledTimes(3);
   });

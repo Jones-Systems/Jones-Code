@@ -19,7 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { expect, it, onTestFinished, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -819,15 +819,11 @@ it("says why a publish policy change was not saved", async () => {
     policies: [],
     activeFences: [],
   };
-  const getPolicy = vi.spyOn(worktreePublishApi, "getPolicy").mockResolvedValue(policy);
-  const updatePolicy = vi
+  using getPolicy = vi.spyOn(worktreePublishApi, "getPolicy").mockResolvedValue(policy);
+  using _updatePolicy = vi
     .spyOn(worktreePublishApi, "updatePolicy")
     .mockRejectedValueOnce(new Error("The policy changed on another device."))
     .mockResolvedValueOnce({ ...policy, autoPublishEnabled: false });
-  onTestFinished(() => {
-    getPolicy.mockRestore();
-    updatePolicy.mockRestore();
-  });
   await using screen = await render(<WorktreePublishSettings environmentId={laptop} />);
   const automatic = screen.getByRole("switch", { name: "Allow automatic worktree publishing" });
   await userEvent.click(automatic);
