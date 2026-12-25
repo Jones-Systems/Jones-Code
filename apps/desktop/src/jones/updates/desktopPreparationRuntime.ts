@@ -8,7 +8,7 @@ import {
   type BackgroundPreparationController,
 } from "./backgroundPreparation.ts";
 import type { JonesDesktopUpdateOptions } from "./JonesDesktopUpdates.ts";
-import { listJonesStageSweepHandles } from "./stageSweep.ts";
+import { hasJonesPartialDownloadSweepCandidate, listJonesStageSweepHandles } from "./stageSweep.ts";
 import {
   createJonesStagingWorker,
   forkJonesStagingChild,
@@ -78,12 +78,14 @@ export function createJonesDesktopPreparation(input: {
             handle,
           }),
         historicalHandles: () => listJonesStageSweepHandles(controller.updaterRoot),
-        sweepPartialDownloads: () =>
-          worker.run({
+        sweepPartialDownloads: async () => {
+          if (!(await hasJonesPartialDownloadSweepCandidate(controller.updaterRoot))) return;
+          await worker.run({
             kind: "sweep-partial-downloads",
             token: NodeCrypto.randomUUID(),
             updatesRoot: controller.updaterRoot,
-          }),
+          });
+        },
       })),
     /** Stops scheduling and the running job's process group; owned by the updater's scope. */
     close: async () => {
