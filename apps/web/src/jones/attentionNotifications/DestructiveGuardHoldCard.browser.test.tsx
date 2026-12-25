@@ -1,6 +1,8 @@
 import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
+// The layout test measures real geometry, so the app's styles must apply.
+import "~/index.css";
 
 import { render } from "../../../test/render";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
@@ -68,6 +70,34 @@ it("offers no transcript for a request that was not spoken", async () => {
   await expect.element(screen.getByText("Manual · MacBook")).toBeVisible();
   expect(screen.container.querySelector('[data-slot="destructive-transcript-toggle"]')).toBeNull();
 });
+
+it.each([360, 448])(
+  "keeps the text column wide beside a sentence-long size summary at %ipx",
+  async (width) => {
+    const container = document.createElement("div");
+    container.style.width = `${width}px`;
+    document.body.append(container);
+    const sizeSummary = "1,045 checkouts across 4 machines (MacBook, Mac mini, VPS, Test Server)";
+    const item = {
+      id: "clean",
+      label: "Remove 1,045 clean checkouts of closed threads",
+      description: "Every commit is on GitHub, so each can be checked out again from its branch.",
+      riskLabel: "Recoverable from GitHub",
+      sizeBytes: null,
+      sizeSummary,
+      bullets: ["Primary project checkouts are kept"],
+    };
+    await using screen = await render(card({ batch: { ...batch, items: [item] } }), {
+      container,
+      router: false,
+    });
+    const list = screen.container.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
+    const description = screen.getByText(item.description).element();
+    expect(description.getBoundingClientRect().width).toBeGreaterThan(list.clientWidth * 0.6);
+    await expect.element(screen.getByText(sizeSummary)).toBeVisible();
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+  },
+);
 
 it("numbers the items and shows sizes and detail controls only where available", async () => {
   await using screen = await render(card());

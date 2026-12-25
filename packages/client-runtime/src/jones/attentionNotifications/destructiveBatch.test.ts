@@ -129,6 +129,18 @@ describe("destructive batch presentation", () => {
     expect(originPillLabel({ kind: "manual", device: " " })).toBe("Manual");
   });
 
+  it("does not repeat a kind the server's label already names", () => {
+    expect(originPillLabel({ kind: "manual", device: "Manual" })).toBe("Manual");
+    expect(originPillLabel({ kind: "voice", device: "Voice · MacBook" })).toBe("Voice · MacBook");
+    expect(originPillLabel({ kind: "mobile", device: "Mobile Dispatcher" })).toBe(
+      "Mobile Dispatcher",
+    );
+    // A word that only begins like the kind is still a device.
+    expect(originPillLabel({ kind: "manual", device: "Manually run" })).toBe(
+      "Manual · Manually run",
+    );
+  });
+
   it("shows the transcript toggle only for a voice request with an excerpt", () => {
     expect(
       hasTranscriptExcerpt({ kind: "voice", device: "MacBook", transcriptExcerpt: "clean" }),
