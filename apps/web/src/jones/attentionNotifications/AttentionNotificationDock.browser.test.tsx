@@ -18,8 +18,16 @@ import { page } from "vite-plus/test/browser";
 const focusWorkstream = vi.hoisted(() => vi.fn());
 
 vi.mock(import("./AttentionInputBody"), () => ({
-  AttentionInputBody: (({ entry }: { entry: { title: string } }) => (
-    <div data-testid="input-body">Question for {entry.title}</div>
+  AttentionInputBody: (({
+    entry,
+    contextOpen,
+  }: {
+    entry: { title: string };
+    contextOpen: boolean;
+  }) => (
+    <div data-testid="input-body" data-context-open={contextOpen}>
+      Question for {entry.title}
+    </div>
   )) as never,
 }));
 vi.mock(import("../../components/ProjectFavicon"), () => ({
@@ -38,6 +46,8 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
           title: `Thread ${ref.threadId}`,
           pullRequests: ref.threadId === "a" ? [pullRequest] : [],
         }) as never,
+  useQuietThreadVisibleTurnItems: ((ref: { threadId: string }) =>
+    ref.threadId === "a" ? [{ item: { id: "m1", type: "assistant_message" } }] : []) as never,
   useProject: ((ref: unknown) =>
     ref === null ? null : { id: "project-1", title: "Jones" }) as never,
 }));
@@ -231,6 +241,35 @@ it("shows the first request's card with its identity and question", async () => 
       .compareDocumentPosition(header.querySelector('[data-slot="attention-thread-title"]')!) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
+});
+
+it("opens the question's context from the header, and starts the next question closed", async () => {
+  await using screen = await render(dock());
+  const body = () => screen.getByTestId("input-body").element().getAttribute("data-context-open");
+  const toggle = screen.getByRole("button", { name: "Context", exact: true });
+  expect(toggle.element().closest('[data-slot="attention-header"]')).not.toBeNull();
+  expect(body()).toBe("false");
+  await toggle.click();
+  expect(body()).toBe("true");
+
+  // Thread b has no earlier message, so it has no pill to open.
+  await screen.getByRole("button", { name: "Thread b", exact: true }).click();
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread b");
+  expect(body()).toBe("false");
+  expect(screen.container.querySelector('[data-slot="attention-context-toggle"]')).toBeNull();
+});
+
+it("says when each kind of request came in, and offers Context only for a question", async () => {
+  for (const entry of [inputEntry("a"), holdEntry(), startFailureEntry()]) {
+    await using screen = await render(dock({ entries: [entry] }));
+    const time = screen.container.querySelector<HTMLTimeElement>(
+      '[data-slot="attention-asked-at"]',
+    );
+    expect(time?.dateTime).toBe(entry.waitingSince);
+    expect(screen.container.querySelector('[data-slot="attention-context-toggle"]') !== null).toBe(
+      entry.kind === "input",
+    );
+  }
 });
 
 it("opens the thread from its title and the workstream from its chip", async () => {
