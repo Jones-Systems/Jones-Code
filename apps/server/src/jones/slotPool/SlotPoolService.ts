@@ -6,6 +6,7 @@ import {
   type OrchestratorMcpPoolSetTargetInput,
   type OrchestratorMcpPoolStatusInput,
   type OrchestratorMcpPoolStatusResult,
+  type SlotPoolCounts,
   type SlotPoolEventRecord,
   SlotPoolId,
   defaultSlotPoolCeiling,
@@ -13,10 +14,7 @@ import {
   defaultSlotPoolMaxUnknown,
   slotPoolClientRequestId,
 } from "@t3tools/contracts/jones/slotPool";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Subagent,
-} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpTerminalDelegatedTaskStatus,
@@ -26,13 +24,14 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Random from "effect/Random";
 import * as Scope from "effect/Scope";
 import { type McpInvocationScope, requireThreadScope } from "../../mcp/McpInvocationContext.ts";
 import * as HostStartAdmissionBroker from "../hostAdmission/HostStartAdmissionBroker.ts";
-import { isTerminalDelegatedStatus } from "../taskRoster/liveness.ts";
 import {
   buildPoolStatusResult,
   canRefillSlot,
@@ -41,7 +40,9 @@ import {
   renderSlotPrompt,
   renderSlotTitle,
 } from "./census.ts";
+import { leafEnding } from "./leafEnding.ts";
 import {
+  type SlotInspectionOutcome,
   type SlotLaunchOutcome,
   SlotPoolLauncher,
   SlotPoolNotifier,
@@ -55,6 +56,33 @@ import {
 } from "./SlotPoolStore.ts";
 
 const MIN_ADMISSION_RETRY_MS = 10;
+
+/**
+ * How long a refill waits after a leaf ended, or was refused, within the pass that launched it, and
+ * after a look at an unknown leaf, so that other looks due at the same time can finish first.
+ */
+const REFILL_PAUSE_MS = 5_000;
+
+/** When to look at a leaf nobody can confirm. After the last look, a person has to settle it. */
+const LOOK_DELAYS = [
+  "30 seconds",
+  "1 minute",
+  "2 minutes",
+  "5 minutes",
+  "5 minutes",
+  "5 minutes",
+  "5 minutes",
+  "5 minutes",
+] as const;
+
+/** When to repeat a message that the parent thread may not have received. */
+const WAKE_RETRY_DELAYS = [
+  "1 second",
+  "5 seconds",
+  "30 seconds",
+  "2 minutes",
+  "5 minutes",
+] as const;
 
 const formatNowIso = DateTime.now.pipe(Effect.map((now) => DateTime.formatIso(now) as IsoDateTime));
 
@@ -77,11 +105,28 @@ const randomPoolId: Effect.Effect<SlotPoolId> = Effect.gen(function* () {
   return `pool-${hex}` as SlotPoolId;
 });
 
-const extractSubagentFailureMessage = (task: OrchestrationV2Subagent): string | null => {
-  if (task.status !== "failed") return null;
-  const trimmed = task.result?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed.slice(0, 500) : "Delegated leaf failed.";
-};
+/** One leaf's turn in a slot. */
+interface SlotRef {
+  readonly poolId: SlotPoolId;
+  readonly slotIndex: number;
+  readonly generation: number;
+}
+
+const slotRef = ({ poolId, slotIndex, generation }: SlotRef): SlotRef => ({
+  poolId,
+  slotIndex,
+  generation,
+});
+
+const summarizeCounts = (counts: SlotPoolCounts): string =>
+  `live=${counts.live}, launching=${counts.launching}, needsInput=${counts.needsInput}, unknown=${counts.unknown}, failed=${counts.failed}, completed=${counts.completed}`;
+
+const slotStateForLiveness = (liveness: "starting" | "active" | "needs_input") =>
+  liveness === "needs_input"
+    ? ("NEEDS_INPUT" as const)
+    : liveness === "active"
+      ? ("LIVE" as const)
+      : ("LAUNCHING" as const);
 
 export interface SlotTerminalInput {
   readonly poolId: SlotPoolId;
@@ -163,6 +208,19 @@ const make = Effect.gen(function* () {
 
   const holdStatusByPool = new Map<SlotPoolId, HostStartAdmissionStatus>();
   const retryFiberByPool = new Map<SlotPoolId, Fiber.Fiber<void, never>>();
+  const unknownSlotWatchers = yield* FiberMap.make<string>();
+
+  /** The slot, while the given leaf still holds it. */
+  const readSlot = Effect.fnUntraced(function* (ref: SlotRef) {
+    const snapshot = yield* store.getPool(ref.poolId);
+    const slot = snapshot?.slots.find((candidate) => candidate.slotIndex === ref.slotIndex);
+    return snapshot === null ||
+      slot === undefined ||
+      slot.generation !== ref.generation ||
+      slot.state === "EMPTY"
+      ? undefined
+      : { snapshot, slot };
+  });
 
   const cancelRetryTimer = Effect.fnUntraced(function* (poolId: SlotPoolId) {
     const existing = retryFiberByPool.get(poolId);
@@ -172,16 +230,75 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** Whether a message that is about to be repeated still describes the pool. */
+  const isStillTrue = Effect.fnUntraced(function* (event: SlotPoolWakeEvent) {
+    switch (event.kind) {
+      case "slot_failed":
+      case "pool_drained":
+        return true;
+      case "breaker_tripped": {
+        const pool = (yield* store.getPool(event.poolId))?.pool;
+        return pool?.state === "paused_breaker" && pool.breakerTripCount === event.tripCount;
+      }
+      case "slot_needs_input":
+        return (yield* readSlot(event))?.slot.state === "NEEDS_INPUT";
+      case "slot_unknown":
+        return (yield* readSlot(event))?.slot.state === "UNKNOWN";
+      case "slot_quarantined":
+        return (yield* readSlot(event))?.slot.state === "QUARANTINED";
+    }
+  });
+
   const emitWake = Effect.fnUntraced(function* (event: SlotPoolWakeEvent) {
-    yield* notifier.wakeParent(event).pipe(
-      Effect.catchCause((cause) =>
+    const send = notifier.wakeParent(event).pipe(
+      Effect.tapCause((cause) =>
         Effect.logWarning("Slot pool parent wake failed", {
           poolId: event.poolId,
           kind: event.kind,
           cause,
         }),
       ),
+      Effect.exit,
     );
+    if (Exit.isSuccess(yield* send)) return;
+    yield* Effect.gen(function* () {
+      for (const delay of WAKE_RETRY_DELAYS) {
+        yield* Effect.sleep(delay);
+        const stillTrue = yield* Effect.exit(isStillTrue(event));
+        // Without an answer from the store, leave it to the next try.
+        if (Exit.isFailure(stillTrue)) continue;
+        if (!stillTrue.value || Exit.isSuccess(yield* send)) return;
+      }
+    }).pipe(Effect.forkIn(serviceScope));
+  });
+
+  const breakerNotice = (
+    pool: Pick<SlotPoolRecord, "poolId" | "parentThreadId">,
+    tripCount: number,
+    reason: string,
+    counts: SlotPoolCounts,
+  ): SlotPoolWakeEvent => ({
+    kind: "breaker_tripped",
+    poolId: pool.poolId,
+    parentThreadId: pool.parentThreadId,
+    tripCount,
+    reason,
+    countsSummary: summarizeCounts(counts),
+  });
+
+  const slotNotice = (
+    kind: "slot_unknown" | "slot_quarantined",
+    { pool }: SlotPoolSnapshot,
+    slot: SlotPoolSlotRecord,
+  ): SlotPoolWakeEvent => ({
+    kind,
+    poolId: pool.poolId,
+    parentThreadId: pool.parentThreadId,
+    slotIndex: slot.slotIndex,
+    generation: slot.generation,
+    taskId: slot.taskId,
+    childThreadId: slot.childThreadId,
+    error: slot.lastError ?? "Its state can't be confirmed.",
   });
 
   const scheduleAdmissionRetry = Effect.fnUntraced(function* (
@@ -204,6 +321,11 @@ const make = Effect.gen(function* () {
       Effect.forkIn(serviceScope),
     );
     retryFiberByPool.set(poolId, fiber);
+  });
+
+  const scheduleRefill = Effect.fnUntraced(function* (poolId: SlotPoolId) {
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    yield* scheduleAdmissionRetry(poolId, now + REFILL_PAUSE_MS);
   });
 
   const maybeTripUnknownBreakerUnlocked = Effect.fnUntraced(function* (
@@ -236,14 +358,7 @@ const make = Effect.gen(function* () {
       ],
       now,
     });
-    yield* emitWake({
-      kind: "breaker_tripped",
-      poolId,
-      parentThreadId: snapshot.pool.parentThreadId,
-      tripCount: nextTripCount,
-      reason,
-      countsSummary: `live=${counts.live}, launching=${counts.launching}, needsInput=${counts.needsInput}, unknown=${counts.unknown}, failed=${counts.failed}, completed=${counts.completed}`,
-    });
+    yield* emitWake(breakerNotice(snapshot.pool, nextTripCount, reason, counts));
     return true;
   });
 
@@ -345,14 +460,7 @@ const make = Effect.gen(function* () {
     if (shouldTripFailureBreaker && breakerReason !== undefined) {
       yield* cancelRetryTimer(pool.poolId);
       holdStatusByPool.delete(pool.poolId);
-      yield* emitWake({
-        kind: "breaker_tripped",
-        poolId: pool.poolId,
-        parentThreadId: pool.parentThreadId,
-        tripCount: nextTripCount,
-        reason: breakerReason,
-        countsSummary: `live=${nextCounts.live}, launching=${nextCounts.launching}, needsInput=${nextCounts.needsInput}, unknown=${nextCounts.unknown}, failed=${nextCounts.failed}, completed=${nextCounts.completed}`,
-      });
+      yield* emitWake(breakerNotice(pool, nextTripCount, breakerReason, nextCounts));
       return { applied: true as const, shouldRefill: false as const };
     }
 
@@ -385,6 +493,188 @@ const make = Effect.gen(function* () {
     return { applied: true as const, shouldRefill: nextPoolState === "active" };
   });
 
+  /** Fences a slot whose leaf can't be confirmed. */
+  const markUnknownUnlocked = Effect.fnUntraced(function* (
+    slot: SlotPoolSlotRecord,
+    error: string,
+    lastEvidenceAt: IsoDateTime | null,
+  ) {
+    const now = yield* formatNowIso;
+    return yield* store.applySlotTransition({
+      poolId: slot.poolId,
+      slotIndex: slot.slotIndex,
+      expectedGeneration: slot.generation,
+      nextSlotState: "UNKNOWN",
+      taskId: slot.taskId,
+      childThreadId: slot.childThreadId,
+      childRunId: slot.childRunId,
+      lastError: error,
+      lastEvidenceAt,
+      events: [
+        {
+          slotIndex: slot.slotIndex,
+          generation: Math.max(1, slot.generation),
+          kind: "unknown",
+          taskId: slot.taskId,
+          childThreadId: slot.childThreadId,
+          error,
+          occurredAt: now,
+        },
+      ],
+      now,
+    });
+  });
+
+  /**
+   * Reads the saved task that a slot has just been tied to. A leaf that ended before that found no
+   * slot to free, and won't say so again.
+   */
+  const settleIfEndedUnlocked = Effect.fnUntraced(function* (ref: SlotRef) {
+    const found = yield* readSlot(ref);
+    if (found === undefined || found.slot.taskId === null) return;
+    const { snapshot, slot } = found;
+    const ending = yield* launcher.readEnding(snapshot.pool, found.slot.taskId);
+    if (ending.kind === "ended") {
+      yield* applyTerminalOutcomeUnlocked({
+        snapshot,
+        slot,
+        status: ending.status,
+        error: ending.error,
+        lastEvidenceAt: ending.lastEvidenceAt,
+        now: yield* formatNowIso,
+      });
+    } else if (ending.kind === "unconfirmed" && slot.state !== "UNKNOWN") {
+      yield* markUnknownUnlocked(slot, ending.error, ending.lastEvidenceAt ?? slot.lastEvidenceAt);
+    }
+  });
+
+  /** Tells the parent about a newly unknown slot, and starts looking for what became of its leaf. */
+  const followUnknownUnlocked = Effect.fnUntraced(function* (ref: SlotRef) {
+    const found = yield* readSlot(ref);
+    if (found?.slot.state !== "UNKNOWN") return;
+    yield* watchUnknownSlot(ref);
+    if (yield* maybeTripUnknownBreakerUnlocked(ref.poolId, yield* formatNowIso)) return;
+    yield* emitWake(slotNotice("slot_unknown", found.snapshot, found.slot));
+  });
+
+  /** Records what a look found. False while nobody can say what became of the leaf. */
+  const applyInspectionUnlocked = Effect.fnUntraced(function* (
+    seen: SlotPoolSlotRecord,
+    inspected: SlotInspectionOutcome,
+  ) {
+    const found = yield* readSlot(seen);
+    // The leaf ended, or a person freed the slot, while the look was under way.
+    if (found === undefined || found.slot.state !== seen.state) return true;
+    const slot = {
+      ...found.slot,
+      taskId: inspected.taskId ?? found.slot.taskId,
+      childThreadId: inspected.childThreadId ?? found.slot.childThreadId,
+      childRunId: inspected.childRunId ?? found.slot.childRunId,
+    };
+    const now = yield* formatNowIso;
+    if (inspected.kind === "terminal") {
+      yield* applyTerminalOutcomeUnlocked({
+        snapshot: found.snapshot,
+        slot,
+        status: inspected.status,
+        error: inspected.error,
+        lastEvidenceAt: inspected.lastEvidenceAt,
+        now,
+      });
+      return true;
+    }
+    const wasFenced = seen.state === "UNKNOWN" || seen.state === "QUARANTINED";
+    if (inspected.kind === "unknown" && !wasFenced) {
+      yield* markUnknownUnlocked(slot, inspected.error, inspected.lastEvidenceAt);
+    } else {
+      yield* store.applySlotTransition({
+        poolId: slot.poolId,
+        slotIndex: slot.slotIndex,
+        expectedGeneration: slot.generation,
+        nextSlotState:
+          inspected.kind === "live" ? slotStateForLiveness(inspected.liveness) : seen.state,
+        taskId: slot.taskId,
+        childThreadId: slot.childThreadId,
+        childRunId: slot.childRunId,
+        lastError: inspected.kind === "live" ? null : inspected.error,
+        lastEvidenceAt: inspected.lastEvidenceAt,
+        now,
+      });
+    }
+    if (slot.taskId !== found.slot.taskId) yield* settleIfEndedUnlocked(seen);
+    return (yield* readSlot(seen))?.slot.state !== "UNKNOWN";
+  });
+
+  /** Looks for what became of an unknown leaf, whatever its pool is doing. True once it's settled. */
+  const lookAtSlot = Effect.fn("SlotPoolService.lookAtSlot")(
+    function* (ref: SlotRef) {
+      const before = yield* readSlot(ref);
+      if (before?.slot.state !== "UNKNOWN") return true;
+      // This can wait on another computer, so it must not hold up the pool.
+      const inspected = yield* launcher.inspectSlot(before.snapshot.pool, before.slot);
+      return yield* poolLocks.withLock(
+        ref.poolId,
+        Effect.gen(function* () {
+          const settled = yield* applyInspectionUnlocked(before.slot, inspected);
+          if (!settled) yield* maybeTripUnknownBreakerUnlocked(ref.poolId, yield* formatNowIso);
+          yield* scheduleRefill(ref.poolId);
+          return settled;
+        }),
+      );
+    },
+    (effect, ref) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Slot pool look at an unknown slot failed", { ...ref, cause }).pipe(
+            Effect.as(false),
+          ),
+        ),
+      ),
+  );
+
+  const quarantineUnlocked = Effect.fnUntraced(function* (ref: SlotRef) {
+    const found = yield* readSlot(ref);
+    if (found?.slot.state !== "UNKNOWN") return;
+    const { snapshot, slot } = found;
+    const now = yield* formatNowIso;
+    yield* store.applySlotTransition({
+      poolId: slot.poolId,
+      slotIndex: slot.slotIndex,
+      expectedGeneration: slot.generation,
+      nextSlotState: "QUARANTINED",
+      events: [
+        {
+          slotIndex: slot.slotIndex,
+          generation: slot.generation,
+          kind: "quarantined",
+          taskId: slot.taskId,
+          childThreadId: slot.childThreadId,
+          error: slot.lastError,
+          occurredAt: now,
+        },
+      ],
+      now,
+    });
+    yield* emitWake(slotNotice("slot_quarantined", snapshot, slot));
+  });
+
+  const watchUnknownSlot = (ref: SlotRef): Effect.Effect<void> =>
+    FiberMap.run(
+      unknownSlotWatchers,
+      `${ref.poolId}:${ref.slotIndex}:${ref.generation}`,
+      Effect.gen(function* () {
+        for (const delay of LOOK_DELAYS) {
+          yield* Effect.sleep(delay);
+          if (yield* lookAtSlot(ref)) return;
+        }
+        yield* poolLocks.withLock(ref.poolId, quarantineUnlocked(ref));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Slot pool could not quarantine a slot", { ...ref, cause }),
+        ),
+      ),
+    ).pipe(Effect.asVoid);
+
   const applyLaunchOutcomeUnlocked = Effect.fnUntraced(function* (input: {
     readonly pool: SlotPoolRecord;
     readonly claimed: SlotPoolSlotRecord;
@@ -392,44 +682,21 @@ const make = Effect.gen(function* () {
     readonly now: IsoDateTime;
   }) {
     const { pool, claimed, outcome, now } = input;
-    if (outcome.kind === "unknown") {
-      const applied = yield* store.applySlotTransition({
-        poolId: pool.poolId,
-        slotIndex: claimed.slotIndex,
-        expectedGeneration: claimed.generation,
-        nextSlotState: "UNKNOWN",
-        taskId: outcome.taskId ?? null,
-        childThreadId: outcome.childThreadId ?? null,
-        childRunId: outcome.childRunId ?? null,
-        lastError: outcome.error,
-        lastEvidenceAt: outcome.lastEvidenceAt ?? null,
-        events: [
-          {
-            slotIndex: claimed.slotIndex,
-            generation: claimed.generation,
-            kind: "unknown",
-            taskId: outcome.taskId ?? null,
-            childThreadId: outcome.childThreadId ?? null,
-            error: outcome.error,
-            occurredAt: now,
-          },
-        ],
-        now,
-      });
-      if (!applied) return;
-      const tripped = yield* maybeTripUnknownBreakerUnlocked(pool.poolId, now);
-      if (!tripped) {
-        yield* emitWake({
-          kind: "slot_unknown",
-          poolId: pool.poolId,
-          parentThreadId: pool.parentThreadId,
-          slotIndex: claimed.slotIndex,
-          generation: claimed.generation,
+    if (
+      outcome.kind === "unknown" ||
+      (outcome.kind === "accepted" && outcome.liveness === "unknown")
+    ) {
+      yield* markUnknownUnlocked(
+        {
+          ...claimed,
           taskId: outcome.taskId ?? null,
           childThreadId: outcome.childThreadId ?? null,
-          error: outcome.error,
-        });
-      }
+          childRunId: outcome.childRunId ?? null,
+        },
+        outcome.error ??
+          "Delegated leaf launch returned without verified live run evidence (unknown liveness).",
+        outcome.lastEvidenceAt ?? null,
+      );
       return;
     }
 
@@ -449,84 +716,12 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    // Accepted launch: map observed liveness to slot state.
-    if (outcome.liveness === "terminal" && outcome.terminalStatus !== undefined) {
-      yield* store.applySlotTransition({
-        poolId: pool.poolId,
-        slotIndex: claimed.slotIndex,
-        expectedGeneration: claimed.generation,
-        nextSlotState: "LAUNCHING",
-        taskId: outcome.taskId,
-        childThreadId: outcome.childThreadId,
-        childRunId: outcome.childRunId,
-        lastEvidenceAt: outcome.lastEvidenceAt,
-        now,
-      });
-      const snapshot = yield* store.getPool(pool.poolId);
-      if (snapshot === null) return;
-      const updatedSlot = snapshot.slots.find((s) => s.slotIndex === claimed.slotIndex);
-      if (updatedSlot === undefined || updatedSlot.generation !== claimed.generation) return;
-      yield* applyTerminalOutcomeUnlocked({
-        snapshot,
-        slot: updatedSlot,
-        status: outcome.terminalStatus,
-        error: outcome.error ?? null,
-        lastEvidenceAt: outcome.lastEvidenceAt,
-        now,
-      });
-      return;
-    }
-
-    if (outcome.liveness === "unknown") {
-      const error =
-        outcome.error ??
-        "Delegated leaf launch returned without verified live run evidence (unknown liveness).";
-      const applied = yield* store.applySlotTransition({
-        poolId: pool.poolId,
-        slotIndex: claimed.slotIndex,
-        expectedGeneration: claimed.generation,
-        nextSlotState: "UNKNOWN",
-        taskId: outcome.taskId,
-        childThreadId: outcome.childThreadId,
-        childRunId: outcome.childRunId,
-        lastError: error,
-        lastEvidenceAt: outcome.lastEvidenceAt,
-        events: [
-          {
-            slotIndex: claimed.slotIndex,
-            generation: claimed.generation,
-            kind: "unknown",
-            taskId: outcome.taskId,
-            childThreadId: outcome.childThreadId,
-            error,
-            occurredAt: now,
-          },
-        ],
-        now,
-      });
-      if (!applied) return;
-      const tripped = yield* maybeTripUnknownBreakerUnlocked(pool.poolId, now);
-      if (!tripped) {
-        yield* emitWake({
-          kind: "slot_unknown",
-          poolId: pool.poolId,
-          parentThreadId: pool.parentThreadId,
-          slotIndex: claimed.slotIndex,
-          generation: claimed.generation,
-          taskId: outcome.taskId,
-          childThreadId: outcome.childThreadId,
-          error,
-        });
-      }
-      return;
-    }
-
-    const nextSlotState =
-      outcome.liveness === "needs_input"
-        ? ("NEEDS_INPUT" as const)
-        : outcome.liveness === "active"
-          ? ("LIVE" as const)
-          : ("LAUNCHING" as const);
+    // Accepted launch: map observed liveness to slot state. Whether it already ended is read next.
+    const nextSlotState = slotStateForLiveness(
+      outcome.liveness === "needs_input" || outcome.liveness === "active"
+        ? outcome.liveness
+        : "starting",
+    );
 
     const applied = yield* store.applySlotTransition({
       poolId: pool.poolId,
@@ -589,7 +784,11 @@ const make = Effect.gen(function* () {
       const candidate = snapshot.slots.find(
         (slot) => slot.state === "EMPTY" && !attemptedSlots.has(slot.slotIndex),
       );
-      if (candidate === undefined) return;
+      if (candidate === undefined) {
+        // Nothing else will come back for slots that emptied again within this pass.
+        yield* scheduleRefill(poolId);
+        return;
+      }
       attemptedSlots.add(candidate.slotIndex);
 
       const nextGeneration = candidate.generation + 1;
@@ -651,6 +850,8 @@ const make = Effect.gen(function* () {
         outcome,
         now: finishNow,
       });
+      yield* settleIfEndedUnlocked(claimed);
+      yield* followUnknownUnlocked(claimed);
     }
   });
 
@@ -778,7 +979,14 @@ const make = Effect.gen(function* () {
           const snapshot =
             (yield* store.getPool(input.poolId).pipe(Effect.mapError(mapStoreError))) ?? initial;
           const pool = snapshot.pool;
-          if (pool.state === "draining" || pool.state === "drained") {
+          const onlyReleases =
+            input.releaseQuarantined === true &&
+            input.targetN === undefined &&
+            input.ceilingC === undefined &&
+            input.maxUnknown === undefined &&
+            input.circuitBreakerThreshold === undefined &&
+            input.resumeBreaker === undefined;
+          if (pool.state === "drained" || (pool.state === "draining" && !onlyReleases)) {
             return yield* failure(
               "invalid_request",
               `Slot pool '${pool.poolId}' is ${pool.state} and cannot be resized or resumed.`,
@@ -807,10 +1015,13 @@ const make = Effect.gen(function* () {
             );
           }
 
+          const drains =
+            pool.state === "draining" && isPoolFullyDrained({ ...counts, quarantined: 0 });
           const now = yield* formatNowIso;
           const updated = yield* store
             .updatePool({
               poolId: pool.poolId,
+              ...(drains ? { state: "drained" as const } : {}),
               targetN: nextTargetN,
               ceilingC: nextCeilingC,
               maxUnknown: nextMaxUnknown,
@@ -885,12 +1096,7 @@ const make = Effect.gen(function* () {
         const snapshot = yield* store.getPool(input.poolId);
         if (snapshot === null) return false;
         const slot = snapshot.slots.find((candidate) => candidate.slotIndex === input.slotIndex);
-        if (
-          slot === undefined ||
-          slot.generation !== input.generation ||
-          slot.state === "EMPTY" ||
-          slot.state === "QUARANTINED"
-        ) {
+        if (slot === undefined || slot.generation !== input.generation || slot.state === "EMPTY") {
           return false;
         }
         const now = yield* formatNowIso;
@@ -1054,55 +1260,15 @@ const make = Effect.gen(function* () {
     return yield* poolLocks.withLock(
       input.poolId,
       Effect.gen(function* () {
-        const snapshot = yield* store.getPool(input.poolId);
-        if (snapshot === null) return false;
-        const slot = snapshot.slots.find((candidate) => candidate.slotIndex === input.slotIndex);
-        if (
-          slot === undefined ||
-          slot.generation !== input.generation ||
-          slot.state === "EMPTY" ||
-          slot.state === "UNKNOWN" ||
-          slot.state === "QUARANTINED"
-        ) {
+        const slot = (yield* readSlot(input))?.slot;
+        if (slot === undefined || slot.state === "UNKNOWN" || slot.state === "QUARANTINED") {
           return false;
         }
-        const now = yield* formatNowIso;
-        const applied = yield* store.applySlotTransition({
-          poolId: input.poolId,
-          slotIndex: input.slotIndex,
-          expectedGeneration: input.generation,
-          nextSlotState: "UNKNOWN",
-          lastError: input.error,
-          lastEvidenceAt: input.lastEvidenceAt ?? slot.lastEvidenceAt,
-          events: [
-            {
-              slotIndex: slot.slotIndex,
-              generation: slot.generation,
-              kind: "unknown",
-              taskId: slot.taskId,
-              childThreadId: slot.childThreadId,
-              error: input.error,
-              occurredAt: now,
-            },
-          ],
-          now,
-        });
-        if (!applied) return false;
-        const tripped = yield* maybeTripUnknownBreakerUnlocked(input.poolId, now);
-        if (!tripped) {
-          yield* emitWake({
-            kind: "slot_unknown",
-            poolId: input.poolId,
-            parentThreadId: snapshot.pool.parentThreadId,
-            slotIndex: slot.slotIndex,
-            generation: slot.generation,
-            taskId: slot.taskId,
-            childThreadId: slot.childThreadId,
-            error: input.error,
-          });
-          // Refill another vacant slot if headroom allows (live + unknown < ceilingC).
-          yield* reconcilePoolUnlocked(input.poolId);
-        }
+        const evidenceAt = input.lastEvidenceAt ?? slot.lastEvidenceAt;
+        if (!(yield* markUnknownUnlocked(slot, input.error, evidenceAt))) return false;
+        yield* followUnknownUnlocked(slot);
+        // Refill another vacant slot if headroom allows (live + unknown < ceilingC).
+        yield* reconcilePoolUnlocked(input.poolId);
         return true;
       }).pipe(
         Effect.catchCause((cause) =>
@@ -1156,78 +1322,28 @@ const make = Effect.gen(function* () {
           const snapshot = yield* store.getPool(initial.pool.poolId);
           if (snapshot === null || snapshot.pool.state === "drained") return;
           for (const slot of snapshot.slots) {
-            if (slot.state === "EMPTY" || slot.state === "QUARANTINED") continue;
+            if (slot.state === "EMPTY") continue;
             const inspected = yield* launcher.inspectSlot(snapshot.pool, slot);
-            const now = yield* formatNowIso;
-            if (inspected.kind === "terminal") {
-              const latestSnapshot = yield* store.getPool(snapshot.pool.poolId);
-              if (latestSnapshot === null) return;
-              const latestSlot = latestSnapshot.slots.find(
-                (candidate) => candidate.slotIndex === slot.slotIndex,
-              );
-              if (latestSlot === undefined || latestSlot.generation !== slot.generation) continue;
-              yield* applyTerminalOutcomeUnlocked({
-                snapshot: latestSnapshot,
-                slot: {
-                  ...latestSlot,
-                  taskId: inspected.taskId,
-                  childThreadId: inspected.childThreadId,
-                  childRunId: inspected.childRunId,
-                },
-                status: inspected.status,
-                error: inspected.error,
-                lastEvidenceAt: inspected.lastEvidenceAt,
-                now,
-              });
-            } else if (inspected.kind === "unknown") {
-              if (slot.state !== "UNKNOWN") {
-                yield* store.applySlotTransition({
-                  poolId: snapshot.pool.poolId,
-                  slotIndex: slot.slotIndex,
-                  expectedGeneration: slot.generation,
-                  nextSlotState: "UNKNOWN",
-                  taskId: inspected.taskId ?? slot.taskId,
-                  childThreadId: inspected.childThreadId ?? slot.childThreadId,
-                  childRunId: inspected.childRunId ?? slot.childRunId,
-                  lastError: inspected.error,
-                  lastEvidenceAt: inspected.lastEvidenceAt,
-                  events: [
-                    {
-                      slotIndex: slot.slotIndex,
-                      generation: Math.max(1, slot.generation),
-                      kind: "unknown",
-                      taskId: inspected.taskId ?? slot.taskId,
-                      childThreadId: inspected.childThreadId ?? slot.childThreadId,
-                      error: inspected.error,
-                      occurredAt: now,
-                    },
-                  ],
-                  now,
-                });
-                yield* maybeTripUnknownBreakerUnlocked(snapshot.pool.poolId, now);
-              }
-            } else {
-              const nextState =
-                inspected.liveness === "needs_input"
-                  ? ("NEEDS_INPUT" as const)
-                  : inspected.liveness === "active"
-                    ? ("LIVE" as const)
-                    : ("LAUNCHING" as const);
-              yield* store.applySlotTransition({
-                poolId: snapshot.pool.poolId,
-                slotIndex: slot.slotIndex,
-                expectedGeneration: slot.generation,
-                nextSlotState: nextState,
-                taskId: inspected.taskId,
-                childThreadId: inspected.childThreadId,
-                childRunId: inspected.childRunId,
-                lastEvidenceAt: inspected.lastEvidenceAt,
-                now,
-              });
-            }
+            // Links may still be coming up, so a leaf that can't be reached yet neither pauses the
+            // pool, wakes the parent nor gets a stand-in. The first look after this decides.
+            if (!(yield* applyInspectionUnlocked(slot, inspected))) yield* watchUnknownSlot(slot);
           }
           const afterInspect = yield* store.getPool(snapshot.pool.poolId);
+          // Said again in case the server stopped first; a message that arrived isn't repeated.
+          for (const slot of afterInspect?.slots ?? []) {
+            if (afterInspect !== null && slot.state === "QUARANTINED") {
+              yield* emitWake(slotNotice("slot_quarantined", afterInspect, slot));
+            }
+          }
+          if (afterInspect?.pool.state === "paused_breaker") {
+            const { pool, slots } = afterInspect;
+            const counts = computeSlotPoolCounts(pool, slots);
+            yield* emitWake(
+              breakerNotice(pool, pool.breakerTripCount, pool.breakerReason ?? "", counts),
+            );
+          }
           if (afterInspect !== null && afterInspect.pool.state === "active") {
+            if (afterInspect.slots.some((slot) => slot.state === "UNKNOWN")) return;
             yield* reconcilePoolUnlocked(afterInspect.pool.poolId);
           } else if (afterInspect !== null && afterInspect.pool.state === "draining") {
             const counts = computeSlotPoolCounts(afterInspect.pool, afterInspect.slots);
@@ -1260,32 +1376,20 @@ const make = Effect.gen(function* () {
         if (task.origin !== "app_owned") return;
         const found = yield* store.findSlotByTaskId(task.id).pipe(Effect.orElseSucceed(() => null));
         if (found === null) return;
-        const { pool, slot } = found;
-        const evidenceAt = toIsoOrNull(task.completedAt ?? task.updatedAt ?? task.startedAt);
-        if (
-          task.status === "completed" ||
-          task.status === "failed" ||
-          task.status === "cancelled" ||
-          task.status === "interrupted"
-        ) {
-          if (isTerminalDelegatedStatus(task.status)) {
-            yield* onSlotTaskTerminal({
-              poolId: pool.poolId,
-              slotIndex: slot.slotIndex,
-              generation: slot.generation,
-              status: task.status,
-              error: extractSubagentFailureMessage(task),
-              lastEvidenceAt: evidenceAt,
-            });
-          }
+        const { slot } = found;
+        const ending = leafEnding(task);
+        if (ending.kind === "ended") {
+          yield* onSlotTaskTerminal({ ...ending, ...slotRef(slot) });
+          return;
+        }
+        if (ending.kind === "unconfirmed") {
+          yield* onSlotUnknown({ ...ending, ...slotRef(slot) });
           return;
         }
         if (task.status === "running" && slot.state === "LAUNCHING") {
           yield* onSlotTaskLive({
-            poolId: pool.poolId,
-            slotIndex: slot.slotIndex,
-            generation: slot.generation,
-            lastEvidenceAt: evidenceAt,
+            ...slotRef(slot),
+            lastEvidenceAt: toIsoOrNull(task.completedAt ?? task.updatedAt ?? task.startedAt),
           });
         }
         return;

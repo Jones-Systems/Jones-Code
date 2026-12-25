@@ -162,7 +162,8 @@ export const OrchestratorMcpPoolSetTargetInput = Schema.Struct({
   ),
   releaseQuarantined: Schema.optional(
     Schema.Boolean.annotate({
-      description: "When resuming, return QUARANTINED slots to EMPTY with a fresh generation.",
+      description:
+        "Free QUARANTINED slots, whose leaves nobody could confirm. First check that those leaves have stopped. On its own, this also works while the pool drains.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
