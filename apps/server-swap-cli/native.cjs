@@ -444,11 +444,9 @@ function stateFile(p, name) {
     throw error;
   }
 }
-// Every state file there right now, listed or not. The identity is left out because it never
-// changes, so nothing may move it.
+// Every state file there right now, listed or not.
 const everyFile = (p) =>
   [...p.stateFiles, ...unlistedFiles(p)]
-    .filter((name) => name !== IDENTITY)
     .map((name) => stateFile(p, name))
     .filter((file) => !file.absent);
 // An error with `unlisted` is about the data itself, not about whether something can be proved.

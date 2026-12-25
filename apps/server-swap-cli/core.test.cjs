@@ -1171,14 +1171,18 @@ for (const [layout, options] of Object.entries(LAYOUTS)) {
             event(f);
             if (f.running) started = liveFiles(f);
           });
-          const advice = await messageOf(f.engine.restore(f.planPath));
+          const answer = await f.engine
+            .restore(f.planPath)
+            .catch((error) => ({ next: error.message }));
           stop();
+          if (answer.status === "restored")
+            assert.ok(!String(live(f)).includes("written-by"), "restored, but written since");
           // Only the move that was under way may still finish under a server that is up.
           if (started) {
             const moved = movedSince(f, started);
             assert.ok(moved.size <= 1, `moved under a running server: ${[...moved].join(", ")}`);
           }
-          await followAdvice(f, advice);
+          await followAdvice(f, answer.next);
           assertWhole(f, identity);
         });
     });

@@ -981,8 +981,8 @@ function createEngine(adapters = {}) {
       .filter(({ name, absent }) => !absent && Native.isDatabase(name))
       .map(({ name }) => ({ name, reason: Moves.damageOf(path.join(p.home, name)) }))
       .find(({ reason }) => reason);
-    verifyBackup(p, true);
     await native.quiescence(p, service);
+    verifyBackup(p, true);
     if (damage)
       save(p, state, {
         error: `Every file is as the previous server left it, but SQLite finds ${damage.name} damaged, so it was damaged before this swap: ${damage.reason}`,
