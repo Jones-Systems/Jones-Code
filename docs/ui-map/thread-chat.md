@@ -280,14 +280,32 @@ An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
-While Superwhisper is recording or transcribing, plain Enter does the same as the
-idle button when the composer is empty, or when focus is on the page rather than
-a control. It never cancels a capture. Without a recording, Enter keeps its usual
-action, including **Resume thread**. With a question card open, Enter in its empty
-answer box or on the page records for the open question instead; the composer
-still records for the thread. The same fixture file covers side-by-side threads, and the
-[full-app question tests](../../apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx)
-cover Enter with a card open.
+While Superwhisper is recording, plain Enter with nothing typed attaches the
+recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
+decides where it goes:
+
+- From the message box, to the thread, even with a question open.
+- From a question's empty answer box or the page, to the open question. If that
+  question takes no written answer, to the thread.
+- In another thread, that thread lines up behind the one already waiting or recording.
+
+It works at every window width and through popovers opened by hovering. A narrow,
+collapsed composer shows the capture only once it has started. Enter never cancels
+a capture, and a thread takes one at a time.
+
+If Enter cannot attach a running recording, it does nothing else and one
+[notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
+an approval is pending, the thread already has a recording, a button the mouse
+clicked still has focus, a menu or dialog is open, the question is minimized, or
+the message box is not empty. If the check fails or takes over a second, the
+notice says so and nothing is resumed or sent. Without a recording, Enter keeps
+its usual action, including **Resume thread**, and shows nothing. Typed text,
+dictation and controls reached with the keyboard keep Enter throughout.
+
+Picking an answer with the mouse leaves focus on the card, so the next Enter
+records instead of answering again. The keyboard still moves from option to option.
+The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/EnterAttach.browser.test.tsx)
+and [when it cannot](../../apps/web/src/jones/superwhisper/EnterCue.browser.test.tsx).
 
 #### Answer questions with one recording
 

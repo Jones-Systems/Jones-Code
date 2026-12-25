@@ -2124,6 +2124,7 @@
     "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/pullRequestReads/useLiveRefresh.test.ts": "jones-owned",
     "apps/web/src/jones/questionAnswer/ComposerPendingUserInputPanel.permissions.browser.test.tsx": "jones-owned",
+    "apps/web/src/jones/questionAnswer/questionAppFixtures.tsx": "jones-owned",
     "apps/web/src/jones/questionAnswer/QuestionAnswerCard.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/questionAnswer/QuestionAnswerFooter.tsx": "jones-owned",
     "apps/web/src/jones/questionAnswer/QuestionAnswerInteractions.browser.test.tsx": "jones-owned",

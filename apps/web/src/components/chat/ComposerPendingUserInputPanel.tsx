@@ -451,8 +451,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         type="button"
                         aria-pressed={isSelected}
                         disabled={responseDisabled}
-                        onClick={() => {
-                          navigation.retainCardFocusAfterClick();
+                        onClick={(event) => {
+                          // A mouse pick leaves focus on the card, so Enter cannot answer again.
+                          // The keyboard's click has no `detail` and moves on through the options.
+                          if (event.detail > 0) navigation.focusCard();
+                          else navigation.retainCardFocusAfterClick();
                           handleOptionSelection(activeQuestion.id, optionValue);
                         }}
                         className={className}
