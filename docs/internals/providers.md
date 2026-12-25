@@ -242,9 +242,13 @@ refusal or a proved unclaimed effect. When delivery is uncertain, the result
 remains available through `task_status` and the timeline records the uncertainty.
 
 Codex and Claude steers stay `pending` until the provider reports reading them. A refusal is saved
-before anything reacts to it, and the steer is never offered again. When the run ends, or at
-startup, a refused steer that is still `pending` returns to its queue position, held after a
-restart. A read report completes the item and cancels that return, in either order.
+before anything reacts to it, and the steer is never offered again. If that save fails, the outbox
+effect stays unsettled and only the save is retried. When the run ends, or at startup, a refused
+steer that is still `pending` returns to its queue position, held after a restart. A read report
+completes the item and cancels that return, in either order. Codex can report the read only in the
+turn's closing items, so those are checked before the turn is released. When Codex never reported
+the end of the turn, because it or the server stopped, a steer it was offered is cancelled with the
+"Steer delivery not confirmed" notice instead of returning to the queue.
 
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching

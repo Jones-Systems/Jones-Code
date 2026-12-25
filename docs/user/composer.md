@@ -242,7 +242,9 @@ running turn. For Codex, **Steer** also uses the running turn's settings. The sa
 apply to a subsequent turn.
 
 If the agent refuses your steer, or its turn fails before reading it, the message returns to the
-queue. It is sent once: a steer the agent did read is not sent again.
+queue. It is sent once: a steer the agent did read is not sent again. If Codex or Jones Code stopped
+before it was clear whether the agent read it, the thread shows "Steer delivery not confirmed" with
+the text, and you decide whether to send it again.
 
 If you stop the agent or the server restarts, queued messages keep their order and are held.
 Press **Resume** in an empty composer on web and desktop, or **Resume queue** on mobile, to

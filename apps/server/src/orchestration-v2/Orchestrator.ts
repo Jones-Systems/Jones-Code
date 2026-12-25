@@ -274,6 +274,7 @@ import {
   provesPriorSteerRestoration,
   recordedSteerSource,
   provesRecoverableSteer,
+  leavesReadUnknown,
   findPromotedSteerRun,
   makeDiscardedSteerBatchStore,
   recordedSteerBatchFollowUps,
@@ -5503,7 +5504,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Completed items require retained recovery evidence. Probe the indexed outbox
       // states before scanning historical steer attempts for their membership proof.
       const evidence = yield* effectOutbox.listSteersByMessageIds(threadId, messageIds, [
-        ...discarded,
+        ...discarded.keys(),
       ]);
       if (evidence.length === 0) return;
     }
@@ -5577,15 +5578,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (retiredSteer(effect) ||
               effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true),
         );
+      // A completed offer was read, whatever the provider answered.
+      const offerPending =
+        latest !== undefined &&
+        unread.some(
+          (offered) =>
+            offered.status === "pending" && itemMessageId(offered) === latest.request.messageId,
+        );
+      const refusedUnread = offerPending && discarded.has(latest.id);
+      const readUnknown =
+        offerPending &&
+        !systemDelivery &&
+        leavesReadUnknown(
+          latest,
+          discarded.get(latest.id),
+          projection.providerTurns.find((candidate) => candidate.id === item.providerTurnId),
+          (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+            turnItemTypes: ["error"],
+            turnItemRunIds: [run.id],
+          })).turnItems,
+        );
       const refused =
         latest !== undefined &&
-        (hasSteerBatchRestoration(latest) ||
-          (discarded.has(latest.id) &&
-            // A completed offer was read, whatever the provider answered.
-            unread.some(
-              (offered) =>
-                offered.status === "pending" && itemMessageId(offered) === latest.request.messageId,
-            )));
+        (hasSteerBatchRestoration(latest) || (refusedUnread && !readUnknown));
       let proof: SteerRecoveryCandidate["proof"];
       if (
         !systemDelivery &&
@@ -5641,13 +5656,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
       const provedUnsent = proof !== undefined;
-      if (item.status !== "pending" && !provedUnsent) continue;
+      if (item.status !== "pending" && !provedUnsent && !readUnknown) continue;
       const stopped = yield* hasRunStop(threadId, run.id);
       const uncertainBatch = latest?.request.type === "provider-turn.steer-batch";
       // Stop drops user steers. An unread launch result joins the held queue instead.
       if (
         (stopped && item.type === "user_message") ||
-        ((lostProcess || uncertainBatch) && !provedUnsent && !systemDelivery)
+        ((lostProcess || uncertainBatch || readUnknown) && !provedUnsent && !systemDelivery)
       ) {
         if (orderedOnly) continue;
         const before = stopped ? "Stop" : lostProcess ? "the server stopped" : "the turn ended";

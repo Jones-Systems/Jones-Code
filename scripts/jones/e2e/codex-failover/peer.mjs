@@ -731,7 +731,7 @@ const handle = ({ id, method, params = {} }) => {
     if (!active || params.threadId !== thread.id) return refuse();
     if (options["--steer"] === "refuse") return refuse();
     // Codex records a message it reads as an item of the running turn, with the sender's id.
-    const read = () => {
+    const record = () => {
       const item = {
         type: "userMessage",
         id: NodeCrypto.randomUUID(),
@@ -742,9 +742,30 @@ const handle = ({ id, method, params = {} }) => {
       persist();
       trace("synthetic/steer-read", { inputMarker: currentInputMarker(params.input?.[0]?.text) });
       const scope = { threadId: thread.id, turnId: active.id, item };
-      notify("item/started", { startedAtMs: Date.now(), ...scope });
-      notify("item/completed", { completedAtMs: Date.now(), ...scope });
+      return () => {
+        notify("item/started", { startedAtMs: Date.now(), ...scope });
+        notify("item/completed", { completedAtMs: Date.now(), ...scope });
+      };
     };
+    const read = () => record()();
+    // The turn's closing items are the first report of the read; its own item follows the end.
+    if (options["--steer"] === "record-refuse-end" || options["--steer"] === "record-end-refuse") {
+      const reportLate = record();
+      if (options["--steer"] === "record-refuse-end") refuse();
+      finish("completed");
+      if (options["--steer"] === "record-end-refuse") refuse();
+      return reportLate();
+    }
+    // Codex dies having read the steer, before anything says so.
+    if (options["--steer"] === "record-refuse-exit") {
+      record();
+      refuse();
+      return fail();
+    }
+    if (options["--steer"] === "record-refuse") {
+      record();
+      return refuse();
+    }
     if (options["--steer"] === "read-then-refuse") {
       read();
       return refuse();

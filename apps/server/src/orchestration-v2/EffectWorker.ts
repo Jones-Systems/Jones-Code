@@ -40,6 +40,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import * as SqlError from "effect/sql/SqlError";
@@ -798,17 +799,41 @@ export const layerExecutor: Layer.Layer<
                 );
               // Jones: a steer the provider refused is saved first and never offered again. Its
               // pending item is restored in order when the run ends, unless the agent read it.
-              const saveRefusal = (nativeOfferId: string) =>
-                (discardedSteerBatches?.record(effect, nativeOfferId) ?? Effect.void).pipe(
+              // The provider's reader can call this, so a save that fails is repeated outside it,
+              // and the effect stays unsettled until the refusal is saved.
+              let unsavedRefusal: Fiber.Fiber<void, SteerDeliveryReceiptError> | undefined;
+              const saveRefusal = (nativeOfferId: string) => {
+                const save =
+                  discardedSteerBatches?.record(effect, nativeOfferId).pipe(Effect.asVoid) ??
+                  Effect.void;
+                return save.pipe(
                   Effect.retry({ times: 2 }),
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Could not record a refused steer", {
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Could not record a refused steer; trying again", {
                       effectId: effect.id,
                       cause,
-                    }),
+                    }).pipe(
+                      Effect.andThen(
+                        save.pipe(
+                          Effect.retry({ schedule: Schedule.spaced("1 second"), times: 600 }),
+                          // Ends the effect without another offer; recovery then reports it.
+                          Effect.mapError(
+                            (error) => new SteerDeliveryReceiptError({ cause: error }),
+                          ),
+                          Effect.forkIn(wakeSettlementScope),
+                        ),
+                      ),
+                      Effect.tap((fiber) => Effect.sync(() => (unsavedRefusal = fiber))),
+                      Effect.asVoid,
+                    ),
                   ),
                 );
+              };
+              const refusalSaved = Effect.suspend(() =>
+                unsavedRefusal === undefined ? Effect.void : Fiber.join(unsavedRefusal),
+              );
               const settleRefusal = Effect.gen(function* () {
+                yield* refusalSaved;
                 if (request.type === "provider-turn.steer") return;
                 const { runs, turnItems } = yield* threads.getThreadRecords(
                   effect.threadId,
@@ -893,7 +918,7 @@ export const layerExecutor: Layer.Layer<
                       const steerDeclined =
                         "steerDeclined" in error && error.steerDeclined === true;
                       if (steerDeclined && request.type === "provider-turn.steer" && !delegatedWake)
-                        yield* saveRefusal(unofferedSteer);
+                        yield* saveRefusal(unofferedSteer).pipe(Effect.andThen(refusalSaved));
                       const turnCompleted =
                         "turnCompleted" in error && error.turnCompleted === true;
                       const steerFailure = findSteerFailure(error);
@@ -1055,6 +1080,7 @@ export const layerExecutor: Layer.Layer<
                     (cause) => new GoalNotificationDeliveryUnknown({ cause }),
                   ),
                 );
+              yield* refusalSaved;
               if (
                 !delegatedWake ||
                 sent === "handled_locally" ||

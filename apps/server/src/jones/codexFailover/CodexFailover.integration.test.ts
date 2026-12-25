@@ -26,6 +26,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
@@ -75,7 +76,6 @@ import {
   isIdle,
   makeServer,
   provideFailoverTest,
-  selectionOn,
   send,
   threadId,
   type Account,
@@ -1212,6 +1212,11 @@ describe("a steer Codex reads but also refuses", () => {
     ["refuse-then-read", "fails"],
     ["read-then-refuse", "completes"],
     ["refuse-then-read", "completes"],
+    // Only the turn's closing items name it before the turn is over.
+    ["record-refuse-end", "fails"],
+    ["record-end-refuse", "fails"],
+    ["record-refuse-end", "completes"],
+    ["record-end-refuse", "completes"],
   ] as const)("is never sent again (%s, and the turn %s)", ([order, end]) =>
     Effect.gen(function* () {
       const outcome = end === "completes" ? " --outcome success" : "";
@@ -1238,29 +1243,32 @@ describe("a steer Codex reads but also refuses", () => {
 });
 
 describe("a steer Codex refuses because its turn just ended", () => {
+  const settledAfterSteer = (projection: OrchestrationV2ThreadProjection) =>
+    finished("SYNTHETIC_BEHIND")(projection) && runOf(projection, "SYNTHETIC_STEER") !== undefined;
+  const holdFirst = "--hold-marker SYNTHETIC_ORIGINAL --steer";
   it.live.each(["refuse-then-end", "end-then-refuse"] as const)(
     "is delivered once after the failed turn (%s)",
     (order) =>
       Effect.gen(function* () {
-        const server = yield* makeServer(`refused-${order}`, { A: `--hold --steer ${order}` });
+        const server = yield* makeServer(`refused-${order}`, { A: `${holdFirst} ${order}` }, [
+          "A",
+          "C",
+        ]);
         yield* server.run(
           Effect.gen(function* () {
             yield* send("SYNTHETIC_ORIGINAL");
             const { run } = yield* awaitHeldOn("A");
             yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
             yield* send("SYNTHETIC_STEER", {
-              modelSelection: selectionOn("C"),
               dispatchMode: { type: "steer_active", targetRunId: run.id },
             });
-            yield* awaitThread(
-              (projection) =>
-                finished("SYNTHETIC_STEER")(projection) && finished("SYNTHETIC_BEHIND")(projection),
-            );
+            yield* awaitThread(settledAfterSteer);
           }),
         );
         // A restart finds nothing left to deliver.
         yield* server.run(awaitThread(isIdle));
-        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
         assert.deepEqual(yield* server.startedOn("SYNTHETIC_BEHIND"), ["C"]);
       }).pipe(provideFailoverTest),
   );
@@ -1272,10 +1280,7 @@ describe("a steer Codex refuses because its turn just ended", () => {
         Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           yield* send("SYNTHETIC_ORIGINAL");
-          const { run } = yield* awaitHeldOn("A");
-          yield* send("SYNTHETIC_STEER", {
-            dispatchMode: { type: "steer_active", targetRunId: run.id },
-          });
+          const { run } = yield* steerInto("A");
           yield* orchestrator.dispatch({
             type: "run.interrupt",
             commandId: CommandId.make("owner-stop"),
@@ -1291,33 +1296,73 @@ describe("a steer Codex refuses because its turn just ended", () => {
     }).pipe(provideFailoverTest),
   );
 
-  it.live("waits in the queue when the server restarts first, and is then sent once", () =>
+  it.live.each(["after", "before"] as const)(
+    "stays open while its refusal cannot be saved, and is sent once (saved %s the turn ends)",
+    (saved) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(
+          `refused-unsaved-${saved}`,
+          {
+            A: `${holdFirst} refuse`,
+          },
+          ["A", "C"],
+        );
+        yield* server.run(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            yield* sql`CREATE TRIGGER synthetic_refusal_block
+              BEFORE INSERT ON jones_discarded_steer_batches
+              BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+            yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+            yield* send("SYNTHETIC_STEER", {
+              dispatchMode: { type: "steer_active", targetRunId: run.id },
+            });
+            const turn = projection.providerTurns.find(
+              (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+            )!;
+            const settled = outbox.awaitSettled(
+              `effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn.id}`,
+            );
+            assert.isTrue(Option.isNone(yield* settled.pipe(Effect.timeoutOption("3 seconds"))));
+            const save = sql`DROP TRIGGER synthetic_refusal_block`.pipe(Effect.andThen(settled));
+            if (saved === "before") yield* save;
+            yield* server.release(nativeTurnId);
+            yield* awaitThread(settledAfterSteer);
+            if (saved === "after") yield* save;
+          }),
+        );
+        yield* server.run(awaitThread(isIdle));
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
+      }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer Codex refuses without showing whether it was read", () => {
+  const uncertain = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.some(
+      (item) => item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+    );
+  it.live.each([
+    ["the server restarts first", "record-refuse"],
+    ["the server restarts first, unread", "refuse"],
+    ["Codex exits first", "record-refuse-exit"],
+  ] as const)("is shown as uncertain and not sent again when %s", ([, order]) =>
     Effect.gen(function* () {
-      const server = yield* makeServer("refused-restart", { A: "--hold --steer refuse" });
+      const server = yield* makeServer(`uncertain-${order}`, { A: `--hold --steer ${order}` });
       yield* server.run(
         Effect.gen(function* () {
           yield* send("SYNTHETIC_ORIGINAL");
           yield* steerInto("A");
-          // Codex has refused it, and the turn that would restore it has not ended.
-          assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+          if (order === "record-refuse-exit") yield* awaitThread(uncertain);
         }),
       );
-      yield* server.run(
-        Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          yield* awaitThread(
-            (projection) => runOf(projection, "SYNTHETIC_STEER")?.status === "queued",
-          );
-          assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
-          yield* orchestrator.dispatch({
-            type: "queue.resume",
-            commandId: CommandId.make("owner-resume"),
-            threadId,
-          });
-          yield* awaitHeldOn("A");
-        }),
-      );
-      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
+      yield* server.run(awaitThread((projection) => isIdle(projection) && uncertain(projection)));
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
     }).pipe(provideFailoverTest),
   );
 });
