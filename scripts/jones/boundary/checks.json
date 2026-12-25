@@ -8221,9 +8221,13 @@
     },
     {
       "id": "jones-mobile-nitro-saved-drafts",
-      "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
+      "tests": [
+        "apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"
+      ],
       "commands": [
-        "cd apps/mobile-nitro && vp test run src/jones/savedDrafts/failedRead.test.ts src/state --maxWorkers=1 --no-file-parallelism"
+        "cd apps/mobile-nitro && vp test run src/jones/savedDrafts src/state --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {

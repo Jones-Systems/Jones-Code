@@ -114,10 +114,10 @@ import {
   useDraftAttachments,
   useDraftImportsPending,
 } from "../../state/composerAttachments.ts";
-import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
   clearComposerDraft,
   composerDraftContext,
+  discardDraftFiles,
   flushComposerDrafts,
   freshSessionAtom,
   keepUnsentMessage,
@@ -1316,7 +1316,7 @@ export const Composer = memo(function Composer(props: {
     const releaseAttachments = takeDraftAttachments(draftKey, environmentId, sending);
     // Only a message can wait. The outbox keeps a new chat, and a side chat fails at once.
     let messageSent =
-      props.onSend || sideChat ? () => {} : keepUnsentMessage(draftKey, text, records);
+      props.onSend || sideChat ? () => {} : keepUnsentMessage(draftKey, text, records, sending);
     const release = () => {
       messageSent();
       releaseAttachments();
@@ -1327,7 +1327,7 @@ export const Composer = memo(function Composer(props: {
       const serverRemoved =
         appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId)) === null;
       if (failure === null || serverRemoved) {
-        discardAttachmentFiles(sending);
+        discardDraftFiles(sending);
         return;
       }
       setError(failure);
@@ -1413,7 +1413,7 @@ export const Composer = memo(function Composer(props: {
     const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
     // The comments just left their own file, so the saved message carries them from here.
     messageSent();
-    messageSent = keepUnsentMessage(draftKey, reviewComments.text, mergedRecords);
+    messageSent = keepUnsentMessage(draftKey, reviewComments.text, mergedRecords, sending);
     if (reviewComments.context !== undefined) void flushComposerDrafts();
     if (reviewComments.text.length === 0 && references.length === 0) {
       settle(null);

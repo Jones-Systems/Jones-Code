@@ -5373,8 +5373,12 @@
     },
     {
       "id": "mobile-nitro-saved-drafts",
-      "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
-      "scope": "A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
+      "tests": [
+        "apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"
+      ],
+      "scope": "Files attached to a thread's draft in the trial phone app are saved with the draft and restored after a restart. draftFiles.ts is their only place in memory; composerDrafts.ts reads and saves it together with the text, so nothing moves or saves one without the other. deletedThreadDrafts.ts drops the draft of a thread its server no longer has, and restored files upload only after that check or with a send. Hooks: App.tsx, Composer.tsx, composerAttachments.ts and composerDrafts.ts. A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
     },
     {
       "id": "phone-git-shown-branch",

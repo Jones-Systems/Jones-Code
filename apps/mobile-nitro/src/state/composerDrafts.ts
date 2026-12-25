@@ -26,16 +26,20 @@ import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 
+import {
+  draftFilesAtom,
+  readDraftFiles,
+  restoreDraftFiles,
+} from "../jones/savedDrafts/draftFiles.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
 
 /**
- * apps/mobile's composer drafts: each composer's unsent text and the context records its mention
- * chips name, kept as a file beside the environment caches so a draft survives leaving the thread
- * and relaunching. Attachments stay in `composerAttachments.ts`, except a new chat's, which are
- * saved with its picks so the unsent thread reopens whole after a relaunch.
+ * apps/mobile's composer drafts: unsent text and the context records its mention chips name, kept
+ * in a file beside the environment caches. A thread draft's files (`jones/savedDrafts/draftFiles.ts`)
+ * and a new chat's picks are read and saved with it, so both reopen whole after a relaunch.
  */
 const DRAFTS_FILE = "composer-drafts.json";
 const SAVE_DELAY_MS = 300;
@@ -76,6 +80,12 @@ export function queuedEditDraftKey(threadKey: string, runId: string): string {
   return `${threadKey}${QUEUED_EDIT_MARKER}${runId}`;
 }
 
+/** The key of the thread a draft belongs to, also for a queued message's edit. */
+export function draftThreadKey(key: string): string {
+  const marker = key.indexOf(QUEUED_EDIT_MARKER);
+  return marker === -1 ? key : key.slice(0, marker);
+}
+
 /** Records only back mention chips inside `text`, so whitespace-only text has no live draft. */
 export function isEmptyComposerDraft(draft: ComposerDraft | undefined): boolean {
   return draft === undefined || draft.text.trim() === "";
@@ -86,6 +96,8 @@ const SavedDraft = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   newChat: Schema.optionalKey(NewChat),
   newChatPicks: Schema.optionalKey(NewChatPicks),
+  /** A thread draft's files. A new chat's are in its picks. */
+  attachments: Schema.optionalKey(Schema.Array(SavedDraftAttachment)),
 });
 const draftsDocument = <Draft extends Schema.Top>(draft: Draft) =>
   Schema.fromJsonString(
@@ -117,6 +129,7 @@ const unsentMessages = new Set<{
   readonly key: string;
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  readonly attachments: ReadonlyArray<typeof SavedDraftAttachment.Type>;
 }>();
 
 // Drafts no composer can show. They are written back as they were read.
@@ -144,6 +157,8 @@ function load(): Promise<boolean> {
     .then((raw) => {
       const document = raw === undefined ? undefined : decodeDocument(raw);
       const saved: Record<string, ComposerDraft> = {};
+      const savedFiles = new Map<string, ReadonlyArray<typeof SavedDraftAttachment.Type>>();
+      const droppedFiles: Array<typeof SavedDraftAttachment.Type> = [];
       if (document?._tag === "Some") {
         const read = readSavedDrafts(document.value, decodeDraft);
         unreadableDrafts = read.unreadableDrafts;
@@ -157,6 +172,12 @@ function load(): Promise<boolean> {
             ...(newChat ? { newChat, newChatFromCache: true } : {}),
             ...(newChatPicks ? { newChatPicks } : {}),
           };
+          if (draft.attachments?.length) {
+            savedFiles.set(
+              key,
+              mergeSavedDraftAttachments(savedFiles.get(key) ?? [], draft.attachments),
+            );
+          }
         }
       }
       // Edits made before the file was read win over what it holds.
@@ -165,10 +186,15 @@ function load(): Promise<boolean> {
       // An edit of a queued message ends with the app, so the draft it left goes back to its
       // thread's composer when that is empty and is dropped otherwise.
       for (const [key, draft] of Object.entries(saved)) {
-        const marker = key.indexOf(QUEUED_EDIT_MARKER);
-        if (marker === -1 || key in current) continue;
+        const threadKey = draftThreadKey(key);
+        if (threadKey === key) continue;
+        const files = savedFiles.get(key);
+        savedFiles.delete(key);
+        if (key in current) {
+          droppedFiles.push(...(files ?? []));
+          continue;
+        }
         delete drafts[key];
-        const threadKey = key.slice(0, marker);
         // Attachment chips with no record are the queued message's own, which stay with it.
         const recordIds = new Set(draft.records.map((record) => record.contextId));
         const text = replaceComposerContextReferences(draft.text, (reference) =>
@@ -177,9 +203,26 @@ function load(): Promise<boolean> {
             ? ""
             : reference.source,
         );
-        if (isEmptyComposerDraft(drafts[threadKey])) drafts[threadKey] = { ...draft, text };
+        if (
+          isEmptyComposerDraft(drafts[threadKey]) &&
+          !savedFiles.has(threadKey) &&
+          readDraftFiles(threadKey).length === 0
+        ) {
+          drafts[threadKey] = { ...draft, text };
+          if (files) savedFiles.set(threadKey, files);
+        } else {
+          droppedFiles.push(...(files ?? []));
+        }
       }
-      appAtomRegistry.set(state, { drafts, ready: true });
+      // Text and files arrive together, so nothing moves or saves one without the other.
+      Atom.batch(() => {
+        restoreDraftFiles(savedFiles);
+        appAtomRegistry.set(state, { drafts, ready: true });
+      });
+      if (droppedFiles.length > 0) {
+        scheduleSave();
+        discardDraftFiles(droppedFiles);
+      }
       return true;
     })
     .catch(() => {
@@ -196,13 +239,23 @@ function save() {
     .then((read) => {
       if (!read) return;
       const current = { ...appAtomRegistry.get(state).drafts };
+      const files = new Map(
+        Object.entries(appAtomRegistry.get(draftFilesAtom)).flatMap(([key, { attachments }]) =>
+          // A new chat's are in its picks.
+          current[key]?.newChat ? [] : [[key, attachments] as const],
+        ),
+      );
       // Newest first, because each goes on top of the one before.
-      for (const { key, text, records } of [...unsentMessages].reverse()) {
+      for (const { key, text, records, attachments } of [...unsentMessages].reverse()) {
         current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records);
+        files.set(key, mergeSavedDraftAttachments(attachments, files.get(key) ?? []));
       }
+      for (const key of files.keys()) current[key] ??= EMPTY_DRAFT;
       const drafts = Object.fromEntries(
         Object.entries(current).flatMap(([key, draft]) =>
-          isEmptyComposerDraft(draft) && !draft.newChatPicks?.attachments.length
+          isEmptyComposerDraft(draft) &&
+          !draft.newChatPicks?.attachments.length &&
+          !files.get(key)?.length
             ? []
             : [
                 [
@@ -211,6 +264,7 @@ function save() {
                     text: draft.text,
                     ...(draft.newChat ? { newChat: draft.newChat } : {}),
                     ...(draft.newChatPicks ? { newChatPicks: draft.newChatPicks } : {}),
+                    ...(files.get(key)?.length ? { attachments: files.get(key) } : {}),
                     // One draft over the limit would stop the save of all of them.
                     ...(draft.records.length > 0
                       ? {
@@ -238,7 +292,7 @@ function save() {
     .catch(() => undefined);
 }
 
-function scheduleSave() {
+export function scheduleSave() {
   clearTimeout(timer);
   timer = setTimeout(() => {
     timer = undefined;
@@ -254,6 +308,11 @@ export function flushComposerDrafts(): Promise<void> {
     save();
   }
   return writes;
+}
+
+/** Deletes files that left their draft, once the saved drafts no longer name them. */
+export function discardDraftFiles(files: ReadonlyArray<typeof SavedDraftAttachment.Type>): void {
+  if (files.length > 0) void flushComposerDrafts().then(() => discardAttachmentFiles(files));
 }
 
 function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft) {
@@ -339,8 +398,9 @@ export function keepUnsentMessage(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
+  attachments: ReadonlyArray<typeof SavedDraftAttachment.Type> = [],
 ): () => void {
-  const message = { key, text, records };
+  const message = { key, text, records, attachments };
   unsentMessages.add(message);
   scheduleSave();
   return () => {
