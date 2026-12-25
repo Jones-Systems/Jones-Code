@@ -3,6 +3,23 @@
 Working notes for the overseer. This branch never gets a pull request. Newest section first.
 The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; IDs such as A-G1 come from there.
 
+## 2026-12-25, startup and laptop fixes delivered
+
+- **A-G1, fixed in #2120.** Confirmed with the real orchestrator. Reached when the thread's provider account was removed, or when the thread moved after the turn that started the task was rewound. A plain move is refused while the task is open, so it does not reach it. The refused notice stays saved. Left for `ObservationHooks.ts` (#1988): one refused row still stops the rows after it in the same pass.
+- **Laptop updates, fixed in #2121:** D-P2 (full disk), D-P4 (interrupted download), the small part of D-P3 (an admitted copy finishes after a quit), the background download switch, and D-P1 (slow start). The lead re-ran the tests: 7 fail with `main`'s code and all pass with the fix.
+- **D-P1 was fixed another way than planned.** Moving the work to the delayed cleanup would have stopped it for good, because the helper refuses to remove anything while the backend runs.
+- **L-1 confirmed** with the real `t3 auth pairing create`: it writes the database while the launcher holds the stopped-server lock. Fixed on the local launcher branch, together with B-B1 and B-B2. B is now trying to break those three commits.
+- **Same full-disk fault as D-P2, not fixed:** `materializeHelper` in `apps/desktop/src/jones/updates/jonesNativeStartup.ts` (about line 50). Open pull requests change that file.
+
+| Item                                        | Agent | Branch topic           | State                              |
+| ------------------------------------------- | ----- | ---------------------- | ---------------------------------- |
+| C-F1                                        | B     | `mac-server-slots`     | #2117 open, CI running             |
+| A-G1                                        | A     | `startup-notice`       | #2120 open, CI running             |
+| D-P2, D-P4, D-P3 (small part), switch, D-P1 | B     | `laptop-updates`       | #2121 open, CI running             |
+| L-1, B-B1, B-B2                             | A     | `launcher-slow-starts` | fixed locally, second check by B   |
+| C-F2, C-F4                                  | A     | `launcher-slow-starts` | in progress                        |
+| C-F3 launcher handover on Macs              | -     | report only            | -                                  |
+
 ## 2026-12-25, C-F1 delivered, L-1 found
 
 - **C-F1, fixed in #2117.** Confirmed again on `044fed1bf7` and at the head of #2105 with the real Electron 44.13.3 for Linux. The lead re-ran the new test on its own: it fails with `main`'s `stageStorage.ts` and passes with the fix. Old builds had the same fault and are fixed in the same change. A Mac whose two slots are both stuck today cannot download the fix by itself.
