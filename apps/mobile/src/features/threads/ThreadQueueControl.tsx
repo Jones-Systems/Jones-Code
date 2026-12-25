@@ -80,7 +80,7 @@ import {
   queueActionFailure,
   resolveThreadQueueRowControls,
 } from "./threadQueueControlPresentation";
-import { useGT, useMessages, msg, T } from "gt-react-native";
+import { useGT, useMessages, T } from "gt-react-native";
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
@@ -351,10 +351,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     const failure = queueActionFailure(
       beforeRunId !== undefined ? "move" : action === "remove" ? "remove" : "send",
       result,
+      m,
     );
-    if (failure !== null) {
-      Dialog.alert(m(failure.title), errorDisplayMessage(failure.error, m) ?? m(msg("Try again.")));
-    }
+    if (failure !== null) Dialog.alert(failure.title, failure.message);
   };
 
   const content = (

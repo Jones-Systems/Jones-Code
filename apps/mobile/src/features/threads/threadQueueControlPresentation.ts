@@ -1,10 +1,12 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { msg } from "gt-react-native";
+import { msg, type M } from "gt-react-native";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -93,7 +95,19 @@ const QUEUE_ACTION_FAILURE_TITLES = {
 export function queueActionFailure(
   action: keyof typeof QUEUE_ACTION_FAILURE_TITLES,
   result: AtomCommandResult<unknown, unknown> | null,
-): { readonly title: string; readonly error: unknown } | null {
-  if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return null;
-  return { title: QUEUE_ACTION_FAILURE_TITLES[action], error: squashAtomCommandFailure(result) };
+  m: M,
+): { readonly title: string; readonly message: string } | null {
+  if (result?._tag !== "Failure") return null;
+  // The server may have removed it before the connection went.
+  if (action === "remove" && isAtomCommandOutcomeUnknown(result)) {
+    return {
+      title: m(msg("Could not confirm that the queued message was removed")),
+      message: m(msg("Check the queue when you are connected again.")),
+    };
+  }
+  if (isAtomCommandInterrupted(result)) return null;
+  return {
+    title: m(QUEUE_ACTION_FAILURE_TITLES[action]),
+    message: errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+  };
 }
