@@ -2245,8 +2245,110 @@ it.effect("sends a resized page's size again to a browser that draws its window 
       yield* viewer.input({ type: "takeControl" });
       yield* viewer.input({ type: "resize", width: 342, height: 715 });
       const last = sent().at(-1)!;
-      expect(last.input).toMatchObject({ width: 342, height: 715 });
+      expect(last.input).toMatchObject({
+        width: 342,
+        height: 715,
+        screenWidth: 342,
+        screenHeight: 715,
+      });
       expect(last.order).toBeGreaterThan(page.setViewportSize.mock.invocationCallOrder.at(-1)!);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("restores the layout and screen size when built-in browser zoom returns to 100%", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.promise(() =>
+        chromiumBrowser.newContext({ deviceScaleFactor: 2 }),
+      );
+      realContextOverride = context;
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "resize", width: 800, height: 600 });
+      const page = context.pages()[0]!;
+      const metrics = () =>
+        page.evaluate(() => ({
+          layout: [innerWidth, innerHeight],
+          screen: [screen.width, screen.height],
+          scale: devicePixelRatio,
+        }));
+      const adjust = (zoomFactor: 1 | 2) => manager.adjust({ threadId, tabId, zoomFactor });
+      yield* adjust(2);
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          expect(await metrics()).toMatchObject({ layout: [400, 300], scale: 4 });
+        }),
+      );
+      yield* adjust(1);
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          expect(await metrics()).toEqual({ layout: [800, 600], screen: [800, 600], scale: 2 });
+        }),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("opens and closes tabs while another tab of the same profile applies a setting", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.promise(() => chromiumBrowser.newContext());
+      realContextOverride = context;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const profileId = "default";
+      const open = { reuseExistingTab: false, show: false, profileId };
+      const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", open);
+      const tabId = PreviewTabId.make(opened.tabId!);
+      const first = context.pages()[0]!;
+      const other = yield* invokeAs(asSession("agent-b"))<PreviewAutomationStatus>("open", open);
+      const second = context.pages()[1]!;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      using _emulateMedia = vi.spyOn(first, "emulateMedia").mockImplementationOnce(async () => {
+        entered.resolve();
+        await resume.promise;
+      });
+      try {
+        yield* manager.adjust({ threadId, tabId, colorScheme: "dark" });
+        yield* Effect.promise(() => entered.promise);
+        yield* manager.adjust({ threadId, tabId, colorScheme: "light" });
+        yield* manager.adjust({
+          threadId,
+          tabId: PreviewTabId.make(other.tabId!),
+          colorScheme: "dark",
+        });
+        yield* Effect.promise(() =>
+          vi.waitFor(async () => {
+            expect(
+              await second.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches),
+            ).toBe(true);
+          }),
+        );
+        yield* manager.close({ threadId, tabId });
+        yield* manager.open({ threadId, runtime: "server", profileId });
+        yield* Effect.promise(() =>
+          vi.waitFor(() => {
+            expect(first.isClosed()).toBe(true);
+            expect(context.pages()).toHaveLength(2);
+            expect(second.isClosed()).toBe(false);
+          }),
+        );
+      } finally {
+        resume.resolve();
+      }
     }),
   ).pipe(Effect.provide(layer)),
 );

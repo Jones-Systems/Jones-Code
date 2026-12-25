@@ -1123,14 +1123,14 @@ const make = Effect.gen(function* () {
     if (tab.desktop) return;
     const size = tab.page.viewportSize();
     if (!size) return;
-    if (tab.zoomFactor === 1) {
-      await tab.page.setViewportSize(size);
-      if (!contexts.drawsWindowAfterResize?.(tab.page.context())) return;
-    }
+    // Playwright can skip an unchanged size, leaving the previous zoom override active.
+    if (tab.zoomFactor === 1) await tab.page.setViewportSize(size);
     const layout = (await layoutSize(tab))!;
     await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
       width: layout.width,
       height: layout.height,
+      screenWidth: layout.width,
+      screenHeight: layout.height,
       deviceScaleFactor: RENDER_SCALE * tab.zoomFactor,
       mobile: false,
     });
@@ -3705,11 +3705,13 @@ const make = Effect.gen(function* () {
         const setting = event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT;
         // Desktop tabs record the setting at once, so status need not wait behind an agent action.
         if (tab.desktop) tab.setting = setting;
-        await tab.control
+        // Each tab already serializes its settings. A busy tab must not delay other tab events.
+        void tab.control
           .system(async () => {
             const applied = tab.desktop ? tab.desktopSetting : tab.setting;
             if (!viewportSettingsEqual(setting, applied)) await applySetting(tab, setting);
             await applyRendering(tab, event.snapshot);
+            if (!tab.control.isOpen) return;
             const request = event.request;
             if (request?.clear === "cookies") await tab.cdp.send("Network.clearBrowserCookies");
             if (request?.clear === "cache") await tab.cdp.send("Network.clearBrowserCache");
@@ -3719,9 +3721,10 @@ const make = Effect.gen(function* () {
               await tab.cdp.send("Page.reload", { ignoreCache: true });
             }
           })
-          .catch((cause: unknown) =>
-            runFork(Effect.logWarning("server preview could not apply a tab setting", { cause })),
-          );
+          .catch((cause: unknown) => {
+            if (tab.control.isOpen)
+              runFork(Effect.logWarning("server preview could not apply a tab setting", { cause }));
+          });
       }
     });
 
