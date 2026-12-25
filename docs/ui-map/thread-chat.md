@@ -539,6 +539,10 @@ sidebar. Notes start expanded and wrap across lines using the chat Markdown
 renderer. Try bold text, inline code, a thread link and a file chip. Opening a
 file in the panel also opens the settled thread when it is off-screen.
 
+Drag a title out of the notice. Dropping it on the composer adds a mention and leaves
+the thread settled; dropping it on a Workstream moves and un-settles it. A release
+back on the notice does nothing, and neither drop opens the thread.
+
 Click the card background or non-interactive note text to toggle a row, or
 use the chevron from the keyboard. Selecting text and using links or buttons
 keeps the row's current state. Reopen the list and publish another synthetic

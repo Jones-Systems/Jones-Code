@@ -202,11 +202,25 @@ export function PersonalWorkstreamsNotifications() {
   return null;
 }
 export function showPinnedUnpinFailure(target: string) {
-  const key = `unpin:${target}`;
-  const options = stackedThreadToast({
-    type: "error",
-    title: "Workstream assigned, but the thread could not be unpinned. Try unpinning it again.",
-  });
+  showPlacementFailure(
+    `unpin:${target}`,
+    m(msg("Workstream assigned, but the thread could not be unpinned. Try unpinning it again.")),
+  );
+}
+export function showSettledRestoreFailure(target: string, assigned: boolean) {
+  showPlacementFailure(
+    `unsettle:${target}`,
+    assigned
+      ? m(
+          msg(
+            "Workstream assigned, but the thread could not be un-settled. Try un-settling it again.",
+          ),
+        )
+      : m(msg("Failed to un-settle thread")),
+  );
+}
+function showPlacementFailure(key: string, title: string) {
+  const options = stackedThreadToast({ type: "error", title });
   const id = toasts.get(key);
   if (id) toastManager.update(id, options);
   else toasts.set(key, toastManager.add(options));

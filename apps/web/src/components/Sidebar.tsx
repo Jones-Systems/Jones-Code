@@ -89,6 +89,7 @@ import {
 import { usePersonalStatusSelection } from "../jones/workstreams/personalStatusFilter";
 import { resolveSendAndAdvanceTarget } from "../jones/workstreams/sendAndAdvance";
 import { placePersonalThread } from "../jones/workstreams/personalThreadPlacement";
+import { restoreSettledThread } from "../jones/workstreams/settledThreadPlacement";
 import { registerWorkstreamThreadPlacement } from "../jones/workstreams/workstreamThreadPlacement";
 import { usePersonalWorkstreams } from "../state/workstreamsPersonal";
 import {
@@ -270,6 +271,7 @@ import {
 import {
   readDelegatedUnderParent,
   readEnvironmentSupportsGuardedActiveReorder,
+  readEnvironmentSupportsSettlement,
   readThreadShell,
   readThreadShells,
   readVisibleThreadShells,
@@ -3287,6 +3289,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,
   );
+  const canRestoreSettledThread = (thread: EnvironmentThreadShell) =>
+    connectedEnvironmentIds.includes(thread.environmentId) &&
+    readEnvironmentSupportsSettlement(thread.environmentId) &&
+    canOperateThreads([thread]);
   const placeWorkstreamThread = useStableCallback(
     async (
       thread: EnvironmentThreadShell,
@@ -3302,6 +3308,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ? null
           : readThreadShell(scopeThreadRef(neighbor.environmentId, neighbor.id));
       if (liveThread === null || (neighbor !== null && liveNeighbor === null)) return false;
+      if (liveThread.settledOverride === "settled")
+        return restoreSettledThread({
+          thread: liveThread,
+          destinationId,
+          state: visibleWorkstreamState,
+          controller: workstreamController.controller,
+          canOperate: () => canRestoreSettledThread(liveThread),
+          unsettle: async () =>
+            (await unsettleThread(scopeThreadRef(liveThread.environmentId, liveThread.id)))._tag ===
+            "Success",
+        });
       return placePersonalThread({
         thread: liveThread,
         destinationId,
@@ -3417,10 +3434,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const canMoveWorkstreamThread = useStableCallback((thread: EnvironmentThreadShell) => {
     const section = sectionByThreadKey.get(threadShellKey(thread));
+    if (thread.settledOverride === "settled") return canRestoreSettledThread(thread);
     return (section === "active" || section === "pinned") && canOperateThreads([thread]);
   });
   const canPositionWorkstreamThread = useStableCallback(
     (thread: EnvironmentThreadShell, neighbor: EnvironmentThreadShell) => {
+      if (thread.settledOverride === "settled") return false;
       if (thread.pinnedAt != null || neighbor.pinnedAt != null)
         return (
           thread.pinnedAt != null &&
@@ -3451,7 +3470,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       reorderWorkstreamPin,
     ],
   );
-  const { pinnedKeysById, activeKeysById, reorderableKeys } = deriveSidebarReorderKeys({
+  const reorderKeysInput = {
     enabled: dragState !== null,
     threads: listedThreads,
     activeThreads,
@@ -3461,14 +3480,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draggableThreadKeys,
     threadByKey,
     operableEnvironments,
-  });
+  };
+  const reorderKeys = deriveSidebarReorderKeys(reorderKeysInput);
   const draggedKey = dragState?.activeKey;
   const dragActivationY = dragState?.activationY;
   // What dropping the dragged row on `target` does. Null when the drop changes nothing.
   const planDropOnTarget = (
     activeKey: string,
     target: NonNullable<ReturnType<typeof resolveSidebarDropTarget>>,
+    // Jones: a settled thread dragged by its title. A closed shelf lists no row for it.
+    settledThread?: EnvironmentThreadShell,
   ) => {
+    const { pinnedKeysById, activeKeysById, reorderableKeys } = settledThread
+      ? deriveSidebarReorderKeys({
+          ...reorderKeysInput,
+          enabled: true,
+          threadByKey: new Map([...threadByKey, [activeKey, settledThread]]),
+        })
+      : reorderKeys;
     const outline = groupOutlines.get(activeKey);
     if (outline) {
       const pinned = target.section === "pinned";
@@ -3490,6 +3519,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         thread,
         source: outline.section,
         group: undefined,
+        pinnedKeysById,
         plan: pinned
           ? ({ kind: "reorder-pinned", order, assignments } as const)
           : ({
@@ -3502,7 +3532,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             } as const),
       };
     }
-    const thread = threadByKey.get(activeKey);
+    const thread = settledThread ?? threadByKey.get(activeKey);
     const listed = sectionByThreadKey.get(activeKey);
     if (thread === undefined || listed === undefined) return null;
     // An unpinned member of a pinned group lists under Pinned. A drop there pins it.
@@ -3552,7 +3582,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
         return null;
     }
-    return { target, thread, source, group, plan };
+    return { target, thread, source, group, plan, pinnedKeysById };
   };
   const planDrop = (activeKey: string, overId: string) => {
     const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
@@ -3575,6 +3605,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const performPlannedDrop = (planned: NonNullable<ReturnType<typeof planDropOnTarget>>) => {
     const { plan, target, thread: activeThread, group } = planned;
     const activeKey = threadShellKey(activeThread);
+    const plannedThread = (key: string) =>
+      key === activeKey ? activeThread : threadByKey.get(key);
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     if (plan.kind === "settle" && settlingThreadKeysRef.current.has(activeKey)) return;
     const assignments =
@@ -3589,7 +3621,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (
       !checkThreadOperations(
         [activeKey, ...assignments.map(({ id }) => id)].flatMap((key) => {
-          const thread = threadByKey.get(key);
+          const thread = plannedThread(key);
           return thread ? [thread] : [];
         }),
         undefined,
@@ -3618,7 +3650,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       keysAtDrop:
         target.section === "active"
           ? new Map([...threadByKey].map(([key, thread]) => [key, thread.activeOrderKey ?? null]))
-          : pinnedKeysById,
+          : planned.pinnedKeysById,
       assignedKeys: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])),
       ...(group ? { group } : {}),
     };
@@ -3692,7 +3724,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const keyWrites =
         plan.kind === "pin" ? plan.extraAssignments : plan.kind === "none" ? [] : plan.assignments;
       for (const assignment of keyWrites) {
-        const thread = threadByKey.get(assignment.id);
+        const thread = plannedThread(assignment.id);
         if (thread === undefined) continue;
         const ref = scopeThreadRef(thread.environmentId, thread.id);
         if (
@@ -3734,8 +3766,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (point: { x: number; y: number }, ref: ScopedThreadRef, commit: boolean) => {
       const list = threadListRef.current;
       const key = scopedThreadKey(ref);
-      const thread = threadByKey.get(key);
-      const section = sectionByThreadKey.get(key);
+      // A closed shelf, a filter or older history can leave a settled thread without a row.
+      const live = readThreadShell(ref);
+      const settled = live?.settledOverride === "settled" ? live : undefined;
+      const thread = settled ?? threadByKey.get(key);
+      const section = settled ? "settled" : sectionByThreadKey.get(key);
       if (
         !list ||
         recentView ||
@@ -3745,8 +3780,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         optimisticDrop !== null ||
         !thread ||
         !section ||
-        !draggableThreadKeys.has(key) ||
-        !canOperateThreads([thread])
+        !(settled
+          ? canRestoreSettledThread(settled)
+          : draggableThreadKeys.has(key) && canOperateThreads([thread]))
       ) {
         clearTitleDrop();
         return;
@@ -3754,10 +3790,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (isWorkstreamDropLane(list, point)) {
         titleInsertionRow.current = showSidebarTitlePlacement(titleInsertionRow.current, null);
         const bridge = workstreamExternalDropRef.current;
-        if (section === "active" || section === "pinned") {
+        if (section === "active" || section === "pinned" || section === "settled") {
           if (!commit) bridge?.locateExternal(point, thread, { fromMember: section === "active" });
           else if (section === "pinned") dropPinnedWorkstreamThread(point, key);
-          else void bridge?.dropExternal(point, thread, { fromMember: true });
+          else void bridge?.dropExternal(point, thread, { fromMember: section === "active" });
         } else bridge?.clear();
         return;
       }
@@ -3767,7 +3803,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         projectFolders === null
           ? locateSidebarTitlePlacement(list, point, sidebarListItems, key, section)
           : null;
-      const planned = position ? planDropOnTarget(key, position.target) : null;
+      const planned = position ? planDropOnTarget(key, position.target, settled) : null;
       titleInsertionRow.current = showSidebarTitlePlacement(
         titleInsertionRow.current,
         planned && !commit ? position : null,
