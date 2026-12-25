@@ -1,7 +1,7 @@
-From 6cfb05f4bdeec629169aa62e1efa91a582870d04 Mon Sep 17 00:00:00 2001
+From 5115d51ead87b334484e41bcf70e9f9120ad9f36 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 09:33:30 +0000
-Subject: [PATCH 1/3] fix(web): show only failed update requests as errors
+Subject: [PATCH 1/6] fix(web): show only failed update requests as errors
 
 The build status in Connections put the answer to every update request in
 its red error line. A download the host had accepted read "Operation <id>:
@@ -312,10 +312,10 @@ index a8233425ab..8fee284460 100644
 2.43.0
 
 
-From 2d51a6ef260ccc1a7ec44937bab06d2e043422f5 Mon Sep 17 00:00:00 2001
+From d84a59fa160ae9a2b506ff9bc0b7d7b00fff8561 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 09:35:52 +0000
-Subject: [PATCH 2/3] fix(web): settle an unconfirmed decision when its request
+Subject: [PATCH 2/6] fix(web): settle an unconfirmed decision when its request
  leaves the list
 
 On a receiver without the newer request review, a decision whose reply was
@@ -384,10 +384,10 @@ index 82617b8913..321c2c9c12 100644
 2.43.0
 
 
-From 50e201840ad75995140756d88815e4ce875bf6ad Mon Sep 17 00:00:00 2001
+From 105a1e6c3e6e11b2fc6f3b1596cfe9c38438bf9f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 09:41:16 +0000
-Subject: [PATCH 3/3] fix(web): keep the next checklist item typed while one is
+Subject: [PATCH 3/6] fix(web): keep the next checklist item typed while one is
  being added
 
 Adding a checklist item cleared the field when the server answered, whatever
@@ -421,10 +421,10 @@ index b205f10820..4b1247bbc7 100644
  
    return shell(
 diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
-index 5d83dabc9f..25f813a017 100644
+index e0ce0476a7..e6ee0c7b95 100644
 --- a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
 +++ b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
-@@ -522,6 +522,46 @@ describe("ThreadChecklist web components", () => {
+@@ -529,6 +529,46 @@ describe("ThreadChecklist web components", () => {
      expect(onOpenInSidePanel).toHaveBeenCalledWith("qa");
    });
  
@@ -489,6 +489,649 @@ index 6adcb5c673..9464d113fa 100644
      addInputRef.current?.focus();
    };
  
+-- 
+2.43.0
+
+
+From 80bc63cf05e099990d8a8f0be7d98e08c475602e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:42:23 +0000
+Subject: [PATCH 4/6] fix(web): open settings from a Workstream notice without
+ reloading the app
+
+"Open Connections" and "Open Workstreams settings" on a Workstream failure
+notice loaded a new page. The desktop app keeps its route after a #, so it
+restarted on the home page and never reached the settings. In a browser the
+page opened, but the reload dropped everything kept only in memory, such as
+messages whose sending was not confirmed.
+
+Go there through the app's router, like every other link to settings.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ ...inkedThreadWorkstreamMenu.browser.test.tsx | 45 ++++++++++++++++++-
+ .../workstreams/personalNotifications.tsx     | 23 +++++++---
+ 2 files changed, 60 insertions(+), 8 deletions(-)
+
+diff --git a/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx b/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx
+index 187aadf2c4..b0306b20b7 100644
+--- a/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx
++++ b/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx
+@@ -9,7 +9,7 @@ import {
+ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+-import { expect, it, vi } from "vite-plus/test";
++import { expect, it, onTestFinished, vi } from "vite-plus/test";
+ import { page } from "vite-plus/test/browser";
+ 
+ import { render } from "../../../test/render";
+@@ -17,6 +17,11 @@ import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink";
+ import { ToastProvider } from "../../components/ui/toast";
+ import { dismissContextMenu } from "../../contextMenuFallback";
+ import { appAtomRegistry as registry } from "../../rpc/atomRegistry";
++import {
++  PersonalWorkstreamsNotifications,
++  reconcilePersonalConditions,
++  showPersonalFailure,
++} from "./personalNotifications";
+ 
+ const fixture = vi.hoisted(() => ({
+   sourceId: "source",
+@@ -161,3 +166,41 @@ it("assigns and unassigns the exact linked thread without navigating to it", asy
+     fixture.canOperate = true;
+   }
+ });
++
++it("opens the settings a failure notice names without reloading the app", async () => {
++  // A page load would end this test, so stop it and count it.
++  const pageLoad = vi.fn((event: Event) => event.preventDefault());
++  const navigation = (window as unknown as { readonly navigation: EventTarget }).navigation;
++  navigation.addEventListener("navigate", pageLoad);
++  onTestFinished(() => navigation.removeEventListener("navigate", pageLoad));
++  await using screen = await render(
++    <RegistryContext value={registry}>
++      <ToastProvider>
++        <PersonalWorkstreamsNotifications />
++      </ToastProvider>
++    </RegistryContext>,
++  );
++
++  showPersonalFailure({
++    action: "assign",
++    reason: "offline",
++    environmentId: target,
++    dedupeKey: "assign:offline",
++  });
++  await page.getByRole("button", { name: "Open Connections" }).click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe("/settings/connections"),
++  );
++
++  reconcilePersonalConditions({
++    ...initialState,
++    environments: [
++      { environmentId: source, status: "sync_failed", confirmed: false, workstreamCount: 0 },
++    ],
++  });
++  await page.getByRole("button", { name: "Open Workstreams settings" }).click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe("/settings/jones-code"),
++  );
++  expect(pageLoad).not.toHaveBeenCalled();
++});
+diff --git a/apps/web/src/jones/workstreams/personalNotifications.tsx b/apps/web/src/jones/workstreams/personalNotifications.tsx
+index 5b1d39ed7c..c672e86a9a 100644
+--- a/apps/web/src/jones/workstreams/personalNotifications.tsx
++++ b/apps/web/src/jones/workstreams/personalNotifications.tsx
+@@ -1,3 +1,4 @@
++import { useRouter, type AnyRouter } from "@tanstack/react-router";
+ import { msg } from "gt-react";
+ import { useEffect } from "react";
+ import type {
+@@ -60,6 +61,11 @@ export function personalFailureMessage(failure: PersonalWorkstreamsFailure, envi
+ const toasts = new Map<string, string>();
+ const dismissed = new Set<string>();
+ const labels = new Map<string, string>();
++// Notices are shown from outside React, so the mounted notifications lend them the app's router.
++let router: AnyRouter | null = null;
++function openSettings(to: "/settings/connections" | "/settings/jones-code") {
++  void router?.navigate({ to });
++}
+ function close(key: string) {
+   const id = toasts.get(key);
+   toasts.delete(key);
+@@ -133,12 +139,12 @@ export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
+               failure.reason === "update_required"
+                 ? "Open Workstreams settings"
+                 : "Open Connections",
+-            onClick: () => {
+-              window.location.href =
++            onClick: () =>
++              openSettings(
+                 failure.reason === "update_required"
+                   ? "/settings/jones-code"
+-                  : "/settings/connections";
+-            },
++                  : "/settings/connections",
++              ),
+           },
+         }
+       : {}),
+@@ -165,9 +171,7 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
+       timeout: 0,
+       actionProps: {
+         children: "Open Workstreams settings",
+-        onClick: () => {
+-          window.location.href = "/settings/jones-code";
+-        },
++        onClick: () => openSettings("/settings/jones-code"),
+       },
+       data: {
+         explicitDismissOnly: true,
+@@ -191,8 +195,13 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
+   }
+ }
+ export function PersonalWorkstreamsNotifications() {
++  const appRouter = useRouter();
+   const { state } = usePersonalWorkstreams();
+   const { environments } = useEnvironments();
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lend the router to notices shown from outside React.
++  useEffect(() => {
++    router = appRouter;
++  }, [appRouter]);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile owned notification conditions after authoritative connection changes.
+   useEffect(() => {
+     for (const environment of environments)
+-- 
+2.43.0
+
+
+From f4034841bf212874e755b25a0b49aeb5993fabc4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:44:01 +0000
+Subject: [PATCH 5/6] fix(web): stop redrawing the linked threads panel for
+ streamed text
+
+The panel followed the live thread, so it was drawn again for every piece of
+a streaming reply although it shows none of that text. The upstream panel it
+replaces already reads the quiet copy of the thread, which only changes when
+runs, agents, transfers or sessions do. Read the same copy here.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ ...hreadRelationshipsControl.browser.test.tsx | 45 ++++++++++++++++++-
+ .../JonesLinkedRelationshipsPanel.tsx         |  6 +--
+ 2 files changed, 46 insertions(+), 5 deletions(-)
+
+diff --git a/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx b/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx
+index cd3021bbd7..1d4723d646 100644
+--- a/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx
++++ b/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx
+@@ -5,11 +5,15 @@ import type { ServerProvider } from "@t3tools/contracts/server";
+ import * as Cause from "effect/Cause";
+ import * as DateTime from "effect/DateTime";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { Profiler } from "react";
+ import { expect, it, vi } from "vite-plus/test";
+ import { page, userEvent } from "vite-plus/test/browser";
+ 
+ const state = vi.hoisted(() => ({
+   projection: null as unknown,
++  // Streamed text reaches only the live projection.
++  streamedText: "",
++  streamListeners: new Set<() => void>(),
+   commandSucceeds: false,
+   relatedShells: [] as unknown[],
+   hiddenThreadKeys: new Set<string>(),
+@@ -71,8 +75,16 @@ vi.mock(import("../../state/entities"), async (original) => {
+   const { useSyncExternalStore } = await import("react");
+   return {
+     ...(await original()),
+-    useThreadProjection: ((ref: unknown) =>
+-      ref === null ? null : { projection: state.projection }) as never,
++    useThreadProjection: ((ref: unknown) => {
++      useSyncExternalStore(
++        (listener) => {
++          state.streamListeners.add(listener);
++          return () => state.streamListeners.delete(listener);
++        },
++        () => state.streamedText,
++      );
++      return ref === null ? null : { projection: state.projection };
++    }) as never,
+     useQuietThreadShell: (ref) =>
+       useSyncExternalStore(subscribeRemote, () =>
+         ref === null
+@@ -930,3 +942,32 @@ it("formats subagent tooltip previews as plain text and hides completion placeho
+   const placeholderTooltip = await waitForTooltip("Placeholder child");
+   expect(placeholderTooltip).not.toContain("Child task ended with status completed");
+ });
++
++it("does not draw the panel again for streamed reply text", async () => {
++  setup();
++  const draws = vi.fn();
++  await using screen = await render(
++    <Profiler id="relationships" onRender={draws}>
++      <ThreadRelationshipsPanel
++        environmentId={environmentId}
++        threadId={threadId}
++        showLineage
++        showSideChats
++      />
++    </Profiler>,
++    { router: "/environment/fork" },
++  );
++  await expect
++    .element(screen.getByRole("button", { name: "Merge back to source conversation" }))
++    .toBeVisible();
++  draws.mockClear();
++
++  for (const text of ["One", "One more", "One more word"]) {
++    await act(() => {
++      state.streamedText = text;
++      for (const listener of state.streamListeners) listener();
++    });
++  }
++
++  expect(draws).not.toHaveBeenCalled();
++});
+diff --git a/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx b/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx
+index 908c793a21..3d0f56e0bf 100644
+--- a/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx
++++ b/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx
+@@ -76,7 +76,7 @@ import { buildThreadRouteParams } from "../../components/../threadRoutes";
+ import {
+   useHiddenThreadKeys,
+   useProjects,
+-  useThreadProjection,
++  useQuietThreadProjection,
+   useThreadRelationshipShells,
+ } from "../../components/../state/entities";
+ import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
+@@ -278,7 +278,7 @@ export function JonesLinkedRelationshipsPanel(props: {
+ }) {
+   const gt = useGT();
+   const ref = scopeThreadRef(props.environmentId, props.threadId);
+-  const projection = useThreadProjection(ref)?.projection ?? null;
++  const projection = useQuietThreadProjection(ref)?.projection ?? null;
+   const providersByEnvironment = useEnvironmentProviders();
+   const environment = useEnvironment(props.environmentId);
+   const machine = useMachineLocation(props.environmentId);
+@@ -315,7 +315,7 @@ export function JonesLinkedRelationshipsPanel(props: {
+     parentShell && isProviderNativeSubagentThread(parentShell)
+       ? scopeThreadRef(props.environmentId, parentShell.id)
+       : null;
+-  const parentProjection = useThreadProjection(parentRef)?.projection;
++  const parentProjection = useQuietThreadProjection(parentRef)?.projection;
+   const navigate = useNavigate();
+   const view = useOwnerWindow();
+   const trigger = useSideThreadTrigger();
+-- 
+2.43.0
+
+
+From f388cea1a652a1fb08570b8d5fbcbade28031d81 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 09:48:47 +0000
+Subject: [PATCH 6/6] fix(mobile): finished Dispatcher requests no longer load
+ old history
+
+The phone keeps a record of every request sent to a Dispatcher. Each record
+mounted a hidden card, and a card whose request had left the recent window
+asked for the Dispatcher's history back to that message, even when the
+request had finished long ago. Opening the Dispatcher could download its
+history back to the oldest record, and every streamed update got slower with
+each record kept.
+
+A finished request now mounts no card while nothing loaded concerns it, and
+no longer loads history on its own. Its card comes back when a later run
+works on the request. If that run is refused or held, the card loads the
+original run so that the notice is saved, as before. A card that shows an
+error of its own stays.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../DispatcherFailureRecovery.tsx             |  43 ++++-
+ .../OrchestratorAnswerNotice.test.tsx         | 166 +++++++++++++++++-
+ 2 files changed, 201 insertions(+), 8 deletions(-)
+
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
+index 48a493cf87..22414c95f6 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
++++ b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
+@@ -283,6 +283,17 @@ export function DispatcherFailureRecovery(
+   );
+ }
+ 
++/** Its run completed and its saved record holds nothing left to show or retry. */
++function isFinishedRecovery(record: DispatcherRecovery) {
++  return (
++    record.terminalStatus === "completed" &&
++    !record.attention &&
++    !record.retry &&
++    !record.failure &&
++    record.runId !== undefined
++  );
++}
++
+ function DispatcherScopeRequests({
+   candidates,
+   projection,
+@@ -308,6 +319,11 @@ function DispatcherScopeRequests({
+ }) {
+   const environmentId = receipt?.thread.environmentId;
+   const threadId = receipt?.thread.id;
++  const [cardsWithErrors, setCardsWithErrors] = useState<ReadonlySet<string>>(() => new Set());
++  const keepCard = useCallback(
++    (key: string) => setCardsWithErrors((keys) => (keys.has(key) ? keys : new Set(keys).add(key))),
++    [],
++  );
+   const groups = new Map<string, ReactNode[]>();
+   for (const answer of answers) {
+     groups.set(answerNoticeKey(answer), [
+@@ -334,12 +350,23 @@ function DispatcherScopeRequests({
+   for (const record of records) {
+     const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
+     claimed.add(key);
+-    if (!record.dismissed) {
++    const recoveryKey = dispatcherRecoveryKey(record);
++    // A finished request draws nothing until loaded work concerns it, such as a later run routing it.
++    const idle =
++      isFinishedRecovery(record) &&
++      !cardsWithErrors.has(recoveryKey) &&
++      projection !== undefined &&
++      projection.thread.id === record.threadId &&
++      !receiptVisibility(key).showReceipts &&
++      observeDispatcherRequest(record, projection) === null &&
++      dispatcherRoutingCalls(record, projection).length === 0;
++    if (!record.dismissed && !idle) {
+       addDispatcher(
+         key,
+         <DispatcherFailureCard
+-          key={dispatcherRecoveryKey(record)}
++          key={recoveryKey}
+           record={record}
++          onError={keepCard}
+           {...actions}
+           {...receiptVisibility(key)}
+           receipt={receipt}
+@@ -383,9 +410,11 @@ function DispatcherFailureCard({
+   suppressPresentation,
+   answered,
+   showReceipts,
++  onError,
+   ...actions
+ }: RecoveryActions & {
+   readonly record: DispatcherRecovery;
++  readonly onError: (key: string) => void;
+   readonly receipt: DispatcherReceiptProps | undefined;
+   readonly suppressPresentation: boolean;
+   readonly answered: boolean;
+@@ -541,11 +570,13 @@ function DispatcherFailureCard({
+ 
+   // An accepted request can outlive the bounded snapshot window while mobile is away.
+   const checkedHistory = useRef(false);
++  const settled = isFinishedRecovery(record) && attention === undefined;
+   const restoreEarlier = useEffectEvent(checkRouting);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the original accepted message and run after a bounded snapshot
+   useEffect(() => {
+     if (
+       runId ||
++      settled ||
+       state.status !== "live" ||
+       !state.history.hasMoreHistory ||
+       state.history.loading ||
+@@ -554,7 +585,13 @@ function DispatcherFailureCard({
+       return;
+     checkedHistory.current = true;
+     void restoreEarlier();
+-  }, [runId, state.status, state.history.hasMoreHistory, state.history.loading]);
++  }, [runId, settled, state.status, state.history.hasMoreHistory, state.history.loading]);
++
++  const hasError = storageError || historyError || retryError !== null;
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the list keeps a card that shows an error of its own
++  useEffect(() => {
++    if (hasError) onError(key);
++  }, [hasError, key, onError]);
+ 
+   const failureMessage = failure?.message;
+   const failed = failure !== undefined;
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
+index 6e0882437a..4fc93809f1 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
++++ b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
+@@ -28,6 +28,8 @@ import type { StoredPreferencesJson } from "../../persistence/mobile-database";
+ import { orchestrationEnvironment } from "../../state/orchestration";
+ import { makeRawThreadShell } from "../../test-fixtures";
+ import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
++import type { DispatcherRecovery } from "./dispatcherFailure";
++import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
+ import { DispatcherReceipt } from "./DispatcherReceipt";
+ import { orchestratorRequest } from "./draft";
+ import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
+@@ -43,6 +45,9 @@ const mocks = vi.hoisted(() => ({
+   swipeClosed: vi.fn(),
+   reply: vi.fn(),
+   dismissSheet: undefined as (() => void) | undefined,
++  loadHistory: vi.fn(),
++  hasMoreHistory: false,
++  storageFails: false,
+ }));
+ 
+ function Host({ children }: { children?: ReactNode }) {
+@@ -145,6 +150,7 @@ vi.mock("../../lib/runtime", async () => {
+       loadPreferencesJson: Effect.sync(() => Option.fromNullOr(mocks.persisted)),
+       savePreferencesJson: (payload, updatedAt) =>
+         Effect.sync(() => {
++          if (mocks.storageFails) throw new Error("Disk full");
+           mocks.persisted = { payload, updatedAt };
+         }),
+     }),
+@@ -240,7 +246,10 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
+ vi.mock("../../features/threads/useOpenThreadLink", () => ({
+   useOpenThreadLink: () => mocks.openThread,
+ }));
+-vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
++vi.mock("../../components/ui/Notice", () => ({
++  Notice: ({ message }: { message: string }) => <p>{message}</p>,
++}));
++vi.mock("../../lib/commandMetadata", () => ({ makeQueuedMessageMetadata: vi.fn() }));
+ vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
+ vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: mocks.openWeb }));
+ vi.mock("../../native/SelectableMarkdownText", () => ({
+@@ -259,14 +268,47 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
+     </div>
+   ),
+ }));
+-vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: vi.fn() } }));
++vi.mock("../../state/atom-registry", () => ({
++  get appAtomRegistry() {
++    return registry;
++  },
++}));
+ vi.mock("../../state/entities", () => ({
+   resolveThreadLink: mocks.resolveThreadLink,
+   useThreadShell: () => null,
+ }));
+ vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
+-vi.mock("../../state/threads", () => ({
+-  useEnvironmentThread: () => ({ data: Option.some(projection) }),
++vi.mock("../../state/threads", async () => {
++  const Effect = await import("effect/Effect");
++  const command = (label: string, run: (input: unknown) => unknown = () => undefined) => ({
++    label,
++    run: (_registry: unknown, input: unknown) => Effect.sync(() => run(input)),
++  });
++  return {
++    environmentThreadDetails: { stateAtom: vi.fn() },
++    threadEnvironment: {
++      prepareTurn: command("prepare"),
++      dispatchPreparedTurn: command("dispatch"),
++      loadEarlierHistory: command("history", mocks.loadHistory),
++    },
++    useEnvironmentThread: () => ({
++      data: Option.some(projection),
++      status: "live",
++      error: Option.none(),
++      history: {
++        hasMoreHistory: mocks.hasMoreHistory,
++        historyCursor: mocks.hasMoreHistory ? "older" : null,
++        loading: false,
++        error: null,
++      },
++    }),
++  };
++});
++vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
++vi.mock("../../state/use-thread-outbox", () => ({ useThreadOutboxMessages: () => ({}) }));
++vi.mock("./dispatcherPreamble", () => ({ nextDispatcherPreamble: vi.fn() }));
++vi.mock("./useDispatcherResend", () => ({
++  useDispatcherResend: () => ({ canResend: false, resend: vi.fn() }),
+ }));
+ 
+ const dispatcher = {
+@@ -350,6 +392,7 @@ const completed = {
+   ],
+   messages: [request, response],
+   turnItems: [] as ReadonlyArray<RoutingItem>,
++  visibleTurnItems: [],
+   runtimeRequests: [],
+   nodes: [],
+ };
+@@ -435,10 +478,14 @@ async function renderStatus(latestSubmitted = request.id, canReadOriginal = true
+   );
+ }
+ 
+-async function restart() {
++async function remount() {
+   await act(async () => root.unmount());
+   registry.dispose();
+   mount();
++}
++
++async function restart() {
++  await remount();
+   await renderStatus();
+ }
+ 
+@@ -925,4 +972,113 @@ describe("Orchestrator answer and dispatcher status", () => {
+       expect.objectContaining({ ...dispatcher, requestId: "request-id" }),
+     );
+   });
++
++  describe("finished requests kept on this device", () => {
++    const later = {
++      ...completed.runs[0]!,
++      id: RunId.make("later-run"),
++      userMessageId: MessageId.make("clarification-reply"),
++    };
++    const finished: DispatcherRecovery = {
++      ...dispatcher,
++      messageId: request.id,
++      routingRequestId: "request-id",
++      text: sentMessage,
++      attachmentNames: [],
++      attachments: [],
++      attachmentIds: [],
++      runId,
++      terminalStatus: "completed",
++    };
++    const outOfView = { ...completed, runs: [later], messages: [] };
++    const showRecovery = () =>
++      act(async () =>
++        root.render(
++          <RegistryContext.Provider value={registry}>
++            <DispatcherFailureRecovery
++              receipt={{ thread, latestSubmitted: null, onStartOnFallback: vi.fn() }}
++              retryDispatcher={() => null}
++              onChangeModel={vi.fn()}
++              onChangeDispatcher={vi.fn()}
++              onOpenDispatcher={vi.fn()}
++            />
++          </RegistryContext.Provider>,
++        ),
++      );
++    const open = async (...records: readonly DispatcherRecovery[]) => {
++      await remount();
++      mocks.persisted = {
++        payload: JSON.stringify({ mobileDispatcherRecoveries: records }),
++        updatedAt: 1,
++      };
++      await showRecovery();
++    };
++
++    beforeEach(() => {
++      projection = outOfView;
++      mocks.loadHistory.mockReset().mockReturnValue({ _tag: "loaded" });
++      mocks.hasMoreHistory = true;
++      mocks.storageFails = false;
++    });
++
++    it("loads no history for finished requests out of view", async () => {
++      const older = [1, 2, 3].map((index) => ({
++        ...finished,
++        messageId: MessageId.make(`old-${index}`),
++        routingRequestId: `old-request-${index}`,
++        destinations: [destination],
++      }));
++      await open(...older);
++      await click("Routing receipts");
++      expect(container.textContent?.match(/Hide receipts|Routing receipt/g)).toHaveLength(4);
++      expect(mocks.loadHistory).not.toHaveBeenCalled();
++      const { runId: _runId, terminalStatus: _status, ...accepted } = finished;
++      await open(...older, accepted);
++      expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({
++        environmentId: dispatcher.environmentId,
++        input: { threadId: dispatcher.threadId, throughEntryId: request.id },
++      });
++    });
++
++    it.each([
++      [{ deliveryDisposition: "destination_unreachable" }, "Start on vps instead"],
++      [{ code: "remote_admission_pending" }, "holding this request for review"],
++    ])("still shows that a later run could not send %j", async (refusal, offered) => {
++      await open(finished);
++      expect(container.textContent).toBe("");
++      const output = { structuredContent: refusal, isError: true };
++      const turnItems = [{ ...routedItem, runId: later.id, output: output as never }];
++      projection = { ...outOfView, turnItems };
++      await showRecovery();
++      expect(container.textContent).toContain("Dispatcher routing blocked");
++      expect(container.textContent).toContain(offered);
++      // The original run is loaded to save the notice, which then outlives the refusal in view.
++      expect(mocks.loadHistory).toHaveBeenCalledOnce();
++      projection = { ...completed, runs: [...completed.runs, later], turnItems };
++      await showRecovery();
++      projection = outOfView;
++      await showRecovery();
++      expect(container.textContent).toContain("Dispatcher routing blocked");
++    });
++
++    it("keeps a card with an unconfirmed retry or an unsaved result", async () => {
++      const retry = {
++        ...dispatcher,
++        messageId: MessageId.make("retry"),
++        routingRequestId: "request-id",
++      };
++      await open({ ...finished, retry });
++      expect(container.textContent).toContain("Retry delivery is unconfirmed");
++
++      projection = { ...outOfView, turnItems: [{ ...routedItem, runId: later.id }] };
++      mocks.storageFails = true;
++      vi.spyOn(console, "warn").mockImplementation(() => {});
++      vi.spyOn(console, "error").mockImplementation(() => {});
++      await open(finished);
++      expect(container.textContent).toContain("Could not save dispatcher recovery.");
++      projection = outOfView;
++      await showRecovery();
++      expect(container.textContent).toContain("Could not save dispatcher recovery.");
++    });
++  });
+ });
 -- 
 2.43.0
 

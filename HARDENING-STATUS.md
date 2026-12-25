@@ -68,11 +68,7 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 - Combined local branch: format, lint, strict boundary and test caps pass too.
 - MOB-1 is done (agent A, reviewed by the lead): the reviewed variant hid a storage error and did not save a later refusal,
   both corrected and tested. Per streamed update with 300 / 1,000 kept records: 24 / 87 ms before, about 3 / 8 to 11 ms after.
-- NEXT STEP: the six new commits, merged with `main`, are saved on `cloud/harden-20261225-jace-jones-code-clients-web-next`
-  (`35c233d818`, no pull request). When #2124 is merged (it fixes the mobile typecheck that fails on `main` since #2087):
-  merge `main` again, run the mobile typecheck, push the result to `cloud/harden-20261225-jace-jones-code-clients-web`
-  (fast forward) and set the description of #2123 from `hardening-notes/pr-2123-new-description.md`. If #2124 is still
-  open at about 10:40 UTC, push anyway and say in the description that `main` causes the typecheck failure.
+- The six new commits are saved on `cloud/harden-20261225-jace-jones-code-clients-web-next` (no pull request).
 - All other checks pass on that branch: 209 web and 277 mobile tests, web typecheck, lint, format, boundary, test caps.
 - New, report only: R-2 `packages/client-runtime/src/jones/remoteAdmission/controller.ts:867` (`denyOlderThan` says nothing
   when a page read fails, #2092). K-2 `apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx:133` (next item wiped
@@ -90,6 +86,14 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
   on its own branch `-ci-changed-paths`. All four pull request slots are used, so CI-1 gets NO pull request; it goes in
   the report for the overseer.
 - Still taken: CI-2 #1921, RT-4, RT-5 and R-2 #2092, WEB-5 #2054, MOB-3 #2103 and #2106.
+
+## Update 10:14 UTC
+
+- #2123 was merged at 10:10 with its first SIX fixes only (WEB-1, WEB-3, WEB-4, WEB-7, MOB-2, sidebar part of MOB-4).
+  The other six are NOT in `main`: MOB-1, WEB-2, WEB-6, update requests shown as errors, unconfirmed decision, next
+  checklist item. They are on `web-next` (`fcd186709b`, holds `main` `e8a600c759`), all checks pass, mobile typecheck too.
+- All four pull requests have been opened (#2113, #2114, #2123 merged; #2119 open), so these and CI-1 stay on branches
+  without a pull request until the overseer decides.
 
 ## In progress
 
