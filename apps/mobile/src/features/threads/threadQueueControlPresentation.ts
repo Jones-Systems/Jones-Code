@@ -1,3 +1,8 @@
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-react-native";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
@@ -76,4 +81,19 @@ export function buildCancelQueuedRunCommand(input: {
       threadId: input.threadId,
     },
   };
+}
+
+const QUEUE_ACTION_FAILURE_TITLES = {
+  send: msg("Could not send queued message"),
+  move: msg("Could not save the queued message"),
+  remove: msg("Could not remove the queued message"),
+} as const;
+
+/** What to tell the person when a queue action fails, or null when there is nothing to say. */
+export function queueActionFailure(
+  action: keyof typeof QUEUE_ACTION_FAILURE_TITLES,
+  result: AtomCommandResult<unknown, unknown> | null,
+): { readonly title: string; readonly error: unknown } | null {
+  if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return null;
+  return { title: QUEUE_ACTION_FAILURE_TITLES[action], error: squashAtomCommandFailure(result) };
 }

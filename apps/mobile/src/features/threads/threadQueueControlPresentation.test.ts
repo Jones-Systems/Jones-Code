@@ -1,6 +1,11 @@
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveThreadQueueRowControls } from "./threadQueueControlPresentation";
+import {
+  queueActionFailure,
+  resolveThreadQueueRowControls,
+} from "./threadQueueControlPresentation";
 
 describe("threadQueueControlPresentation", () => {
   it.each([
@@ -48,4 +53,18 @@ describe("threadQueueControlPresentation", () => {
     expect(guest.canEdit).toBe(false);
     expect(guest.canDismiss).toBe(true);
   });
+
+  it.each(["send", "move", "remove"] as const)(
+    "reports a queued message %s that never reached the server",
+    (action) => {
+      const offline = new Error("Environment is not connected.");
+
+      const failure = queueActionFailure(action, AsyncResult.failure(Cause.fail(offline)));
+
+      expect(failure?.error).toBe(offline);
+      expect(failure?.title).toBeTruthy();
+      expect(queueActionFailure(action, AsyncResult.success(undefined))).toBeNull();
+      expect(queueActionFailure(action, AsyncResult.failure(Cause.interrupt()))).toBeNull();
+    },
+  );
 });
