@@ -52,8 +52,15 @@ export function scanTextForSecrets(
   return findings;
 }
 
+/** Removes what can sign in from every address in a text: its user part and its query. */
+export function removeLogins(text: string): string {
+  return text
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi, "$1")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#'"]*)\?[^\s'"]*/gi, "$1");
+}
+
 export function sanitizeRemoteDisplay(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  const trimmed = removeLogins(rawUrl.trim());
   // SCP-style git@host:owner/repo.git
   const scpMatch = /^[^@\s]+@([^:\s]+):(.+)$/.exec(trimmed);
   if (scpMatch) {

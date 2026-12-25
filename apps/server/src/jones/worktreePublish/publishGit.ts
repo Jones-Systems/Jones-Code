@@ -38,6 +38,7 @@ import {
   isSupportedPushUrl,
   pushUrlFingerprint,
   remoteUrlFingerprint,
+  removeLogins,
   sanitizeRemoteDisplay,
   sanitizeTransferBranchSlug,
   scanBytesForSecrets,
@@ -182,7 +183,9 @@ function runNetworkGit(
           reject(
             new WorktreePublishGitError(
               "git_command_failed",
-              (stderr || error.message || "Git command failed.").trim().slice(0, 400),
+              removeLogins(stderr || error.message || "Git command failed.")
+                .trim()
+                .slice(0, 400),
               { timedOut: error.killed === true },
             ),
           );
@@ -225,6 +228,13 @@ async function resolvePushRemote(git: Git, root: string, branch: string): Promis
     throw new WorktreePublishGitError(
       "no_push_remote",
       "No Git push remote is configured for this checkout.",
+    );
+  }
+  // Git also accepts an address here, which can hold a login. A remote's name has no colon.
+  if (remoteName.includes(":")) {
+    throw new WorktreePublishGitError(
+      "no_push_remote",
+      "This branch pushes to an address instead of a named remote. Set up a named remote first.",
     );
   }
 
@@ -632,6 +642,7 @@ async function scanUnpushedCommits(
         "--patch",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         "--unified=0",
         commitSha,
       ],
@@ -643,16 +654,32 @@ async function scanUnpushedCommits(
     const addedLinesByFile = new Map([
       [currentFile, [shown.subarray(0, messageEnd).toString("utf8")]],
     ]);
-    for (const line of shown
-      .subarray(messageEnd + 1)
-      .toString("utf8")
-      .split("\n")) {
-      if (line.startsWith("+++ b/")) {
-        currentFile = line.slice(6);
-      } else if (line.startsWith("+") && !line.startsWith("+++")) {
+    const patch = shown.subarray(messageEnd + 1).toString("utf8");
+    // Inside a hunk a line starts with one column per parent, and `+` in each marks a line that no
+    // parent has. File headers, which can look the same, come only before a file's first hunk.
+    let parents = 0;
+    for (const line of patch.split("\n")) {
+      if (line.startsWith("@@")) {
+        parents = line.indexOf(" ") - 1;
+      } else if (line.startsWith("diff ")) {
+        parents = 0;
+      } else if (parents === 0) {
+        if (line.startsWith("+++ ")) currentFile = line.slice(4).replace(/^b\//, "");
+      } else if (line.startsWith("+".repeat(parents))) {
         const list = addedLinesByFile.get(currentFile) ?? [];
-        list.push(line.slice(1));
+        list.push(line.slice(parents));
         addedLinesByFile.set(currentFile, list);
+      }
+    }
+    // Git shows no lines of a file that attributes mark as binary, although it can be plain text.
+    if (/^Binary files /m.test(patch)) {
+      for (const filePath of touchedPaths.filter((path) => !addedLinesByFile.has(path))) {
+        const content = await git
+          .bytes(root, ["cat-file", "blob", `${commitSha}:${filePath}`], {
+            limit: MAX_UNTRACKED_FILE_BYTES,
+          })
+          .catch(() => Buffer.alloc(0));
+        if (!content.includes(0)) addedLinesByFile.set(filePath, [content.toString("utf8")]);
       }
     }
     for (const [file, lines] of addedLinesByFile) {
