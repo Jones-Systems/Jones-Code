@@ -1,0 +1,11 @@
+// Cost of one save in a repository of this size, with and without a resident content index.
+import * as cp from "node:child_process"; import * as h from "./harness.mts";
+const d=h.scratch+"/big"; cp.execFileSync("git",["clone","-q","--local","--no-hardlinks","--depth","1","file:///home/user/Jones-Code",d],{stdio:"ignore"});
+
+const ms=async(l:string,p:Promise<any>)=>{const r=await h.settle(p);console.log(l.padEnd(46),r.ok?"ok":"FAIL",r.ms+"ms",r.error??"")};
+for(let i=0;i<2;i++)await ms("save, no content index",h.save(d,"README.md","x"+i));
+await ms("first content search",h.content(d,"workspaceInspection"));
+await ms("save right after the first search",h.save(d,"README.md","y"));
+for(let i=0;i<4;i++)await ms("save, resident content index",h.save(d,"README.md","z"+i));
+await Promise.all([ms("save during...",h.save(d,"README.md","w")),ms("...search at the same time",h.content(d,"workspaceInspection"))]);
+await h.done();

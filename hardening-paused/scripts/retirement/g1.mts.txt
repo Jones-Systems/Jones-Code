@@ -1,0 +1,13 @@
+import * as NodePath from "node:path";
+import { fixture, fixtureSql, Effect, W } from "./lib.mts";
+const { guardRetentionSettings } = await import(W + "RetentionGuard.ts");
+await fixture(async ({ base, worktree }: any) => {
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  const attempt = async (patch: any) => { const r: any = await Effect.runPromise(guardRetentionSettings(f.sql, patch, Effect.succeed("saved")).pipe(Effect.result)); return r._tag === "Success" ? r.success : "refused: " + r.failure.reason; };
+  console.log("no retiring row:", await attempt({ worktreeCleanup: {} }));
+  f.db.prepare("INSERT INTO jones_workspace_retirement_state VALUES (?,?,?,?)").run(worktree, "i", "retiring", "r");
+  console.log("one leftover row, worktreeCleanup:", await attempt({ worktreeCleanup: {} }));
+  console.log("one leftover row, storageCleanup:", await attempt({ storageCleanup: {} }));
+  console.log("one leftover row, unrelated setting:", await attempt({}));
+  f.close();
+});

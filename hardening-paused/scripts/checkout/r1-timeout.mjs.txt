@@ -1,0 +1,36 @@
+// R1: recreateNative populates the checkout under the shared 10 s git() deadline.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const base = "/home/user/wt/checkout/apps/server/src/jones/workspaceRecreation/";
+const { missingSource, recreate, knownRecreation } = await import(base + "Native.ts");
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r1-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+const FILES = Number(process.argv[2] ?? 0);
+try {
+  const repo = path.join(root, "repo"), checkout = path.join(root, "checkout");
+  await fsp.mkdir(repo); git(repo, "init", "-qb", "main");
+  await fsp.writeFile(path.join(repo, "tracked"), "source\n");
+  if (FILES) {
+    for (let d = 0; d < FILES / 100; d++) {
+      await fsp.mkdir(path.join(repo, `d${d}`));
+      await Promise.all(Array.from({ length: 100 }, (_, i) => fsp.writeFile(path.join(repo, `d${d}`, `f${i}.ts`), `export const v${d}_${i} = ${"x".repeat(2000)};\n`)));
+    }
+  } else {
+    // A slow smudge filter stands in for a large checkout or an LFS download.
+    git(repo, "config", "filter.slow.smudge", "sleep 11; cat");
+    await fsp.writeFile(path.join(repo, ".gitattributes"), "tracked filter=slow\n");
+  }
+  git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  let t = performance.now();
+  git(repo, "worktree", "add", "-qb", "task", checkout);
+  console.log("git worktree add ms", Math.round(performance.now() - t));
+  await fsp.rm(checkout, { recursive: true });
+  const source = await missingSource(repo, checkout);
+  t = performance.now();
+  const input = { cwd: repo, source, owner: "turn", alternatePath: path.join(root, "alt") };
+  try { await recreate(input); console.log("recreated ms", Math.round(performance.now() - t)); }
+  catch (e) { console.log("recreate failed ms", Math.round(performance.now() - t), e.reason, "|", e.message, "| cause:", e.cause?.message?.slice(0, 200), "killed", e.cause?.killed, e.cause?.signal); }
+  for (let i = 0; i < 2; i++) try { console.log("next turn", (await knownRecreation(repo, checkout))?.path); } catch (e) { console.log("next turn", i + 1, "held:", e.reason, e.message.slice(0, 200)); }
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

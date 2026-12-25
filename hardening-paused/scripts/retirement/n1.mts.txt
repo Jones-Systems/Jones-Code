@@ -1,0 +1,22 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import { fixture, command, qualify } from "./lib.mts";
+const missing = "1234567890123456789012345678901234567890";
+await fixture(async ({ worktree, input }: any) => {
+  const head = await command(worktree, ["rev-parse", "HEAD"]);
+  await NodeFSP.appendFile(NodePath.join(input.expected.git_dir, "logs/HEAD"), `${head} ${missing} F <f@e.invalid> 1700000000 +0000\tx\n${missing} ${head} F <f@e.invalid> 1700000001 +0000\tx\n`);
+  const q = await qualify(input);
+  console.log("missing reflog object:", q.outcome, JSON.stringify(q.observationFailure ?? null), "tips", JSON.stringify(q.preservationTips));
+});
+// A commit older than its parent: does the walk still name it?
+await fixture(async ({ repo, worktree, input }: any) => {
+  const tree = await command(repo, ["rev-parse", "HEAD^{tree}"]);
+  const { execFileSync } = await import("node:child_process");
+  const mk = (parent: string, date: string) => execFileSync("git", ["-C", repo, "commit-tree", tree, "-p", parent, "-m", date], { env: { ...process.env, GIT_AUTHOR_NAME: "F", GIT_AUTHOR_EMAIL: "f@e.invalid", GIT_COMMITTER_NAME: "F", GIT_COMMITTER_EMAIL: "f@e.invalid", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).toString().trim();
+  const head = await command(worktree, ["rev-parse", "HEAD"]);
+  const tip = mk(head, "2026-06-01T00:00:00Z"); let at = tip; for (let i = 0; i < 5; i++) at = mk(at, "2001-01-01T00:00:00Z");
+  await command(repo, ["update-ref", "refs/heads/skewed", at]);
+  await NodeFSP.appendFile(NodePath.join(input.expected.git_dir, "logs/HEAD"), `${head} ${tip} F <f@e.invalid> 1700000000 +0000\tx\n${tip} ${head} F <f@e.invalid> 1700000001 +0000\tx\n`);
+  const q = await qualify(input);
+  console.log("kept by a branch with wrong clocks:", q.outcome, "extra recovery refs", q.preservationTips?.length);
+});

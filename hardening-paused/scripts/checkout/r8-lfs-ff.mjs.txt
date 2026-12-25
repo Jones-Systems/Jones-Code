@@ -1,0 +1,24 @@
+// R8/R9: "Restore saved branch" fast-forwards the new checkout with a Git that ignores the user's filters.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r8-")));
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
+await fsp.writeFile(process.env.GIT_CONFIG_GLOBAL, `[user]\n\tname = F\n\temail = f@example.invalid\n[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n`);
+const { git: isolated } = await import("/home/user/wt/checkout/apps/server/src/jones/workspaceRetirement/Filesystem.ts");
+const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+try {
+  const repo = path.join(root, "repo"), target = path.join(root, "recovered");
+  await fsp.mkdir(repo); git(repo, "init", "-qb", "main");
+  await fsp.writeFile(path.join(repo, ".gitattributes"), "*.bin filter=lfs\n");
+  await fsp.writeFile(path.join(repo, "asset.bin"), "REAL one\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "one"); git(repo, "branch", "task");
+  await fsp.writeFile(path.join(repo, "asset.bin"), "REAL two\n"); git(repo, "commit", "-qam", "two");
+  const tip = git(repo, "rev-parse", "HEAD");
+  git(repo, "worktree", "add", "-q", target, "task");
+  try { await isolated(target, ["merge", "--ff-only", "--", tip]); console.log("merged; asset:", (await fsp.readFile(path.join(target, "asset.bin"), "utf8")).split("\n")[0]); }
+  catch (e) { console.log("merge failed:", e.message.split("\n").slice(1).join(" / ")); }
+  if (process.argv[2]) { await new Promise(r => setTimeout(r, 0)); }
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

@@ -1,0 +1,21 @@
+// R7: a deleted managed checkout whose submodules were initialised (the default for new worktrees).
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const B = "/home/user/wt/checkout/apps/server/src/jones/workspaceRecreation/";
+const { missingSource, recreate, releaseMissingBranchRegistration } = await import(B + "Native.ts");
+const { needsOwnerChoice } = await import(B + "Recovery.ts");
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r7-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-c","commit.gpgsign=false","-c","protocol.file.allow=always","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+try {
+  const lib = path.join(root, "lib"), repo = path.join(root, "repo"), checkout = path.join(root, "checkout");
+  for (const d of [lib, repo]) { await fsp.mkdir(d); git(d, "init", "-qb", "main"); git(d, "commit", "-q", "--allow-empty", "-m", "base"); }
+  git(repo, "submodule", "--quiet", "add", lib, "lib"); git(repo, "commit", "-qm", "submodule");
+  git(repo, "worktree", "add", "-qb", "task", checkout); git(checkout, "submodule", "--quiet", "update", "--init", "--recursive");
+  await fsp.rm(checkout, { recursive: true });
+  const source = await missingSource(repo, checkout);
+  for (let turn = 1; turn <= 2; turn++)
+    await recreate({ cwd: repo, source, owner: `turn-${turn}`, alternatePath: path.join(root, "alt") }).then((r) => console.log("recreated", r.path), (e) => console.log(`turn ${turn}:`, e.reason, "|", e.missingFact, "| owner is asked:", needsOwnerChoice(e)));
+  await releaseMissingBranchRegistration({ cwd: repo, path: checkout, branch: "task", owner: "x" }).then(() => console.log("released"), (e) => console.log("restore saved branch:", e.reason, "|", e.missingFact));
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

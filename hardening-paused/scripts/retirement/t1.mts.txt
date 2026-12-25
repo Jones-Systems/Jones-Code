@@ -1,0 +1,4 @@
+import { Effect } from "./lib.mts";
+const t = performance.now();
+const r = await Effect.runPromise(Effect.uninterruptible(Effect.never.pipe(Effect.timeoutOption(150))));
+console.log(r._tag, Math.round(performance.now() - t) + "ms");

@@ -1,0 +1,36 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect"; import * as Layer from "effect/Layer"; import * as DateTime from "effect/DateTime";
+import * as SqlClient from "effect/sql/SqlClient"; import * as NodeFS from "node:fs"; import * as CP from "node:child_process"; import * as NodePath from "node:path";
+import * as Sqlite from "/home/user/wt/persist/apps/server/src/persistence/Sqlite.ts";
+import * as Receipts from "/home/user/wt/persist/apps/server/src/orchestration-v2/CommandReceiptStore.ts";
+import { makeRuntimeUseStore } from "/home/user/wt/persist/apps/server/src/jones/cleanup/RuntimeUseStore.ts";
+import { makeDeletionAdmission } from "/home/user/wt/persist/apps/server/src/jones/cleanup/DeletionAdmission.ts";
+import { digest } from "/home/user/wt/persist/apps/server/src/jones/cleanup/RuntimeUseProtocol.ts";
+const D = 20, USES = Number(process.argv[2]), WORKTREES = 40;
+const file = `${import.meta.dirname}/reuse.sqlite`;
+for (const s of ["", "-wal", "-shm"]) NodeFS.rmSync(file + s, { force: true });
+NodeFS.copyFileSync(`${import.meta.dirname}/base.sqlite`, file);
+const at = "2026-10-07T00:00:00.000Z";
+const rules = { worktreeKeepWhen: "uncommitted-changes", worktreeSettledScope: "branch-retained", worktreeCoveredDiscard: [], worktreeRegenerableDiscard: true, worktreeAfterDays: null, worktreeSettledAfterDays: null, worktreeOnDelete: true, worktreeOnMerge: false, worktreeUnchanged: false } as never;
+const repo="/synthetic/project"; const entries:any[]=[];
+const program = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient; const receipts = yield* Receipts.CommandReceiptStoreV2; const owner = yield* makeDeletionAdmission; const store = yield* makeRuntimeUseStore;
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','s',${repo},'[]',${at},${at})`;
+
+  const seed = (n: number) => Effect.gen(function* () {
+    const id = `t-${n}`, path = "/w/project/feature-login-0123456789abcdef";
+    const payload = JSON.stringify({ id, projectId: "p", createdAt: at, deletedAt: at, worktreePath: path, branch: "feature/login" });
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,deleted_at,payload_json) VALUES(${id},'p','s','codex','local','default',${at},${at},${at},${payload})`;
+    for (const [o, t] of [[1, "thread.created"], [2, "thread.deleted"]] as const) yield* sql`INSERT INTO orchestration_events(sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json,application_event_version) VALUES(${n * 2 + o},${`e${n}-${o}`},'thread',${id},${o},${t},${at},${o === 2 ? `c${n}` : null},'client',${payload},'{}',2)`;
+    yield* receipts.upsert({ commandId: `c${n}` as never, threadId: id as never, commandType: "thread.delete", acceptedAt: DateTime.makeUnsafe(at), resultSequence: n * 2 + 2, status: "accepted", error: null });
+    return { threadId: id as never, target: { projectId: "p" as never, projectRoot: repo, path, branch: "feature/login", force: false }, rules, currentRules: Effect.succeed(rules), currentLive: Effect.succeed(true) } as never as Parameters<typeof owner.start>[0];
+  });
+  const first = yield* seed(0); const a = yield* owner.start(first);
+  const absent = { registration: { status: "complete" as const, projectRoot: repo, gitCommonDirectory: repo + "/.git", entries }, filesystem: { status: "absent" as const, path: first.target.path } };
+  yield* owner.qualify({ version: 1, start: a.start, startOrdinal: 0, operation: { kind: "reconciled", completion: "unknown" }, before: absent, after: absent, observedAt: DateTime.formatIso(yield* DateTime.now) });
+  console.log("first removal", yield* sql`SELECT worktree_path,state FROM jones_deletion_worktree_admissions`);
+  const second = yield* seed(1);
+  console.log("second thread, same branch: readTarget ->", (yield* Effect.flip(owner.readTarget(second.threadId, second.target))).reason);
+  console.log("second thread, same branch: start ->", (yield* Effect.flip(owner.start(second))).reason);
+});
+await Effect.runPromise(program.pipe(Effect.provide(Receipts.layer.pipe(Layer.provideMerge(Sqlite.layerFromPath(file)), Layer.provideMerge(NodeServices.layer)))) as any);

@@ -1,0 +1,26 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+import { fixture, command, qualify, fixtureSql, run, driver, Effect } from "./lib.mts";
+for (const mode of ["detached", "reset-on-branch", "detached-no-checkpoint"]) await fixture(async ({ base, repo, worktree, input }: any) => {
+  if (mode !== "reset-on-branch") await command(worktree, ["checkout", "--detach"]);
+  await NodeFSP.writeFile(NodePath.join(worktree, "tracked"), "committed work\n");
+  await command(worktree, ["commit", "-am", "work"]);
+  const work = await command(worktree, ["rev-parse", "HEAD"]);
+  const ref = "refs/t3/orchestration-v2/checkpoints/c2NvcGU/1";
+  if (mode !== "detached-no-checkpoint") {
+    // what CheckpointStore.capture writes: a commit whose first parent is HEAD
+    const c = await command(worktree, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "t3 checkpoint ref=" + ref]);
+    await command(worktree, ["update-ref", ref, c]);
+  }
+  if (mode === "reset-on-branch") await command(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  const r = await run(f, { cause: "sweep", projectRoot: repo, worktree, observe: Effect.succeed(input) });
+  console.log(mode, "retire", r.state, r.reasons, "level", r.qualification.level, "preservationRefs", r.preservationRefs.length);
+  // the thread is deleted later; storageCleanup drops its checkpoint refs
+  await command(repo, ["update-ref", "-d", ref]).catch(() => {});
+  await command(repo, ["reflog", "expire", "--expire=now", "--all"]);
+  await command(repo, ["gc", "-q", "--prune=now"]);
+  console.log("  work commit still exists:", await command(repo, ["cat-file", "-t", work]).catch(() => "LOST"));
+  f.close();
+});

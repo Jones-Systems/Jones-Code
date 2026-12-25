@@ -1,0 +1,19 @@
+import * as fs from "node:fs"; import * as h from "./harness.mts";
+const big=import.meta.dirname+"/bigrepo", which=process.argv[2];
+const show=(l:string,r:any)=>console.log(l.padEnd(52),r.ok?"ok  "+(r.v?.matches?.length??""):"FAIL",r.ms+"ms",(r.error??"").slice(0,150));
+const timers=()=>{const c:Record<string,number>={};for(const x of process.getActiveResourcesInfo())c[x]=(c[x]??0)+1;return JSON.stringify(c)};
+const sig=(s:NodeJS.Signals)=>{const p=h.workers();for(const x of p)process.kill(x,s);return p};
+const small=h.repo("small",{"a.txt":"needle\n"});
+show("warm: small",await h.settle(h.content(small,"needle")));
+await h.sleep(1200); console.log("baseline",timers(),"children",h.children().length);
+if(which==="inflight"){ for(const delay of [30,150,400,900]){
+  const p=h.settle(h.content(big,"workspaceInspection")); await h.sleep(delay); const before=h.children().length; sig("SIGKILL"); const r=await p; show(`killed ${delay} ms into a big content search (children ${before})`,r);
+  show("   next search in the same project",await h.settle(h.content(big,"workspaceInspection"))); } }
+if(which==="stop-inflight"){ show("warm: big",await h.settle(h.content(big,"workspaceInspection")));
+  const p=h.settle(h.content(big,"e")); await h.sleep(3); const pids=sig("SIGSTOP"); console.log("stopped",pids.length,"worker(s)"); show("search in flight when the worker froze",await p);
+  await h.sleep(200); console.log("frozen workers still alive:",h.workers().filter(x=>pids.includes(x)).length); show("   next search",await h.settle(h.content(big,"workspaceInspection"))); }
+if(which==="stop-idle"){ const pids=sig("SIGSTOP"); show("search sent to a frozen idle worker",await h.settle(h.content(small,"needle")));
+  await h.sleep(200); console.log("frozen workers still alive:",h.workers().filter(x=>pids.includes(x)).length); show("   next search",await h.settle(h.content(small,"needle"))); }
+await h.sleep(1500); console.log("end     ",timers(),"children",h.children().length,"workers",h.workers().length);
+const t=performance.now(); await h.done(); console.log("shutdown",Math.round(performance.now()-t)+"ms children",h.children().length,"left:",timers());
+const t2=Date.now(); process.on("exit",()=>console.log("process ended by itself after",Date.now()-t2,"ms"));

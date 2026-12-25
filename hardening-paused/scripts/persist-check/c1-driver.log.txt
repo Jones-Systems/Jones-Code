@@ -1,0 +1,19 @@
+== MAIN
+git version 2.43.0
+status behind 0 (1 expected)
+base null
+freshness null
+git version 2.56.1
+status behind 1 (1 expected)
+base remote tip
+freshness bound
+== TRIAL
+git version 2.43.0
+status behind 1 (1 expected)
+base remote tip
+freshness bound
+git version 2.56.1
+status behind 1 (1 expected)
+base remote tip
+freshness bound
+tracking moved to the now-configured remote

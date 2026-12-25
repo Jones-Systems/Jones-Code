@@ -1,0 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(process.argv[2], { readOnly: true });
+for (const t of process.argv.slice(3))
+  for (const r of db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name=? ORDER BY type DESC,name").all(t)) console.log(r.type, r.name, "\n", r.sql, "\n");

@@ -1,0 +1,6 @@
+import * as fs from "node:fs"; import * as h from "./harness.mts";
+const d=h.repo("one",{"a.txt":"needle one\n","b.txt":"other\n"});
+let r=await h.settle(h.content(d,"needle")); console.log("content",r.ok,r.ms,r.error??r.v.matches.length,"workers",h.workers());
+r=await h.settle(h.save(d,"b.txt","needle two\n")); console.log("save",r.ok,r.ms,r.error);
+r=await h.settle(h.content(d,"needle")); console.log("content",r.ok,r.ms,r.error??r.v.matches.length);
+await h.done(); console.log("after shutdown, children:",h.children());

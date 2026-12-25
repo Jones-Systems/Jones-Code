@@ -1,0 +1,8 @@
+import { W } from "./lib.mts";
+const { nativeServices } = await import(W + "NativeConsumers.ts");
+for (const target of ["/work/project/task", "/work/My Project/task"]) {
+  const linux = { uid: () => 1000, command: async (_f: string, args: string[]) => args.includes("list-units") ? "dev.service loaded inactive dead Dev\n" :
+    `Id=dev.service\nLoadState=loaded\nWorkingDirectory=${target}\nRootDirectory=\nExecStart={ path=/usr/bin/node ; argv[]=/usr/bin/node server.js ; ignore_errors=no }\nFragmentPath=/home/u/.config/systemd/user/dev.service\n` };
+  const r = await nativeServices(target, "linux", linux);
+  console.log(JSON.stringify(target), "status", r.status, "used by a service:", r.paths.length > 0);
+}

@@ -1,0 +1,13 @@
+const base="/home/user/wt/mirror/apps/server/src/jones/workspaceInspection/";
+const { makeBoundedGit, nativeCheckouts } = await import(base+"git.ts");
+const { read, status, diff } = await import(base+"inspect.ts");
+const { exportSnapshot } = await import(base+"snapshotExport.ts");
+const root = process.argv[2]!;
+const git = () => makeBoundedGit(performance.now()+Number(process.argv[3]??60000), new AbortController().signal, 45000);
+const co = (await nativeCheckouts(git(), root)).find((c:any)=>c.root===root);
+const checkout = {...co, checkoutId:"x", threadIds:["t"]};
+async function t(name:string,f:()=>Promise<any>){const s=performance.now();try{const r=await f();console.log(name,(performance.now()-s).toFixed(0)+"ms",JSON.stringify(r,(k,v)=>typeof v==="string"&&v.length>200?v.slice(0,200):v).slice(0,2500));return r}catch(e:any){console.log(name,(performance.now()-s).toFixed(0)+"ms","ERR",e.message.slice(0,300))}}
+await t("read root",()=>read(git(),checkout,{threadId:"t",checkoutId:"x",path:"",limit:100},[]));
+await t("read apps/server/src",()=>read(git(),checkout,{threadId:"t",checkoutId:"x",path:"apps/server/src",limit:100},[]));
+await t("status",()=>status(git(),checkout,[]));
+await t("export",()=>exportSnapshot(git(),checkout,[],true));

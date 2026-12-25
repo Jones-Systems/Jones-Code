@@ -1,0 +1,12 @@
+// Both workers stalled by other projects: what happens to a third project opened meanwhile, and afterwards?
+import * as h from "./harness.mts";
+const big=import.meta.dirname+"/bigrepo"; const t0=performance.now(); const at=()=>`t+${Math.round((performance.now()-t0)/1000)}s `;
+const show=(l:string,r:any)=>console.log((at()+l).padEnd(56),r.ok?"ok":"FAIL",r.ms+"ms",(r.error??"").slice(0,90),"| workers",h.workers().length);
+const third=h.repo("third",{"a.txt":"needle\n"});
+show("content + file search in a big project",await h.settle(Promise.all([h.content(big,"workspaceInspection"),h.paths(big,"x")])));
+const work=[h.settle(h.content(big,"e")),h.settle(h.paths(big,"inspect"))]; await h.sleep(3); for(const x of h.workers())process.kill(x,"SIGSTOP");
+show("third project opened while both workers hang",await h.settle(h.paths(third,"a")));
+for(const w of work)await w; await h.sleep(3000);
+show("big project, workers replaced",await h.settle(h.paths(big,"inspect")));
+for(let i=0;i<2;i++){show("third project again",await h.settle(h.paths(third,"a")));await h.sleep(1500)}
+await h.done();

@@ -1,0 +1,18 @@
+import * as NodeChildProcess from "node:child_process";
+export const W = "/home/user/wt/lifecycle/apps/server/src/jones/workspaceRetirement/";
+export const { fixture, command, completeConsumers } = await import(W + "Conformance.testkit.ts");
+export const { qualify } = await import(W + "Qualification.ts");
+export const { retire, nativeWorktreeRemoval } = await import(W + "RetirementExecutor.ts");
+export const { layer, Receipts } = await import(W + "Receipts.ts");
+export const { fixtureSql } = await import(W + "Retirement.testkit.ts");
+export const Effect = await import("/home/user/wt/lifecycle/apps/server/node_modules/effect/dist/Effect.js");
+export const SqlClient = await import("/home/user/wt/lifecycle/apps/server/node_modules/effect/dist/sql/SqlClient.js");
+export const HERMETIC = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "f@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "f@example.invalid" };
+export function driver(home: string, extra: Record<string,string> = {}) {
+  const calls: string[][] = [];
+  return { calls, driver: { execute: (input: any) => Effect.tryPromise({ try: () => { calls.push([...input.args]); return new Promise((resolve, reject) => {
+    const child = NodeChildProcess.execFile("git", [...input.args], { cwd: input.cwd, encoding: "utf8", timeout: Math.min(input.timeoutMs, 60000), env: { PATH: process.env.PATH, HOME: home, ...HERMETIC, ...extra, ...input.env } as any },
+      (error: any, stdout, stderr) => error && typeof error.code !== "number" ? reject(error) : resolve({ exitCode: error ? Number(error.code) : 0, stdout, stderr }));
+    child.stdin?.end(input.stdin); }); }, catch: (c: any) => ({ message: String(c) }) }) } };
+}
+export const run = (f: any, request: any) => Effect.runPromise(retire({ cause: "sweep", maxLevel: "branch-retained", admit: Effect.void, revalidate: Effect.void, finalizeOutputs: () => Effect.void, ...request }).pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql))) as Promise<any>;

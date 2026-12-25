@@ -1,0 +1,15 @@
+// R10: recovery choice "New worktree from latest main" in a repository without a remote.
+import * as fsp from "node:fs/promises"; import * as path from "node:path"; import * as os from "node:os"; import { execFileSync } from "node:child_process"; import { createRequire } from "node:module";
+const S = "/home/user/wt/checkout/apps/server/"; const req = createRequire(S + "package.json"); const imp = (m) => import(req.resolve(m));
+const Effect = await imp("effect/Effect"), Layer = await imp("effect/Layer"), NodeServices = await imp("@effect/platform-node/NodeServices"), NodeCrypto = await imp("@effect/platform-node/NodeCrypto");
+const Driver = await import(S + "src/vcs/GitVcsDriver.ts"), Config = await import(S + "src/config.ts"), WF = await import(S + "src/git/GitWorkflowService.ts"), R = await import(S + "src/jones/workspaceRecreation/Recovery.ts");
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r10-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-c","commit.gpgsign=false","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+try {
+  const repo = path.join(root, "repo"); await fsp.mkdir(repo); git(repo, "init", "-qb", "main"); git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  const base = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+  const wf = Layer.effect(WF.GitWorkflowService, Effect.map(Driver.GitVcsDriver, (n) => WF.GitWorkflowService.of({ resolvePrimaryRemoteName: n.resolvePrimaryRemoteName, resolveDefaultBranchName: n.resolveDefaultBranchName, createWorktree: n.createWorktree, fetchWorktreeBaseCommit: n.fetchWorktreeBaseCommit }))).pipe(Layer.provide(Driver.layer.pipe(Layer.provide(Config.layerTest(repo, path.join(root, "state"))))), Layer.provideMerge(base));
+  const r = await Effect.runPromise(Effect.gen(function* () { const rec = yield* R.make; return yield* rec.attach({ cwd: repo, worktreePath: path.join(root, "gone"), runId: "a", branch: null, choice: "default", hold: () => Effect.void }).pipe(Effect.result); }).pipe(Effect.provide(wf), Effect.scoped));
+  console.log(r._tag, r._tag === "Failure" ? R.failureDetail(r.failure) : r.success);
+  for (const conversationAvailable of [false, true]) console.log("asked next (conversation", conversationAvailable + "):", R.question({ branch: null, failedChoice: "default", failure: "x", conversationAvailable }).options.map((o) => o.label));
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

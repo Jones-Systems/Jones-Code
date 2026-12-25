@@ -1,0 +1,20 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+import { fixture, command, qualify, fixtureSql, run, driver, Effect } from "./lib.mts";
+await fixture(async ({ base, repo, worktree, input }: any) => {
+  // A user's own global excludes, named by ~/.gitconfig (core.excludesFile).
+  await NodeFSP.writeFile(NodePath.join(base, "excludes"), "*.swp\n.idea/\n");
+  await NodeFSP.writeFile(NodePath.join(base, "gitconfig"), `[core]\n\texcludesFile = ${NodePath.join(base, "excludes")}\n`);
+  await NodeFSP.writeFile(NodePath.join(worktree, ".tracked.swp"), "swap");
+  await NodeFSP.writeFile(NodePath.join(worktree, "tracked"), "edited\n");
+  const g = driver(base, { GIT_CONFIG_GLOBAL: NodePath.join(base, "gitconfig") });
+  const st: any = await Effect.runPromise(g.driver.execute({ operation: "", cwd: worktree, args: ["status", "--porcelain", "-uall"], allowNonZeroExit: true, timeoutMs: 10000 }));
+  console.log("user's own git status:", JSON.stringify(st.stdout));
+  const q = await qualify(input);
+  console.log("verdict", q.outcome, q.reasons, q.recoverability?.verdict, "selected", q.preservePlan?.selected);
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  const r = await run(f, { cause: "owner_action", projectRoot: repo, worktree, observe: Effect.succeed(input), preserve: { git: g.driver, host: "h" } });
+  console.log("retire", r.state, r.reasons, "exists", NodeFS.existsSync(worktree));
+  f.close();
+});

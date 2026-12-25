@@ -1,0 +1,22 @@
+// R2b: recreation in a partial (blobless) clone, where Git must fetch missing blobs to populate the checkout.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const { missingSource, recreate, knownRecreation } = await import("/home/user/wt/checkout/apps/server/src/jones/workspaceRecreation/Native.ts");
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r2b-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-c","commit.gpgsign=false","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+try {
+  const origin = path.join(root, "origin"), repo = path.join(root, "repo"), checkout = path.join(root, "checkout");
+  await fsp.mkdir(origin); git(origin, "init", "-qb", "main");
+  await fsp.writeFile(path.join(origin, "a"), "one\n"); git(origin, "add", "."); git(origin, "commit", "-qm", "one");
+  git(origin, "checkout", "-qb", "task"); await fsp.writeFile(path.join(origin, "a"), "two\n"); git(origin, "commit", "-qam", "two"); git(origin, "checkout", "-q", "main");
+  git(origin, "config", "uploadpack.allowFilter", "true"); git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(root, "clone", "-q", "--filter=blob:none", `file://${origin}`, repo);
+  // Same state as a checkout deleted before its blobs were fetched (or after `gc` in a blobless clone).
+  git(repo, "worktree", "add", "-q", "--no-checkout", checkout, "task");
+  await fsp.rm(checkout, { recursive: true });
+  const source = await missingSource(repo, checkout);
+  try { const r = await recreate({ cwd: repo, source, owner: "turn", alternatePath: path.join(root, "alt") }); console.log("recreated", r.path, (await fsp.readFile(path.join(checkout, "a"), "utf8")).trim()); }
+  catch (e) { console.log("failed:", e.reason, "| cause:", e.cause?.message?.split("\n").slice(1, 4).join(" / ")); }
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

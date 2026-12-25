@@ -1,0 +1,16 @@
+// What a packaged server starts: process.execPath is the desktop app or the t3 executable, not Node.
+import * as NodeFS from "node:fs";
+import { fixture, W } from "./lib.mts";
+const { recordCompletion, completionObservation } = await import(W + "CompletionObservation.ts");
+const dir = "/tmp/claude-0/s/643001522561/scratchpad/lifecycle";
+NodeFS.writeFileSync(dir + "/fake-app", `#!/bin/bash\necho "ELECTRON_RUN_AS_NODE=\${ELECTRON_RUN_AS_NODE-unset} args: $1 $2" >> ${dir}/fake-app.log\nexit 1\n`, { mode: 0o755 });
+NodeFS.rmSync(dir + "/fake-app.log", { force: true });
+process.env.ELECTRON_RUN_AS_NODE = "1"; // as DesktopBackendConfiguration.ts:602 starts the server
+const real = process.execPath;
+process.execPath = dir + "/fake-app";
+await fixture(async ({ worktree }: any) => {
+  const r = recordCompletion(completionObservation({ producer: "p", owner: "o", worktree, status: "succeeded", roots: [], lineage: {} }));
+  console.log(r);
+});
+process.execPath = real;
+console.log(NodeFS.readFileSync(dir + "/fake-app.log", "utf8"));

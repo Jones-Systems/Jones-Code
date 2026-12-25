@@ -1,0 +1,3 @@
+#!/bin/bash
+echo "ELECTRON_RUN_AS_NODE=${ELECTRON_RUN_AS_NODE-unset} args: $1 $2" >> /tmp/claude-0/s/643001522561/scratchpad/lifecycle/fake-app.log
+exit 1

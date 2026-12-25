@@ -1,0 +1,36 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+const W = "/home/user/wt/lifecycle/apps/server/src/jones/workspaceRetirement/";
+const { fixture, command } = await import(W + "Conformance.testkit.ts");
+const { qualify } = await import(W + "Qualification.ts");
+const { retire } = await import(W + "RetirementExecutor.ts");
+const { layer } = await import(W + "Receipts.ts");
+const { fixtureSql } = await import(W + "Retirement.testkit.ts");
+const Effect = await import("/home/user/wt/lifecycle/apps/server/node_modules/effect/dist/Effect.js").catch(()=>import(W+"../../../node_modules/effect/dist/Effect.js"));
+const SqlClient = await import("/home/user/wt/lifecycle/apps/server/node_modules/effect/dist/sql/SqlClient.js").catch((e)=>{console.log(e);return null});
+await fixture(async ({ base, repo, worktree, input }: any) => {
+  // tracked folder
+  await NodeFSP.mkdir(NodePath.join(worktree, "src"));
+  await NodeFSP.writeFile(NodePath.join(worktree, "src/a.txt"), "a\n");
+  await command(worktree, ["add", "src"]);
+  await command(worktree, ["commit", "-m", "src"]);
+  // own repository inside the tracked folder, with a commit and a stash-like unique object
+  const src = NodePath.join(worktree, "src");
+  await command(src, ["init", "-b", "inner"]);
+  await command(src, ["add", "."]);
+  await command(src, ["commit", "-m", "inner base"]);
+  await NodeFSP.writeFile(NodePath.join(src, "a.txt"), "UNIQUE WORK\n");
+  await command(src, ["commit", "-am", "unique inner commit"]);
+  await NodeFSP.writeFile(NodePath.join(src, "a.txt"), "a\n");
+  await command(src, ["commit", "-am", "back"]);
+  console.log("status:", JSON.stringify(await command(worktree, ["status", "--porcelain", "-uall"])));
+  const q = await qualify(input);
+  console.log("qualify", q.outcome, q.reasons);
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  const r: any = await Effect.runPromise(
+    retire({ cause: "sweep", projectRoot: repo, worktree, maxLevel: "branch-retained", admit: Effect.void, observe: Effect.succeed(input), revalidate: Effect.void, finalizeOutputs: () => Effect.void }).pipe(
+      Effect.provide(layer), Effect.provideService(SqlClient!.SqlClient, f.sql)));
+  console.log("retire", r.state, r.reasons, "exists:", NodeFS.existsSync(worktree));
+  f.close();
+});

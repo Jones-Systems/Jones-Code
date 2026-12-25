@@ -1,0 +1,49 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeFS from "node:fs";
+import * as Sqlite from "/home/user/wt/persist/apps/server/src/persistence/Sqlite.ts";
+import { makeRuntimeUseStore } from "/home/user/wt/persist/apps/server/src/jones/cleanup/RuntimeUseStore.ts";
+import { digest, canonical } from "/home/user/wt/persist/apps/server/src/jones/cleanup/RuntimeUseProtocol.ts";
+const n = Number(process.argv[2]);
+const file = `${import.meta.dirname}/uses.sqlite`;
+for (const s of ["", "-wal", "-shm"]) NodeFS.rmSync(file + s, { force: true });
+NodeFS.copyFileSync(`${import.meta.dirname}/base.sqlite`, file);
+const program = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const store = yield* makeRuntimeUseStore;
+  const make = (i: number) => ({
+    schema: "jones.workspace-runtime-use/v1" as const,
+    useId: `provider-open:v2:${digest(i % 900)}:${digest(i)}`,
+    canonicalPath: `/home/user/.t3/worktrees/project-${i % 12}/task-${i % 900}`,
+    threadId: `thread-${i % 900}`,
+    directoryIdentity: { version: 1 as const, device: "2049", inode: String(1_000_000 + i), birth: "1764547200000" },
+    actor: { kind: "provider_open" as const, provider: { sessionId: `session-${i % 900}`, instanceId: "claude", driver: "claudeAgent" } },
+    original: {
+      commandId: `command-${i}`, runId: `run-${i}`, attemptId: `attempt-${i}`, outboxReference: `effect-${i}`, nativeReference: null,
+      claim: { schema: "jones.workspace-runtime-outbox-claim/v1" as const, effectId: `effect-${i}`, commandId: `command-${i}`, threadId: `thread-${i % 900}`, workerId: "worker-1", attemptCount: 1, claimedAt: "2026-11-04T00:00:00.000Z", runId: `run-${i}`, attemptId: `attempt-${i}`, requestSha256: digest(i), nativeReference: null },
+    },
+  });
+  yield* sql.withTransaction(Effect.gen(function* () {
+    for (let i = 0; i < n; i++) yield* store.reserve(make(i));
+  }));
+  for (let round = 0; round < 3; round++) {
+    const start = performance.now();
+    const cpu = process.cpuUsage();
+    let lag = 0, last = performance.now();
+    const timer = setInterval(() => { const now = performance.now(); lag = Math.max(lag, now - last - 5); last = now; }, 5);
+    const pending = yield* store.pending();
+    clearInterval(timer);
+    const used = process.cpuUsage(cpu);
+    console.log({ n, pending: pending.length, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), maxLag: Math.round(lag) });
+  }
+  // how long another writer waits while pending() runs
+  const t = performance.now();
+  const [, waited] = yield* Effect.all([
+    store.pending(),
+    Effect.sleep("20 millis").pipe(Effect.andThen(Effect.gen(function* () { const s = performance.now(); yield* sql`UPDATE projection_projects SET title=title WHERE 0`; return performance.now() - s; }))),
+  ], { concurrency: 2 });
+  console.log({ otherWriterWaitMs: Math.round(waited), total: Math.round(performance.now() - t) });
+});
+await Effect.runPromise(program.pipe(Effect.provide(Sqlite.layerFromPath(file).pipe(Layer.provideMerge(NodeServices.layer)))) as any);

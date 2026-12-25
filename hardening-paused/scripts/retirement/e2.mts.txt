@@ -1,0 +1,22 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+import { fixture, command, qualify, fixtureSql, run, driver, Effect } from "./lib.mts";
+for (const mode of ["AD","MM","AM","MD"]) await fixture(async ({ base, repo, worktree, input }: any) => {
+  const p = NodePath.join(worktree, mode[0] === "A" ? "new.txt" : "tracked");
+  await NodeFSP.writeFile(p, "STAGED ONLY WORK\n");
+  await command(worktree, ["add", p]);
+  if (mode[1] === "D") await NodeFSP.unlink(p); else await NodeFSP.writeFile(p, "later version\n");
+  console.log(mode, JSON.stringify(await command(worktree, ["status", "--porcelain"])));
+  const q = await qualify(input);
+  console.log("  verdict", q.recoverability?.verdict, "selected", q.preservePlan?.selected, "deletions", q.preservePlan?.deletions, "excluded", q.preservePlan?.excluded);
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  const g = driver(base);
+  const r = await run(f, { cause: "owner_action", projectRoot: repo, worktree, observe: Effect.succeed(input), preserve: { git: g.driver, host: "h" } });
+  console.log("  retire", r.state, r.reasons, "exists", NodeFS.existsSync(worktree), r.preserve?.branch);
+  if (r.preserve) {
+    const found = await command(repo, ["log", "--all", "-S", "STAGED ONLY WORK", "--oneline"]);
+    console.log("  commits holding the staged text:", JSON.stringify(found));
+  }
+  f.close();
+});

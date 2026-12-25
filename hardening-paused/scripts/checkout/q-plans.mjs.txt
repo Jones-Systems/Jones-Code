@@ -1,0 +1,19 @@
+import { createRequire } from "node:module";
+const S = "/home/user/wt/checkout/apps/server/";
+const req = createRequire(S + "package.json"); const imp = (m) => import(req.resolve(m));
+const Effect = await imp("effect/Effect"), Layer = await imp("effect/Layer"), NodeServices = await imp("@effect/platform-node/NodeServices"), NodeCrypto = await imp("@effect/platform-node/NodeCrypto");
+const SqlClient = await imp("effect/sql/SqlClient");
+const M = await import(S + "src/persistence/Migrations.ts"), Sqlite = await import(S + "src/persistence/Sqlite.ts");
+const run = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  if (M.runMigrations) 0;
+  const plan = (name, q) => sql.unsafe("EXPLAIN QUERY PLAN " + q).pipe(Effect.map((rows) => console.log("\n" + name + "\n  " + rows.map((r) => r.detail).join("\n  "))), Effect.catch((e) => Effect.sync(() => console.log("\n" + name, "ERR", String(e.cause?.cause?.message ?? e.cause ?? e)))));
+  yield* plan("retiredSource", "SELECT s.state,r.receipt_json FROM jones_workspace_retirement_state s LEFT JOIN jones_workspace_retirement_receipts r ON r.receipt_id=s.receipt_id WHERE s.worktree='x'");
+  yield* plan("pending transition (every recreation)", "SELECT 1 FROM jones_workspace_lifecycle_transitions WHERE worktree='x' AND state!='confirmed' LIMIT 1");
+  yield* plan("preflight", "SELECT run.run_id FROM orchestration_v2_projection_runs AS run JOIN jones_prepared_start_checkouts AS witness ON witness.run_id = run.run_id WHERE run.thread_id='t' AND run.status='starting' AND json_type(run.payload_json,'$.startedAt')='null'");
+  yield* plan("resendable", "SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id='m' AND run_id='r' AND thread_id='t' AND role='user'");
+  yield* plan("snapshot", "SELECT t.thread_id FROM orchestration_v2_projection_threads AS t JOIN projection_projects AS p ON p.project_id=t.project_id WHERE t.thread_id='t' AND t.deleted_at IS NULL AND p.deleted_at IS NULL");
+  yield* plan("witness read", `SELECT 1 FROM jones_prepared_start_checkouts AS witness JOIN orchestration_command_receipts AS release ON release.command_id=witness.release_command_id JOIN orchestration_events AS start ON start.event_id=witness.release_event_id AND start.command_id=release.command_id LEFT JOIN orchestration_events AS scope INDEXED BY idx_orch_events_command_id ON release.command_type IN ('prepared-run.release') AND scope.command_id=release.command_id JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id='effect:'||release.command_id||':provider-turn.start:'||witness.run_id WHERE witness.run_id='r'`);
+  for (const t of ["jones_workspace_lifecycle_transitions", "jones_workspace_retirement_state", "jones_prepared_start_checkouts"]) { const r = yield* sql.unsafe(`SELECT name, sql FROM sqlite_master WHERE tbl_name='${t}'`); console.log("\n" + t + ": " + r.map((x) => x.name).join(", ")); }
+});
+await Effect.runPromise(run.pipe(Effect.provide(Sqlite.layerMemory), Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped));

@@ -1,0 +1,4 @@
+#!/bin/bash
+set -e; export PATH=/opt/node26/bin:$PATH; D=$1; mkdir -p $D/m; truncate -s 64M $D/a.img; truncate -s 8M $D/dummy.img; mkfs.ext4 -q $D/a.img
+L=$(losetup -f --show $D/a.img); mount $L $D/m; node $(dirname $0)/c3.mjs make $D/m; umount $D/m; losetup -d $L
+L0=$(losetup -f --show $D/dummy.img); L=$(losetup -f --show $D/a.img); mount $L $D/m; echo "remounted on $L (first device now $L0)"; node $(dirname $0)/c3.mjs check $D/m || true; umount $D/m; losetup -d $L; losetup -d $L0

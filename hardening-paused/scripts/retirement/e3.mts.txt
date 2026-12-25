@@ -1,0 +1,24 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+import { fixture, command, qualify, fixtureSql, retire, layer, SqlClient, Effect, driver, nativeWorktreeRemoval } from "./lib.mts";
+const Fiber = await import("/home/user/wt/lifecycle/apps/server/node_modules/effect/dist/Fiber.js");
+for (const mode of ["before-git","after-git"]) await fixture(async ({ base, repo, worktree, input }: any) => {
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  let started!: () => void; const ready = new Promise<void>((r) => (started = r));
+  const remove = Effect.gen(function* () {
+    if (mode === "after-git") yield* Effect.promise(() => command(repo, ["worktree", "remove", "--", worktree]));
+    started();
+    return yield* Effect.never;
+  });
+  const req = (remove?: any) => retire({ cause: "sweep", projectRoot: repo, worktree, maxLevel: "branch-retained", admit: Effect.void, observe: Effect.succeed(input), revalidate: Effect.void, finalizeOutputs: () => Effect.void, ...(remove ? { remove } : {}) }).pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql));
+  const fiber = Effect.runFork(req(remove));
+  await ready;
+  await Effect.runPromise(Fiber.interrupt(fiber)); // what a server shutdown does to a running sweep
+  console.log(mode, "receipt:", f.db.prepare("SELECT state FROM jones_workspace_retirement_receipts").get(), "state:", f.db.prepare("SELECT state FROM jones_workspace_retirement_state").get(), "checkout exists:", NodeFS.existsSync(worktree));
+  console.log("  reasons", JSON.parse(f.db.prepare("SELECT receipt_json FROM jones_workspace_retirement_receipts").get().receipt_json).reasons);
+  // next start of the server, same checkout
+  const next = await Effect.runPromise(req().pipe(Effect.result)) as any;
+  console.log("  next run:", next._tag, next._tag === "Failure" ? next.failure.reason : next.success.state);
+  f.close();
+});

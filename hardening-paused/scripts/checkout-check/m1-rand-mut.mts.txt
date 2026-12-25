@@ -1,0 +1,32 @@
+import { execFileSync } from "node:child_process"; import * as fs from "node:fs"; import * as np from "node:path"; import * as os from "node:os";
+const src = "/home/user/wt/check-a/apps/server/src/jones/workspaceInspection";
+const { makeBoundedGit, nul } = await import(`${src}/git.ts`); const { makeDisclosure, createOmissions } = await import(`${src}/disclosure.ts`);
+const main = await import(`${src}/inspect.ts`); const trial = await import(`${import.meta.dirname}/trial/inspect.mut.ts`);
+let seed = Number(process.argv[2] ?? 1); const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return Math.floor((seed / 0x7fffffff) * n) % n; };
+const top = fs.realpathSync(fs.mkdtempSync(np.join(os.tmpdir(), "m1-")));
+const genv = { PATH: process.env.PATH, HOME: top, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "F", GIT_COMMITTER_NAME: "F", GIT_AUTHOR_EMAIL: "f@example.invalid", GIT_COMMITTER_EMAIL: "f@example.invalid" };
+const names = ["a", "b.txt", "src", "Src", ".env", "node_modules", "x.log", "build", "key.pem", "a.txt", "a-b", "é", "z z", ".npmrc", "deep", "link", "sub"];
+let dirs = 0, same = 0, oracleOk = 0, countDiff = 0, shownEmpty = 0; const bad: string[] = [];
+for (let r = 0; r < 25; r++) {
+  const root = np.join(top, `r${r}`); fs.mkdirSync(root); const git = (...a: string[]) => execFileSync("git", ["-C", root, ...a], { env: genv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-qb", "main"); const all = new Set<string>([""]);
+  for (let i = 0; i < 60; i++) { let d = ""; const depth = 1 + rnd(4); for (let k = 0; k < depth; k++) { const nm = names[rnd(names.length)]!; const p = d ? `${d}/${nm}` : nm; const abs = np.join(root, p);
+      if (k === depth - 1) { try { if (rnd(12) === 0) fs.symlinkSync(rnd(2) ? "a" : "/etc", abs); else fs.writeFileSync(abs, "x"); } catch {} } else { try { fs.mkdirSync(abs); } catch {} if (!fs.lstatSync(abs).isDirectory()) break; all.add(p); d = p; } } }
+  if (rnd(2)) { git("add", "-Af"); git("commit", "-qm", "x", "--allow-empty"); }
+  fs.writeFileSync(np.join(root, ".gitignore"), ["*.log", "build/", rnd(2) ? "/src/*\n!/src/a" : "deep/", rnd(2) ? "Src" : ""].join("\n"));
+  if (rnd(3) === 0) { git("add", "-A"); for (const f of fs.readdirSync(root)) if (rnd(6) === 0 && f !== ".git") fs.rmSync(np.join(root, f), { recursive: true, force: true }); }
+  if (rnd(3) === 0) { const sub = np.join(root, "nested"); fs.mkdirSync(sub); execFileSync("git", ["-C", sub, "init", "-q"], { env: genv }); fs.writeFileSync(np.join(sub, "f"), "x"); all.add("nested"); }
+  const checkout = { root, head: null, branch: "main", detached: false, checkoutId: "x", threadIds: [] };
+  for (const path of all) {
+    const denied = rnd(4) === 0 ? [np.join(root, "a")] : [];
+    const run = async (mod: any, offset = 0): Promise<any> => { const g = makeBoundedGit(performance.now() + 12000, new AbortController().signal, 2500);
+      try { const o = await mod.read(g, checkout, { threadId: "t", checkoutId: "x", path, limit: 5, offset }, denied); return o; } catch (e: any) { return { threw: e.message.split("\n")[0].slice(0, 80) }; } };
+    const pages = async (mod: any) => { const first = await run(mod); const entries = [...(first.entries ?? [])]; let next = first.nextOffset; while (next) { const p = await run(mod, next); entries.push(...(p.entries ?? [])); next = p.nextOffset; } return { kind: first.kind, threw: first.threw, path: first.path, entries, omit: first.omissions }; };
+    const a = await pages(main), b = await pages(trial); dirs++;
+    const strip = ({ omit, ...rest }: any) => JSON.stringify(rest);
+    if (strip(a) === strip(b)) same++; else bad.push(`r${r} ${JSON.stringify(path)}\n  main ${strip(a)}\n  trial ${strip(b)}`);
+    if (JSON.stringify([...(a.omit ?? [])].sort((x: any, y: any) => (x.reason < y.reason ? -1 : 1))) !== JSON.stringify([...(b.omit ?? [])].sort((x: any, y: any) => (x.reason < y.reason ? -1 : 1)))) countDiff++;
+    if (b.entries.length) shownEmpty++;
+  } }
+console.log({ dirs, same, differ: bad.length, omissionCountsDiffer: countDiff, withEntries: shownEmpty }); for (const x of bad.slice(0, 5)) console.log(x);
+fs.rmSync(top, { recursive: true, force: true });

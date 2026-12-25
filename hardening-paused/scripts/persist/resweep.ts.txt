@@ -1,0 +1,48 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect"; import * as Layer from "effect/Layer"; import * as DateTime from "effect/DateTime";
+import * as SqlClient from "effect/sql/SqlClient"; import * as NodeFS from "node:fs"; import * as CP from "node:child_process"; import * as NodePath from "node:path";
+import * as Sqlite from "/home/user/wt/persist/apps/server/src/persistence/Sqlite.ts";
+import * as Receipts from "/home/user/wt/persist/apps/server/src/orchestration-v2/CommandReceiptStore.ts";
+import { makeRuntimeUseStore } from "/home/user/wt/persist/apps/server/src/jones/cleanup/RuntimeUseStore.ts";
+import { makeDeletionAdmission } from "/home/user/wt/persist/apps/server/src/jones/cleanup/DeletionAdmission.ts";
+import { digest } from "/home/user/wt/persist/apps/server/src/jones/cleanup/RuntimeUseProtocol.ts";
+const D = 20, USES = Number(process.argv[2]), WORKTREES = 40;
+const file = `${import.meta.dirname}/resweep.sqlite`;
+for (const s of ["", "-wal", "-shm"]) NodeFS.rmSync(file + s, { force: true });
+NodeFS.copyFileSync(`${import.meta.dirname}/base.sqlite`, file);
+const at = "2026-10-07T00:00:00.000Z";
+const rules = { worktreeKeepWhen: "uncommitted-changes", worktreeSettledScope: "branch-retained", worktreeCoveredDiscard: [], worktreeRegenerableDiscard: true, worktreeAfterDays: null, worktreeSettledAfterDays: null, worktreeOnDelete: true, worktreeOnMerge: false, worktreeUnchanged: false } as never;
+// real repository with 40 registered worktrees, for the git half of one observation
+const repo = `${import.meta.dirname}/repo`; NodeFS.rmSync(repo, { recursive: true, force: true }); NodeFS.rmSync(repo + "-wt", { recursive: true, force: true });
+const git = (...a: string[]) => CP.execFileSync("git", a, { cwd: NodeFS.existsSync(repo) ? repo : import.meta.dirname, stdio: ["ignore", "pipe", "ignore"] }).toString();
+NodeFS.mkdirSync(repo); git("init", "-q", "-b", "main"); git("-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-q", "--allow-empty", "-m", "x");
+for (let i = 0; i < WORKTREES; i++) git("worktree", "add", "-q", "-b", `t3code/task-${i}-with-a-usual-name`, `${repo}-wt/t3code-task-${i}-with-a-usual-name`);
+let s = performance.now(); let listed = "";
+for (let i = 0; i < 10; i++) { git("rev-parse", "--path-format=absolute", "--git-common-dir"); listed = git("worktree", "list", "--porcelain", "-z"); }
+const gitMs = ((performance.now() - s) / 10) * 2;
+const entries = listed.slice(0, -2).split("\0\0").map((r) => { const f = r.split("\0"); return { path: f[0]!.slice(9), head: f[1]!.slice(5), branch: f[2]!.slice(7), bare: false }; });
+const program = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient; const receipts = yield* Receipts.CommandReceiptStoreV2; const owner = yield* makeDeletionAdmission; const store = yield* makeRuntimeUseStore;
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','s',${repo},'[]',${at},${at})`;
+  const obs: any[] = [];
+  for (let d = 0; d < D; d++) {
+    const id = `t-${d}`, path = `${repo}-wt/gone-${d}`;
+    const payload = JSON.stringify({ id, projectId: "p", createdAt: at, deletedAt: at, worktreePath: path, branch: `b${d}`, title: "x".repeat(200) });
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,deleted_at,payload_json) VALUES(${id},'p','s','codex','local','default',${at},${at},${at},${payload})`;
+    for (const [o, t] of [[1, "thread.created"], [2, "thread.deleted"]] as const) yield* sql`INSERT INTO orchestration_events(sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json,application_event_version) VALUES(${d * 2 + o},${`e${d}-${o}`},'thread',${id},${o},${t},${at},${o === 2 ? `c${d}` : null},'client',${payload},'{}',2)`;
+    yield* receipts.upsert({ commandId: `c${d}` as never, threadId: id as never, commandType: "thread.delete", acceptedAt: DateTime.makeUnsafe(at), resultSequence: d * 2 + 2, status: "accepted", error: null });
+    const input = { threadId: id as never, target: { projectId: "p" as never, projectRoot: repo, path, branch: `b${d}`, force: false }, rules, currentRules: Effect.succeed(rules), currentLive: Effect.succeed(true) };
+    const a = yield* owner.start(input as never);
+    const reg = { status: "complete" as const, projectRoot: repo, gitCommonDirectory: `${repo}/.git`, entries };
+    const absent = { registration: reg, filesystem: { status: "absent" as const, path } };
+    obs.push({ version: 1, start: a.start, startOrdinal: 0, operation: { kind: "reconciled", completion: "unknown" }, before: absent, after: absent, observedAt: DateTime.formatIso(yield* DateTime.now) });
+    yield* owner.qualify(obs.at(-1));
+  }
+  yield* sql.withTransaction(Effect.gen(function* () { for (let i = 0; i < USES; i++) yield* store.reserve({ schema: "jones.workspace-runtime-use/v1", useId: `u${i}:${digest(i)}`, canonicalPath: `/w/${i % 700}`, threadId: `x${i % 700}`, directoryIdentity: { version: 1, device: "1", inode: String(i), birth: "b" }, actor: { kind: "provider_open", provider: { sessionId: `s${i}`, instanceId: "claude", driver: "claudeAgent" } }, original: { commandId: null, runId: null, attemptId: null, outboxReference: null, nativeReference: null, claim: null } }); }));
+  const size = () => sql<{ n: number; b: number }>`SELECT count(*) AS n, sum(length(observation_json)) AS b FROM jones_deletion_worktree_observations`;
+  const [before] = yield* size(); const t = performance.now();
+  for (const o of obs) yield* owner.qualify(o);
+  const ms = performance.now() - t; const [after] = yield* size();
+  console.log({ completedDeletions: D, uses: USES, registeredWorktrees: WORKTREES, writerMsPerDeletionPerSweep: Math.round(ms / D), gitMsPerDeletionPerSweep: Math.round(gitMs), rowsAddedPerSweep: after!.n - before!.n, bytesPerRow: Math.round((after!.b - before!.b) / D) });
+});
+await Effect.runPromise(program.pipe(Effect.provide(Receipts.layer.pipe(Layer.provideMerge(Sqlite.layerFromPath(file)), Layer.provideMerge(NodeServices.layer)))) as any);

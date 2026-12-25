@@ -1,0 +1,14 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+const root = "/home/user/wt/lifecycle";
+for (let k = 0; k < 3; k++) {
+const t = performance.now();
+const index = NodeChildProcess.execFileSync("git", ["-C", root, "ls-files", "--stage", "-z"], { maxBuffer: 1e9 }).toString().split("\0").filter(Boolean);
+const t1 = performance.now();
+const folders = new Set<string>();
+for (const line of index) { let f = NodePath.posix.dirname(line.slice(line.indexOf("\t") + 1)); while (f !== "." && !folders.has(f)) { folders.add(f); f = NodePath.posix.dirname(f); } }
+let n = 0;
+for (const f of folders) try { await NodeFSP.lstat(NodePath.join(root, f, ".git")); n++; } catch {}
+console.log("ls-files (already run today)", Math.round(t1 - t), "ms; added check", Math.round(performance.now() - t1), "ms for", folders.size, "folders; hits", n);
+}

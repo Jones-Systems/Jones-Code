@@ -1,0 +1,164 @@
+diff --git a/apps/server/src/jones/workspaceRecreation/Recovery.test.ts b/apps/server/src/jones/workspaceRecreation/Recovery.test.ts
+index cb8816538..c59b9ca36 100644
+--- a/apps/server/src/jones/workspaceRecreation/Recovery.test.ts
++++ b/apps/server/src/jones/workspaceRecreation/Recovery.test.ts
+@@ -1,4 +1,6 @@
++// oxlint-disable effecttsgo/node-builtin-import -- The filter fixture edits real files in its own unique root.
+ import { assert, it } from "@effect/vitest";
++import * as NodeFSP from "node:fs/promises";
+ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
+ import * as Effect from "effect/Effect";
+@@ -13,6 +15,33 @@ import * as Recovery from "./Recovery.ts";
+ const fixtureGit = (cwd: string, ...args: string[]) =>
+   Effect.promise(async () => (await git(cwd, args)).toString().trim());
+ 
++const workflowLayer = (f: { readonly repo: string; readonly root: string }) =>
++  Layer.effect(
++    GitWorkflow.GitWorkflowService,
++    Effect.map(GitVcsDriver.GitVcsDriver, (native) =>
++      GitWorkflow.GitWorkflowService.of({
++        hasCommit: ({ cwd, refName }: { cwd: string; refName: string }) =>
++          native
++            .execute({
++              cwd,
++              operation: "fixture.hasCommit",
++              args: ["rev-parse", "--verify", `${refName}^{commit}`],
++              allowNonZeroExit: true,
++            })
++            .pipe(Effect.map(({ exitCode }) => exitCode === 0)),
++        resolvePrimaryRemoteName: native.resolvePrimaryRemoteName,
++        resolveDefaultBranchName: native.resolveDefaultBranchName,
++        resolveWorktreeBaseRemote: native.resolveWorktreeBaseRemote,
++        fetchWorktreeBaseCommit: native.fetchWorktreeBaseCommit,
++        createWorktree: native.createWorktree,
++      } as GitWorkflow.GitWorkflowService["Service"]),
++    ),
++  ).pipe(
++    Layer.provide(
++      GitVcsDriver.layer.pipe(Layer.provide(ServerConfig.layerTest(f.repo, `${f.root}/state`))),
++    ),
++  );
++
+ it.effect.each(["behind", "remote-only", "diverged", "new-default"] as const)(
+   "prepares a recovery worktree against fresh remote evidence (%s)",
+   (state) =>
+@@ -50,31 +79,7 @@ it.effect.each(["behind", "remote-only", "diverged", "new-default"] as const)(
+       if (state === "remote-only") yield* fixtureGit(f.repo, "branch", "-d", "task");
+       assert.equal(yield* fixtureGit(f.repo, "rev-parse", trackingRef), f.source.head);
+ 
+-      const workflow = Layer.effect(
+-        GitWorkflow.GitWorkflowService,
+-        Effect.map(GitVcsDriver.GitVcsDriver, (native) =>
+-          GitWorkflow.GitWorkflowService.of({
+-            hasCommit: ({ cwd, refName }: { cwd: string; refName: string }) =>
+-              native
+-                .execute({
+-                  cwd,
+-                  operation: "fixture.hasCommit",
+-                  args: ["rev-parse", "--verify", `${refName}^{commit}`],
+-                  allowNonZeroExit: true,
+-                })
+-                .pipe(Effect.map(({ exitCode }) => exitCode === 0)),
+-            resolvePrimaryRemoteName: native.resolvePrimaryRemoteName,
+-            resolveDefaultBranchName: native.resolveDefaultBranchName,
+-            resolveWorktreeBaseRemote: native.resolveWorktreeBaseRemote,
+-            fetchWorktreeBaseCommit: native.fetchWorktreeBaseCommit,
+-            createWorktree: native.createWorktree,
+-          } as GitWorkflow.GitWorkflowService["Service"]),
+-        ),
+-      ).pipe(
+-        Layer.provide(
+-          GitVcsDriver.layer.pipe(Layer.provide(ServerConfig.layerTest(f.repo, `${f.root}/state`))),
+-        ),
+-      );
++      const workflow = workflowLayer(f);
+       const result = yield* Effect.gen(function* () {
+         const recovery = yield* Recovery.make;
+         return yield* recovery.attach({
+@@ -109,3 +114,85 @@ it.effect.each(["behind", "remote-only", "diverged", "new-default"] as const)(
+       }
+     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+ );
++
++it.effect(
++  "restores a branch whose newer commits change a file the user's Git settings filter",
++  () =>
++    Effect.gen(function* () {
++      const f = yield* Effect.acquireRelease(Effect.promise(acquireNativeFixture), (f) =>
++        Effect.promise(() => releaseNativeFixture(f)),
++      );
++      const userConfig = `${f.root}/gitconfig`;
++      yield* Effect.promise(() =>
++        NodeFSP.writeFile(
++          userConfig,
++          '[filter "large"]\n\tclean = sed s/content/pointer/\n\tsmudge = sed s/pointer/content/\n',
++        ),
++      );
++      const previous = process.env.GIT_CONFIG_GLOBAL;
++      process.env.GIT_CONFIG_GLOBAL = userConfig;
++      yield* Effect.addFinalizer(() =>
++        Effect.sync(() => {
++          if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
++          else process.env.GIT_CONFIG_GLOBAL = previous;
++        }),
++      );
++      const publish = (cwd: string, text: string) =>
++        Effect.gen(function* () {
++          yield* Effect.promise(() => NodeFSP.writeFile(`${cwd}/asset.bin`, text));
++          yield* fixtureGit(cwd, "add", ".");
++          yield* fixtureGit(
++            cwd,
++            "-c",
++            "user.name=Fixture",
++            "-c",
++            "user.email=fixture@example.invalid",
++            "commit",
++            "-qm",
++            text,
++          );
++        });
++      yield* Effect.promise(() =>
++        NodeFSP.writeFile(`${f.checkout}/.gitattributes`, "*.bin filter=large\n"),
++      );
++      yield* publish(f.checkout, "pointer one\n");
++      const remote = `${f.root}/remote.git`;
++      const publisher = `${f.root}/publisher`;
++      yield* fixtureGit(f.repo, "clone", "--bare", "--quiet", ".", remote);
++      yield* fixtureGit(f.repo, "remote", "add", "origin", remote);
++      yield* fixtureGit(f.repo, "clone", "--quiet", "--branch", "task", remote, publisher);
++      yield* publish(publisher, "pointer two\n");
++      yield* fixtureGit(publisher, "push", "--quiet", "origin", "task");
++      yield* fixtureGit(f.repo, "worktree", "remove", "--force", f.checkout);
++
++      const recovery = yield* Recovery.make.pipe(Effect.provide(workflowLayer(f)));
++      const attach = (runId: string) =>
++        recovery
++          .attach({
++            cwd: f.repo,
++            worktreePath: f.checkout,
++            runId,
++            branch: "task",
++            choice: "branch",
++            hold: () => Effect.void,
++          })
++          .pipe(Effect.result);
++      const result = yield* attach("first");
++      if (result._tag === "Failure") {
++        // A failed restore must not leave a checkout that keeps the branch from the next one.
++        const next = yield* attach("next");
++        assert.fail(
++          [result, next]
++            .map((attempt) =>
++              attempt._tag === "Failure" ? Recovery.failureDetail(attempt.failure) : "restored",
++            )
++            .concat(yield* fixtureGit(f.repo, "worktree", "list", "--porcelain"))
++            .join("\n"),
++        );
++      }
++      assert.equal(
++        yield* Effect.promise(() => NodeFSP.readFile(`${result.success.path}/asset.bin`, "utf8")),
++        "content two\n",
++      );
++    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
++);

@@ -1,0 +1,291 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Task-only real SQLite service connections; no native runtime or Git effect.
+import * as NodePath from "node:path";
+import assert from "node:assert";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import {
+  CommandId,
+  EventId,
+  NodeId,
+  ThreadId,
+  ProjectId,
+  ProviderSessionId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { WorktreeCleanupRules } from "@t3tools/contracts/settings";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Option from "effect/Option";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as EventSink from "/home/user/wt/persist/apps/server/src/orchestration-v2/EventSink.ts";
+import * as EventStore from "/home/user/wt/persist/apps/server/src/orchestration-v2/EventStore.ts";
+import * as ProjectStore from "/home/user/wt/persist/apps/server/src/orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "/home/user/wt/persist/apps/server/src/orchestration-v2/ProjectionStore.ts";
+import * as Outbox from "/home/user/wt/persist/apps/server/src/orchestration-v2/EffectOutbox.ts";
+import * as Receipts from "/home/user/wt/persist/apps/server/src/orchestration-v2/CommandReceiptStore.ts";
+import { CodexProviderCapabilities } from "/home/user/wt/persist/apps/server/src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { runMigrations } from "/home/user/wt/persist/apps/server/src/persistence/Migrations.ts";
+import type { DeletionWorktreeRemovalStartV1 } from "/home/user/wt/persist/apps/server/src/jones/cleanup/DeletionWorktreeRemovalTypes.ts";
+import { DeletionAdmissionError } from "/home/user/wt/persist/apps/server/src/jones/cleanup/DeletionAdmission.ts";
+
+import * as Cause from "effect/Cause";
+import * as ProjectionMaintenance from "/home/user/wt/persist/apps/server/src/orchestration-v2/ProjectionMaintenance.ts";
+const LIVE = true;
+const isEventSinkWriteError = Schema.is(EventSink.EventSinkWriteError);
+const isDeletionAdmissionError = Schema.is(DeletionAdmissionError);
+
+const threadId = ThreadId.make("writer-fence-original");
+const projectId = ProjectId.make("writer-fence-project");
+const commandId = CommandId.make("writer-fence-delete");
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "synthetic-only" };
+const target = {
+  projectId,
+  projectRoot: "/synthetic/project",
+  path: "/synthetic/worktrees/original",
+  branch: "original",
+  force: false,
+};
+const workspace = target.path;
+const rules: WorktreeCleanupRules = {
+  worktreeSettledScope: "branch-retained" as const,
+  worktreeCoveredDiscard: [],
+  worktreeRegenerableDiscard: true,
+  worktreeKeepWhen: "uncommitted-changes",
+  worktreeAfterDays: null,
+  worktreeSettledAfterDays: null,
+  worktreeOnDelete: true,
+  worktreeOnMerge: false,
+  worktreeUnchanged: false,
+};
+type Services =
+  | SqlClient.SqlClient
+  | EventSink.EventSinkV2
+  | ProjectionStore.ProjectionStoreV2
+  | ProjectStore.ProjectStoreV2
+  | Outbox.EffectOutboxV2
+  | Receipts.CommandReceiptStoreV2;
+const fixture = <A, E>(
+  test: (input: {
+    readonly original: Effect.Success<
+      ReturnType<ProjectionStore.ProjectionStoreV2["Service"]["getThread"]>
+    >;
+    readonly now: DateTime.Utc;
+    readonly start: DeletionWorktreeRemovalStartV1;
+    readonly second: <B, F>(effect: Effect.Effect<B, F, Services>) => Effect.Effect<B, F>;
+  }) => Effect.Effect<A, E, Services>,
+  seedOldEffects = false,
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "deletion-writer-fence-" });
+      const dbPath = NodePath.join(root, "statev2.sqlite");
+      const sqlLayer = NodeSqliteClient.layer({ filename: dbPath });
+      const initialized = Layer.effectDiscard(runMigrations()).pipe(Layer.provideMerge(sqlLayer));
+      const services = <E, R>(persistence: Layer.Layer<SqlClient.SqlClient, E, R>) =>
+        EventSink.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              EventStore.layer,
+              ProjectStore.layer,
+              ProjectionStore.layer,
+              Outbox.layer,
+              Receipts.layer,
+            ).pipe(Layer.provideMerge(persistence)),
+          ),
+        );
+      return yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const receipts = yield* Receipts.CommandReceiptStoreV2;
+        const now = yield* DateTime.now;
+        const iso = DateTime.formatIso(now);
+        yield* sql.withTransaction(
+          projects.apply({
+            sequence: 1,
+            eventId: EventId.make("runtime-use-project-event"),
+            aggregateKind: "project",
+            aggregateId: projectId,
+            occurredAt: iso,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            type: "project.created",
+            payload: {
+              projectId,
+              title: "Synthetic runtime use",
+              workspaceRoot: target.projectRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: iso,
+              updatedAt: iso,
+            },
+          }),
+        );
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("runtime-use-thread-event"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: threadId,
+                projectId,
+                title: "Synthetic runtime use",
+                createdBy: "user",
+                creationSource: "web",
+                providerInstanceId: instanceId,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                worktreePath: workspace,
+                branch: target.branch,
+                activeProviderThreadId: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: threadId,
+                },
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            },
+          ],
+        });
+
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("writer-stopped-session"),
+              type: "provider-session.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: ProviderSessionId.make("writer-shared-session"),
+                providerInstanceId: instanceId,
+                driver: ProviderDriverKind.make("codex"),
+                status: "ready",
+                cwd: workspace,
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilities,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+            },
+          ],
+        });
+        const original = yield* projections.getThread(threadId);
+        if (seedOldEffects) {
+          const foreign = ThreadId.make("retention-foreign-thread");
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make("retention-foreign-birth"),
+                type: "thread.created",
+                threadId: foreign,
+                occurredAt: now,
+                payload: {
+                  ...original,
+                  id: foreign,
+                  worktreePath: "/synthetic/unrelated",
+                  lineage: {
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                    rootThreadId: foreign,
+                  },
+                },
+              },
+            ],
+          });
+          const outbox = yield* Outbox.EffectOutboxV2;
+          for (const [id, owner] of [
+            ["reserved-old-effect", threadId],
+            ["unrelated-old-effect", foreign],
+          ] as const) {
+            yield* outbox.enqueue([
+              {
+                id,
+                commandId: CommandId.make(`synthetic-${id}`),
+                threadId: owner,
+                request: { type: "terminal.cleanup" },
+              },
+            ]);
+            const claim = yield* outbox.claimNext({ workerId: "synthetic-no-native-worker" });
+            assert.ok(Option.isSome(claim));
+            if (Option.isNone(claim))
+              return yield* Effect.die("Expected actual metadata-only claim");
+            assert.strictEqual(claim.value.id, id);
+            assert.ok(
+              yield* outbox.succeed({ effectId: id, workerId: "synthetic-no-native-worker" }),
+            );
+          }
+          // Retention fixture only: a timestamp is never physical retirement evidence.
+          const old = DateTime.formatIso(DateTime.subtractDuration(now, Duration.days(8)));
+          yield* sql`UPDATE orchestration_v2_effect_outbox SET completed_at=${old} WHERE effect_id IN ('reserved-old-effect','unrelated-old-effect')`;
+        }
+        const deleted = yield* eventSink.write({
+          commandId,
+          events: [
+            {
+              id: EventId.make("writer-original-delete"),
+              type: "thread.deleted",
+              threadId,
+              occurredAt: now,
+              payload: { ...original, deletedAt: now, updatedAt: now },
+            },
+            ...(LIVE ? [{ id: EventId.make("delete-detach"), type: "provider-session.detached" as const, threadId, driver: ProviderDriverKind.make("codex"), providerInstanceId: instanceId, occurredAt: now, payload: { providerSessionId: ProviderSessionId.make("writer-shared-session"), detachedAt: now, reason: "Thread deleted." } }] : []),
+          ],
+        });
+        const last = deleted.at(-1);
+        if (last === undefined) return yield* Effect.die("Expected actual deletion event");
+        yield* receipts.upsert({
+          commandId,
+          threadId,
+          commandType: "thread.delete",
+          acceptedAt: now,
+          resultSequence: last.sequence,
+          status: "accepted",
+          error: null,
+        });
+
+        // What ProviderSessionManager.writeReleasedSessionEvents appends when the detach effect
+        // releases the runtime: no command ID, persisted through the last detached thread.
+        yield* eventSink.write({ events: [
+          { id: EventId.make("release-status"), type: "provider-session.updated", threadId, occurredAt: now, payload: { id: ProviderSessionId.make("writer-shared-session"), providerInstanceId: instanceId, driver: ProviderDriverKind.make("codex"), status: "stopped", cwd: workspace, model: modelSelection.model, capabilities: CodexProviderCapabilities, createdAt: now, updatedAt: now, lastError: null } },
+          ...(LIVE ? [{ id: EventId.make("release-detach"), type: "provider-session.detached" as const, threadId, driver: ProviderDriverKind.make("codex"), providerInstanceId: instanceId, occurredAt: now, payload: { providerSessionId: ProviderSessionId.make("writer-shared-session"), detachedAt: now } }] : []),
+        ] });
+        const show = (label: string) => Effect.gen(function* () { console.log(label, yield* sql`SELECT sequence,event_id,event_type,command_id FROM orchestration_events WHERE stream_id=${threadId} ORDER BY sequence`); });
+        yield* show("before purge");
+        const attempt = (label: string) => Effect.gen(function* () {
+          const exit = yield* Effect.exit(eventSink.startDeletionWorktreeRemoval!({ threadId, target, rules, currentRules: Effect.succeed(rules), currentLive: Effect.succeed(true) }));
+          console.log(label, exit._tag, exit._tag === "Failure" ? (Cause.squash(exit.cause) as any).cause?.reason : exit.value.status);
+        });
+        if (process.env.PURGE_FIRST !== "0") {
+          const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          console.log("purged rows", yield* maintenance.purgeDeletedThread(threadId));
+          yield* show("after purge");
+        }
+        yield* attempt("startDeletionWorktreeRemoval");
+      }).pipe(Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provideMerge(services(initialized)))));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+await Effect.runPromise(fixture(undefined as never) as never);

@@ -1,0 +1,20 @@
+import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+import { fixture, command, fixtureSql, retire, layer, SqlClient, Effect } from "./lib.mts";
+const Fiber = await import("/home/user/wt/lifecycle/apps/server/node_modules/effect/dist/Fiber.js");
+for (const at of [1, 2, 3]) await fixture(async ({ base, repo, worktree, input }: any) => {
+  const f = await fixtureSql(NodePath.join(base, "x.sqlite3"));
+  let started!: () => void; const ready = new Promise<void>((r) => (started = r));
+  let calls = 0, removals = 0;
+  const observe = Effect.promise(async () => { if (++calls === at) { started(); await new Promise((r) => setTimeout(r, 200)); } return input; });
+  const req = () => retire({ cause: "owner_action", projectRoot: repo, worktree, maxLevel: "branch-retained", admit: Effect.void, observe, revalidate: Effect.void, finalizeOutputs: () => Effect.void,
+    remove: Effect.promise(async () => { removals++; await command(repo, ["worktree", "remove", "--", worktree]); }) }).pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql));
+  const t0 = performance.now();
+  const fiber = Effect.runFork(req());
+  await ready;
+  await Effect.runPromise(Fiber.interrupt(fiber));
+  console.log("interrupt during observation", at, "->", Math.round(performance.now() - t0) + "ms", f.db.prepare("SELECT state FROM jones_workspace_retirement_receipts").all().map((r: any) => r.state), "removal ran:", removals, "checkout exists:", NodeFS.existsSync(worktree));
+  const next = await Effect.runPromise(req().pipe(Effect.result)) as any;
+  console.log("  next run:", next._tag, next._tag === "Failure" ? next.failure.reason : next.success.state);
+  f.close();
+});

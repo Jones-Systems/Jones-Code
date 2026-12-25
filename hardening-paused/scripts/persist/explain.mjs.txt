@@ -1,0 +1,13 @@
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(import.meta.dirname + "/events.sqlite");
+const q = (label, sql, ...p) => {
+  console.log("\n#", label);
+  for (const r of db.prepare("EXPLAIN QUERY PLAN " + sql).all(...p)) console.log("  ", r.detail);
+  const st = db.prepare(sql); st.all(...p);
+  const s = performance.now(); for (let i = 0; i < 5; i++) st.all(...p); console.log("   ms", ((performance.now() - s) / 5).toFixed(3));
+};
+for (const t of ["thread-7", "thread-8"]) {
+  q("ApplicationBirth " + t, `SELECT event_id, sequence, payload_json FROM orchestration_events WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ? AND event_type = 'thread.created' ORDER BY sequence DESC LIMIT 1`, t);
+  q("DeletionAdmission deleted " + t, `SELECT event_id,sequence,command_id,payload_json FROM orchestration_events WHERE stream_id=? AND application_event_version=2 AND aggregate_kind='thread' AND event_type='thread.deleted' ORDER BY sequence DESC LIMIT 1`, t);
+}
+q("readAgentEvents by eventId", `SELECT sequence FROM orchestration_events WHERE sequence > ? AND sequence <= ? AND (application_event_version = 2 AND aggregate_kind = 'thread') AND 1 = 1 AND (event_id = ?) ORDER BY sequence ASC LIMIT ?`, 0, 9e15, "e-5000", 500);

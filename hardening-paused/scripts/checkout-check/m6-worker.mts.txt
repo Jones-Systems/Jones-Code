@@ -1,0 +1,60 @@
+// Drives the real compute worker process: parent supervisor, FD4 pipe, real Git, real finder.
+const src = `${process.env.WT ?? "/home/user/wt/check-a"}/apps/server/src`;
+process.argv[1] = `${src}/bin.ts`;
+const { execFileSync } = await import("node:child_process");
+const fs = await import("node:fs"); const np = await import("node:path"); const os = await import("node:os");
+const Effect = await import("effect/Effect"); const Layer = await import("effect/Layer");
+const NodeServices = await import("@effect/platform-node/NodeServices");
+const ServerConfig = await import(`${src}/config.ts`);
+const ServerCompute = await import(`${src}/jones/serverCompute/ServerCompute.ts`);
+const SearchGitProbe = await import(`${src}/jones/workspace/SearchGitProbe.ts`);
+const VcsProcess = await import(`${src}/vcs/VcsProcess.ts`);
+const scenario = process.argv[2];
+const files = Number(process.env.FILES ?? 12000);
+const dir = fs.realpathSync(fs.mkdtempSync(np.join(os.tmpdir(), "m6w-")));
+const cwd = np.join(dir, "repo"); fs.mkdirSync(cwd);
+const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "0" };
+const git = (...a: string[]) => execFileSync("git", a, { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+git("init", "-qb", "main");
+for (let i = 0; i < files; i++) { const d = np.join(cwd, `d${i % 60}`); if (i < 60) fs.mkdirSync(d); fs.writeFileSync(np.join(d, `f${i}.ts`), `const filler${i} = ${i};\n`.repeat(200)); }
+fs.writeFileSync(np.join(cwd, "tracked.txt"), "needle here\n");
+fs.writeFileSync(np.join(cwd, "local.txt"), "needle local\n");
+fs.writeFileSync(np.join(cwd, ".gitignore"), "local.txt\nlinked.txt\n");
+if (scenario === "tracklink") fs.symlinkSync("tracked.txt", np.join(cwd, "CLAUDE.txt"));
+if (scenario === "norepo") { fs.rmSync(np.join(cwd, ".git"), { recursive: true }); fs.symlinkSync("tracked.txt", np.join(cwd, "CLAUDE.txt")); }
+let rules = "!local.txt\n";
+if (scenario === "link") { fs.symlinkSync("tracked.txt", np.join(cwd, "linked.txt")); rules += "!linked.txt\n"; }
+if (scenario === "big") rules += "# pad\n".repeat(12000);
+if (scenario === "rulelink") { fs.writeFileSync(np.join(cwd, "rules"), rules); fs.symlinkSync("rules", np.join(cwd, ".ignore")); }
+else fs.writeFileSync(np.join(cwd, ".ignore"), rules);
+const events: string[] = [];
+const log = (e: any) => { const s = JSON.stringify(e); if (/exit|retire|fault|crash|spawn|start/i.test(s)) events.push(s.slice(0, 160)); };
+const search = { query: "needle", limit: 50, caseSensitive: true, wholeWord: false, useRegex: false };
+const paths = Effect.gen(function* () {
+  const compute = yield* ServerCompute.ServerCompute;
+  const handle = yield* compute.acquireLogical({ cwd, variant: "paths" });
+  for (const [op, input] of [["list", undefined], ["search", { query: "txt", limit: 20 }], ["list", undefined]] as any) {
+    const r: any = yield* compute.run(handle, op, input).pipe(Effect.result);
+    console.log("  " + op + ": " + (r._tag === "Success" ? "ok entries=" + r.success.entries.length + " " + JSON.stringify(r.success.entries.map((e: any) => e.path).filter((p: string) => !p.startsWith("d"))) : "FAILED reason=" + r.failure.reason));
+  }
+});
+const program = process.env.VARIANT === "paths" ? paths : Effect.gen(function* () {
+  const compute = yield* ServerCompute.ServerCompute;
+  const handle = yield* compute.acquireLogical({ cwd, variant: "content" });
+  if (scenario === "edit") fs.writeFileSync(np.join(cwd, ".ignore"), "");
+  if (scenario === "gone") fs.rmSync(np.join(cwd, "local.txt"));
+  for (let i = 0; i < Number(process.env.N ?? 3); i++) {
+    if (process.env.PAUSE && i) yield* Effect.sleep(Number(process.env.PAUSE));
+    const t = performance.now();
+    const r: any = yield* compute.run(handle, "searchContents", search).pipe(Effect.result);
+    console.log(`  search ${i + 1}: ${r._tag === "Success" ? `ok files=${JSON.stringify((r.success.files ?? r.success.matches ?? []).map((m: any) => m.path ?? m.relativePath))} truncated=${r.success.truncated}` : `FAILED reason=${r.failure.reason}`} ${(performance.now() - t).toFixed(0)}ms`);
+  }
+});
+const layer = ServerCompute.layer.pipe(
+  Layer.provide(SearchGitProbe.layer), Layer.provide(VcsProcess.layer),
+  Layer.provide(ServerConfig.layerTest(cwd, np.join(dir, "base"))),
+  Layer.provide(Layer.succeed(ServerCompute.ComputeObserver, log)), Layer.provide(NodeServices.layer));
+console.log(`scenario=${scenario} git=${execFileSync("git", ["--version"]).toString().trim()}`);
+await Effect.runPromise(Effect.scoped(program.pipe(Effect.provide(layer))) as any).catch((e) => console.log("  program failed:", String(e).slice(0, 300)));
+for (const e of events) console.log("  event", e);
+fs.rmSync(dir, { recursive: true, force: true });

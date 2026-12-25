@@ -1,0 +1,26 @@
+// R6: the server process ends while a recreation is populating its checkout.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync, spawn } from "node:child_process";
+const N = "/home/user/wt/checkout/apps/server/src/jones/workspaceRecreation/Native.ts";
+const { missingSource, recreate, knownRecreation } = await import(N);
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r6-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-c","commit.gpgsign=false","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+const tryGit = (label, ...a) => { try { git(...a); console.log(label, "ok"); } catch (e) { console.log(label, e.stderr.toString().split("\n")[0].replace(root, "")); } };
+try {
+  const repo = path.join(root, "repo"), checkout = path.join(root, "checkout"); await fsp.mkdir(repo); git(repo, "init", "-qb", "main");
+  git(repo, "config", "filter.slow.smudge", "sleep 3; cat"); await fsp.writeFile(path.join(repo, ".gitattributes"), "f filter=slow\n"); await fsp.writeFile(path.join(repo, "f"), "x\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "base"); git(repo, "worktree", "add", "-q", "--no-checkout", "-b", "task", checkout); await fsp.rm(checkout, { recursive: true });
+  const source = await missingSource(repo, checkout);
+  const input = { cwd: repo, source, owner: "turn", alternatePath: path.join(root, "alt") };
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `const {recreate}=await import(${JSON.stringify(N)}); await recreate(${JSON.stringify(input)});`], { stdio: "ignore" });
+  while (!(await fsp.stat(path.join(checkout, ".git")).catch(() => null))) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 500)); child.kill("SIGKILL"); await new Promise((r) => child.once("exit", r)); await new Promise((r) => setTimeout(r, 3500));
+  console.log("left behind:", (await fsp.readdir(path.join(repo, ".git/refs/heads"))).join(", "));
+  tryGit("commit on the branch:", checkout, "commit", "--allow-empty", "-qm", "work");
+  await knownRecreation(repo, checkout).then(() => console.log("next turn: ok"), (e) => console.log("next turn:", e.reason, "|", e.missingFact.replace(root, "")));
+  await fsp.rm(checkout, { recursive: true, force: true });
+  const again = await missingSource(repo, checkout);
+  await recreate({ ...input, source: again }).then(() => console.log("after deleting the folder: recreated"), (e) => console.log("after deleting the folder:", e.reason, "|", e.cause?.code ?? e.missingFact));
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

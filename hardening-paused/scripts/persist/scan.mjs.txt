@@ -1,0 +1,15 @@
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+for (const [n, size] of [[100, 3000], [1000, 3000], [3000, 3000], [1000, 12000]]) {
+  const f = import.meta.dirname + "/scan.sqlite";
+  for (const s of ["", "-wal", "-shm"]) fs.rmSync(f + s, { force: true });
+  fs.copyFileSync(import.meta.dirname + "/base.sqlite", f);
+  const db = new DatabaseSync(f); db.exec("PRAGMA synchronous=OFF; BEGIN");
+  const ins = db.prepare("INSERT INTO jones_deletion_worktree_admissions VALUES(?,?,?,?,'started')");
+  for (let i = 0; i < n; i++) ins.run("effect-" + i, "/w/" + i, JSON.stringify({ x: "y".repeat(size) }), JSON.stringify({ x: "y".repeat(500) }));
+  db.exec("UPDATE jones_deletion_worktree_admissions SET state='completed'; COMMIT");
+  const q = "SELECT effect_id,worktree_path,binding_json,start_json FROM jones_deletion_worktree_admissions WHERE state!='completed' ORDER BY effect_id";
+  const plan = db.prepare("EXPLAIN QUERY PLAN " + q).all().map((r) => r.detail).join(" | ");
+  const st = db.prepare(q); st.all(); const s = performance.now(); for (let i = 0; i < 50; i++) st.all();
+  console.log({ n, size, plan, ms: ((performance.now() - s) / 50).toFixed(3) }); db.close();
+}

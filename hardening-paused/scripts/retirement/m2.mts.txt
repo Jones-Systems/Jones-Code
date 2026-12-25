@@ -1,0 +1,27 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeChildProcess from "node:child_process";
+import { fixture, command, qualify } from "./lib.mts";
+const COMMITS = Number(process.argv[2]), REFS = Number(process.argv[3]), TIPS = process.argv[4]!.split(",").map(Number);
+await fixture(async ({ repo, worktree, input }: any) => {
+  const tree = await command(repo, ["rev-parse", "HEAD^{tree}"]);
+  let s = "";
+  for (let i = 0; i < COMMITS; i++) s += `commit refs/heads/main\nmark :${i + 1}\ncommitter F <f@e.invalid> ${1700000000 + i * 60} +0000\ndata 1\nx\n${i === 0 ? "from refs/heads/main^0\n" : ""}\n`;
+  for (let r = 0; r < REFS; r++) s += `reset refs/t3/orchestration-v2/checkpoints/s${r % 100}/${r}\nfrom :${COMMITS - Math.floor((r / REFS) * COMMITS * 0.2)}\n\n`;
+  NodeChildProcess.execFileSync("git", ["-C", repo, "fast-import", "--quiet", "--force"], { input: s });
+  await command(repo, ["pack-refs", "--all"]);
+  await command(worktree, ["reset", "--hard", "main"]);
+  if (process.argv[5]) await command(repo, ["commit-graph", "write", "--reachable"]);
+  for (const n of TIPS) {
+    const heads = NodeChildProcess.execFileSync("git", ["-C", repo, "rev-list", "--max-count=" + n, "main"]).toString().trim().split("\n");
+    let log = "", prev = heads[0];
+    for (const h of heads) { log += `${prev} ${h} F <f@e.invalid> 1700000000 +0000\tx\n`; prev = h; }
+    await NodeFSP.writeFile(NodePath.join(input.expected.git_dir, "logs/HEAD"), log);
+    const t = performance.now();
+    const q = await qualify(input);
+    console.log(`commits=${COMMITS} refs=${REFS} reflog tips=${n}: qualify ${Math.round(performance.now() - t)} ms`, q.outcome, JSON.stringify(q.observationFailure ?? null));
+    const t1 = performance.now();
+    NodeChildProcess.execFileSync("git", ["-C", repo, "rev-list", "--stdin"], { input: heads.join("\n") + "\n--not\n--glob=refs/*\n" });
+    console.log("   one rev-list for all tips:", Math.round(performance.now() - t1), "ms");
+  }
+});

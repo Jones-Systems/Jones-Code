@@ -1,0 +1,31 @@
+import * as NodeSqlite from "node:sqlite";
+import * as NodeFS from "node:fs";
+NodeFS.copyFileSync("migrated.sqlite", "bench.sqlite");
+const db = new NodeSqlite.DatabaseSync("bench.sqlite");
+db.exec("PRAGMA foreign_keys=OFF");
+const cols = db.prepare("PRAGMA table_info(orchestration_v2_projection_threads)").all() as any[];
+console.log(cols.map((c) => c.name + ":" + c.type + (c.notnull ? "!" : "")).join(" "));
+const N = 4000;
+const names = cols.filter((c) => c.name !== "x").map((c) => c.name);
+const ins = db.prepare(`INSERT INTO orchestration_v2_projection_threads (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`);
+db.exec("BEGIN");
+for (let i = 0; i < N; i++) {
+  const payload = JSON.stringify({ id: "t" + i, title: "Thread " + i, worktreePath: "/home/u/.t3/worktrees/p/w" + i, projectId: "p", filler: "x".repeat(2500), deletedAt: null });
+  ins.run(...names.map((n) => n === "thread_id" ? "t" + i : n === "payload_json" ? payload : n === "deleted_at" ? null : cols.find((c) => c.name === n)!.type.startsWith("INT") ? 0 : "2026-01-01T00:00:00.000Z"));
+}
+db.exec("COMMIT"); db.exec("ANALYZE");
+const show = (label: string, q: string, ...v: any[]) => {
+  console.log("\n" + label); for (const r of db.prepare("EXPLAIN QUERY PLAN " + q).all(...v) as any[]) console.log("   ", r.detail);
+  const s = db.prepare(q); s.all(...v); const t = performance.now(); for (let i = 0; i < 20; i++) s.all(...v); console.log("    avg", ((performance.now() - t) / 20).toFixed(2), "ms");
+};
+const W = ["/home/u/.t3/worktrees/p/w7", "/home/u/.t3/worktrees/p/w7"];
+show("scriptGate threads (Runtime.ts:200)", "SELECT thread_id,json_extract(payload_json,'$.worktreePath') AS worktree_path FROM orchestration_v2_projection_threads WHERE json_extract(payload_json,'$.worktreePath') IN (?,?) LIMIT 201", ...W);
+show("native (Runtime.ts:320)", "SELECT payload_json FROM orchestration_v2_projection_threads WHERE json_extract(payload_json,'$.worktreePath') IN (?,?) AND deleted_at IS NULL", ...W);
+const X = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END";
+show("same, with the indexed expression", `SELECT thread_id,json_extract(payload_json,'$.worktreePath') AS worktree_path FROM orchestration_v2_projection_threads WHERE ${X} IN (?,?) LIMIT 201`, ...W);
+show("same native, with the indexed expression", `SELECT payload_json FROM orchestration_v2_projection_threads WHERE ${X} IN (?,?) AND deleted_at IS NULL`, ...W);
+show("intent gate", "SELECT script_state FROM jones_workspace_retirement_intents WHERE rowid IN (SELECT MAX(rowid) FROM jones_workspace_retirement_intents WHERE worktree IN (?,?) GROUP BY thread_id) AND script_state!='completed'", ...W);
+show("native guard", "SELECT worktree_path FROM native_creation_intents WHERE worktree_path IN (?,?) UNION SELECT worktree_path FROM jones_native_workspace_admissions WHERE worktree_path IN (?,?)", ...W, ...W);
+show("assertWritable", "SELECT s.worktree FROM jones_workspace_retirement_state s WHERE s.state='retiring'");
+for (const r of db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND sql LIKE '%worktreePath%'").all() as any[]) console.log(r.sql.replace(/\s+/g, " "));
+db.close(); NodeFS.rmSync("bench.sqlite");

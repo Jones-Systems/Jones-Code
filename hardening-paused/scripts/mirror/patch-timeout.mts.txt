@@ -1,0 +1,10 @@
+import { createRequire } from "node:module";
+const req = createRequire("/home/user/wt/mirror/apps/server/package.json");
+const { createTwoFilesPatch } = req("diff");
+function run(name:string,a:string,b:string){const s=performance.now();const p=createTwoFilesPatch("a","b",a,b,"","",{context:3,timeout:75});const t=performance.now()-s;const s2=performance.now();const q=createTwoFilesPatch("a","b",a,b,"","",{context:3});console.log(name,"75ms cap:",p===undefined?"EMPTY":"ok",t.toFixed(0)+"ms","uncapped",(performance.now()-s2).toFixed(0)+"ms")}
+const line=(i:number,v="")=>`const value${i} = compute(${i * 7919 % 997}${v});`;
+for (const n of [200,400,800,1500,3000]) {
+  const a=Array.from({length:n},(_,i)=>line(i)).join("\n"); 
+  run(`rewrite all ${n} lines`,a,Array.from({length:n},(_,i)=>line(i,", x")).join("\n"));
+  run(`rewrite 25% of ${n}`,a,Array.from({length:n},(_,i)=>i%4===0?line(i,", x"):line(i)).join("\n"));
+}

@@ -1,0 +1,3 @@
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(import.meta.dirname + "/base.sqlite", { readOnly: true });
+console.log(db.prepare(`SELECT DISTINCT child.name, foreign_key."table" t FROM main.sqlite_schema AS child JOIN pragma_foreign_key_list(child.name, 'main') AS foreign_key WHERE child.type='table' ORDER BY 1`).all().map(r=>r.name+" -> "+r.t).join("\n"));

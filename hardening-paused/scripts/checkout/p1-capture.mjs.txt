@@ -1,0 +1,37 @@
+// P1: cost of CheckoutTarget.capture, which runs before a first message, scheduled task or delegated start is accepted.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const S = "/home/user/wt/checkout/apps/server/";
+const { createRequire } = await import("node:module");
+const req = createRequire(S + "package.json");
+const imp = (m) => import(req.resolve(m));
+const Effect = await imp("effect/Effect"), Layer = await imp("effect/Layer");
+const NodeServices = await imp("@effect/platform-node/NodeServices"), NodeCrypto = await imp("@effect/platform-node/NodeCrypto");
+const Driver = await import(S + "src/vcs/GitVcsDriver.ts"), Config = await import(S + "src/config.ts");
+const Target = await import(S + "src/jones/ordinaryCheckout/CheckoutTarget.ts"), Node = await import(S + "src/jones/ordinaryCheckout/CheckoutTargetNode.ts");
+const HostProcess = await import(S + "src/../../../packages/shared/src/HostProcess.ts").catch(() => null);
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "p1-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-c","commit.gpgsign=false","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+try {
+  const repo = path.join(root, "repo"); await fsp.mkdir(repo); git(repo, "init", "-qb", "main"); git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  const trees = Number(process.argv[2] ?? 30);
+  for (let i = 0; i < trees; i++) git(repo, "worktree", "add", "-qb", `t${i}`, path.join(root, `w${i}`));
+  let spawns = 0;
+  const base = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+  const driver = Driver.layer.pipe(Layer.provide(Config.layerTest(repo, path.join(root, "state"))), Layer.provideMerge(base));
+  const counted = Layer.effect(Driver.GitVcsDriver, Effect.map(Driver.GitVcsDriver, (g) => Driver.GitVcsDriver.of({ ...g, execute: (i) => { spawns++; return g.execute(i); } }))).pipe(Layer.provideMerge(driver));
+  const layer = Target.layer.pipe(Layer.provide(Node.layer), Layer.provide(counted), Layer.provideMerge(base));
+  const run = Effect.gen(function* () {
+    const t = yield* Target.CheckoutTarget;
+    for (const [label, wt, br] of [["project folder", null, null], ["worktree", path.join(root, "w0"), "t0"]]) {
+      const input = { threadId: "t", projectId: "p", projectRoot: repo, worktreePath: wt, threadBranch: br, threadRevision: "1", projectRevision: "1" };
+      yield* t.capture(input); const times = []; spawns = 0;
+      for (let i = 0; i < 20; i++) { const s = performance.now(); yield* t.capture(input); times.push(performance.now() - s); }
+      times.sort((a, b) => a - b);
+      console.log(label.padEnd(15), "git processes", spawns / 20, "median ms", times[10].toFixed(1), "p95", times[18].toFixed(1));
+    }
+  });
+  await Effect.runPromise(run.pipe(Effect.provide(layer), Effect.scoped));
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

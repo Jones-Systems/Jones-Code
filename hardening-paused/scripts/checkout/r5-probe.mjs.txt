@@ -1,0 +1,17 @@
+// R5: one transient failure of the Git conformance probe is remembered until the server restarts.
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
+import { execFileSync } from "node:child_process";
+const { missingSource, recreate } = await import("/home/user/wt/checkout/apps/server/src/jones/workspaceRecreation/Native.ts");
+const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "r5-")));
+const git = (cwd, ...a) => execFileSync("git", ["-c","user.name=F","-c","user.email=f@example.invalid","-c","commit.gpgsign=false","-C", cwd, ...a], { stdio: ["ignore","pipe","pipe"] }).toString().trim();
+const attempt = async (label, repo, checkout) => { const source = await missingSource(repo, checkout); await recreate({ cwd: repo, source, owner: label, alternatePath: checkout + "-alt" }).then((r) => console.log(label, "recreated"), (e) => console.log(label, e.reason, "|", e.missingFact, "|", e.cause?.code ?? e.cause?.message?.slice(0, 80) ?? "")); };
+try {
+  const repo = path.join(root, "repo"); await fsp.mkdir(repo); git(repo, "init", "-qb", "main"); git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  for (const n of ["one", "two"]) { git(repo, "worktree", "add", "-qb", n, path.join(root, n)); await fsp.rm(path.join(root, n), { recursive: true }); }
+  const tmp = process.env.TMPDIR; process.env.TMPDIR = path.join(root, "gone");
+  await attempt("temp folder unavailable:", repo, path.join(root, "one"));
+  if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
+  await attempt("temp folder back, other checkout:", repo, path.join(root, "two"));
+} finally { await fsp.rm(root, { recursive: true, force: true }); }

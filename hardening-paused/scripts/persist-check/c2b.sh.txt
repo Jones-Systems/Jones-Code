@@ -1,0 +1,13 @@
+#!/bin/bash
+G=$1; D=$2; mkdir -p "$D" && cd "$D" || exit 1
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$D/global; printf '[user]\n name=a\n email=a@example.test\n[init]\n defaultBranch=main\n[protocol "file"]\n allow=always\n' > global
+H(){ GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 $G --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=/dev/null "$@"; }
+F="fetch --quiet --no-tags --no-write-fetch-head"
+$G --version
+$G init -q sub; (cd sub; $G commit -q --allow-empty -m s1); $G init -q super; cd super; $G submodule add -q $D/sub sub; $G commit -qm one; $G branch task; $G commit -q --allow-empty -m two; tip=$($G rev-parse HEAD); $G update-ref refs/remotes/origin/task $tip; mv ../sub ../sub-offline
+$G config submodule.recurse true
+H $F . $tip:refs/heads/task; echo "repo submodule.recurse=true, submodule remote offline: fetch exit $? moved=$([ $($G rev-parse task) = $tip ] && echo yes)"
+$G branch -f task main~1; H $F --no-recurse-submodules . $tip:refs/heads/task; echo "  same with --no-recurse-submodules: exit $?"
+$G branch -f task main~1; $G worktree add -q ../wt task 2>/dev/null; H -C ../wt merge --ff-only -- $tip >/dev/null; echo "  same, merge --ff-only (today): exit $?"; cd ..
+$G init -q r; cd r; $G commit -q --allow-empty -m one; $G branch task; $G commit -q --allow-empty -m two; tip=$($G rev-parse HEAD); $G update-ref refs/remotes/origin/task $tip; $G worktree add -q --detach ../half; echo 0000000000000000000000000000000000000000 > .git/worktrees/half/HEAD
+H $F . $tip:refs/heads/task; echo "another worktree half made (zero HEAD): fetch exit $?"; $G branch -f task main~1; $G worktree add -q ../wt2 task; H -C ../wt2 merge --ff-only -- $tip >/dev/null; echo "  same, merge --ff-only (today): exit $?"

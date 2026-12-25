@@ -1,0 +1,32 @@
+// Real ServerCompute layer, real compute worker processes, real files. Temporary folders only.
+import * as fs from "node:fs"; import * as P from "node:path"; import * as cp from "node:child_process";
+const R="/home/user/wt/mirror/apps/server/src/"; process.argv[1]=R+"bin.ts";
+import { createRequire } from "node:module";
+const req=createRequire(R+"server.ts"); const imp=(s:string)=>import(req.resolve(s));
+export const Effect=await imp("effect/Effect"), Layer=await imp("effect/Layer"), Context=await imp("effect/Context"), ManagedRuntime=await imp("effect/ManagedRuntime");
+const NodeServices=await imp("@effect/platform-node/NodeServices");
+const ServerCompute=await import(R+"jones/serverCompute/ServerCompute.ts"), SearchGitProbe=await import(R+"jones/workspace/SearchGitProbe.ts");
+const VcsProcess=await import(R+"vcs/VcsProcess.ts"), ServerConfig=await import(R+"config.ts");
+export const Entries=await import(R+"workspace/WorkspaceEntries.ts"), Files=await import(R+"workspace/WorkspaceFileSystem.ts");
+const Paths=await import(R+"workspace/WorkspacePaths.ts"), Known=await import(R+"workspace/KnownWorkspaces.ts");
+export const scratch=fs.realpathSync(fs.mkdtempSync(P.join(import.meta.dirname,"w-")));
+process.env.HOME=scratch; process.env.GIT_CONFIG_NOSYSTEM="1";
+export const events:any[]=[]; const known=new Set<number>();
+export const git=(root:string,...a:string[])=>cp.execFileSync("git",["-C",root,"-c","user.name=F","-c","user.email=f@example.invalid",...a],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+export const repo=(name:string,files:Record<string,string>)=>{const d=P.join(scratch,name);fs.mkdirSync(d,{recursive:true});git(d,"init","-q","--initial-branch=main");for(const[f,c]of Object.entries(files)){fs.mkdirSync(P.dirname(P.join(d,f)),{recursive:true});fs.writeFileSync(P.join(d,f),c)}git(d,"add",".");git(d,"commit","-qm","x");return d};
+const base=Layer.mergeAll(NodeServices.layer,ServerConfig.ServerConfig.layerTest(scratch,{prefix:"mirror-harness-"}).pipe(Layer.provide(NodeServices.layer)));
+const compute=ServerCompute.layer.pipe(Layer.provide(SearchGitProbe.layer),Layer.provide(VcsProcess.layer),Layer.provide(Layer.succeed(ServerCompute.ComputeObserver,(e:any)=>{events.push({at:performance.now(),...e})})),Layer.provideMerge(base));
+const knownLayer=Layer.succeed(Known.KnownWorkspaces,Known.KnownWorkspaces.of({contains:()=>Effect.succeed(true),assertContains:()=>Effect.void}));
+const app=Files.layer.pipe(Layer.provide(knownLayer),Layer.provideMerge(Entries.layer),Layer.provideMerge(Paths.layer),Layer.provideMerge(VcsProcess.layer),Layer.provideMerge(compute));
+export const rt=ManagedRuntime.make(app);
+export const entries=(f:(e:any)=>any)=>rt.runPromise(Effect.flatMap(Entries.WorkspaceEntries,f));
+export const files=(f:(e:any)=>any)=>rt.runPromise(Effect.flatMap(Files.WorkspaceFileSystem,f));
+// Children of this process only (PPID == our pid) that carry the private worker command.
+export const workers=()=>fs.readdirSync("/proc").filter(p=>/^\d+$/.test(p)).filter(p=>{try{const s=fs.readFileSync(`/proc/${p}/stat`,"utf8");return Number(s.slice(s.lastIndexOf(")")+2).split(" ")[1])===process.pid&&fs.readFileSync(`/proc/${p}/cmdline`,"utf8").includes("__jones-server-compute")}catch{return false}}).map(Number);
+export const children=()=>fs.readdirSync("/proc").filter(p=>/^\d+$/.test(p)).filter(p=>{try{const s=fs.readFileSync(`/proc/${p}/stat`,"utf8");return Number(s.slice(s.lastIndexOf(")")+2).split(" ")[1])===process.pid}catch{return false}}).map(Number);
+export const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+export const settle=async(p:Promise<any>)=>{const t=performance.now();try{const v=await p;return{ok:true,ms:Math.round(performance.now()-t),v}}catch(e:any){let c=e,chain:string[]=[];while(c&&chain.length<6){chain.push([c._tag,c.reason,c.operation].filter(Boolean).join("/")||String(c.message).slice(0,80));c=c.cause}return{ok:false,ms:Math.round(performance.now()-t),error:chain.join(" <- ")}}};
+export const content=(cwd:string,query:string)=>entries((e:any)=>e.searchContents({cwd,query,limit:20,caseSensitive:false,wholeWord:false,useRegex:false}));
+export const paths=(cwd:string,query:string)=>entries((e:any)=>e.search({cwd,query,limit:20}));
+export const save=(cwd:string,relativePath:string,contents:string,ifRevisions?:string[])=>files((f:any)=>f.writeFile({cwd,relativePath,contents,...(ifRevisions?{ifRevisions}:{})}));
+export const done=async()=>{await rt.dispose();fs.rmSync(scratch,{recursive:true,force:true})};

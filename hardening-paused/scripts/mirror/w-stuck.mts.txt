@@ -1,0 +1,13 @@
+// A worker that dies while a project's index is opening: does that project's search ever come back?
+import * as fs from "node:fs"; import * as h from "./harness.mts";
+const big=import.meta.dirname+"/bigrepo";
+const show=(l:string,r:any)=>console.log(l.padEnd(56),r.ok?"ok":"FAIL",r.ms+"ms",(r.error??"").slice(0,90),"| workers",h.workers().length);
+const t0=performance.now(); const at=()=>`t+${Math.round((performance.now()-t0)/1000)}s `;
+const p=h.settle(h.paths(big,"inspect")); while(h.workers().length===0)await h.sleep(10); await h.sleep(Number(process.argv[2]??250));
+for(const x of h.workers())process.kill(x,"SIGKILL"); show("first file search, worker killed while opening",await p);
+for(const wait of [2000,5000,15000,20000]){await h.sleep(wait);show(at()+"file search again",await h.settle(h.paths(big,"inspect")));}
+const small=h.repo("small",{"a.txt":"needle\n"}); show(at()+"another project",await h.settle(h.paths(small,"a")));
+show(at()+"content search in the stuck project",await h.settle(h.content(big,"workspaceInspection")));
+show(at()+"file search in the stuck project",await h.settle(h.paths(big,"inspect")));
+await h.settle(h.entries((e:any)=>e.refresh(big,"passive"))); show(at()+"after a passive refresh of that project",await h.settle(h.paths(big,"inspect")));
+await h.done();

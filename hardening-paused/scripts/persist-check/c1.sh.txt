@@ -1,0 +1,33 @@
+#!/bin/bash
+# usage: c1.sh <fresh empty dir>
+NEW=/tmp/claude-0/s/643001522561/scratchpad/checkout/newgit/bin/git
+D=$1; mkdir -p "$D" && cd "$D" || exit 1
+export GIT_CONFIG_GLOBAL=$D/global GIT_CONFIG_NOSYSTEM=1
+printf '[user]\n name=a\n email=a@example.test\n[init]\n defaultBranch=main\n' > global
+git init -q --bare A.git; git init -q --bare B.git; git init -q r; cd r
+A=$D/A.git; B=$D/B.git
+git commit -q --allow-empty -m one; git push -q $A main; git commit -q --allow-empty -m two; git push -q $B main; git reset -q --hard HEAD~1
+t(){
+ for g in git $NEW; do
+  urls=$($g remote get-url --all -- origin; echo x); urls=${urls%x}
+  out=$( n=0; ov(){ export GIT_CONFIG_KEY_$n="$1" GIT_CONFIG_VALUE_$n="$2"; n=$((n+1)); }
+    ov remote.origin.url ""; i=0; while IFS= read -r u; do ov "url.$u.insteadOf" "jones-fetch-$i"; ov remote.origin.url "jones-fetch-$i"; i=$((i+1)); done <<< "${urls%$'\n'}"
+    export GIT_CONFIG_COUNT=$n; $g remote get-url --all -- origin; echo x); out=${out%x}
+  if [ "$out" = "$urls" ]; then s=same; elif [ "$out" = "$urls"$'\n'"$urls" ]; then s=older-shape; else s="OTHER urls=$(printf %q "$urls") out=$(printf %q "$out")"; fi
+  echo "$1 | $($g --version) | $s"
+ done; }
+git remote add origin $A; t "one url"
+git remote set-url --add origin $B; t "two urls"
+git config --unset-all remote.origin.url; git config remote.origin.url foo:x; git config url.$A.insteadOf foo:x; t "insteadOf"
+git config url.$B.pushInsteadOf foo:; t "insteadOf + pushInsteadOf"
+git config url.$B.insteadOf $A; t "chained insteadOf"
+git config --unset-all url.$B.insteadOf; git config --unset url.$B.pushInsteadOf; git config --unset url.$A.insteadOf
+git config remote.origin.url $A; git config remote.origin.pushurl $B; t "pushurl"
+git config --add remote.origin.url ""; git config --add remote.origin.url $B; t "empty in config"
+git config --unset-all remote.origin.url; git config --unset remote.origin.pushurl
+echo "-- pin through a synthetic remote name while origin already points at B"
+git config remote.origin.url $B
+for g in git $NEW; do
+git update-ref -d refs/remotes/origin/main
+GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=url.$A.insteadOf GIT_CONFIG_VALUE_0=jf-1 GIT_CONFIG_KEY_1=remote.jones-pin.url GIT_CONFIG_VALUE_1=jf-1 $g fetch --porcelain --verbose --no-tags --no-prune --no-write-fetch-head --refmap= -- jones-pin +refs/heads/main:refs/remotes/origin/main 2>&1; echo "exit $?; tracking=$(git rev-parse refs/remotes/origin/main) A=$(git -C $A rev-parse main) B=$(git -C $B rev-parse main)"; done
+echo "remotes: $(git remote)"

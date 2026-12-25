@@ -1,0 +1,23 @@
+import * as fs from "node:fs"; import * as h from "./harness.mts";
+const { fileContentRevision: rev } = await import("/home/user/wt/mirror/packages/shared/src/fileContentRevision.ts");
+const show=(l:string,r:any)=>console.log(l.padEnd(58),r.ok?"ok":"FAIL",r.ms+"ms",r.error??"");
+const mode=process.argv[2];
+const d=h.repo("edited",{"a.txt":"needle\n","notes.md":"one\n"});
+show("content search",await h.settle(h.content(d,"needle")));
+show("save while the index is resident",await h.settle(h.save(d,"notes.md","one!\n")));
+if(mode==="evict"){ // open other projects the way the @-mention menu and file search do
+  const n=Number(process.argv[3]??5);
+  for(let i=0;i<n;i++){const o=h.repo("p"+i,{"x.txt":"x\n"});const a=await h.settle(h.paths(o,"x")),b=await h.settle(h.content(o,"x"));if(!a.ok||!b.ok)show("other project "+i,a.ok?b:a)}
+  console.log(`opened ${n} other projects (paths + content each)`);
+} else { const [pid]=h.workers(); process.kill(pid!,"SIGKILL"); await h.sleep(300); console.log("killed the worker I started, pid",pid); }
+let from=rev("one!\n");
+for(const text of ["two\n","two and more\n"]){
+  const r=await h.settle(h.save(d,"notes.md",text,[from])); show(`save ${JSON.stringify(text)} made from the last confirmed text`,r);
+  console.log("   on disk now:",JSON.stringify(fs.readFileSync(d+"/notes.md","utf8")));
+  if(r.ok) from=rev(text); // the web client keeps the old revision after a failure
+}
+await h.sleep(1500);
+show("same save again 1.5 s later",await h.settle(h.save(d,"notes.md","three\n")));
+show("content search",await h.settle(h.content(d,"needle")));
+show("save after that search",await h.settle(h.save(d,"notes.md","four\n")));
+await h.done(); console.log("children left:",h.children().length);

@@ -1,0 +1,14 @@
+import * as fsp from "node:fs/promises"; import * as path from "node:path"; import { execFileSync } from "node:child_process";
+const N = await import("/home/user/wt/check-b/apps/server/src/jones/workspaceRecreation/Native.ts");
+const [mode, M] = process.argv.slice(2); const repo = path.join(M, "repo"), checkout = path.join(M, "checkout");
+const git = (c, ...a) => execFileSync("git", ["-C", c, "-c", "user.name=a", "-c", "user.email=a@example.test", ...a], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+if (mode === "make") {
+  await fsp.mkdir(repo); git(repo, "init", "-qb", "main"); await fsp.writeFile(path.join(repo, "f"), "x\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "one");
+  git(repo, "worktree", "add", "-q", "-b", "task", checkout); await fsp.rm(checkout, { recursive: true });
+  const source = await N.missingSource(repo, checkout);
+  const result = await N.recreate({ cwd: repo, source, owner: "o", alternatePath: path.join(M, "alt") });
+  await N.acknowledgeInvalidation(result); console.log("recreated; dev", result.physical.checkout.dev, "ino", result.physical.checkout.ino);
+} else {
+  const s = await fsp.lstat(checkout, { bigint: true }); console.log("now dev", String(s.dev), "ino", String(s.ino));
+  console.log(await N.knownRecreation(repo, checkout).then((r) => "accepted: " + r?.path, (e) => "HELD: " + e.missingFact.split(":")[0]));
+}

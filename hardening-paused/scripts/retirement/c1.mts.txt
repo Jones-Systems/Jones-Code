@@ -1,0 +1,12 @@
+import { fixture, W } from "./lib.mts";
+const { recordCompletion, completionObservation } = await import(W + "CompletionObservation.ts");
+await fixture(async ({ worktree }: any) => {
+  for (let i = 0; i < 6; i++) {
+    const t = performance.now();
+    const r = recordCompletion(completionObservation({ producer: "p", owner: "o", worktree, status: "succeeded", roots: [], lineage: {} }));
+    console.log(r.status, r.reason, Math.round(performance.now() - t) + "ms event loop blocked");
+  }
+  const t = performance.now();
+  const r = recordCompletion(completionObservation({ producer: "p", owner: "o", worktree, status: "succeeded", roots: [], lineage: {} }), undefined, 5000);
+  console.log("long deadline:", r.status, r.reason, Math.round(performance.now() - t) + "ms");
+});

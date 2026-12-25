@@ -1,0 +1,32 @@
+import * as fs from "node:fs"; import * as P from "node:path"; import * as cp from "node:child_process";
+const base="/home/user/wt/mirror/apps/server/src/jones/workspaceInspection/";
+const { makeBoundedGit } = await import(base+"git.ts");
+const neu = (await import(base+"inspect.ts")).read; const old = (await import("./inspect-main.mts")).read;
+const scratch = fs.realpathSync(fs.mkdtempSync("/tmp/claude-0/s/643001522561/scratchpad/mirror/r-"));
+let seed=Number(process.argv[2]??1); const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff};
+const pick=<T>(a:T[])=>a[Math.floor(rnd()*a.length)]!;
+const env={PATH:process.env.PATH,HOME:scratch,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_AUTHOR_NAME:"F",GIT_COMMITTER_NAME:"F",GIT_AUTHOR_EMAIL:"f@example.invalid",GIT_COMMITTER_EMAIL:"f@example.invalid"};
+process.env.HOME=scratch; process.env.XDG_CONFIG_HOME="";
+const g=(root:string,...a:string[])=>cp.execFileSync("git",["-C",root,...a],{env,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+const git=()=>makeBoundedGit(Infinity,new AbortController().signal,15000);
+const names=["a","b.txt","c.log","x.log","node_modules",".env",".env.example","id_rsa","k.pem","sub","build","z","dist","é","sp ace"];
+let folders=0, mismatched=0, leaked=0, lost=0, hiddenLate=0;
+for(let r=0;r<Number(process.argv[3]??25);r++){
+  const d=P.join(scratch,"r"+r); fs.mkdirSync(d); g(d,"init","-q","--initial-branch=main");
+  const files:string[]=[];
+  for(let i=0;i<70;i++){const p=Array.from({length:1+Math.floor(rnd()*4)},()=>pick(names)).join("/");try{fs.mkdirSync(P.dirname(P.join(d,p)),{recursive:true});fs.writeFileSync(P.join(d,p),"x"+i,{flag:"wx"});files.push(p)}catch{}}
+  // some tracked before the ignore rules exist, then rules, links and hard links
+  for(const f of files) if(rnd()<.5) try{g(d,"add","-f","--",f)}catch{}
+  fs.writeFileSync(P.join(d,".gitignore"),pick(["*.log\n","*.log\n!c.log\nbuild/\n","sub/*\n!sub/z\n","dist\n/a/\n","**/b.txt\n"]));
+  for(let i=0;i<4;i++){const f=pick(files);try{const l=P.join(d,pick(names)+i);rnd()<.5?fs.symlinkSync(pick([".","/etc",P.dirname(f)]),l):fs.linkSync(P.join(d,f),l)}catch{}}
+  // a tracked folder replaced by a link, so its files sit behind a link ancestor
+  for(const f of files) if(f.includes("/")&&rnd()<.04){const top=P.join(d,f.split("/")[0]!);try{fs.rmSync(top,{recursive:true});fs.symlinkSync("/etc",top)}catch{}}
+  for(const f of files) if(rnd()<.08) try{fs.rmSync(P.join(d,f))}catch{}
+  const dirs=new Set([""]); for(const f of files){const s=f.split("/");for(let i=1;i<s.length;i++)dirs.add(s.slice(0,i).join("/"))}
+  const co={root:d,head:null,branch:"main",detached:false,checkoutId:"x",threadIds:["t"]};
+  const run=async(f:any,path:string)=>{try{const o:any=await f(git(),co,{threadId:"t",checkoutId:"x",path,limit:200},[]);return {kind:o.kind,names:(o.entries??[]).map((e:any)=>e.name+":"+e.kind),next:o.nextOffset}}catch(e:any){return {kind:"ERR "+e.message.slice(0,60),names:[],next:null}}};
+  for(const path of dirs){folders++;const a=await run(old,path),b=await run(neu,path);
+    if(JSON.stringify(a)!==JSON.stringify(b)){mismatched++;leaked+=b.names.filter((n:string)=>!a.names.includes(n)).length;lost+=a.names.filter((n:string)=>!b.names.includes(n)).length;console.log("DIFF",r,JSON.stringify(path),JSON.stringify(a),JSON.stringify(b))}}
+}
+console.log({folders,mismatched,shownOnlyByNew:leaked,shownOnlyByOld:lost});
+fs.rmSync(scratch,{recursive:true,force:true});

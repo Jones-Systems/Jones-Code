@@ -1,0 +1,58 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/wt/check-c
+
+
+@@ {"case":"no session","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"thread.deleted","command_id":"check-delete"}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":null,"uses":[],"report":[["removed","Thread was deleted"]],"folderExists":false,"admissions":[{"state":"completed"}],"observations":[{"ordinal":1,"result":"confirmed"}]}
+
+@@ {"case":"live session, no runtime-use journal","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"provider-session.attached","command_id":null}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":3,"event_type":"thread.deleted","command_id":"check-delete"},{"sequence":6,"event_type":"thread.deleted","command_id":null}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":false,"uses":[],"report":[["failed","Failed to write 0 orchestration V2 event(s)."]],"folderExists":true,"admissions":[],"observations":[]}
+stdout | src/zzCheckDeletion.test.ts > live session, owned database as on a real server
+[08:00:40.566] ERROR (#6870): Error: SQLite reader pool requires exactly two or three slots
+    at /home/user/wt/check-c/packages/shared/src/jones/sqliteReaders/admission.ts:131:30
+    at makeWithDatabase (/home/user/wt/check-c/packages/shared/src/nodeSqliteClient.ts:3044:34)
+    at makeWithDatabase (definition) (/home/user/wt/check-c/packages/shared/src/nodeSqliteClient.ts:2385:21) {
+  [cause]: undefined
+}
+
+stdout | src/zzCheckDeletion.test.ts > no session, owned database
+[08:00:40.680] ERROR (#6964): Error: SQLite reader pool requires exactly two or three slots
+    at /home/user/wt/check-c/packages/shared/src/jones/sqliteReaders/admission.ts:131:30
+    at makeWithDatabase (/home/user/wt/check-c/packages/shared/src/nodeSqliteClient.ts:3044:34)
+    at makeWithDatabase (definition) (/home/user/wt/check-c/packages/shared/src/nodeSqliteClient.ts:2385:21) {
+  [cause]: undefined
+}
+
+
+@@ {"case":"shared-session provider (codex capabilities), no journal","beforeDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":2,"event_type":"provider-session.attached","command_id":null}],"afterDelete":[{"sequence":1,"event_type":"thread.created","command_id":"check-create"},{"sequence":3,"event_type":"thread.deleted","command_id":"check-delete"},{"sequence":4,"event_type":"thread.deleted","command_id":"check-delete"}],"outbox":[{"effect_type":"thread-content.purge","status":"succeeded","last_error":null}],"liveAfter":true,"uses":[],"report":[["kept","Provider session is still open"]],"folderExists":true,"admissions":[],"observations":[]}
+ ❯ |t3| src/zzCheckDeletion.test.ts (5 tests | 2 failed) 4422ms
+   × live session, owned database as on a real server 126ms
+   × no session, owned database 114ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/zzCheckDeletion.test.ts > live session, owned database as on a real server
+ FAIL  |t3| src/zzCheckDeletion.test.ts > no session, owned database
+Error: SQLite reader pool requires exactly two or three slots
+ ❯ ../../packages/shared/src/jones/sqliteReaders/admission.ts:131:30
+    129| ) {
+    130|   if (slots.length !== options.size || (options.size !== 2 && options.…
+    131|     return yield* Effect.die(new Error("SQLite reader pool requires ex…
+       |                              ^
+    132|   }
+    133|   const limits = [
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1599:25
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=a5ad004daf4c4bbcffa88a7fbdca1d9134e8e7c772226c38b7d9de0f88be8951/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 3 passed (5)
+   Start at  08:00:31
+   Duration  9.74s (tests 46%, transform 27%, import 26%, setup 1%)
+

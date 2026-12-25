@@ -1,0 +1,10 @@
+import * as NodeFS from "node:fs";
+import { Effect, SqlClient } from "./lib.mts";
+const S = "/home/user/wt/lifecycle/apps/server/";
+const Sqlite = await import(S + "src/persistence/Sqlite.ts");
+const NodeServices = await import(S + "node_modules/@effect/platform-node/dist/NodeServices.js");
+const Layer = await import(S + "node_modules/effect/dist/Layer.js");
+const path = "/tmp/claude-0/s/643001522561/scratchpad/lifecycle/migrated.sqlite";
+NodeFS.rmSync(path, { force: true });
+const n = await Effect.runPromise(Effect.gen(function* () { const sql = yield* SqlClient.SqlClient; return yield* sql`SELECT count(*) AS n FROM sqlite_master`; }).pipe(Effect.provide(Sqlite.layerFromPath(path).pipe(Layer.provide(NodeServices.layer))), Effect.scoped));
+console.log(n);

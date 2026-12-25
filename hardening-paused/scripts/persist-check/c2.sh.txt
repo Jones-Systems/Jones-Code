@@ -1,0 +1,22 @@
+#!/bin/bash
+# usage: c2.sh <git> <fresh dir>: what "git fetch . <sha>:refs/heads/task" does next to "merge --ff-only"
+G=$1; D=$2; mkdir -p "$D" && cd "$D" || exit 1
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$D/global; printf '[user]\n name=a\n email=a@example.test\n[init]\n defaultBranch=main\n[protocol "file"]\n allow=always\n' > global
+H(){ GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 $G --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=/dev/null "$@"; }
+mk(){ $G init -q $1; (cd $1; $G commit -q --allow-empty -m one; $G branch task; echo x>f; $G add f; $G commit -qm two; $G update-ref refs/remotes/origin/task HEAD); }
+F="fetch --quiet --no-tags --no-write-fetch-head ."
+$G --version
+mk plain; cd plain; tip=$($G rev-parse HEAD); H $F $tip:refs/heads/task; echo "plain exit $? moved=$([ $($G rev-parse task) = $tip ] && echo yes)"; $G reflog task; cd ..
+for v in 0 1; do mk p$v; cd p$v; tip=$($G rev-parse HEAD); $G config protocol.version $v; H $F $tip:refs/heads/task; echo "protocol.version=$v advertised tip exit $?"; $G commit -q --allow-empty -m three; $G branch -f task main~2 2>/dev/null; $G update-ref -d refs/remotes/origin/task; mid=$($G rev-parse main~1); H $F $mid:refs/heads/task; echo "protocol.version=$v unadvertised exit $?"; cd ..; done
+mk prune; cd prune; tip=$($G rev-parse HEAD); $G config fetch.prune true; H $F $tip:refs/heads/task; echo "fetch.prune exit $? task=$($G rev-parse -q --verify task || echo GONE)"; $G branch -a; cd ..
+mk hook; cd hook; tip=$($G rev-parse HEAD); mkdir -p .git/hooks; for h in reference-transaction post-merge; do printf '#!/bin/sh\necho ran >> %s/hook-ran\n' $D > .git/hooks/$h; chmod +x .git/hooks/$h; done; H $F $tip:refs/heads/task; echo "hooks exit $? ran=$(cat $D/hook-ran 2>/dev/null | wc -l)"; cd ..
+mk co; cd co; tip=$($G rev-parse HEAD); $G worktree add -q ../co-wt task; H $F $tip:refs/heads/task; echo "checked out elsewhere exit $?"; cd ..
+mk div; cd div; tip=$($G rev-parse HEAD); $G update-ref refs/heads/task $($G commit-tree -m other $tip^{tree} -p main~1); H $F $tip:refs/heads/task; echo "diverged exit $?"; cd ..
+mk gc; cd gc; tip=$($G rev-parse HEAD); GIT_TRACE=1 H $F $tip:refs/heads/task 2>&1 | grep -oE "run_command: .*(maintenance|gc).*"; $G worktree add -q ../gc-wt main~1 --detach; cd ../gc-wt; GIT_TRACE=1 H merge --ff-only -- $tip 2>&1 | grep -oE "run_command: .*(maintenance|gc).*" | sed 's/^/merge /'; cd ..
+# shallow
+$G clone -q --bare plain shallow-src.git; (cd plain; for i in 1 2 3 4; do $G commit -q --allow-empty -m s$i; done; $G push -q ../shallow-src.git +main:main +main~2:refs/heads/task); $G clone -q --depth 4 --no-single-branch "file://$D/shallow-src.git" shallow; cd shallow; $G branch -q task origin/task 2>/dev/null; tip=$($G rev-parse origin/main); H $F $tip:refs/heads/task; echo "shallow exit $? moved=$([ $($G rev-parse task) = $tip ] && echo yes)"; cd ..
+# submodule: newer commit moves a populated submodule to a commit only its remote has
+$G init -q sub; (cd sub; $G commit -q --allow-empty -m s1); $G init -q super; cd super; $G -c protocol.file.allow=always submodule add -q $D/sub sub; $G commit -qm one; $G branch task; (cd ../sub; $G commit -q --allow-empty -m s2); s2=$($G -C ../sub rev-parse HEAD); $G update-index --cacheinfo 160000,$s2,sub; $G commit -qm two; tip=$($G rev-parse HEAD); $G update-ref refs/remotes/origin/task $tip
+GIT_TRACE=1 H $F $tip:refs/heads/task > $D/sub.log 2>&1; echo "submodule exit $? moved=$([ $($G rev-parse task) = $tip ] && echo yes) submodule-fetches=$(grep -cE 'run_command:.*fetch.*(recurse|submodule|\bsub\b)' $D/sub.log) s2-in-submodule=$($G -C sub cat-file -t $s2 2>/dev/null || echo no)"; grep -vE "^[0-9:.]+ " $D/sub.log | tail -5
+$G branch -f task main~1; mv ../sub ../sub-offline; H $F $tip:refs/heads/task > $D/sub2.log 2>&1; echo "submodule offline exit $? moved=$([ $($G rev-parse task) = $tip ] && echo yes)"; tail -4 $D/sub2.log
+$G branch -f task main~1; H fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head . $tip:refs/heads/task; echo "with --no-recurse-submodules exit $?"
