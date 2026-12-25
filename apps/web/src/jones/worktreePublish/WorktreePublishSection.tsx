@@ -1,6 +1,7 @@
 import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
   WORKTREE_PUBLISH_VERSION,
   type WorktreePublishDecision,
   type WorktreePublishOwnerItem,
@@ -380,10 +381,11 @@ function WorktreePublishRequestCard({
     preflight.activeConsumers.length === 0 &&
     preflight.existingFence === null;
 
+  const outcomeUnknown = item.failureCode === WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
   const statusVariant =
     item.status === "published"
       ? "success"
-      : item.status === "pending" || item.status === "executing"
+      : item.status === "pending" || item.status === "executing" || outcomeUnknown
         ? "warning"
         : item.status === "denied" || item.status === "failed"
           ? "error"
@@ -398,7 +400,7 @@ function WorktreePublishRequestCard({
             <Badge variant={item.intent === "takeover" ? "warning" : "info"}>
               {item.intent === "takeover" ? <T>Takeover</T> : <T>Snapshot</T>}
             </Badge>
-            <Badge variant={statusVariant}>{item.status}</Badge>
+            <Badge variant={statusVariant}>{outcomeUnknown ? gt`unknown` : item.status}</Badge>
             {preflight?.branch ? (
               <span className="font-mono text-xs text-muted-foreground">{preflight.branch}</span>
             ) : null}
@@ -512,6 +514,15 @@ function WorktreePublishRequestCard({
               </T>
             </span>
           </div>
+
+          {item.status === "pending" ? (
+            <p className="text-muted-foreground">
+              <T>
+                The remote's default branch is checked again just before a push. If it changes in
+                the moment after that check, the push still goes through.
+              </T>
+            </p>
+          ) : null}
 
           {(preflight.remoteVisibility === "public" || preflight.remoteVisibility === "unknown") &&
           (preflight.hasDirtyTracked || selectedUntracked.size > 0) ? (
@@ -744,6 +755,32 @@ function WorktreePublishRequestCard({
             </Button>
           </div>
         </div>
+      ) : item.status === "executing" ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <p className="min-w-44 flex-1 text-xs text-muted-foreground">
+            <T>
+              Publishing is running, or it was interrupted and its outcome is not known yet. If this
+              does not settle, you can end the request.
+            </T>
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={deciding}
+            onClick={() => {
+              void submitDecision("deny");
+            }}
+          >
+            <T>End as unknown</T>
+          </Button>
+        </div>
+      ) : outcomeUnknown ? (
+        <p className="text-xs text-warning-foreground">
+          <T>
+            It is not known whether this was published. Check the remote before you publish it
+            again.
+          </T>
+        </p>
       ) : item.denyReason ? (
         <p className="text-xs text-muted-foreground">
           <T>
