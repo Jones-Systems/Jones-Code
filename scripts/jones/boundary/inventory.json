@@ -647,6 +647,22 @@
     "apps/mobile-nitro/vite.config.ts": "hook",
     "apps/mobile-nitro/src/connection/storage.ts": "accepted-shared",
     "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/features/thread/git/threadGit.ts": "accepted-shared",
+    "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts": "jones-owned",
+    "apps/mobile/src/features/threads/ThreadGitControls.tsx": "accepted-shared",
+    "apps/web/src/components/DiffPanel.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/diffs/AnnotatableCodeView.tsx": "accepted-shared",
+    "apps/web/src/components/files/fileSaveSessions.ts": "accepted-shared",
+    "apps/web/src/components/files/projectFilesQueryState.ts": "accepted-shared",
+    "apps/web/src/components/settings/AddCodexAccountDialog.tsx": "accepted-shared",
+    "apps/web/src/hooks/useSettings.ts": "accepted-shared",
+    "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx": "jones-owned",
+    "apps/web/src/jones/workMode/settingsWriteDenied.ts": "jones-owned",
+    "apps/mobile/src/state/use-selected-thread-git-actions.ts": "accepted-shared",
+    "packages/shared/src/jones/providerInstanceOrder.ts": "jones-owned",
+    "packages/shared/src/jones/providerInstanceOrder.test.ts": "jones-owned",
+    "packages/shared/src/jones/repoFreshnessCadence.ts": "jones-owned",
+    "packages/shared/src/jones/repoFreshnessCadence.test.ts": "jones-owned",
     "apps/mobile-nitro/src/state/composerDrafts.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/newChat.ts": "accepted-shared",
     "apps/mobile-nitro/src/state/reviewComments.ts": "accepted-shared",
@@ -3990,6 +4006,7 @@
     "apps/server/src/provider/CodexDeveloperInstructions.ts": "hook",
     "apps/mobile/package.json": "hook",
     "apps/server/src/orchestration-v2/LiveStreamBudget.ts": "hook",
+    "apps/web/src/components/pullRequest/PullRequestCodeTab.tsx": "hook",
     "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx": "hook",
     "apps/mobile/src/features/threads/PendingApprovalCard.tsx": "hook",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx": "hook",
@@ -5665,6 +5682,14 @@
     {
       "from": "apps/web/src/components/sidebar/useUpdateEverything.ts",
       "to": "apps/web/src/jones/updates/providerRunOutcomes.ts"
+    },
+    {
+      "from": "packages/shared/src/serverSettings.ts",
+      "to": "packages/shared/src/jones/providerInstanceOrder.ts"
+    },
+    {
+      "from": "packages/shared/src/serverSettings.ts",
+      "to": "packages/shared/src/jones/repoFreshnessCadence.ts"
     },
     {
       "from": "apps/web/src/hooks/useSidebarProjectGroups.ts",

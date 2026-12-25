@@ -1311,9 +1311,10 @@
         "apps/web/src/jones/settings/providerOrder.test.ts",
         "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
         "packages/client-runtime/src/state/serverConfigProjection.test.ts",
+        "packages/shared/src/jones/providerInstanceOrder.test.ts",
         "apps/mobile/src/jones/modelOptions/providerOptions.test.ts"
       ],
-      "scope": "Settings drag and keyboard reordering moves custom provider instances within their driver while pinning defaults and preserving configuration values. A small panel hook mounts Jones-owned sortable rows. The accepted shared projection edit compares key order while reusing unchanged children; its existing integration tests cover live and reconnect order updates without duplicating projection machinery. Web and desktop share the renderer and persist through the existing settings patch without schema changes."
+      "scope": "Settings drag and keyboard reordering moves custom provider instances within their driver while pinning defaults and preserving configuration values. A small panel hook mounts Jones-owned sortable rows. The accepted shared projection edit compares key order while reusing unchanged children; its existing integration tests cover live and reconnect order updates without duplicating projection machinery. Web and desktop share the renderer and persist through the settings patch. A drag sends only the new order (setProviderInstanceOrder in contracts settings.ts), which the shared serverSettings.ts applies to the server's own list, so an account changed elsewhere is kept. An older server drops that key or refuses it; the client then sends the whole list."
     },
     {
       "id": "provider-restart-identity",
@@ -2348,6 +2349,7 @@
         "packages/client-runtime/src/state/pullRequests.test.ts",
         "apps/web/src/jones/pullRequestReads/useLiveRefresh.test.ts",
         "apps/web/src/state/query.test.ts",
+        "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx",
         "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx",
         "apps/web/src/jones/pullRequestReads/PullRequestReadPauseBanner.test.tsx",
         "packages/source-control-github/src/jones/qualifiedHeadDiscovery.test.ts",
@@ -2355,7 +2357,7 @@
         "packages/client-runtime/src/jones/pullRequestReadCompatibility.test.ts",
         "apps/server/src/vcs/GitVcsDriver.test.ts"
       ],
-      "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
+      "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Unsent line comment text in the Code tab stays with its file when a push or another view closes the composer. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
     },
     {
       "id": "ordinary-checkout-lifecycle",
@@ -3245,9 +3247,10 @@
         "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
         "apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx",
         "packages/client-runtime/src/jones/repoFreshness.test.ts",
-        "packages/contracts/src/jones/repoFreshness.test.ts"
+        "packages/contracts/src/jones/repoFreshness.test.ts",
+        "packages/shared/src/jones/repoFreshnessCadence.test.ts"
       ],
-      "scope": "Optional repository freshness capabilities preserve mixed-version clients. The renderer's project and thread controls read project status and edit cadence. The root notification subscribes to per-environment local default-branch health, groups incidents, persists dismissals, and clears rows after verified recovery. Freshness reads use orchestration read scope and live actions require source-control write scope."
+      "scope": "Optional repository freshness capabilities preserve mixed-version clients. The renderer's project and thread controls read project status and edit cadence. A cadence change names only that value, so the server keeps the project's other settings; an older server gets its own whole entry back. The root notification subscribes to per-environment local default-branch health, groups incidents, persists dismissals, and clears rows after verified recovery. Freshness reads use orchestration read scope and live actions require source-control write scope."
     },
     {
       "id": "vcs-cache-efficiency",
@@ -5389,6 +5392,23 @@
       "id": "mobile-nitro-saved-drafts",
       "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
       "scope": "A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
+    },
+    {
+      "id": "phone-git-shown-branch",
+      "tests": [
+        "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
+        "apps/mobile/src/features/threads/git/GitConfirmSheet.test.tsx"
+      ],
+      "scope": "A Git action started on either phone app sends the branch it showed as expectedBranch, so the server refuses it when the checkout has moved to another branch. After \"Feature branch & continue\" it sends the branch created for it. Servers that predate the field ignore it. Hooks: threadGit.ts in apps/mobile-nitro; ThreadGitControls.tsx, GitOverviewSheet.tsx, GitConfirmSheet.tsx and use-selected-thread-git-actions.ts in apps/mobile."
+    },
+    {
+      "id": "web-client-writes",
+      "tests": [
+        "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+        "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx"
+      ],
+      "scope": "Adding a ChatGPT account creates only that account instead of sending back a copy of the whole provider list. A device setting that could not be stored shows an error. A browser reload asks first while typed file text is not saved. Hooks: AddCodexAccountDialog.tsx, useSettings.ts, fileSaveSessions.ts and projectFilesQueryState.ts."
     },
     {
       "id": "pending-input-priority",
