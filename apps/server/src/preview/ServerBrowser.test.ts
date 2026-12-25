@@ -61,6 +61,8 @@ import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 
 /** Set when a browser leaves the first frame of a page out of its screencasts. */
 let firstPaint: (() => void) | undefined;
+/** Whether the browser draws a resized page at its window's size, as full Chrome does. */
+let drawsWindow = false;
 const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
   grantPreviewPermissions: async () => {},
   presentAsChrome: async () => {},
@@ -92,6 +94,7 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
     async onFirstPaint(_context, _cdp, refresh) {
       firstPaint = refresh;
     },
+    drawsWindowAfterResize: () => drawsWindow,
     async clearProfile() {},
     async close() {
       for (const context of contexts) await context.close();
@@ -2220,6 +2223,32 @@ it.effect(
         expect(framesAfterSecond).toEqual([]);
       }),
     ).pipe(Effect.provide(layer)),
+);
+it.effect("sends a resized page's size again to a browser that draws its window instead", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      drawsWindow = true;
+      yield* Effect.addFinalizer(() => Effect.sync(() => (drawsWindow = false)));
+      const { browser, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const sent = () =>
+        contexts[0]!.sessions.flatMap(({ send }) =>
+          send.mock.calls.flatMap(([method, input], call) =>
+            method === "Emulation.setDeviceMetricsOverride"
+              ? [{ input, order: send.mock.invocationCallOrder[call]! }]
+              : [],
+          ),
+        );
+      expect(sent()).toHaveLength(1);
+
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "resize", width: 342, height: 715 });
+      const last = sent().at(-1)!;
+      expect(last.input).toMatchObject({ width: 342, height: 715 });
+      expect(last.order).toBeGreaterThan(page.setViewportSize.mock.invocationCallOrder.at(-1)!);
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 it.effect(
   "streams to a read-only viewer without allowing takeover, input, or viewport changes",

@@ -286,6 +286,11 @@ device-local appearance controls. Verify an adjustment in the preview and on the
 sidebar, then reopen the page and check that it persists. Check a named
 Workstream and Unassigned for independent backgrounds and visible card outlines.
 
+**Status icons** switches the sidebar's thread status icons between **Outlined**
+(the default, with Woke in amber) and **Filled** (the upstream look, with Woke
+in blue). Rows change at once. The **Sidebar appearance** panel offers the same
+choice. Reset board settings and Restore device defaults return it to Outlined.
+
 The page also includes a device-local **Sidebar thread title brightness**
 slider, shared with the **Sidebar appearance** panel beside the thread list.
 It increases title contrast toward black in light themes and white in dark

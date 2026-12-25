@@ -856,6 +856,8 @@
     "apps/server/src/jones/device/sshXcodeReadiness.test.ts": "jones-owned",
     "apps/server/src/jones/device/recordedProcess.test.ts": "jones-owned",
     "apps/server/src/jones/device/recordedProcess.ts": "jones-owned",
+    "apps/server/src/jones/device/simulatorBootQueue.raw.cjs": "jones-owned",
+    "apps/server/src/jones/device/simulatorBootQueue.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.test.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.ts": "jones-owned",
     "apps/server/src/jones/device/serveSimIsolation.test.ts": "jones-owned",
@@ -1909,6 +1911,7 @@
     "apps/web/src/components/desktopUpdate.logic.ts": "hook",
     "apps/web/src/components/desktopUpdate.toast.test.tsx": "upstream-deleted",
     "apps/web/src/components/desktopUpdate.toast.tsx": "hook",
+    "apps/web/src/components/device/DevicePanel.tsx": "hook",
     "apps/web/src/components/device/DeviceStreamView.browser.test.tsx": "accepted-shared",
     "apps/web/src/components/device/DeviceStreamView.tsx": "hook",
     "apps/web/src/components/device/deviceStreamSession.ts": "accepted-shared",
@@ -2363,6 +2366,7 @@
     "apps/web/src/state/session.ts": "accepted-shared",
     "apps/web/src/state/threads.ts": "hook",
     "apps/web/src/state/threadUpdateHold.ts": "jones-owned",
+    "apps/web/src/hooks/useWorkspaceRevision.ts": "accepted-shared",
     "apps/web/src/state/tokenAccounting.test.ts": "jones-owned",
     "apps/web/src/state/tokenAccounting.ts": "jones-owned",
     "apps/web/src/state/use-orchestration-command.ts": "accepted-shared",
@@ -3104,6 +3108,8 @@
     "scripts/jones/incremental-typecheck/cli.ts": "jones-owned",
     "scripts/jones/incremental-typecheck/incrementalTypecheck.node-test.mjs": "jones-owned",
     "scripts/jones/incremental-typecheck/incrementalTypecheck.ts": "jones-owned",
+    "scripts/jones/mobile/boot-simulator.node-test.mjs": "jones-owned",
+    "scripts/jones/mobile/boot-simulator.ts": "jones-owned",
     "scripts/jones/mobile/showcase-metro.node-test.mjs": "jones-owned",
     "scripts/jones/mobile/showcase-metro.ts": "jones-owned",
     "scripts/jones/packaging/cliArchiveDependencies.test.ts": "jones-owned",
@@ -4685,6 +4691,26 @@
       "to": "apps/server/src/jones/cloud/launcherPointer.ts"
     },
     {
+      "from": "apps/server/src/device/DeviceHost.ts",
+      "to": "packages/contracts/src/jones/deviceBootWaiting.ts"
+    },
+    {
+      "from": "apps/server/src/device/DeviceHubOperations.ts",
+      "to": "apps/server/src/jones/device/simulatorBootQueue.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/device/simulatorBootQueue.ts"
+    },
+    {
+      "from": "packages/contracts/src/device.ts",
+      "to": "packages/contracts/src/jones/deviceBootWaiting.ts"
+    },
+    {
+      "from": "scripts/mobile-showcase.ts",
+      "to": "scripts/jones/mobile/boot-simulator.ts"
+    },
+    {
       "from": "apps/server/src/device/DeviceHubOperations.ts",
       "to": "apps/server/src/jones/device/unlistedSimulators.ts"
     },
@@ -5587,6 +5613,38 @@
     {
       "from": "apps/web/src/state/entities.ts",
       "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/BranchToolbarBranchSelector.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/GitActionsControl.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadRepositorySections.tsx",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useWorkspaceRevision.ts",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/portDiscoveryState.ts",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
+    },
+    {
+      "from": "apps/web/src/components/GitActionsControl.tsx",
+      "to": "apps/web/src/jones/popoutThreads/heldPaneChecks.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useWorkspaceRevision.ts",
+      "to": "apps/web/src/jones/popoutThreads/heldPaneChecks.ts"
     },
     {
       "from": "apps/mobile/src/state/use-composer-drafts.ts",

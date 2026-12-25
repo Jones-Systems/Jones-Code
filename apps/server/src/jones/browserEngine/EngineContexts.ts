@@ -91,6 +91,14 @@ export class EngineContexts implements Pool {
     if (this.chromeContexts.has(context)) await onFirstPaint(cdp, refresh);
   }
 
+  /**
+   * A resize also resizes the window. Full Chrome then takes its toolbar out of the page's picture
+   * and draws no window under 500 px, so clicks miss until the page size is sent once more.
+   */
+  drawsWindowAfterResize(context: BrowserContext) {
+    return this.chromeContexts.has(context);
+  }
+
   async contextFor(profileId: string, isolationKey?: string) {
     const { pool, label } = await this.choose();
     const persistent = isolationKey === undefined && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
