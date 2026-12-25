@@ -33,7 +33,7 @@ function insert(file, value, crash = false, wal) {
 function fixture(t, options = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "server-swap-test-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const home = path.join(root, "home");
+  const home = path.join(root, options.folder ?? "home");
   const userdata = path.join(home, "userdata");
   fs.mkdirSync(userdata, { recursive: true });
   fs.writeFileSync(path.join(userdata, "environment-id"), "fixture-environment\n");
@@ -51,7 +51,7 @@ function fixture(t, options = {}) {
     return { path: file, sha256: F.hashFile(file) };
   }
   const serviceConfig = path.join(root, "installed.service");
-  function release(distribution, version) {
+  function release(distribution, version, launcher = options.launcher) {
     const payloadRoot = options.launcher
       ? path.join(home, "runtime/versions", version)
       : path.join(root, `${distribution}-${version}`);
@@ -60,10 +60,7 @@ function fixture(t, options = {}) {
       `fixture executable ${distribution} ${version}\n`,
       0o700,
     );
-    const argv = [
-      executable.path,
-      ...(options.launcher ? ["__service-launcher"] : ["--no-browser"]),
-    ];
+    const argv = [executable.path, ...(launcher ? ["__service-launcher"] : ["--no-browser"])];
     const config = artifact(
       path.join(root, `${distribution}-${version}.service`),
       `[Service]\nExecStart=${argv.join(" ")}\nEnvironment=T3CODE_HOME=${home}\nKillMode=control-group\n`,
@@ -78,7 +75,11 @@ function fixture(t, options = {}) {
     };
   }
   const source = release(options.sourceDistribution || "jones", SOURCE);
-  const target = release(options.targetDistribution || "t3", TARGET);
+  const target = release(
+    options.targetDistribution || "t3",
+    TARGET,
+    options.launcher && !options.directTarget,
+  );
   fs.copyFileSync(source.config.path, serviceConfig);
   const qualificationPath = path.join(root, "qualification.json");
   let raw = {
@@ -116,6 +117,7 @@ function fixture(t, options = {}) {
       ),
     };
     fs.copyFileSync(raw.runtimeState.source.path, path.join(home, "runtime/service-state.json"));
+    if (options.unbound) delete raw.runtimeState;
   }
   const evidence = artifact(
     path.join(root, "compatibility-evidence.txt"),
@@ -177,10 +179,17 @@ function fixture(t, options = {}) {
       const [, writer] = /^written-by-(.*)-\d+$/.exec(each);
       return version < writer && wrote(writer);
     });
+  // A server writes this when it comes up and deletes it when it stops cleanly.
+  const runtimeFile = path.join(userdata, "server-runtime.json");
+  let boots = 0;
+  const came = () =>
+    fs.writeFileSync(runtimeFile, JSON.stringify({ version: running, boot: ++boots }));
+  const wentCleanly = () => fs.rmSync(runtimeFile, { force: true });
+  came();
   const forbidden = [];
   t.after(() => assert.deepEqual(forbidden, []));
   const starts = (config) =>
-    options.launcher
+    options.launcher && !(options.directTarget && config === p.target.config.sha256)
       ? F.readJson(path.join(home, "runtime/service-state.json")).activeVersion
       : (config === p.target.config.sha256 ? p.target : p.source).version;
   function boot() {
@@ -194,6 +203,7 @@ function fixture(t, options = {}) {
     if (crashes && broken.writes) write(version, broken.leavesWal);
     running = crashes ? null : version;
     restarting = startLimited = crashes;
+    if (running) came();
   }
   const calls = [];
   let stopError = false,
@@ -213,6 +223,8 @@ function fixture(t, options = {}) {
     async stop() {
       calls.push("stop");
       running = null;
+      // One that was killed instead also leaves its -wal.
+      if (!options.wal) wentCleanly();
       if (stopError) throw new Error("lost stop response");
     },
     async reload() {
@@ -326,9 +338,11 @@ function fixture(t, options = {}) {
       fs.writeFileSync(p.service.configPath, rewritten);
       loaded = installed();
       running = version;
+      came();
       write();
     },
     goDown() {
+      if (running) wentCleanly();
       running = null;
       restarting = false;
     },
@@ -1427,6 +1441,71 @@ test("keep refuses while a database is missing, and names both ways to have one"
     }
 });
 
+test("keep needs no file that a server deletes when it stops cleanly", async (t) => {
+  // The previous server was killed at the stop, so the backup has its server-runtime.json.
+  const options = { launcher: true, wal: true };
+  const steps = await stepsOf(t, options, "restore");
+  let kept = 0;
+  for (let step = 1; step <= steps; step++) {
+    const { f } = await restorable(t, options);
+    const backup = path.join(f.plan.transactionDir, "backup/userdata/server-runtime.json");
+    assert.ok(fs.existsSync(backup));
+    const recover = atStep(t, f, step, "killed");
+    await assert.rejects(f.engine.restore(f.planPath), /killed/);
+    recover();
+    const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
+    if (pending !== "restore" || !fs.existsSync(path.join(f.userdata, "statev2.sqlite"))) continue;
+    STARTS["stays up"](f);
+    if (!f.running) continue;
+    f.goDown();
+    assert.ok(!fs.existsSync(path.join(f.userdata, "server-runtime.json")));
+    const before = live(f);
+    assert.equal((await f.engine.keep(f.planPath)).status, "kept");
+    assert.deepEqual(live(f), before);
+    kept += 1;
+  }
+  assert.ok(kept > 5, `${kept} kept`);
+});
+
+test("a stopped server that updated itself is told to start, not to put files back", async (t) => {
+  const f = await interrupted(t, at("after backup ran"), {
+    launcher: true,
+    leases: false,
+    wal: true,
+  });
+  f.restartHost();
+  f.updateItself("1.2.4");
+  f.goDown();
+  const refusal = await messageOf(f.engine.keep(f.planPath));
+  assert.doesNotMatch(refusal, /Missing/);
+  assert.match(refusal, /To keep what version 1\.2\.4 wrote, start it/);
+  await followAdvice(f, refusal);
+  assert.equal(f.running, "1.2.4");
+});
+
+test("set-aside with nothing to move says so and names the next step", async (t) => {
+  for (const [name, options] of Object.entries(LAYOUTS)) {
+    // Everything went aside the first time.
+    const { f } = await restorable(t, options);
+    assert.equal((await f.engine["set-aside"](f.planPath)).status, "set-aside");
+    const files = fs.readdirSync(f.home, { recursive: true }).toSorted();
+    const again = await messageOf(f.engine["set-aside"](f.planPath));
+    assert.match(again, /^Nothing was moved, because .* restore '/, name);
+    assert.deepEqual(fs.readdirSync(f.home, { recursive: true }).toSorted(), files);
+    await followAdvice(f, again);
+    assert.equal(f.running, SOURCE);
+    assertNothingLost(f);
+  }
+  for (const name of ["before backup ran", "after backup ran"]) {
+    const f = await interrupted(t, at(name), { launcher: true, leases: false });
+    const refusal = await messageOf(f.engine["set-aside"](f.planPath));
+    assert.match(refusal, /^Nothing was moved, because /, name);
+    assert.deepEqual(fs.globSync(path.join(f.home, ".*-restore-*")), []);
+    await followAdvice(f, refusal);
+    assert.equal(f.running, SOURCE);
+  }
+});
+
 test("a set-aside database never comes back beside a -wal that is not its own", async (t) => {
   const steps = await stepsOf(t, { wal: true }, "restore");
   let tried = 0;
@@ -1493,27 +1572,31 @@ test(
   },
 );
 
-test(
-  "a file that is still open where it was set aside is not kept",
-  {
-    skip: platform !== "linux" && "needs file leases",
-  },
-  async (t) => {
-    const { f } = await restorable(t, { leases: true });
-    const { replaced } = await f.engine["set-aside"](f.planPath);
-    const server = new DatabaseSync(path.join(replaced[0], "userdata/statev2.sqlite"));
-    server.exec("CREATE TABLE IF NOT EXISTS still_open(id INTEGER)");
-    f.broken = null;
-    f.restartHost();
-    f.write();
-    const refusal = await messageOf(f.engine.keep(f.planPath));
-    assert.ok(refusal.includes(`${replaced[0]}/userdata/statev2.sqlite open for writing`), refusal);
-    assert.match(refusal, /stop fixture\.service`\. Then: `[^`]* keep '/);
-    server.close();
-    f.goDown();
-    assert.equal((await f.engine.keep(f.planPath)).status, "kept");
-  },
-);
+for (const folder of ["home", "home[old]{a,b}"])
+  test(
+    `a file that is still open where it was set aside is not kept, in "${folder}"`,
+    {
+      skip: platform !== "linux" && "needs file leases",
+    },
+    async (t) => {
+      const { f } = await restorable(t, { leases: true, folder });
+      const { replaced } = await f.engine["set-aside"](f.planPath);
+      const server = new DatabaseSync(path.join(replaced[0], "userdata/statev2.sqlite"));
+      server.exec("CREATE TABLE IF NOT EXISTS still_open(id INTEGER)");
+      f.broken = null;
+      f.restartHost();
+      f.write();
+      const refusal = await messageOf(f.engine.keep(f.planPath));
+      assert.ok(
+        refusal.includes(`${replaced[0]}/userdata/statev2.sqlite open for writing`),
+        refusal,
+      );
+      assert.match(refusal, /stop fixture\.service`\. Then: `[^`]* keep '/);
+      server.close();
+      f.goDown();
+      assert.equal((await f.engine.keep(f.planPath)).status, "kept");
+    },
+  );
 
 const diskFull = () =>
   Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
@@ -1609,7 +1692,11 @@ test("a -wal that is gone or empty has its whole database replaced", async (t) =
         assert.ok(fs.statSync(`${file}-wal`).size > 0);
         const before = F.hashFile(file);
         // Opened and closed, SQLite does this without touching the database.
-        if (loss === "gone") new DatabaseSync(file).exec("SELECT * FROM history");
+        if (loss === "gone") {
+          const reader = new DatabaseSync(file);
+          reader.exec("SELECT * FROM history");
+          reader.close();
+        }
         fs.rmSync(`${file}-wal`, { force: true });
         fs.rmSync(`${file}-shm`, { force: true });
         if (loss === "empty") fs.writeFileSync(`${file}-wal`, "");
@@ -2185,6 +2272,79 @@ test("a server that updated itself can still be left for the backup", async (t) 
   assertNothingLost(f);
 });
 
+// Its previous release starts through a launcher and the new one does not.
+const UNBOUND = { launcher: true, directTarget: true, unbound: true, leases: false };
+test("a plan that leaves out the launcher's version file is refused before the stop", async (t) => {
+  const f = fixture(t, UNBOUND);
+  for (const operation of ["plan", "apply"])
+    await assert.rejects(f.engine[operation](f.planPath), /no runtimeState.* new plan/);
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.engine.status(f.planPath)).status, "not-started");
+  assert.equal(f.running, SOURCE);
+  const bound = fixture(t, { ...UNBOUND, unbound: false });
+  assert.equal((await bound.engine.apply(bound.planPath)).status, "committed");
+  assert.equal(bound.running, TARGET);
+});
+
+test("a swap that began on such a plan names a server that updated itself, and can be closed", async (t) => {
+  const { launcherGap } = F;
+  t.after(() => {
+    F.launcherGap = launcherGap;
+  });
+  for (const { name } of INTERRUPTIONS.filter((each) => !each.name.includes("runtime-state")))
+    for (const down of [false, true]) {
+      // An earlier version of this tool did not ask.
+      F.launcherGap = () => undefined;
+      const f = await interrupted(t, at(name), UNBOUND);
+      F.launcherGap = launcherGap;
+      f.installByHand("source");
+      f.restartHost();
+      f.updateItself("1.2.4");
+      if (down) f.goDown();
+      const backup = fs.existsSync(path.join(f.plan.transactionDir, "backup/receipt.json"));
+      for (const operation of ["status", "rollback", "reconcile", "resume"]) {
+        const advice = await messageOf(f.engine[operation](f.planPath));
+        assert.match(advice, /To keep what version 1\.2\.4 wrote, start it.* keep '/, operation);
+        assert.doesNotMatch(advice, /belongs to neither release/);
+        // Without a backup there is no way back, so nothing else may be offered.
+        if (!backup) assert.match(commandsIn(advice).at(-1), / keep '/, `${name}: ${advice}`);
+      }
+      const { next } = await f.engine.status(f.planPath);
+      if (backup) {
+        // The other way, back to the backup, has to end as well.
+        await type(f, STOP);
+        const refusal = await messageOf(f.engine.rollback(f.planPath));
+        const restore = commandsIn(refusal).find((command) => command.includes(" restore '"));
+        f.wentBackFrom.add(f.writes[0]);
+        const { next: after } = await type(f, restore);
+        await followAdvice(f, after);
+        assert.equal(f.running, SOURCE);
+      } else {
+        await followAdvice(f, next);
+        assert.equal(f.running, "1.2.4");
+      }
+      assertNothingLost(f);
+    }
+});
+
+test("a swap on such a plan that never stopped the server is closed, not continued", async (t) => {
+  const { launcherGap } = F;
+  t.after(() => {
+    F.launcherGap = launcherGap;
+  });
+  F.launcherGap = () => undefined;
+  const f = fixture(t, UNBOUND);
+  const recover = dieAtWrite(t, (value) => value.pending === "stop", false);
+  await assert.rejects(f.engine.apply(f.planPath), /ENOSPC or killed/);
+  recover();
+  F.launcherGap = launcherGap;
+  const refusal = await messageOf(f.engine.resume(f.planPath));
+  assert.match(refusal, /no runtimeState/);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(await followAdvice(f, refusal), [commandsIn(refusal)[0]]);
+  assert.equal(f.running, SOURCE);
+});
+
 test("a committed server that updated itself since is not blamed for it", async (t) => {
   const f = fixture(t, { launcher: true, leases: false });
   await f.engine.apply(f.planPath);
@@ -2466,7 +2626,20 @@ test(
     const child = spawn(program, ["30"], { stdio: "ignore" });
     t.after(() => child.kill("SIGKILL"));
     await new Promise((resolve) => child.once("spawn", resolve));
-    assert.throws(() => fs.readdirSync(`/proc/${child.pid}/fd`), /EACCES/);
+    // "spawn" can come just before the kernel hides them.
+    const hidden = () => {
+      try {
+        fs.readdirSync(`/proc/${child.pid}/fd`);
+        return false;
+      } catch (error) {
+        assert.equal(error.code, "EACCES");
+        return true;
+      }
+    };
+    for (let tries = 0; !hidden(); tries++) {
+      assert.ok(tries < 1000, "still readable after 5 seconds");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     const recover = fillDiskDuringBackup(t);
     await assert.rejects(f.engine.apply(f.planPath), /ENOSPC/);
     recover();

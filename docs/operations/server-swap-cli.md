@@ -147,9 +147,14 @@ The plan uses schema `server-swap-plan/1` and binds:
   runtime files. A state file's absence is recorded rather than invented.
 - Optional bounded `timeoutMs`.
 
-For native `__service-launcher` configurations, the plan also binds the exact
-old and new `runtime/service-state.json` artifacts through `runtimeState`.
-This prevents a replacement launcher from selecting the old active version.
+When either release starts through `__service-launcher`, the plan must also bind
+the exact old and new `runtime/service-state.json` artifacts through
+`runtimeState`. This prevents a replacement launcher from selecting the old active
+version, and shows when a server has updated itself during a swap. `prepare`,
+`plan` and `apply` refuse a plan without it, before anything stops. Both
+executables then belong in `runtime/versions/<version>/t3` under `home`. A swap
+that an earlier version of the tool began without `runtimeState` can still be
+closed with the printed commands.
 A pending native update is a blocker; the CLI does not erase its transaction.
 Complete source and target version directories must already be staged.
 
@@ -328,9 +333,12 @@ leaves the choice to a person:
 - `keep` leaves what is there now in place. It moves nothing and ends the
   interrupted restore, so `rollback` or `reconcile` can close the swap. It refuses
   while a file from the backup is missing, or while a process still writes to a
-  file that was set aside, and prints how to bring that file back.
+  file that was set aside, and prints how to bring that file back. A missing
+  `server-runtime.json` does not count: a server deletes it whenever it stops
+  cleanly.
 - `set-aside` moves everything that differs from the backup to `replaced` in a new
-  folder of the same kind. `restore` can then put the backup back.
+  folder of the same kind. `restore` can then put the backup back. When there is
+  nothing to move, it says so and names the next command.
 
 Without a complete backup, `set-aside` moves only databases the plan does not
 list. It then refuses to move a `-wal`, `-shm` or `-journal` of a database the

@@ -117,7 +117,7 @@ function activeVersion(p) {
 // A launcher's version file names neither release once a server has updated itself. Which one that
 // was is not known: the file keeps only the last update, and a person can replace it.
 function unknownVersion(p) {
-  const version = p.runtimeState && activeVersion(p);
+  const version = (p.runtimeState || F.runsLauncher(p.source)) && activeVersion(p);
   return version && ![p.source.version, p.target.version].includes(version) ? version : undefined;
 }
 function installedRelease(p) {
@@ -134,7 +134,9 @@ function proveKnownVersion(p) {
 // between the two installs the previous config already starts the new release.
 const previousInstalled = (p) =>
   digestOf(p.service.configPath) === p.source.config.sha256 &&
-  (!p.runtimeState || digestOf(runtimeStatePath(p)) === p.runtimeState.source.sha256);
+  (p.runtimeState
+    ? digestOf(runtimeStatePath(p)) === p.runtimeState.source.sha256
+    : !unknownVersion(p));
 // A launcher runs whatever its version file names, even under the previous config.
 const startsNew = (p) =>
   p.runtimeState ? activeVersion(p) === p.target.version : !previousInstalled(p);
@@ -284,7 +286,8 @@ function nextStep(p, state, observed) {
     return `The installed config belongs to neither release. If only the previous release has used the data, put its config back: ${installByHand(p, "source")}. Then: ${rollback}. If the new one has used it, install that: ${installByHand(p, "target")}. Then start it: ${byHand(p, "start")}. Then: ${reconcile}`;
   const previous = previousInstalled(p);
   const stop = `${byHand(p, "stop")}. Then: ${rollback}`;
-  if (unknownVersion(p)) return `${keepUnknown(p)}. To go back instead, stop it: ${stop}`;
+  if (unknownVersion(p))
+    return `${keepUnknown(p)}${hasBackupReceipt(p) ? `. To go back instead, stop it: ${stop}` : ""}`;
   if (observed?.active) {
     if (state.phase === "prepared" && !state.pending && previous)
       return `The previous server was not stopped. Close this plan: ${rollback}. Or try the swap again: ${resume}`;
@@ -569,7 +572,10 @@ function createEngine(adapters = {}) {
       new Set(p.stateFiles.filter((name) => isData(p, name)).map((name) => path.dirname(name))),
     );
   // Everything the steps after the stop will need, checked while the server still runs.
-  async function preflight(p) {
+  async function preflight(p, state) {
+    const gap = F.launcherGap(p);
+    if (gap)
+      refuse(gap, `Nothing was stopped${state ? `. Close this one: ${swap(p, "rollback")}` : ""}`);
     const room = capacity(p);
     await native.writerProofReady(p);
     proveMovable(p);
@@ -696,7 +702,7 @@ function createEngine(adapters = {}) {
       "Terminal or uncertain transaction cannot be replayed",
     );
     if (state.phase === "prepared") {
-      await preflight(p);
+      await preflight(p, state);
       sourceHasNoPendingUpdate(p);
       await native.validateConfig(p, p.source);
       await native.validateConfig(p, p.target);
@@ -1067,21 +1073,23 @@ function createEngine(adapters = {}) {
     const going = restorable
       ? differences(p, verifyBackup(p).records, seen).filter(({ aside }) => aside)
       : [...new Set(unlisted.map(Native.databaseOf))].map((database) => ({ database }));
-    if (going.length > 0) {
-      const folder = newFolder(p);
-      if (restorable) chooseOutgoing(p, state, seen);
-      await whileUnused(p, service, seen, [], async () => {
-        if (restorable) beginRestore(p, state);
-        for (const { database } of going)
-          await moveDatabaseAside(p, service, seen, database, folder);
-      });
-    }
+    F.insist(
+      going.length > 0,
+      `Nothing was moved, because ${restorable ? "nothing here stands in the way of the backup" : "there is no complete backup, and the plan lists every database here"}`,
+    );
+    const folder = newFolder(p);
+    if (restorable) chooseOutgoing(p, state, seen);
+    await whileUnused(p, service, seen, [], async () => {
+      if (restorable) beginRestore(p, state);
+      for (const { database } of going) await moveDatabaseAside(p, service, seen, database, folder);
+    });
     return { ...state, status: "set-aside", replaced: inFolders(p, "replaced") };
   }
   const missingFiles = (p) =>
     p.stateFiles.filter(
       (name) =>
         isData(p, name) &&
+        name !== F.RUNTIME_RECORD &&
         Native.databaseOf(name) === name &&
         fs.existsSync(path.join(backupPath(p), name)) &&
         !fs.existsSync(path.join(p.home, name)),
@@ -1115,9 +1123,9 @@ function createEngine(adapters = {}) {
     dropSecondNames(p);
     // A server that opened a file just before it was moved goes on writing to it there.
     const files = inFolders(p, "replaced")
-      .flatMap((folder) => fs.globSync(path.join(folder, "**")))
-      .filter((file) => fs.statSync(file).isFile())
-      .map((file) => ({ path: file }));
+      .flatMap((folder) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => ({ path: path.join(entry.parentPath, entry.name) }));
     if (files.length > 0) {
       const inUse = (error) => refuse(`Set aside, but in use: ${error.message}`, stopFirst, error);
       (await native.holdState(p, files).catch(inUse)).drop();
