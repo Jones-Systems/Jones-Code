@@ -147,6 +147,7 @@ export function DevicePanel(props: {
         hostId: device.hostId,
         deviceId: device.id,
         platform: device.platform,
+        acceptsBootWaiting: true,
       },
     }).finally(() => {
       untrack();

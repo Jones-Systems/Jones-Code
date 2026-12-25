@@ -51,7 +51,11 @@ function setup() {
   }));
 }
 
-async function renderSurface(controller: PreviewStreamControl["controller"]) {
+async function renderSurface(
+  controller: PreviewStreamControl["controller"],
+  followSize = false,
+  privateSignIn = false,
+) {
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
@@ -62,7 +66,8 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
         threadId="thread-copy"
         tabId="tab-copy"
         visible
-        followSize={false}
+        followSize={followSize}
+        privateSignIn={privateSignIn}
         className="flex-1"
       />,
       { container },
@@ -540,5 +545,135 @@ describe("ServerBrowserSurface frame cap", () => {
     ];
     expect(second.maxWidth).toBeGreaterThan(first.maxWidth);
     expect(second.maxHeight).toBeGreaterThan(first.maxHeight);
+  });
+});
+
+describe("ServerBrowserSurface taking control", () => {
+  const actions = () =>
+    mocks.sent
+      .filter((input) => input.type !== "resize")
+      .map((input) => (input.type === "mouse" ? input.action : input.type));
+  const watch = async (
+    controller: PreviewStreamControl["controller"],
+    wider = 0,
+    privateSignIn = false,
+  ) => {
+    setup();
+    const surface = await renderSurface(controller, true, privateSignIn);
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    // The control bar has just changed the panel's size; wait until that is measured.
+    const panel = surface.canvas.parentElement!.getBoundingClientRect();
+    const size = { width: Math.round(panel.width), height: Math.round(panel.height) };
+    await vi.waitFor(() => expect(mocks.sent.at(-1)).toEqual({ type: "resize", ...size }));
+    await act(() => {
+      handlers.onViewport({ ...size, width: size.width + wider } as never);
+      mocks.painted?.();
+    });
+    const control = (next: PreviewStreamControl["controller"]) =>
+      act(() =>
+        handlers.onControl?.({ canOperate: true, controller: next, generation: 2, dialog: null }),
+      );
+    return { ...surface, control };
+  };
+
+  it("does not take control while a person only looks", async () => {
+    const { screen, canvas } = await watch("agent");
+    await using _screen = screen;
+    await userEvent.hover(canvas);
+    canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true }));
+    expect(actions()).toEqual([]);
+  });
+
+  it("a press takes over an agent's tab without clicking its page", async () => {
+    const { screen, canvas, input, control } = await watch("agent");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    expect(actions()).toEqual(["takeControl"]);
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(expect.arrayContaining(["down", "up"]));
+  });
+
+  it("a press in a tab no agent owns takes control and then clicks the page once", async () => {
+    const { screen, canvas, control } = await watch("unclaimed");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    expect(actions()).toEqual(["takeControl", "move", "down", "up"]);
+  });
+
+  it("a press that will resize the page only takes control", async () => {
+    const { screen, canvas, control } = await watch("unclaimed", 200);
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    await control("you");
+    expect(actions()).not.toContain("down");
+  });
+
+  it("a press never takes a tab from another viewer", async () => {
+    const { screen, canvas } = await watch("another-viewer");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual([]);
+  });
+
+  /** A chat box that has focus, as when a person was just writing to the agent. */
+  const focusChatBox = () => {
+    const chatBox = document.createElement("textarea");
+    document.body.append(chatBox);
+    chatBox.focus();
+    return Object.assign(chatBox, { [Symbol.dispose]: () => chatBox.remove() });
+  };
+  const typed = () =>
+    keys().flatMap((input) => (input.type === "key" && input.action === "down" ? input.key : []));
+
+  it("a press in a private tab takes typing from the chat box and sends it after the click", async () => {
+    const { screen, canvas, input, control } = await watch("unclaimed", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.keyboard("ab");
+    expect(chatBox.value).toBe("");
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    await userEvent.keyboard("c");
+    expect(document.activeElement).toBe(input);
+    expect(actions().slice(0, 4)).toEqual(["takeControl", "move", "down", "up"]);
+    expect(typed()).toEqual(["a", "b", "c"]);
+  });
+
+  it("a press in a private tab leaves a person who goes back to the chat box there", async () => {
+    const { screen, canvas, control } = await watch("unclaimed", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.click(chatBox);
+    await control("you");
+    await userEvent.keyboard("hi");
+    expect(chatBox.value).toBe("hi");
+    expect(typed()).toEqual([]);
+  });
+
+  it("a press in a private tab that cannot take control still leaves the chat box", async () => {
+    const { screen, canvas } = await watch("another-viewer", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.keyboard("ab");
+    expect(chatBox.value).toBe("");
+    expect(actions()).toEqual([]);
+  });
+
+  it("a press in a tab that is not private leaves focus alone until control arrives", async () => {
+    const { screen, canvas, input, control } = await watch("unclaimed");
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    expect(document.activeElement).toBe(chatBox);
+    await control("you");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
   });
 });

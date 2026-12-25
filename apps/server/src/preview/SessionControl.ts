@@ -24,7 +24,7 @@ const settle = (work: Promise<unknown>) =>
 
 /** Reserves control immediately, but drains running work before the new owner can act. */
 export class SessionControl {
-  readonly agentId: string | null;
+  private agent_: string | null;
   private readonly onGenerationChange: () => void;
   private readonly around: <A>(run: () => Promise<A>, agent: boolean) => Promise<A>;
   private tail: Promise<unknown> = Promise.resolve();
@@ -44,9 +44,23 @@ export class SessionControl {
     /** Wraps each piece of work once its turn comes, so the page paints for it. */
     around: <A>(run: () => Promise<A>, agent: boolean) => Promise<A> = (run) => run(),
   ) {
-    this.agentId = agentId;
+    this.agent_ = agentId;
     this.onGenerationChange = onGenerationChange;
     this.around = around;
+  }
+
+  get agentId() {
+    return this.agent_;
+  }
+
+  /**
+   * Jones: passes the tab from an agent session that ended to the next one. Work the old session
+   * still has queued then fails its ownership check. A person's control always wins.
+   */
+  inherit(from: string, to: string) {
+    if (this.closed || this.owner !== null || this.agent_ !== from) return false;
+    this.agent_ = to;
+    return true;
   }
 
   get controller() {
@@ -97,6 +111,11 @@ export class SessionControl {
     this.owner = owner;
     this.epoch++;
     this.onGenerationChange();
+  }
+
+  /** Jones: drops queued agent work and makes agents look again, though nobody took control. */
+  interrupt() {
+    if (!this.closed && this.owner === null) this.changeOwner(null);
   }
 
   private async action<A>(allowed: () => boolean, run: () => Promise<A>, deadlineMs?: number) {
