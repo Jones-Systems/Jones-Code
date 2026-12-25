@@ -9,10 +9,15 @@ import {
   CommandId,
   EventId,
   MessageId,
+  NodeId,
+  type ProviderSessionId,
   ThreadId,
   ProjectId,
   EnvironmentId,
   type RunId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { PROVIDER_RESTART_HELD_FAILURE_CODE } from "@t3tools/contracts/jones/restartHoldRelease";
@@ -22,6 +27,7 @@ import {
 } from "@t3tools/contracts/jones/threadSelfConfiguration";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderCapabilities,
   OrchestrationV2Command,
 } from "@t3tools/contracts/orchestrationV2";
@@ -31,6 +37,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { useReplayWorkspaceCopies } from "../orchestration/replayWorkspace.testkit.ts";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as HttpServer from "effect/http/HttpServer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -60,11 +69,14 @@ import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as Peer from "../../peer/PeerForwarding.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/McpHttpServer.ts";
+import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { continueRestartedRun } from "../../orchestration-v2/RestartContinuation.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import * as RestartHoldRelease from "../orchestration/RestartHoldRelease.ts";
 import { UNPROVEN_START_NOTICE } from "../orchestration/RestartPreparation.ts";
 import * as Service from "./ThreadSelfConfiguration.ts";
@@ -76,6 +88,7 @@ import {
   replacementSelection,
   makeRestartAdapter,
   finishActive,
+  type ActiveTurn,
   type RestartAdapterState,
 } from "./testkit.ts";
 
@@ -197,6 +210,7 @@ function scenario<E>(
     | Threads.ThreadManagementService
     | Settings.ServerSettingsService
     | RestartHoldRelease.RestartHoldRelease
+    | ControlAdmission.ControlAdmission
   >,
   target?: {
     readonly driver: "codex" | "claude-code";
@@ -211,6 +225,7 @@ function scenario<E>(
   },
   preparing = false,
   transactionRace?: "configuration_changed" | "execution_changed",
+  mcpRegistry?: McpSessionRegistry.McpSessionRegistryShape,
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
@@ -293,6 +308,14 @@ function scenario<E>(
         registry,
         {
           configureMcp: true,
+          ...(mcpRegistry === undefined
+            ? {}
+            : {
+                mcpSessionRegistryLayer: Layer.succeed(
+                  McpSessionRegistry.McpSessionRegistry,
+                  mcpRegistry,
+                ),
+              }),
           databaseLayer: Layer.unwrap(
             Effect.sync(() =>
               recoverFromSnapshot && scratch !== undefined
@@ -2385,7 +2408,10 @@ it.live.each([
             { ...owner, subject: "cli-issued-session" },
             { ...owner, subject: "voice-panel" },
             { ...owner, subject: "scheduled-task" },
+            // `t3 auth session issue` can name any subject, but its token is always a plain one.
+            { ...owner, subject: "administrative-bootstrap", method: "bearer-access-token" },
             { ...owner, scopes: [] },
+            { ...owner, subject: "administrative-bootstrap", scopes: [] },
           ])
             assert.equal(
               (yield* Effect.flip(release.start(stranger, { ...held, holdId: null }))).code,
@@ -2394,6 +2420,14 @@ it.live.each([
           assert.equal(
             (yield* Effect.flip(release.start(owner, { ...held, holdId: "another-hold" }))).code,
             "hold_changed",
+          );
+          // A person whose browser opened the link a headless server printed at startup.
+          assert.equal(
+            (yield* release.start(
+              { ...owner, subject: "administrative-bootstrap" },
+              { ...held, holdId: null },
+            )).status,
+            "held",
           );
           assert.lengthOf((yield* Ref.get(state)).started, 1);
 
@@ -2465,6 +2499,343 @@ it.live.each([
       undefined,
       pooled,
     ),
+);
+
+/** The registry the server uses, keeping each credential it issued as the agent would hold it. */
+const recordingMcpRegistry = Effect.gen(function* () {
+  const registry = yield* McpSessionRegistry.__testing.make();
+  const issued: Array<string> = [];
+  return {
+    issued,
+    registry: {
+      ...registry,
+      issue: (request) =>
+        registry.issue(request).pipe(
+          Effect.tap(({ config }) =>
+            Effect.sync(() => {
+              issued.push(config.authorizationHeader.replace("Bearer ", ""));
+            }),
+          ),
+        ),
+    } satisfies McpSessionRegistry.McpSessionRegistryShape,
+  };
+}).pipe(
+  Effect.provide(
+    Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      Layer.mock(HttpServer.HttpServer)({
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+      }),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:mcp-test")),
+      }),
+    ),
+  ),
+);
+
+it.live.each([
+  { process: "a process other threads share", pooled: true },
+  { process: "its own process that is slow to close", pooled: false },
+] as const)("a released agent on $process keeps no Jones Code tools", ({ pooled }) =>
+  Effect.gen(function* () {
+    const { issued, registry } = yield* recordingMcpRegistry;
+    yield* scenario(
+      `restart-release-tools-${pooled ? "shared" : "own"}`,
+      true,
+      ({ threadId, state, call }) =>
+        Effect.gen(function* () {
+          const closeGate = yield* Deferred.make<void>();
+          yield* Effect.addFinalizer(() => Deferred.succeed(closeGate, undefined));
+          yield* Ref.update(state, (current) => ({ ...current, closeGate }));
+          /** As the HTTP endpoint does it: an unknown credential never reaches a tool. */
+          const pin = Effect.fn("ThreadConfigurationTest.pin")(function* (token: string) {
+            const scope = yield* registry.resolve(token);
+            if (scope === undefined) return "unauthorized";
+            const result = yield* call("t3_thread_organize", { action: "pin" }, scope);
+            return result.isError === true ? (failure(result)?.code ?? "failed") : "accepted";
+          });
+          const [oldAgent] = issued;
+          assert.equal(yield* pin(oldAgent!), "accepted");
+          const held = yield* refuseMessageBehindHold(threadId, state, providerInstanceId);
+          assert.equal(yield* pin(oldAgent!), "parent_not_active");
+          yield* startAnyway(held);
+          assert.equal((yield* Ref.get(state)).closedSessionCount, 0);
+          assert.equal(yield* pin(oldAgent!), "unauthorized");
+          const newAgent = issued.at(-1)!;
+          assert.notEqual(newAgent, oldAgent);
+          assert.equal(yield* pin(newAgent), "accepted");
+          // The old process ending later takes nothing from the agent that replaced it.
+          yield* Deferred.succeed(closeGate, undefined);
+          assert.equal(yield* pin(newAgent), "accepted");
+        }),
+      { driver: "claude-code", compatible: false },
+      undefined,
+      pooled,
+      undefined,
+      false,
+      undefined,
+      registry,
+    );
+  }).pipe(Effect.scoped),
+);
+
+/** An approval request as an adapter reports it, filed under the turn that asked. */
+const askApproval = Effect.fn("ThreadConfigurationTest.askApproval")(function* (
+  active: ActiveTurn,
+  providerSessionId: ProviderSessionId,
+  name: string,
+) {
+  const { driver } = active.input.providerThread;
+  const now = yield* DateTime.now;
+  const requestId = RuntimeRequestId.make(`request:${name}`);
+  const nodeId = NodeId.make(`node:${name}`);
+  const shared = {
+    threadId: active.input.threadId,
+    runId: active.input.runId,
+    providerThreadId: active.input.providerThread.id,
+    providerTurnId: active.providerTurnId,
+    nativeItemRef: null,
+    status: "waiting" as const,
+    startedAt: now,
+    completedAt: null,
+  };
+  yield* Queue.offerAll(active.events, [
+    {
+      type: "node.updated",
+      driver,
+      node: {
+        ...shared,
+        id: nodeId,
+        parentNodeId: active.input.rootNodeId,
+        rootNodeId: active.input.rootNodeId,
+        kind: "approval_request",
+        countsForRun: false,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+      },
+    },
+    {
+      type: "runtime_request.updated",
+      driver,
+      runtimeRequest: {
+        id: requestId,
+        nodeId,
+        providerTurnId: active.providerTurnId,
+        nativeRequestRef: { driver, nativeId: name, strength: "strong" },
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    },
+    {
+      type: "turn_item.updated",
+      driver,
+      turnItem: {
+        ...shared,
+        id: TurnItemId.make(`item:${name}`),
+        nodeId,
+        parentItemId: null,
+        ordinal: 50,
+        title: null,
+        updatedAt: now,
+        type: "approval_request",
+        requestId,
+        requestKind: "command",
+        prompt: name,
+      },
+    },
+    // Something the turn may still say, so a test can tell when the request was dealt with.
+    {
+      type: "turn_item.updated",
+      driver,
+      turnItem: {
+        ...shared,
+        id: TurnItemId.make(`after:${name}`),
+        nodeId: active.input.rootNodeId,
+        parentItemId: null,
+        ordinal: 51,
+        status: "completed",
+        title: null,
+        completedAt: now,
+        updatedAt: now,
+        messageId: MessageId.make(`after:${name}`),
+        type: "assistant_message",
+        streaming: false,
+        text: name,
+      },
+    },
+  ]);
+  return requestId;
+});
+
+it.live("no approval a released agent asks for is left for a person to answer", () =>
+  scenario(
+    "restart-release-approvals",
+    true,
+    ({ threadId, state }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* Sink.EventSinkV2;
+        const ask = Effect.fn("ThreadConfigurationTest.ask")(function* (
+          active: ActiveTurn,
+          sessionId: ProviderSessionId,
+          name: string,
+        ) {
+          const said = yield* sink.stream({ threadId }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "turn-item.updated" && event.payload.id === `after:${name}`,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          const requestId = yield* askApproval(active, sessionId, name);
+          yield* Fiber.join(said);
+          return requestId;
+        });
+        const pending = Effect.gen(function* () {
+          const { runtimeRequests, turnItems, nodes } =
+            yield* orchestrator.getThreadProjection(threadId);
+          return {
+            requests: runtimeRequests.flatMap(({ id, status }) =>
+              status === "pending" ? [id] : [],
+            ),
+            waiting: [
+              ...turnItems.filter((item) => item.type === "approval_request"),
+              ...nodes.filter((node) => node.kind === "approval_request"),
+            ].flatMap(({ id, status }) => (status === "waiting" ? [id] : [])),
+          };
+        });
+
+        const { activeTurn, started } = yield* Ref.get(state);
+        const oldSession = started[0]!.sessionId;
+        const before = yield* ask(activeTurn!, oldSession, "before");
+        assert.deepEqual((yield* pending).requests, [before]);
+        const held = yield* refuseMessageBehindHold(threadId, state, providerInstanceId);
+        assert.deepEqual((yield* pending).requests, [before]);
+        yield* startAnyway(held);
+        assert.deepEqual(yield* pending, { requests: [], waiting: [] });
+
+        yield* ask(activeTurn!, oldSession, "late");
+        assert.deepEqual(yield* pending, { requests: [], waiting: [] });
+
+        const current = yield* Ref.get(state);
+        const asked = yield* ask(current.activeTurn!, current.started.at(-1)!.sessionId, "current");
+        assert.deepEqual((yield* pending).requests, [asked]);
+      }),
+    { driver: "claude-code", compatible: false },
+    undefined,
+    true,
+  ),
+);
+
+it.live("a request a released agent never answered does not block the agent after it", () =>
+  scenario(
+    "restart-release-unanswered-request",
+    true,
+    ({ threadId, state, sql }) =>
+      Effect.gen(function* () {
+        const control = yield* ControlAdmission.ControlAdmission;
+        const before = yield* Ref.get(state);
+        const { input, sessionId } = before.started[0]!;
+        const nativeThreadId = input.providerThread.nativeThreadRef!.nativeId!;
+        const instanceId = input.providerThread.providerInstanceId;
+        const held = yield* refuseMessageBehindHold(threadId, state, providerInstanceId);
+        // The old process was sent something for its turn, and no reply says whether it took it.
+        const unanswered = yield* control.begin({
+          instanceId,
+          providerSessionId: sessionId,
+          runtimeGeneration: input.providerThread.runtimeIdentity!.runtimeGeneration!,
+          threadId,
+          providerThreadId: input.providerThread.id,
+          providerTurnId: before.activeTurn!.providerTurnId,
+          nativeThreadId,
+          nativeTurnId: "unanswered",
+        });
+        yield* control.markUnknown(unanswered);
+        const nextAgent = { instanceId, threadId, nativeThreadId: null, producer: null };
+        yield* control.assertOpen(nextAgent).pipe(Effect.flip);
+
+        yield* startAnyway(held);
+        yield* assertStartedOnce(threadId, state, sql);
+        yield* control.assertOpen(nextAgent);
+        // The old conversation itself stays closed to everyone.
+        yield* control.assertOpen({ ...nextAgent, nativeThreadId }).pipe(Effect.flip);
+      }),
+    { driver: "claude-code", compatible: false },
+  ),
+);
+
+const encodeMessage = Schema.encodeSync(Schema.fromJsonString(OrchestrationV2ConversationMessage));
+
+it.live("only a message that a person typed can be started again", () =>
+  scenario(
+    "restart-release-message-origin",
+    true,
+    ({ threadId, state, sql }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const release = yield* RestartHoldRelease.RestartHoldRelease;
+        const held = yield* refuseMessageBehindHold(threadId, state, providerInstanceId);
+        const ask = release.start(owner, { ...held, holdId: null });
+        const asked = yield* ask;
+        const holdId = asked.status === "held" ? asked.holdId : "not held";
+        const { runs, messages } = yield* orchestrator.getThreadProjection(threadId);
+        const messageId = runs.find((run) => run.id === held.runId)!.userMessageId;
+        const typed = messages.find((message) => message.id === messageId)!;
+        const store = (message: OrchestrationV2ConversationMessage) =>
+          sql`UPDATE orchestration_v2_projection_messages
+            SET payload_json = ${encodeMessage(message)} WHERE message_id = ${messageId}`;
+        const elsewhere = ThreadId.make("thread:elsewhere");
+
+        for (const other of [
+          { role: "assistant" },
+          { createdBy: "agent" },
+          { createdBy: "system" },
+          { senderThreadId: elsewhere },
+          {
+            linkedSender: {
+              environmentId: EnvironmentId.make("environment:elsewhere"),
+              threadId: elsewhere,
+              title: "Another computer",
+            },
+          },
+          { scheduledTaskId: ScheduledTaskId.make("scheduled-task") },
+          {
+            notification: {
+              source: { kind: "delegated_task", taskIds: [] },
+              outcome: "completed",
+              summary: "A delegated task finished",
+            },
+          },
+          { delegatedCompletion: { parentRunId: held.runId, generation: 1, taskIds: [] } },
+          { idleCompaction: "onReturn" },
+          { workflowScript: true },
+        ] satisfies ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>) {
+          yield* store({ ...typed, ...other });
+          for (const answer of [null, holdId])
+            assert.equal(
+              (yield* release.start(owner, { ...held, holdId: answer }).pipe(
+                Effect.flip,
+                Effect.orElseSucceed(() => ({ code: "accepted" })),
+              )).code,
+              "message_not_resendable",
+              Object.entries(other).flat().join(" "),
+            );
+        }
+        // No refusal released the hold or sent anything.
+        assert.lengthOf((yield* Ref.get(state)).started, 1);
+        yield* store(typed);
+        assert.deepEqual(yield* ask, { status: "held", holdId });
+        yield* startAnyway(held);
+        yield* assertStartedOnce(threadId, state, sql);
+      }).pipe(Effect.orDie),
+    { driver: "claude-code", compatible: false },
+  ),
 );
 
 it.live("a person can start a thread that a server restart left held", () =>

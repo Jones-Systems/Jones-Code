@@ -1,5 +1,7 @@
 import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -24,6 +26,24 @@ export interface Retirement {
   readonly conversationKey?: string;
   readonly bindings: ReadonlyArray<ProviderRuntimeBinding>;
   readonly completion: Deferred.Deferred<void, WriterRetirementError>;
+}
+
+/** A question or approval still open for a person, in any of the records that carry it. */
+export function waitsForPerson(event: ProviderAdapterEvent): boolean {
+  switch (event.type) {
+    case "runtime_request.updated":
+      return event.runtimeRequest.status === "pending";
+    case "node.updated":
+      return event.node.runtimeRequestId !== null && isOrchestrationV2WorkActive(event.node.status);
+    case "turn_item.updated":
+      return (
+        (event.turnItem.type === "approval_request" ||
+          event.turnItem.type === "user_input_request") &&
+        isOrchestrationV2WorkActive(event.turnItem.status)
+      );
+    default:
+      return false;
+  }
 }
 
 const equivalentBinding = Schema.toEquivalence(ProviderRuntimeBinding);

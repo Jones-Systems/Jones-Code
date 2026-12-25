@@ -7,6 +7,7 @@ import {
   classifyIngressSession,
   effectiveIngressProvenance,
   ingressTrustCeiling,
+  isSignedInPerson,
   mayResolveDestructiveHold,
 } from "./principal.ts";
 
@@ -59,6 +60,42 @@ describe("mayResolveDestructiveHold", () => {
     ])
       expect(mayResolveDestructiveHold(session(subject))).toBe(false);
     expect(mayResolveDestructiveHold(AGENT_INGRESS_PRINCIPAL)).toBe(false);
+  });
+});
+
+describe("isSignedInPerson", () => {
+  const person = (subject: string, method: string, scopes = [AuthOrchestrationOperateScope]) =>
+    isSignedInPerson({ subject, method, scopes });
+
+  it("allows the devices that may answer a destructive hold", () => {
+    for (const subject of ["desktop-bootstrap", "one-time-token", "cloud-connect"])
+      expect(person(subject, "bearer-access-token")).toBe(true);
+  });
+
+  it("allows a startup link only through a sign-in that no command line can issue", () => {
+    expect(person("administrative-bootstrap", "browser-session-cookie")).toBe(true);
+    expect(person("administrative-bootstrap", "dpop-access-token")).toBe(true);
+    expect(person("administrative-bootstrap", "bearer-access-token")).toBe(false);
+    expect(person("administrative-bootstrap", "brand-new-method")).toBe(false);
+  });
+
+  it("refuses everyone else, whatever their sign-in method", () => {
+    for (const subject of [
+      "voice-capture",
+      "scheduled-task:1",
+      "mcp-client",
+      "mcp-approval:peer-link:abc",
+      "cli-issued-session",
+      "mystery",
+    ])
+      for (const method of ["browser-session-cookie", "dpop-access-token", "bearer-access-token"])
+        expect(person(subject, method)).toBe(false);
+  });
+
+  it("refuses a person who may not operate threads", () => {
+    const readOnly = [AuthOrchestrationReadScope as never];
+    expect(person("one-time-token", "browser-session-cookie", readOnly)).toBe(false);
+    expect(person("administrative-bootstrap", "browser-session-cookie", readOnly)).toBe(false);
   });
 });
 

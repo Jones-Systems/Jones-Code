@@ -66,6 +66,8 @@ export interface RestartAdapterState {
   readonly failInterrupt?: boolean;
   /** Closing succeeds without evidence that native work ended, as on an external server. */
   readonly closeWithoutProof?: boolean;
+  /** Holds a closing session open, as a native process that is slow to exit. */
+  readonly closeGate?: Deferred.Deferred<void>;
   readonly openGate?: {
     readonly entered: Deferred.Deferred<void>;
     readonly release: Deferred.Deferred<void>;
@@ -153,10 +155,17 @@ export function makeRestartAdapter(
         lastError: null,
       };
       yield* Effect.addFinalizer(() =>
-        Ref.update(state, (current) => ({
-          ...current,
-          closedSessionCount: current.closedSessionCount + 1,
-        })),
+        Ref.get(state).pipe(
+          Effect.flatMap(({ closeGate }) =>
+            closeGate === undefined ? Effect.void : Deferred.await(closeGate),
+          ),
+          Effect.andThen(
+            Ref.update(state, (current) => ({
+              ...current,
+              closedSessionCount: current.closedSessionCount + 1,
+            })),
+          ),
+        ),
       );
 
       const publishTerminal = Effect.fn("ThreadConfigurationTest.publishTerminal")(function* (

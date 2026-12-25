@@ -1148,6 +1148,7 @@ it.effect("a release frees only the hold it names, for good, and records no Stop
         holdId,
         refusedRun: runs.at(-1)!,
         releasedBy: { sessionId: "session-owner", subject: "owner", method: "bearer" },
+        cutOff: () => Effect.void,
       });
     yield* holdAtInterrupt(f);
     const shown = (yield* f.preparation.readHold(threadId))!;

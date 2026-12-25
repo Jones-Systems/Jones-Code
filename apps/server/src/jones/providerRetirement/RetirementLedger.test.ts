@@ -1,11 +1,23 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  NodeId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
-import { makeRetirementLedger, receiptMatches, WriterRetirementError } from "./RetirementLedger.ts";
+import {
+  makeRetirementLedger,
+  receiptMatches,
+  waitsForPerson,
+  WriterRetirementError,
+} from "./RetirementLedger.ts";
 
 const threadId = ThreadId.make("retiring-app-thread");
 const sessionId = ProviderSessionId.make("retiring-session");
@@ -284,5 +296,31 @@ it.effect("an abandoned writer stops holding its thread but still fences its own
     // One person's answer about one thread says nothing about the others.
     assert.isTrue(ledger.pendingForThread(sibling));
     assert.isFalse(ledger.abandoned(source, sibling));
+  }),
+);
+
+it.effect("only a question that is still open waits for a person", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const waits = (status: "pending" | "resolved" | "cancelled") =>
+      waitsForPerson({
+        type: "runtime_request.updated",
+        driver: binding.driver,
+        runtimeRequest: {
+          id: RuntimeRequestId.make("request"),
+          nodeId: NodeId.make("node"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status,
+          responseCapability: { type: "live", providerSessionId: sessionId },
+          createdAt: now,
+          resolvedAt: status === "pending" ? null : now,
+        },
+      });
+    assert.isTrue(waits("pending"));
+    // How an old agent's question ended is still recorded.
+    assert.isFalse(waits("resolved"));
+    assert.isFalse(waits("cancelled"));
   }),
 );

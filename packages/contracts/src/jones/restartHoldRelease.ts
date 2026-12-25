@@ -25,7 +25,8 @@ export const StartWithoutRestartProofResult = Schema.Union([
 export type StartWithoutRestartProofResult = typeof StartWithoutRestartProofResult.Type;
 
 const MESSAGES = {
-  owner_only: "Only a person signed in to Jones Code can start without this proof.",
+  owner_only:
+    "Only a person signed in to Jones Code can start without this proof. If that is you, pair this device again with a new link from Settings → Sharing & access or `t3 auth pairing create`.",
   hold_changed: "The restart hold changed. Nothing was sent. Try again to see what holds it now.",
   run_replaced:
     "This is no longer the thread's latest held message. Send a new message to continue.",

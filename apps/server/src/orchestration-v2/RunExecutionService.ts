@@ -1647,6 +1647,7 @@ export const layer: Layer.Layer<
                       input.attempt.providerTurnId,
                     )
                   : undefined,
+                input.run.threadId,
               );
         const inheritedBackgroundTurnItems = yield* (
           input.loadInheritedBackgroundTurnItems?.() ?? Effect.succeed([])

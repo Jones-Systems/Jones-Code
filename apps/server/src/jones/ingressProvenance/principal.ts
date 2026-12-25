@@ -36,9 +36,19 @@ export interface IngressSessionIdentity {
 // Subjects the server gives sessions in `auth/EnvironmentAuth.ts` and `persistence/AuthPairingLinks.ts`.
 const MCP_CLIENT_SUBJECT = "mcp-client";
 const MCP_APPROVAL_SUBJECT_PREFIX = "mcp-approval:";
+/** The pairing link a server prints at startup. */
+const STARTUP_LINK_SUBJECT = "administrative-bootstrap";
 const CLI_SESSION_SUBJECTS: ReadonlySet<string> = new Set([
   "cli-issued-session",
-  "administrative-bootstrap",
+  STARTUP_LINK_SUBJECT,
+]);
+/**
+ * Sign-ins made only by redeeming a pairing link. `t3 auth session issue` can name any subject, but
+ * always issues a plain bearer token.
+ */
+const PAIRED_ONLY_METHODS: ReadonlySet<string> = new Set([
+  "browser-session-cookie",
+  "dpop-access-token",
 ]);
 /** A person at a paired or bootstrapped device. Anything not named here fails closed. */
 const INTERACTIVE_SUBJECTS: ReadonlySet<string> = new Set([
@@ -157,3 +167,16 @@ export const effectiveIngressProvenance = (
  */
 export const mayResolveDestructiveHold = (principal: IngressPrincipal): boolean =>
   principal.kind === "interactive_ui" && principal.scopes.has(AuthOrchestrationOperateScope);
+
+/**
+ * A person at a signed-in device who may operate threads. Unlike a destructive hold, this also
+ * accepts someone who opened a server's startup link, when their sign-in rules out a command line.
+ */
+export const isSignedInPerson = (session: IngressSessionIdentity): boolean => {
+  const { kind, scopes } = classifyIngressSession(session);
+  return (
+    scopes.has(AuthOrchestrationOperateScope) &&
+    (kind === "interactive_ui" ||
+      (session.subject === STARTUP_LINK_SUBJECT && PAIRED_ONLY_METHODS.has(session.method)))
+  );
+};

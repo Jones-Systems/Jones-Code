@@ -13,11 +13,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
-import {
-  classifyIngressSession,
-  type IngressSessionIdentity,
-  mayResolveDestructiveHold,
-} from "../ingressProvenance/principal.ts";
+import { type IngressSessionIdentity, isSignedInPerson } from "../ingressProvenance/principal.ts";
 import * as ControlAdmission from "./ControlAdmission.ts";
 import * as RestartPreparation from "./RestartPreparation.ts";
 
@@ -106,8 +102,7 @@ const make = Effect.gen(function* () {
       | Effect.Error<ReturnType<typeof restarts.releaseWithoutProof>>
       | Effect.Error<ReturnType<typeof threads.dispatch>>
     > {
-      if (!mayResolveDestructiveHold(classifyIngressSession(session)))
-        return yield* refuse("owner_only");
+      if (!isSignedInPerson(session)) return yield* refuse("owner_only");
       const { threadId } = input;
       const commandId = CommandId.make(resendId(input.runId));
       if (yield* threads.hasAcceptedReceipt(commandId)) return { status: "started" };
@@ -126,35 +121,36 @@ const make = Effect.gen(function* () {
                 subject: session.subject,
                 method: session.method,
               },
+              cutOff: (providerSessionId) =>
+                Effect.all(
+                  [
+                    control.abandonProducer(providerSessionId, threadId),
+                    sessions.abandonThreadWriter?.({ providerSessionId, threadId }) ?? Effect.void,
+                  ],
+                  { discard: true },
+                ),
             })
             .pipe(
               Effect.tap((released) => {
                 const providerSessionId = released?.providerSessionId;
                 if (providerSessionId === undefined) return Effect.void;
-                return Effect.all([
-                  control.abandonProducer(providerSessionId, threadId),
-                  sessions.abandonThreadWriter?.({ providerSessionId, threadId }) ?? Effect.void,
-                ]).pipe(
-                  // The thread no longer waits for this. It only keeps a live agent from running on.
-                  Effect.andThen(
-                    sessions
-                      .detach({
-                        providerSessionId,
+                // The thread no longer waits for this. It only keeps a live agent from running on.
+                return sessions
+                  .detach({
+                    providerSessionId,
+                    threadId,
+                    detail: "Started again without proof that this session's agent stopped.",
+                  })
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("Could not close an agent that was started over", {
                         threadId,
-                        detail: "Started again without proof that this session's agent stopped.",
-                      })
-                      .pipe(
-                        Effect.catchCause((cause) =>
-                          Effect.logWarning("Could not close an agent that was started over", {
-                            threadId,
-                            providerSessionId,
-                            cause,
-                          }),
-                        ),
-                        Effect.forkIn(scope),
-                      ),
-                  ),
-                );
+                        providerSessionId,
+                        cause,
+                      }),
+                    ),
+                    Effect.forkIn(scope),
+                  );
               }),
             ),
         );

@@ -230,6 +230,11 @@ export class RestartPreparation extends Context.Service<
       readonly holdId: string;
       readonly refusedRun: Pick<OrchestrationV2Run, "id" | "rootNodeId" | "providerInstanceId">;
       readonly releasedBy: RestartHoldStore.RestartHoldReleaser;
+      /**
+       * Takes away what the previous agent could still do for this thread. It runs once the
+       * release is recorded and before the thread opens, so no start can come first.
+       */
+      readonly cutOff: (providerSessionId: ProviderSessionId) => Effect.Effect<void>;
     }) => Effect.Effect<
       ReleasedRestartHold | null,
       ProjectionStore.ProjectionStoreV2Error | EventSink.EventSinkV2Error
@@ -417,7 +422,7 @@ const make = Effect.gen(function* () {
   });
   const releaseWithoutProof = Effect.fn("RestartPreparation.releaseWithoutProof")(
     function* (input: Parameters<RestartPreparation["Service"]["releaseWithoutProof"]>[0]) {
-      const { threadId, holdId, refusedRun, releasedBy } = input;
+      const { threadId, holdId, refusedRun, releasedBy, cutOff } = input;
       if ((yield* readHold(threadId))?.holdId !== holdId) return null;
       const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
         turnItemRunId: refusedRun.id,
@@ -467,6 +472,7 @@ const make = Effect.gen(function* () {
           },
         ],
       });
+      if (hold.providerSessionId !== undefined) yield* cutOff(hold.providerSessionId);
       yield* release(effectId, hold);
       return { providerSessionId: hold.providerSessionId };
     },

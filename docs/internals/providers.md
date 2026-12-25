@@ -141,16 +141,21 @@ status counts only on the first load, before recovery has run.
 Without proof, only a person can open the thread. "Start anyway" calls
 `restartHold.startWithoutProof`, which looks for proof again before anyone is
 asked. It accepts an interactive signed-in session, so agents, tools, schedules
-and linked computers are refused. The answer names the hold that was shown, and a
-hold that changed since refuses it. One transaction saves
-`jones_restart_hold_releases`, removes the hold and leaves a warning in the
-thread. None of them claims that the old runtime stopped.
+and linked computers are refused. A headless server's startup link names the same
+subject that `t3 auth session issue` can name, so it counts only with a browser
+cookie or a key-bound token, which no command line can issue. The answer names
+the hold that was shown, and a hold that changed since refuses it. One
+transaction saves `jones_restart_hold_releases`, removes the hold and leaves a
+warning in the thread. None of them claims that the old runtime stopped.
 
 The old agent may still be running, so the thread never uses its session or
 conversation again. The waiting message is sent once, to a new conversation that
 starts from the thread's written history. Late reports can reach only the old
-turn. Nothing stops two live agents from changing the same files. A thread whose
-goal must keep its original conversation can still refuse the new one.
+turn. Before any new start, the release revokes the thread's tool credential and
+cancels the old agent's open questions; a later question from it is dropped. The
+old process loses its Jones Code tools, not its files: nothing stops two live
+agents from changing the same ones. A thread whose goal must keep its original
+conversation can still refuse the new one.
 
 A closed session is proof only when its adapter sets `closeProvesNativeExit`,
 which promises that a turn still running makes the close fail. Only Cursor sets

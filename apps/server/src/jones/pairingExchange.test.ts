@@ -18,6 +18,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { isSignedInPerson } from "./ingressProvenance/principal.ts";
 import { readerPoolOptions } from "./serverParallelism/persistenceOptions.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "jones-pairing-exchange-" });
@@ -348,4 +349,26 @@ it.effect.each(["expiry", "revocation"] as const)(
       expect((yield* Effect.flip(exchange))._tag).toBe("ServerAuthInvalidCredentialError");
       expect(yield* auth.listSessions()).toEqual([]);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("tells a person who opened a startup link from a command line that names the link", () =>
+  Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
+    const openStartupLink = Effect.fn("PairingExchangeTest.openStartupLink")(function* (
+      method: "browser" | "bearer" | "dpop",
+    ) {
+      const { credential } = yield* auth.issueStartupPairingCredential();
+      return yield* sessions.verify(yield* exchangeWith(auth, credential, method));
+    });
+    const browser = yield* openStartupLink("browser");
+    expect(browser.subject).toBe(EnvironmentAuth.INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT);
+    expect(isSignedInPerson(browser)).toBe(true);
+    expect(isSignedInPerson(yield* openStartupLink("dpop"))).toBe(true);
+
+    // `t3 auth session issue --subject` can name the startup link, and its token looks like this one.
+    const commandLine = yield* auth.issueSession({ subject: browser.subject });
+    expect(isSignedInPerson(yield* sessions.verify(commandLine.token))).toBe(false);
+    expect(isSignedInPerson(yield* openStartupLink("bearer"))).toBe(false);
+  }).pipe(Effect.provide(layer)),
 );
