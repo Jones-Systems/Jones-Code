@@ -1,0 +1,8 @@
+import { mk, sleep } from "./h.mjs";
+const pidOf = async (c) => { const s = await c.browser().newBrowserCDPSession(); const i = await s.send("SystemInfo.getProcessInfo"); await s.detach(); return i.processInfo.find((x) => x.type === "browser").id; };
+const { e } = await mk({ idleMs: 600 });
+let c = await e.contextFor("work"); let p = await c.newPage(); const pid = await pidOf(c); await p.close();
+process.kill(pid, "SIGSTOP"); await sleep(1500);
+const r = (label, x) => Promise.race([x.then(() => label + " ok", (z) => label + " " + String(z).split("\n")[0]), sleep(20000).then(() => label + " still waiting after 20 s")]);
+console.log(await Promise.all([r("contextFor(work)", e.contextFor("work")), r("clearProfile(work)", e.clearProfile("work")), r("contextFor(default)", e.contextFor("default")), r("close()", sleep(5000).then(() => e.close()))]));
+process.kill(pid, "SIGCONT"); await sleep(1500); process.exit(0);

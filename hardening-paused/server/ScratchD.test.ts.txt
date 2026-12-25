@@ -1,0 +1,46 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Manager from "./Manager.ts";
+import * as ServerBrowser from "./ServerBrowser.ts";
+import { attach, captured, closeDecoder, dots, html, invoke, jpegSize, layer, log, measure, scope, serve, sleep, state } from "./ScratchB.harness.ts";
+void ServerBrowser;
+for (const chrome of [false, true]) {
+  it.live("dzoom " + chrome, () => Effect.scoped(Effect.gen(function* () {
+    state.chrome = chrome; log("=== chrome", chrome); captured.contexts.length = 0; yield* sleep(400);
+    const s = yield* serve({ "/a": html(dots("a")), "/b": html(dots("b")) });
+    const manager = yield* Manager.PreviewManager;
+    const t: any = yield* invoke("open", { url: s.url + "/a", reuseExistingTab: false, show: false });
+    const threadId = scope.thread.threadId; const tabId = t.tabId;
+    yield* sleep(500);
+    const page = captured.contexts[0]!.pages().at(-1)!;
+    const v = yield* attach(tabId);
+    yield* v.viewer.input({ type: "takeControl" });
+    const check = (label: string) => Effect.gen(function* () {
+      yield* sleep(700);
+      const inner = yield* Effect.promise(() => page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio, screen.width, screen.height, screen.orientation.type, matchMedia("(max-device-width: 600px)").matches, (window as any).hits.length]));
+      const vp = v.log.filter((o: any) => o._tag === "viewport").at(-1);
+      const f = v.frames().at(-1); const m: any = yield* measure(f?.data);
+      yield* v.viewer.input({ type: "mouse", action: "down", button: "left", x: vp.width - 20, y: vp.height - 20 });
+      yield* v.viewer.input({ type: "mouse", action: "up", button: "left", x: vp.width - 20, y: vp.height - 20 });
+      yield* sleep(150);
+      const hit = yield* Effect.promise(() => page.evaluate(() => (window as any).hits.at(-1)));
+      log(label, "page", inner, "viewport", [vp.width, vp.height], "frame", m, "click", [vp.width - 20, vp.height - 20], "hit", hit);
+    });
+    const adjust = (z: number) => manager.adjust({ threadId, tabId, zoomFactor: z } as never);
+    const size = (width: number, height: number) => manager.resize({ threadId, tabId, viewport: { _tag: "freeform", width, height } } as never);
+    yield* check("start fill");
+    yield* size(390, 844); yield* check("390x844");
+    yield* adjust(1.5); yield* check("zoom 1.5");
+    yield* adjust(1); yield* check("zoom 1 again");
+    yield* adjust(0.5); yield* check("zoom .5");
+    yield* adjust(1); yield* check("zoom 1 third");
+    yield* Effect.promise(() => page.evaluate((u) => { location.href = u; }, s.url.replace("127.0.0.1", "localhost") + "/b")); yield* check("after navigation");
+    yield* size(1024, 700); yield* check("1024x700");
+    yield* v.viewer.input({ type: "releaseControl" }); yield* sleep(200);
+    const snap: any = yield* invoke("snapshot", { fullScreenshot: true }, tabId).pipe(Effect.catch((e: any) => Effect.succeed({ err: String(e.message) })));
+    log("snapshot", snap.err ?? [snap.screenshot?.width, snap.screenshot?.height, snap.viewport]);
+    yield* v.viewer.input({ type: "takeControl" });
+    yield* check("after snapshot");
+  })).pipe(Effect.provide(layer)), 90_000);
+}
+it.live("close", () => Effect.promise(() => closeDecoder()));

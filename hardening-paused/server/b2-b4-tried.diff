@@ -1,0 +1,40 @@
+diff --git a/apps/server/src/preview/ServerBrowser.ts b/apps/server/src/preview/ServerBrowser.ts
+index ddf338d07..94c220664 100644
+--- a/apps/server/src/preview/ServerBrowser.ts
++++ b/apps/server/src/preview/ServerBrowser.ts
+@@ -1123,10 +1123,7 @@ const make = Effect.gen(function* () {
+     if (tab.desktop) return;
+     const size = tab.page.viewportSize();
+     if (!size) return;
+-    if (tab.zoomFactor === 1) {
+-      await tab.page.setViewportSize(size);
+-      if (!contexts.drawsWindowAfterResize?.(tab.page.context())) return;
+-    }
++    if (tab.zoomFactor === 1) await tab.page.setViewportSize(size);
+     const layout = (await layoutSize(tab))!;
+     await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
+       width: layout.width,
+@@ -4074,14 +4071,19 @@ const make = Effect.gen(function* () {
+         if (tab.capturing > 0 || streamPaused || viewerClosed) return;
+         await session.send("Page.stopScreencast").catch(Function.constVoid);
+         if (tab.capturing > 0 || streamPaused || viewerClosed) return;
+-        await session
+-          .send("Page.startScreencast", {
++        const start = () =>
++          session.send("Page.startScreencast", {
+             format: "jpeg",
+             quality: screencastScale < 1 ? Math.min(quality, SCREENCAST_MOTION_QUALITY) : quality,
+             maxWidth: Math.max(1, Math.round(maxWidth * screencastScale)),
+             maxHeight: Math.max(1, Math.round(maxHeight * screencastScale)),
+-          })
+-          .catch(Function.constVoid);
++          });
++        // Chromium refuses for a moment while a navigation swaps the page's process.
++        for (let attempt = 0; attempt < 10; attempt += 1) {
++          if (tab.capturing > 0 || streamPaused || viewerClosed) return;
++          if (await start().then(() => true, () => false)) return;
++          await sleepUntil(Date.now() + 100);
++        }
+       });
+       return screencastParams;
+     };

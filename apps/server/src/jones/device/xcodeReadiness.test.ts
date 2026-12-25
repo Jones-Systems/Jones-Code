@@ -209,6 +209,19 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect.each([{ android: true }, { android: false }])(
+  "keeps a running hub when the setup check is only slow (Android: $android)",
+  ({ android }) =>
+    Effect.gen(function* () {
+      const f = yield* fixture(android);
+      yield* f.provideHost(f.host.ensureReady(() => Effect.void));
+      f.state.timedOut = true;
+      yield* f.provideHost(f.host.ensureReady(() => Effect.void)).pipe(Effect.exit);
+      expect(f.state.stopped).toBe(0);
+      expect(f.starts).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("replaces stale ready status with the setup reason and recovers after setup", () =>
   Effect.gen(function* () {
     const f = yield* fixture();

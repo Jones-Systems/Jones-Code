@@ -1,0 +1,21 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Manager from "./Manager.ts";
+import { attach, captured, closeDecoder, dots, html, inject, layer, log, measure, scope, serve, sleep, state } from "./ScratchB.harness.ts";
+for (const chrome of [false, true]) {
+it.live("b2 b4 " + chrome, () => Effect.scoped(Effect.gen(function* () {
+  state.chrome = chrome; log("=== chrome", chrome); captured.contexts.length = 0; yield* sleep(300);
+  yield* Effect.addFinalizer(() => Effect.promise(closeDecoder));
+  const s = yield* serve({ "/a": html(dots("a")) });
+  const manager = yield* Manager.PreviewManager;
+  const tab: any = yield* manager.open({ threadId: scope.thread.threadId, url: s.url + "/a", runtime: "server", headless: true } as never);
+  yield* sleep(700); inject.fail = 2;
+  const v = yield* attach(tab.tabId); yield* sleep(1500); log("B4: frames 1.5 s after attach with one failed start and still:", v.frames().length); inject.fail = 0;
+  const page = captured.contexts[0]!.pages()[0]!; yield* v.viewer.setFrameCap(2560, 1599);
+  for (const z of [1, 1.5, 1, 0.5, 1]) {
+    yield* manager.adjust({ threadId: scope.thread.threadId, tabId: tab.tabId, zoomFactor: z } as never); yield* sleep(900);
+    const css = v.log.filter((e: any) => e._tag === "viewport").at(-1);
+    log("B2: zoom", z, "viewer told", [css.width, css.height], "page", yield* Effect.promise(() => page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])), "picture", yield* measure(v.frames().at(-1)?.data));
+  }
+})).pipe(Effect.provide(layer)), 60_000);
+}

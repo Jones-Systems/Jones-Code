@@ -1,0 +1,12 @@
+import sys
+b=open('/tmp/claude-0/s/900725060125/scratchpad/d/ServerBrowser.ts.base').read()
+v=sys.argv[1]
+ret="      if (!contexts.drawsWindowAfterResize?.(tab.page.context())) return;\n"
+assert b.count(ret)==1
+if v in('always','screen'): b=b.replace(ret,"")
+if v=='nohook': b=b.replace(ret,"      return;\n").replace("      if (contexts.drawsWindowAfterResize?.(context)) await applyZoom(tab);\n","")
+if v=='screen':
+  a="      height: layout.height,\n      deviceScaleFactor: RENDER_SCALE"
+  assert b.count(a)==1
+  b=b.replace(a,"      height: layout.height,\n      screenWidth: layout.width,\n      screenHeight: layout.height,\n      deviceScaleFactor: RENDER_SCALE")
+open('/home/user/wt/d/apps/server/src/preview/ServerBrowser.ts','w').write(b)

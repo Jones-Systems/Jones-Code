@@ -1,0 +1,5 @@
+#!/bin/bash
+# Runs one heavy command with the project's toolchain; at most two run at once on this machine.
+export PATH=/opt/node26/bin:$PWD/node_modules/.bin:$PATH PLAYWRIGHT_BROWSERS_PATH=/opt/pwb-shim
+for f in 1 2; do exec {fd}>/home/user/wt/.slot$f; if flock -n $fd; then exec "$@"; fi; exec {fd}>&-; done
+exec {fd}>/home/user/wt/.slot$((RANDOM%2+1)); flock $fd; exec "$@"

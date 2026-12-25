@@ -1,0 +1,34 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as fs from "node:fs";
+import { attach, captured, html, invoke, layer, log, serve, show, sleep, state } from "./ScratchB.harness.ts";
+const att = (name: string, body = "x".repeat(2000), slow = 0) => (_: unknown, res: any) => {
+  res.setHeader("content-type", "application/octet-stream"); res.setHeader("content-disposition", `attachment; filename="${name}"`); res.setHeader("content-length", String(body.length));
+  if (!slow) return res.end(body);
+  res.write(body.slice(0, 1000)); setTimeout(() => res.end(body.slice(1000)), slow);
+};
+const page = html(`<title>P</title><body><a id=same href="/f1">same</a><br><a id=slow href="/slow">slow</a>`);
+const brief = (s: any) => ({ url: s.url, loading: s.loading, err: s.loadError, tabs: s.tabs?.map((t: any) => `${t.tabId.slice(0, 6)} ${t.url} ${t.owner}`), dl: s.downloads?.map((d: any) => `${d.fileName} ${d.state} ${d.sizeBytes ?? ""} ${d.error ?? ""}`) });
+for (const chrome of [true, false]) {
+it.live("crash " + chrome, () => Effect.scoped(Effect.gen(function* () {
+  state.chrome = chrome; log("=== chrome", chrome); captured.contexts.length = 0;
+  yield* sleep(300);
+  const s = yield* serve({ "/p": page, "/f1": att("f1.bin"), "/slow": att("slow.bin", "x".repeat(2000), 1500) });
+  const opened: any = yield* invoke("open", { url: s.url + "/p", reuseExistingTab: false, show: false });
+  const first = opened.tabId;
+  yield* invoke("click", { selector: "#same" }, first);
+  yield* sleep(500);
+  yield* invoke("click", { selector: "#slow" }, first);
+  yield* sleep(300);
+  let st: any = yield* invoke("status", {}, first);
+  log(brief(st));
+  const id = st.downloads[0].id; const file = st.downloads[0].path;
+  const pg = captured.contexts[0]!.pages()[0]!;
+  const cdp = yield* Effect.promise(() => pg.context().newCDPSession(pg));
+  void cdp.send("Page.crash" as never).catch(() => {});
+  yield* sleep(3000);
+  st = yield* invoke("status", {}, first);
+  log("after crash", brief(st), "file on disk:", fs.existsSync(file));
+  yield* invoke("saveDownload", { downloadId: id }, first).pipe(Effect.matchEffect({ onSuccess: (r) => Effect.sync(() => log("saved", r)), onFailure: (e: any) => Effect.sync(() => log("save failed:", e.message)) }));
+})).pipe(Effect.provide(layer)), 90_000);
+}

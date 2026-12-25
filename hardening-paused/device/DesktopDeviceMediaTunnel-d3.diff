@@ -1,0 +1,53 @@
+diff --git a/apps/desktop/src/jones/deviceMedia/DesktopDeviceMediaTunnel.test.ts b/apps/desktop/src/jones/deviceMedia/DesktopDeviceMediaTunnel.test.ts
+index 0df6f4587..597a1d7cb 100644
+--- a/apps/desktop/src/jones/deviceMedia/DesktopDeviceMediaTunnel.test.ts
++++ b/apps/desktop/src/jones/deviceMedia/DesktopDeviceMediaTunnel.test.ts
+@@ -1,4 +1,8 @@
++// oxlint-disable effecttsgo/node-builtin-import -- the fixture stands in for an Electron event emitter.
++import * as NodeEvents from "node:events";
++
+ import { assert, describe, it } from "@effect/vitest";
++import { vi } from "vite-plus/test";
+ import * as NetService from "@t3tools/shared/Net";
+ import * as Deferred from "effect/Deferred";
+ import * as Effect from "effect/Effect";
+@@ -15,6 +19,10 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+ 
+ import * as DesktopShutdown from "../../app/DesktopShutdown.ts";
+ import * as DeviceMedia from "./DesktopDeviceMediaTunnel.ts";
++import { openDeviceMediaTunnel } from "./ipcMethods.ts";
++
++const renderer = vi.hoisted(() => ({ current: undefined as unknown }));
++vi.mock("electron", () => ({ webContents: { fromId: () => renderer.current } }));
+ 
+ const input = { target: "mini", gatewayPort: 43123, owner: "owner-1", generation: "generation-1" };
+ 
+@@ -159,6 +167,28 @@ function fixture(options?: {
+ }
+ 
+ describe("desktop device media tunnel", () => {
++  it.effect("keeps a tunnel while the app changes route and closes it when the page reloads", () => {
++    const f = fixture();
++    return Effect.gen(function* () {
++      const page = Object.assign(new NodeEvents.EventEmitter(), {
++        id: 7,
++        isDestroyed: () => false,
++      });
++      renderer.current = page;
++      yield* openDeviceMediaTunnel.handler(input, { sender: { id: 7 } });
++      const navigate = (isInPlace: boolean, isMainFrame: boolean) =>
++        page.emit("did-start-navigation", {}, "t3code://app/", isInPlace, isMainFrame, 1, 1);
++      navigate(true, true);
++      navigate(false, false);
++      yield* Effect.yieldNow;
++      assert.equal(f.masters[0]!.killed(), 0);
++      navigate(false, true);
++      yield* Deferred.await(f.cleanupReceipts.get("/tmp/t3-device-media-test-1")!);
++      assert.equal(f.masters[0]!.killed(), 1);
++      assert.equal(page.listenerCount("did-start-navigation"), 0);
++    }).pipe(Effect.provide(f.layer), Effect.scoped);
++  });
++
+   it.effect(
+     "starts only a dedicated authenticated gateway forward without provisioning an environment",
+     () => {

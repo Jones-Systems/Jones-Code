@@ -1,0 +1,27 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
+import * as Manager from "./Manager.ts";
+import { attach, captured, dots, html, invoke, layer, log, scope, serve, sleep, state } from "./ScratchB.harness.ts";
+for (const chrome of [false, true]) {
+it.live("stress " + chrome, () => Effect.scoped(Effect.gen(function* () {
+  state.chrome = chrome; state.idleMs = 300_000; log("=== chrome", chrome);
+  yield* sleep(300);
+  const s = yield* serve({ "/a": html(dots("a") + "<a id=p style='position:fixed;left:100px;top:100px;width:100px;height:100px' href='/b' target=_blank>pop</a>"), "/b": html(dots("b")) });
+  const manager = yield* Manager.PreviewManager; const times: number[] = [];
+  const end = performance.now() + 48_000;
+  while (performance.now() < end) {
+    const human: any = yield* manager.open({ threadId: scope.thread.threadId, url: s.url + "/a", runtime: "server", headless: true } as never);
+    const t: any = yield* invoke("open", { url: s.url + "/a", reuseExistingTab: false, show: false });
+    const sc = yield* Scope.make();
+    const viewer = yield* attach(human.tabId).pipe(Scope.provide(sc));
+    let first = -1; const t0 = performance.now(); for (let k = 0; k < 160; k++) { if (viewer.frames().length) { first = performance.now() - t0; break; } yield* sleep(25); }
+    times.push(Math.round(first));
+    if (first < 0 || first > 900) log("SLOW", first, viewer.log.map((e: any) => e.at + e._tag).join(","));
+    yield* Scope.close(sc, Exit.void);
+    yield* manager.close({ threadId: scope.thread.threadId, tabId: human.tabId } as never); yield* invoke("close", {}, t.tabId);
+  }
+  times.sort((a, b) => a - b); log("n", times.length, "p50", times[times.length >> 1]!, "max", times.at(-1)!, "none", times.filter((x) => x < 0).length);
+})).pipe(Effect.provide(layer)), 60_000);
+}

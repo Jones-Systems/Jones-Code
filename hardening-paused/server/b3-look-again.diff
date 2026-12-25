@@ -1,0 +1,63 @@
+--- /tmp/claude-0/s/900725060125/scratchpad/lead/base.test.ts	2026-12-25 08:02:45.345019813 +0000
++++ /tmp/claude-0/s/900725060125/scratchpad/b/worktree-files/ScratchB2.test.ts	2026-12-25 07:41:07.648519712 +0000
+@@ -3297,7 +3297,7 @@
+       const page = context.pages()[0]!;
+       yield* Effect.promise(() =>
+         page.setContent(`<button onclick="cart.total()">Total</button>
+-          <script>console.error("Cart failed to load")</script>`),
++          <script>slog("Cart failed to load")</script>`),
+       );
+       yield* Effect.promise(() =>
+         Promise.all([page.waitForEvent("pageerror"), page.click("button")]),
+@@ -5477,3 +5477,51 @@
+     }),
+   ).pipe(Effect.provide(layer)),
+ );
++
++it.effect("SCRATCHB desktop reconnect keeps the look-again rule", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const manager = yield* Manager.PreviewManager;
++      const browser = yield* ServerBrowser.ServerBrowser;
++      yield* Effect.promise(() => desktopDetachReady.promise);
++      desktopRendersNext = true;
++      const agent0 = invokeAs(scope);
++      yield* agent0("open", { url: "http://localhost:5173/form", show: false, reuseExistingTab: false });
++      const tabId = PreviewTabId.make((yield* manager.list({ threadId: scope.thread.threadId })).sessions[0]!.tabId);
++      const agent = invokeAs(scope, tabId);
++      yield* agent("snapshot");
++      const viewerScope = yield* Scope.fork(yield* Effect.scope);
++      const viewer = yield* browser.attachViewer(viewerInput(tabId, true)).pipe(Scope.provide(viewerScope));
++      yield* viewer.input({ type: "takeControl" });
++      yield* viewer.input({ type: "text", text: "typed by a person" });
++      yield* viewer.input({ type: "releaseControl" });
++      const before = yield* agent("evaluate").pipe(Effect.flip);
++      slog("BEFORE reconnect:", (before as any).reason, before.message.slice(0, 80));
++      desktopReleased = Promise.withResolvers();
++      desktopDetaches.emit("detach", { threadId: scope.thread.threadId, tabId });
++      yield* Effect.promise(() => new Promise((r) => setTimeout(r, 50)));
++      const after = yield* agent("evaluate").pipe(Effect.result);
++      slog("AFTER reconnect:", JSON.stringify(after).slice(0, 300), "connections", desktopConnections.length);
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("SCRATCHB crash keeps the look-again rule", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* ready;
++      const agent = invokeAs(scope, tabId);
++      yield* agent("snapshot");
++      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
++      yield* viewer.input({ type: "takeControl" });
++      yield* viewer.input({ type: "text", text: "typed by a person" });
++      const held = yield* agent("evaluate").pipe(Effect.flip);
++      slog("held:", (held as any).reason);
++      yield* Effect.promise(() => contexts.at(-1)!.page.emitAsync("crash"));
++      const after = yield* agent("evaluate").pipe(Effect.result);
++      slog("AFTER crash:", JSON.stringify(after).slice(0, 300));
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++import * as ScratchFs from "node:fs";
++function slog(...a: unknown[]) { ScratchFs.appendFileSync("/tmp/claude-0/s/900725060125/scratchpad/b/out2.log", a.join(" ") + "\n"); }

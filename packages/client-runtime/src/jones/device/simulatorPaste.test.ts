@@ -171,3 +171,16 @@ it("still sends Android text as typed input", async () => {
   expect(sockets[0]!.send.mock.calls).toEqual([['{"type":"text","text":"text"}']]);
   client.stop();
 });
+
+it("says when Android text did not get to the device", async () => {
+  const { client, sockets } = setup({ platform: "android" });
+  expect(await client.sendText("early")).toBe("disconnected");
+  client.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await client.sendText("a".repeat(64 * 300 + 1))).toBe("too-long");
+  expect(sockets[0]!.send).not.toHaveBeenCalled();
+  expect(await client.sendText("a".repeat(64 * 300))).toBeNull();
+  sockets[0]!.onclose?.({ code: 1006, reason: "" });
+  expect(await client.sendText("lost")).toBe("disconnected");
+  client.stop();
+});

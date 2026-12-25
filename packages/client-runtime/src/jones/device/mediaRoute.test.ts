@@ -604,6 +604,21 @@ describe("device media route", () => {
     run.manager.stop();
   });
 
+  it("uses a five-minute grant when this clock runs behind the server's", async () => {
+    const run = setup({
+      fetch: async (url) =>
+        String(url).includes("/direct-access")
+          ? Response.json({ ...grant, expiresAt: 300_020 })
+          : Response.json({ owner: grant.owner, generation: grant.generation }),
+    });
+    await run.manager.start();
+    expect(run.current()).toMatchObject({ kind: "direct", phase: "connecting" });
+    run.ready();
+    await vi.advanceTimersByTimeAsync(285_000);
+    expect(run.open).toHaveBeenCalledTimes(2);
+    run.manager.stop();
+  });
+
   it("bounds an unresolved authenticated request and ignores its late response", async () => {
     let finish!: (value: Response) => void;
     const run = setup({

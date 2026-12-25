@@ -1,0 +1,156 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as http from "node:http";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Broker from "../mcp/PreviewAutomationBroker.ts";
+import { EngineContexts } from "../jones/browserEngine/EngineContexts.ts";
+import { presentEngine } from "../jones/browserEngine/installedChrome.ts";
+import * as DesktopChannel from "./DesktopBrowserChannel.ts";
+import * as Manager from "./Manager.ts";
+import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
+import * as ServerBrowser from "./ServerBrowser.ts";
+import * as PreviewBrowser from "./PreviewBrowser.ts";
+import { grantPreviewPermissions } from "./ServerBrowserContexts.ts";
+
+process.env.T3CODE_SERVER_BROWSER_SANDBOX = "0";
+export const state = { chrome: true, idleMs: 300_000, version: "159.0.8154.112", engines: undefined as EngineContexts | undefined, creates: [] as string[] };
+export const scope = {
+  environmentId: EnvironmentId.make("env"),
+  thread: { threadId: ThreadId.make("thread-1"), providerSessionId: "agent-a", providerInstanceId: ProviderInstanceId.make("codex") },
+  client: undefined, requestNamespace: "x", capabilities: new Set(["preview"] as const), issuedAt: 1,
+};
+export const captured = { contexts: [] as import("playwright-core").BrowserContext[], scratch: [] as import("playwright-core").Page[] };
+const contextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
+  grantPreviewPermissions,
+  presentAsChrome: presentEngine,
+  create: (options) => {
+    const e = (state.engines = new EngineContexts(
+      { ...options, idleBrowserMs: state.idleMs, executable: async () => "/opt/pw-browsers/chromium_headless_shell", launcher: undefined as never },
+      { useInstalledChrome: async () => state.chrome, find: async () => ({ executable: process.env.CHROME_EXE ?? "/tmp/claude-0/s/900725060125/scratchpad/b/realchrome/x/opt/google/chrome/chrome", version: state.version }) },
+    ));
+    const original = e.contextFor.bind(e);
+    e.contextFor = async (...a) => { const c = await original(...a); if (!captured.contexts.includes(c)) { captured.contexts.push(c); trace(c); } return c; };
+    const scratch = e.scratchPage.bind(e);
+    e.scratchPage = async () => { const p = await scratch(); captured.scratch.push(p); return p; };
+    return e;
+  },
+});
+const deps = Layer.mergeAll(
+  Broker.layer, Manager.layer,
+  Layer.succeed(ServerEnvironment.ServerEnvironment, { getEnvironmentId: Effect.succeed(scope.environmentId), getDescriptor: Effect.die("x") } as never),
+  PreviewBrowser.layer.pipe(Layer.provide(FetchHttpClient.layer)),
+  Layer.succeed(DesktopChannel.DesktopBrowserChannel, {
+    available: false, awaitAttached: () => Effect.succeed(false), detached: Stream.never, attached: Stream.never,
+    isAttached: () => Effect.succeed(false), isShown: () => false, isRecording: () => false, awaitShown: () => Effect.succeed(false),
+    loadFailure: () => undefined, endpoint: () => Effect.die("x"), pointer: () => Effect.void, viewerSize: () => Effect.void, turn: () => Effect.void,
+  } as never),
+  PreviewAgentActivity.layer, contextsLayer,
+).pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-scratch-b-" })),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+export const layer = ServerBrowser.layer.pipe(Layer.provideMerge(deps));
+export const sleep = (ms: number) => Effect.promise(() => new Promise((r) => setTimeout(r, ms)));
+export const serve = (routes: Record<string, (req: http.IncomingMessage, res: http.ServerResponse) => void>, host = "127.0.0.1") =>
+  Effect.acquireRelease(
+    Effect.promise(() => new Promise<{ url: string; server: http.Server }>((resolve) => {
+      const server = http.createServer((req, res) => {
+        const h = routes[new URL(req.url!, "http://x").pathname];
+        if (h) h(req, res); else { res.statusCode = 404; res.end("nope"); }
+      });
+      server.listen(0, host, () => resolve({ server, url: `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${(server.address() as { port: number }).port}` }));
+    })),
+    ({ server }) => Effect.sync(() => { server.closeAllConnections(); server.close(); }),
+  );
+export const html = (body: string) => (_: unknown, res: http.ServerResponse) => { res.setHeader("content-type", "text/html"); res.end(body); };
+export const invoke = <A = any>(operation: string, input: object = {}, tabId?: string, timeoutMs = 15_000) =>
+  Effect.flatMap(Broker.PreviewAutomationBroker, (broker) =>
+    broker.invoke<A>({ scope, operation: operation as never, input: input as never, timeoutMs, ...(tabId ? { tabId: tabId as never } : {}) } as never));
+export const jpegSize = (data: Uint8Array) => {
+  const b = Buffer.from(data);
+  for (let i = 2; i < b.length - 9; ) { if (b[i] !== 0xff) return null; const m = b[i + 1]!; const len = b.readUInt16BE(i + 2);
+    if (m >= 0xc0 && m <= 0xc3) return `${b.readUInt16BE(i + 7)}x${b.readUInt16BE(i + 5)}`; i += 2 + len; }
+  return null;
+};
+export const viewerInput = (tabId: string, over: object = {}) => ({ threadId: scope.thread.threadId, tabId, canOperate: true, maxWidth: 2560, maxHeight: 1600, quality: 80, ...over });
+/** drains a viewer, acking frames; keeps a log */
+export const attach = (tabId: string, over: object = {}) =>
+  Effect.gen(function* () {
+    const browser = yield* ServerBrowser.ServerBrowser;
+    const viewer = yield* browser.attachViewer(viewerInput(tabId, over));
+    const log: Array<any> = [];
+    const start = performance.now();
+    yield* Effect.forever(Effect.gen(function* () {
+      const out = yield* Queue.take(viewer.output);
+      log.push({ at: Math.round(performance.now() - start), ...out });
+      if (out._tag === "frame") yield* out.ack;
+    })).pipe(Effect.forkScoped);
+    return { viewer, log, frames: () => log.filter((o) => o._tag === "frame") };
+  });
+
+import * as nfs from "node:fs";
+export const LOG = "/tmp/claude-0/s/900725060125/scratchpad/b/out.log";
+export const log = (...a: unknown[]) => nfs.appendFileSync(LOG, a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") + "\n");
+export const show = (entries: any[]) => log(entries.map((o) => `${o.at} ${o._tag} ${o._tag === "frame" ? jpegSize(o.data) + " " + o.data.byteLength : JSON.stringify({ ...o, ack: undefined }).slice(0, 220)}`).join("\n"));
+
+import { chromium } from "playwright-core";
+let decoder: Promise<import("playwright-core").Page> | undefined;
+const decoderPage = () => (decoder ??= chromium.launch({ executablePath: "/opt/pw-browsers/chromium_headless_shell", args: ["--no-sandbox"] }).then((b) => b.newPage()));
+export const closeDecoder = async () => { const d = decoder; decoder = undefined; await (await d)?.context().browser()?.close(); };
+/** page whose green dot sits at css (20,20) and red dot at (innerWidth-20, innerHeight-20) */
+export const dots = (title: string, extra = "") => `<!doctype html><title>${title}</title><style>body{margin:0;background:#fff}i{position:fixed;width:8px;height:8px}</style><i style="left:16px;top:16px;background:#0f0"></i><i style="right:16px;bottom:16px;background:#f00"></i><script>window.hits=[];addEventListener('mousedown',e=>hits.push([e.clientX,e.clientY]));</script>${extra}`;
+export const measure = (data: Uint8Array | undefined) => Effect.promise(async () => {
+  if (!data) return "no frame";
+  const page = await decoderPage();
+  return page.evaluate(async (b64) => {
+    const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const bmp = await createImageBitmap(new Blob([bin]));
+    const c = new OffscreenCanvas(bmp.width, bmp.height); const g = c.getContext("2d")!; g.drawImage(bmp, 0, 0);
+    const d = g.getImageData(0, 0, bmp.width, bmp.height).data; const acc: any = { green: [0, 0, 0], red: [0, 0, 0] };
+    for (let i = 0; i < d.length; i += 4) { const [r, gg, b] = [d[i]!, d[i + 1]!, d[i + 2]!]; const k = gg > 200 && r < 100 && b < 100 ? "green" : r > 200 && gg < 100 && b < 100 ? "red" : null; if (!k) continue; const p = i / 4; acc[k][0] += p % bmp.width; acc[k][1] += Math.floor(p / bmp.width); acc[k][2]++; }
+    const at = (k: string) => acc[k][2] ? [Math.round(acc[k][0] / acc[k][2]), Math.round(acc[k][1] / acc[k][2])] : null;
+    return { size: [bmp.width, bmp.height], green: at("green"), red: at("red") };
+  }, Buffer.from(data).toString("base64"));
+});
+/** duration/size and dot positions of a video at given times */
+export const probeVideo = (file: string, times: number[]) => Effect.promise(async () => {
+  const page = await decoderPage();
+  const b64 = nfs.readFileSync(file).toString("base64");
+  return page.evaluate(async ([b64, times, type]) => {
+    const v = document.createElement("video"); v.muted = true; v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(b64 as string), (c) => c.charCodeAt(0))], { type: type as string }));
+    await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error("video error " + v.error?.message)); });
+    if (v.duration === Infinity) { v.currentTime = 1e9; await new Promise((r) => (v.ontimeupdate = r)); }
+    const out: any = { w: v.videoWidth, h: v.videoHeight, duration: v.duration, frames: [] as any[] };
+    for (const t of [...(times as number[]), v.duration - 0.05]) { if (t > v.duration) continue; v.currentTime = t; await new Promise((r) => (v.onseeked = r));
+      const c = new OffscreenCanvas(v.videoWidth, v.videoHeight); const g = c.getContext("2d")!; g.drawImage(v, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; const acc: any = { green: [0, 0, 0], red: [0, 0, 0], blue: [0, 0, 0] };
+      for (let i = 0; i < d.length; i += 4) { const [r, gg, b] = [d[i]!, d[i + 1]!, d[i + 2]!]; const k = gg > 180 && r < 110 && b < 110 ? "green" : r > 180 && gg < 110 && b < 110 ? "red" : b > 180 && r < 110 && gg < 110 ? "blue" : null; if (!k) continue; const p = i / 4; acc[k][0] += p % c.width; acc[k][1] += Math.floor(p / c.width); acc[k][2]++; }
+      const at = (k: string) => acc[k][2] > 20 ? [Math.round(acc[k][0] / acc[k][2]), Math.round(acc[k][1] / acc[k][2]), acc[k][2]] : null;
+      out.frames.push({ t: +t.toFixed(2), green: at("green"), red: at("red"), blue: at("blue") }); }
+    return out;
+  }, [b64, times, file.endsWith("mp4") ? "video/mp4" : "video/webm"] as const);
+});
+
+export const traceLog: string[] = []; export const inject = { fail: 0 }; const t00 = performance.now(); let sid = 0;
+const now = () => Math.round(performance.now() - t00);
+function trace(c: import("playwright-core").BrowserContext) {
+  const original = c.newCDPSession.bind(c);
+  c.newCDPSession = async (page: any) => {
+    const s = await original(page); const id = "s" + ++sid; const send = s.send.bind(s) as any;
+    traceLog.push(`${now()} ${id} session ${String(page.url?.()).slice(-12)}`);
+    const wanted = /creencast|captureScreenshot|DeviceMetrics|runIfWaiting|setVisible|LifecycleState|Occlusion|Emulation|Page\.(enable|setLifecycle)|Runtime\.(evaluate|callFunctionOn)/;
+    s.send = (async (m: string, p: any) => { if (!wanted.test(m)) return send(m, p); const at = now(); traceLog.push(`${at} ${id} > ${m} ${JSON.stringify(p ?? {}).slice(0, 90)}`);
+      try { if (inject.fail > 0 && /startScreencast|captureScreenshot/.test(m)) { inject.fail--; throw new Error("cdpSession.send: Protocol error (" + m + "): Not attached to an active page"); } const r = await send(m, p); traceLog.push(`${now()} ${id} < ${m} (sent ${at}) ${r?.data ? "len " + r.data.length : ""}`); return r; } catch (e: any) { traceLog.push(`${now()} ${id} ! ${m} (sent ${at}) ${e.message.slice(0, 80)}`); throw e; } }) as never;
+    s.on("Page.screencastFrame", (f: any) => traceLog.push(`${now()} ${id} * frame ${f.data.length} ${JSON.stringify(f.metadata).slice(0, 160)}`));
+    s.on("Page.screencastVisibilityChanged" as never, (f: any) => traceLog.push(`${now()} ${id} * visibility ${f.visible}`));
+    return s;
+  };
+}

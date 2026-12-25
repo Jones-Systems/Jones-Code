@@ -1,0 +1,20 @@
+import { spawn } from "node:child_process"; import fs from "node:fs"; import http from "node:http";
+const exe=process.argv[2], port=9333+Math.floor(Math.random()*500);
+const srv=http.createServer((q,r)=>{r.setHeader("content-type","text/html");r.end(q.url==="/"?fs.readFileSync("page.html"):"<title>vault</title><input autofocus>")}).listen(0);
+await new Promise(r=>srv.once("listening",r)); const base=`http://127.0.0.1:${srv.address().port}`;
+const dir=fs.mkdtempSync("/tmp/claude-0/s/900725060125/scratchpad/a/prof-");
+const p=spawn(exe,["--no-sandbox","--no-first-run","--no-default-browser-check","--disable-gpu",`--remote-debugging-port=${port}`,`--user-data-dir=${dir}`,base+"/"],{stdio:"ignore"});
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let list; for(let i=0;i<60;i++){await wait(250);try{list=await (await fetch(`http://127.0.0.1:${port}/json`)).json();if(list.some(t=>t.type==="page"&&t.title==="app"))break}catch{}}
+const cdp=async(t)=>{const ws=new WebSocket(t.webSocketDebuggerUrl);await new Promise(r=>ws.onopen=r);let id=0;const m=new Map();ws.onmessage=e=>{const d=JSON.parse(e.data);m.get(d.id)?.(d.result??d.error)};return (method,params={})=>new Promise(r=>{m.set(++id,r);ws.send(JSON.stringify({id,method,params}))})};
+const app=list.find(t=>t.title==="app"), A=await cdp(app);
+const show=async l=>{const {result}=await A("Runtime.evaluate",{expression:"JSON.stringify(log.splice(0))",returnByValue:true});console.log("== "+l);for(const x of JSON.parse(result.value))console.log("  ",x)};
+await A("Page.bringToFront");await wait(500);
+const click=async()=>{for(const type of ["mousePressed","mouseReleased"])await A("Input.dispatchMouseEvent",{type,x:60,y:60,button:"left",clickCount:1})};
+await click();await wait(300);await show("press the page");
+const other=await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(base+"/vault")}`,{method:"PUT"})).json();
+await wait(300);await fetch(`http://127.0.0.1:${port}/json/activate/${other.id}`);await wait(1200);await show("switched to another tab");
+await fetch(`http://127.0.0.1:${port}/json/activate/${app.id}`);await wait(1200);await show("came back");
+await A("Input.insertText",{text:"pasted-secret"});await wait(100);
+const {result}=await A("Runtime.evaluate",{expression:"JSON.stringify({composer:composer.textContent.trim(),page:t.value})",returnByValue:true});console.log(result.value);
+p.kill();srv.close();await wait(300);fs.rmSync(dir,{recursive:true,force:true});process.exit(0);

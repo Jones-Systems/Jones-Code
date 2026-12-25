@@ -1,0 +1,30 @@
+// How long does the browser refuse Page.startScreencast around a renderer swap, and does the refusal end with frameNavigated?
+import http from "node:http";
+import { chromium } from "playwright-core";
+const exe = process.argv[2] === "chrome" ? "/opt/pw-browsers/chromium-1243/real/chrome-linux64/chrome" : "/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell";
+const rounds = Number(process.argv[3] ?? 40);
+const mk = (n) => new Promise((r) => { const s = http.createServer((q, a) => { a.setHeader("content-type", "text/html"); a.end(`<title>${n}</title><body style="background:#fff">${n}`); }); s.listen(0, "127.0.0.1", () => r(s)); });
+const s1 = await mk("one"), s2 = await mk("two");
+const urls = [`http://127.0.0.1:${s1.address().port}/`, `http://localhost:${s2.address().port}/`];
+const b = await chromium.launch({ executablePath: exe, headless: true, args: ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=2"] });
+console.log(b.version());
+const rows = [];
+for (let i = 0; i < rounds; i++) {
+  const ctx = await b.newContext(); const page = await ctx.newPage();
+  const tab = await ctx.newCDPSession(page); const v = await ctx.newCDPSession(page);
+  let nav = null; tab.on("Page.frameNavigated", (e) => { if (!e.frame.parentId && !e.frame.url.startsWith("about:")) nav = performance.now(); }); await tab.send("Page.enable");
+  for (const url of urls) {
+    nav = null; const t0 = performance.now(); let first = null, last = null, n = 0; const msgs = new Set();
+    let done = false;
+    const go = page.goto(url, { waitUntil: "commit" }).then(() => {});
+    const poll = async () => { while (!done) { const at = performance.now(); try { await v.send("Page.startScreencast", { format: "jpeg", quality: 50 }); } catch (e) { msgs.add(e.message.split("): ")[1]); n++; first ??= at; last = performance.now(); } await v.send("Page.stopScreencast").catch(() => {}); } };
+    const p = poll(); await go; await new Promise((r) => setTimeout(r, 60)); done = true; await p;
+    rows.push({ n, first, last, nav, msgs: [...msgs] });
+  }
+  await ctx.close();
+}
+const hit = rows.filter((r) => r.n);
+console.log("navigations", rows.length, "refused in", hit.length, "messages", [...new Set(hit.flatMap((h) => h.msgs))]);
+console.log("window ms (first refused sent -> frameNavigated)", hit.map((h) => +(h.nav - h.first).toFixed(1)).sort((a, b) => a - b).join(" "));
+console.log("last refusal relative to frameNavigated ms", hit.map((h) => +(h.last - h.nav).toFixed(1)).sort((a, b) => a - b).join(" "));
+await b.close(); s1.close(); s2.close();

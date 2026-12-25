@@ -1,0 +1,4 @@
+#!/bin/bash
+cd /home/user/wt/b; rm -f /tmp/claude-0/s/900725060125/scratchpad/b/out.log
+/home/user/wt/heavy vp test run apps/server/src/preview/ScratchB.test.ts --maxWorkers=1 "$@" 2>&1 | tail -${TAIL:-25}
+echo ---- LOG; cat /tmp/claude-0/s/900725060125/scratchpad/b/out.log

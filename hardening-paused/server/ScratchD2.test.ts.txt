@@ -1,0 +1,22 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Manager from "./Manager.ts";
+import { captured, closeDecoder, dots, html, invoke, layer, log, probeVideo, scope, serve, sleep, state } from "./ScratchB.harness.ts";
+for (const chrome of [false, true]) {
+  it.live("drec " + chrome, () => Effect.scoped(Effect.gen(function* () {
+    state.chrome = chrome; captured.contexts.length = 0; yield* sleep(400);
+    const s = yield* serve({ "/a": html(dots("a", "<script>setInterval(()=>{document.title=Date.now();document.querySelector('i').style.opacity=.99+Math.random()/100},50)</script>")) });
+    const manager = yield* Manager.PreviewManager;
+    const t: any = yield* invoke("open", { url: s.url + "/a", reuseExistingTab: false, show: false });
+    const threadId = scope.thread.threadId; const tabId = t.tabId;
+    const adjust = (z: number) => manager.adjust({ threadId, tabId, zoomFactor: z } as never);
+    yield* invoke("recordingStart", {}, tabId); yield* sleep(1500);
+    yield* adjust(1.5); yield* sleep(1500);
+    yield* adjust(1); yield* sleep(1500);
+    const r: any = yield* invoke("recordingStop", {}, tabId);
+    log("chrome", chrome, "rec", JSON.stringify(r).slice(0, 300));
+    const file = r.path ?? r.file ?? r.artifact?.path;
+    if (file) log(yield* probeVideo(file, [1, 2.4, 4]));
+  })).pipe(Effect.provide(layer)), 60_000);
+}
+it.live("close", () => Effect.promise(() => closeDecoder()));

@@ -1,0 +1,23 @@
+import { mk, sleep } from "./h.mjs"; import * as fs from "node:fs"; import * as http from "node:http";
+const pids = async (c) => { const s = await c.browser().newBrowserCDPSession(); const i = await s.send("SystemInfo.getProcessInfo"); await s.detach(); return i.processInfo.find((x) => x.type === "browser").id; };
+const alive = (pid) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(fs.readFileSync(`/proc/${pid}/status`, "utf8")); } catch { return false; } };
+const srv = http.createServer((q, r) => { if (q.url === "/slow") { r.setHeader("content-disposition", "attachment; filename=a.bin"); r.setHeader("content-type","application/octet-stream"); r.setHeader("content-length", "1000000"); r.write("x".repeat(1000)); return; } r.setHeader("content-type", "text/html"); r.setHeader("set-cookie", "keep=1; max-age=9999"); r.end("<a id=a href=/slow>slow</a>" + q.headers.cookie); }).listen(0, "127.0.0.1");
+await new Promise((r) => srv.on("listening", r)); const url = `http://127.0.0.1:${srv.address().port}/`;
+const { e } = await mk({ idleMs: 600 });
+const open = async () => { const c = await e.contextFor("work"); const p = await c.newPage(); await p.goto(url); return [c, p]; };
+let [c, p] = await open(); const pid = await pids(c); await p.close(); await sleep(1500); console.log("idle quit; alive:", alive(pid));
+[c, p] = await open(); console.log("cookie kept:", await p.textContent("body"));
+// races around the boundary
+let bad = 0; const times = [];
+for (let i = 0; i < 4; i++) { await p.close(); await sleep(560 + i * 5); const t = performance.now(); try { [c, p] = await Promise.race([open(), sleep(15000).then(() => { throw new Error("hang"); })]); times.push(Math.round(performance.now() - t)); } catch (x) { bad++; console.log("open failed at", 560 + i * 5, String(x).split("\n")[0]); } }
+console.log("race failures", bad, "open ms", times.join(","));
+// two callers at once during quit
+await p.close(); await sleep(620); const two = await Promise.allSettled([open(), open()]); console.log("two at once", two.map((x) => x.status), two[0].value?.[0] === two[1].value?.[0]); [c, p] = two[0].value; await two[1].value[1].close();
+// kill chrome
+const k = await pids(c); process.kill(k, "SIGKILL"); await sleep(300); let t = performance.now(); [c, p] = await open(); console.log("after SIGKILL of Chrome opens in", Math.round(performance.now() - t));
+// running download, then idle quit
+await p.click("#a"); await sleep(500); const k2 = await pids(c); await p.close(); t = performance.now(); while (alive(k2) && performance.now() - t < 15000) await sleep(50); console.log("quit with a running download after", Math.round(performance.now() - t), "alive", alive(k2));
+// clear while opening
+[c, p] = await open(); const r = await Promise.allSettled([e.clearProfile("work"), open()]); console.log("clear+open", r.map((x) => x.status + " " + (x.reason ? String(x.reason).split("\n")[0] : ""))); if (r[1].value) console.log("cookie after clear:", await r[1].value[1].textContent("body"));
+// server close during launch
+const l = e.contextFor("other"); l.catch(() => {}); await sleep(50); t = performance.now(); await e.close(); console.log("close during launch ms", Math.round(performance.now() - t), await l.then(() => "ok", (x) => String(x).split("\n")[0])); srv.closeAllConnections(); srv.close(); await sleep(200); process.exit(0);

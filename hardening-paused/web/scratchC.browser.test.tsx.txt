@@ -1,0 +1,515 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Effect from "effect/Effect";
+import type * as Context from "effect/Context";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import { expect, it, vi } from "vite-plus/test";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
+
+import "~/components/ChatView";
+import "~/index.css";
+import {
+  ENVIRONMENT_ID,
+  answerRpc,
+  installFakeEnvironment,
+  threadWithHistory,
+  threadWithQuestion,
+  dispatchedCommands,
+  updateFakeServerConfig,
+  type FakeDriver,
+} from "../../../test/fakeEnvironment";
+import { openApp } from "../../../test/openApp";
+import { act } from "../../../test/render";
+import { startAgentOpenedPreviews } from "~/components/preview/agentOpenedPreviews";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { usePreviewMiniPlayerStore, browserMiniPlayerSource } from "~/previewMiniPlayerStore";
+
+vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../../../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+type Msg = Record<string, unknown>;
+class FakeStream extends EventTarget {
+  static OPEN = 1;
+  static all: FakeStream[] = [];
+  static controlDelay = 0;
+  static controller = "unclaimed";
+  static grant = true;
+  readyState = 0;
+  binaryType = "";
+  sent: Msg[] = [];
+  constructor(readonly url: string) {
+    super();
+    FakeStream.all.push(this);
+    setTimeout(() => void this.start(), 0);
+  }
+  async start() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+    this.emit({ type: "frameCapSupported" });
+    this.emit({ type: "viewport", width: 400, height: 300 });
+    this.control(FakeStream.controller);
+    this.dispatchEvent(new MessageEvent("message", { data: await jpeg() }));
+  }
+  emit(message: Msg) {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+  }
+  control(controller: string) {
+    this.emit({ type: "control", canOperate: true, controller, generation: 1, dialog: null });
+  }
+  send(data: string) {
+    const message = JSON.parse(data) as Msg;
+    if (message.type === "ack") return;
+    this.sent.push(message);
+    if (message.type === "takeControl" && FakeStream.grant)
+      setTimeout(() => this.control("you"), FakeStream.controlDelay);
+  }
+  drop(code = 1006) {
+    this.readyState = 3;
+    this.dispatchEvent(new CloseEvent("close", { code }));
+  }
+  close() {
+    this.readyState = 3;
+  }
+}
+let bytes: ArrayBuffer | null = null;
+async function jpeg() {
+  if (bytes) return bytes.slice(0);
+  const canvas = document.createElement("canvas");
+  canvas.width = 400;
+  canvas.height = 300;
+  canvas.getContext("2d")!.fillRect(0, 0, 400, 300);
+  const blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), "image/jpeg"));
+  bytes = await blob.arrayBuffer();
+  return bytes.slice(0);
+}
+
+const RealWebSocket = globalThis.WebSocket;
+function installStream(options: { delay?: number; controller?: string; grant?: boolean } = {}) {
+  FakeStream.all = [];
+  FakeStream.controlDelay = options.delay ?? 0;
+  FakeStream.controller = options.controller ?? "unclaimed";
+  FakeStream.grant = options.grant ?? true;
+  globalThis.WebSocket = new Proxy(RealWebSocket, {
+    construct: (target, args) =>
+      String(args[0]).includes("/api/preview-stream/")
+        ? new FakeStream(String(args[0]))
+        : Reflect.construct(target, args),
+  }) as never;
+  return { [Symbol.dispose]: () => void (globalThis.WebSocket = RealWebSocket) };
+}
+const stream = () => FakeStream.all.at(-1)!;
+
+const AT = "2026-03-17T19:12:28.000Z";
+const tab = (threadId: string, tabId: string, extra: Msg = {}) => ({
+  threadId,
+  tabId,
+  navStatus: { _tag: "Success", url: "https://example.com/login", title: "Login" },
+  canGoBack: false,
+  canGoForward: false,
+  runtime: "server",
+  reveal: true,
+  privateSignIn: true,
+  updatedAt: AT,
+  ...extra,
+});
+
+// The environment keeps its event subscription from one test to the next.
+const queues = new Set<Queue.Queue<unknown>>();
+function previewServer(threadId: string, initial: ReturnType<typeof tab>[]) {
+  let sessions = initial;
+  let revision = 1;
+  const list = answerRpc(WS_METHODS.previewList, ((input: { threadId: string }) =>
+    Effect.sync(() => ({
+      sessions: input.threadId === threadId ? sessions : [],
+      serverEpoch: `epoch-${threadId}`,
+      revision,
+    }))) as never);
+  const events = answerRpc(WS_METHODS.subscribePreviewEvents, (() =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<unknown>();
+        queues.add(queue);
+        yield* Effect.addFinalizer(() => Effect.sync(() => queues.delete(queue)));
+        return Stream.fromQueue(queue);
+      }),
+    )) as never);
+  const push = async (event: Msg) => {
+    if (queues.size === 0) throw new Error("nobody listens to preview events");
+    revision += 1;
+    for (const queue of queues)
+      await Effect.runPromise(
+        Queue.offer(queue, { threadId, createdAt: AT, serverEpoch: `epoch-${threadId}`, revision, ...event }),
+      );
+  };
+  return {
+    push,
+    update: (snapshot: ReturnType<typeof tab>, type = "navigated") => {
+      sessions = [...sessions.filter((s) => s.tabId !== snapshot.tabId), snapshot];
+      return push({ type, tabId: snapshot.tabId, snapshot });
+    },
+    close: (tabId: string) => {
+      sessions = sessions.filter((s) => s.tabId !== tabId);
+      return push({ type: "closed", tabId });
+    },
+    [Symbol.dispose]: () => {
+      list[Symbol.dispose]();
+      events[Symbol.dispose]();
+    },
+  };
+}
+
+async function openPrivateTab(name: string, options: Parameters<typeof installStream>[0] = {}, extra: Msg = {}, floating = false, question = false) {
+  await using stack = new AsyncDisposableStack();
+  await page.viewport(1400, 900);
+  const thread = question ? threadWithQuestion(name, "Tell me when you have signed in") : threadWithHistory(name, 1);
+  stack.use(installFakeEnvironment([thread], { acceptCommands: true }));
+  stack.use(installStream(options));
+  const server = stack.use(previewServer(thread.id, [tab(thread.id, "tab-1", extra)]));
+  await updateFakeServerConfig((config) => ({
+    ...config,
+    environment: {
+      ...config.environment,
+      capabilities: {
+        ...config.environment.capabilities,
+        serverBrowser: true,
+        previewPrivateSignIn: true,
+      },
+    },
+  }));
+  stack.defer(startAgentOpenedPreviews());
+  const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  stack.defer(() => app[Symbol.asyncDispose]());
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await act(() =>
+    floating
+      ? usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource("tab-1"))
+      : useRightPanelStore.getState().openBrowser(threadRef, "tab-1"),
+  );
+  stack.defer(() => {
+    usePreviewMiniPlayerStore.getState().close(threadRef);
+    useRightPanelStore.getState().close(threadRef);
+  });
+  if (extra.privateSignIn !== false)
+    await expect.element(page.getByRole("button", { name: "End private sign-in" })).toBeVisible();
+  await vi.waitFor(() => expect(stream().readyState).toBe(1));
+  const canvas = () =>
+    document.querySelector<HTMLCanvasElement>('[data-server-browser-surface="tab-1"] canvas')!;
+  await vi.waitFor(() => expect(canvas().width).toBe(400));
+  await new Promise((r) => setTimeout(r, 300));
+  const composer = page.getByTestId("composer-editor").element() as HTMLElement;
+  const composerText = () => composer.textContent?.replaceAll("\u200b", "") ?? "";
+  const pageInput = () =>
+    document.querySelector<HTMLTextAreaElement>(
+      '[data-server-browser-surface="tab-1"] textarea[aria-label="Browser page"]',
+    )!;
+  const rest = stack.move();
+  return { server, app, threadRef, canvas, composer, composerText, pageInput, [Symbol.asyncDispose]: () => rest.disposeAsync() };
+}
+const settle = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+const shownTabs = () =>
+  JSON.stringify([...document.querySelectorAll("[data-server-browser-surface]")].map((e) => [e.getAttribute("data-server-browser-surface"), e.checkVisibility()])) +
+  " streams " + JSON.stringify(FakeStream.all.map((s) => [new URL(s.url).searchParams.get("tabId"), s.readyState, s.sent.filter((m) => m.type === "key" && m.action === "down").map((m) => m.key).join("")]));
+const typed = () =>
+  FakeStream.all.flatMap((s) =>
+    s.sent.flatMap((m) => (m.type === "key" && m.action === "down" ? [m.key] : m.type === "text" ? [m.text] : [])),
+  );
+const paste = (target: Element, text: string) => {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  target.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+};
+
+it("baseline: typing goes to the private page", async () => {
+  await using t = await openPrivateTab("c-baseline");
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("abc");
+  await settle();
+  expect(typed()).toEqual(["a", "b", "c"]);
+  expect(t.composerText()).toBe("");
+  expect(document.activeElement).toBe(t.pageInput());
+});
+
+it("C1: hide the window to fetch a password, come back, paste", async () => {
+  await using t = await openPrivateTab("c-hide");
+  await userEvent.click(t.canvas());
+  await settle();
+  expect(document.activeElement).toBe(t.pageInput());
+  let hidden = false;
+  using _hidden = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  window.dispatchEvent(new FocusEvent("blur"));
+  hidden = true;
+  await act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  await settle();
+  hidden = false;
+  await act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  window.dispatchEvent(new FocusEvent("focus"));
+  await settle();
+  const active = document.activeElement!;
+  paste(active, "made-up-password");
+  await userEvent.keyboard("xy");
+  await settle();
+  console.log("C1", active.tagName, active.getAttribute("data-testid"), JSON.stringify(t.composerText()), JSON.stringify(typed()));
+  expect(t.composerText()).toBe("");
+});
+
+/** Passing tests print nothing, so each note fails softly with its text. */
+const note = (...parts: unknown[]) => expect.soft("NOTE " + parts.join(" ")).toBe("");
+const report = (name: string, t: { composerText: () => string }) => {
+  const active = document.activeElement!;
+  note(name, "| focus:", active.tagName, active.getAttribute("data-testid") ?? active.getAttribute("aria-label") ?? "", "| composer:", JSON.stringify(t.composerText()), "| page:", JSON.stringify(typed()), "| shown:", shownTabs());
+};
+
+it("C2: window blur and focus only", async () => {
+  await using t = await openPrivateTab("c-blur");
+  await userEvent.click(t.canvas());
+  await settle();
+  window.dispatchEvent(new FocusEvent("blur"));
+  window.dispatchEvent(new FocusEvent("focus"));
+  await settle();
+  await userEvent.keyboard("xy");
+  await settle();
+  report("C2", t);
+});
+
+it("C2b: bar text clicked, then window blur and focus", async () => {
+  await using t = await openPrivateTab("c-blur2");
+  await userEvent.click(page.getByText("Agents can't see or use this tab until you end it."));
+  window.dispatchEvent(new FocusEvent("blur"));
+  window.dispatchEvent(new FocusEvent("focus"));
+  await settle();
+  await userEvent.keyboard("xy");
+  await settle();
+  report("C2b", t);
+});
+
+it("C3: the private tab closes mid-word", async () => {
+  await using t = await openPrivateTab("c-close");
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await settle();
+  await act(() => t.server.close("tab-1"));
+  await settle();
+  await userEvent.keyboard("cd");
+  await settle();
+  report("C3", t);
+});
+
+it("C4: the stream drops mid-word and comes back", async () => {
+  await using t = await openPrivateTab("c-drop");
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await settle();
+  await act(() => stream().drop(1011));
+  await userEvent.keyboard("cd");
+  await settle(1500);
+  await userEvent.keyboard("ef");
+  await settle();
+  report("C4", t);
+});
+
+it("C5: a private pop-up opens mid-word, then closes", async () => {
+  await using t = await openPrivateTab("c-popup");
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await settle();
+  const popup = tab(t.threadRef.threadId, "tab-2", { openerTabId: "tab-1", revealRequest: { id: "r1", force: true } });
+  const opened = act(() => t.server.update(popup, "opened"));
+  await userEvent.keyboard("cdefgh");
+  await opened;
+  await settle(400);
+  report("C5 open", t);
+  const closed = act(() => t.server.close("tab-2"));
+  await userEvent.keyboard("ijklmn");
+  await closed;
+  await settle(400);
+  report("C5 closed", t);
+});
+
+it("C6: floating private tab, hide and return", async () => {
+  await using t = await openPrivateTab("c-float", {}, {}, true);
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await settle();
+  report("C6 typed", t);
+});
+
+it("C7: two presses while control is pending lose what was typed between them", async () => {
+  await using t = await openPrivateTab("c-twice", { delay: 1500 });
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("user");
+  await userEvent.click(t.canvas(), { position: { x: 60, y: 160 } });
+  await userEvent.keyboard("pass");
+  await settle(2500);
+  note("C7 inputs", JSON.stringify(stream().sent.filter((m) => m.type !== "resize").map((m) => (m.type === "mouse" ? `${m.action}@${m.y}` : m.type === "key" ? `${m.action}:${m.key}` : m.type))));
+  report("C7", t);
+});
+
+it("C8: a floating private tab closes mid-word", async () => {
+  await using t = await openPrivateTab("c-float-close", {}, {}, true);
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await settle();
+  await act(() => t.server.close("tab-1"));
+  await settle();
+  await userEvent.keyboard("cd");
+  await settle();
+  report("C8 float", t);
+});
+
+it("C9: floating private tab in a chat whose panel shows something else; panel private tab behind another surface", async () => {
+  await using t = await openPrivateTab("c-behind");
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await act(() => useRightPanelStore.getState().open(t.threadRef, "diff"));
+  await settle(500);
+  const bar = document.querySelector<HTMLElement>("[data-private-sign-in]");
+  note("C9 bar", bar === null ? "gone" : `visible ${bar.checkVisibility({ visibilityProperty: true })} rect ${JSON.stringify(bar.getBoundingClientRect())}`);
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard("cd");
+  await settle();
+  report("C9 behind", t);
+  await act(() => useRightPanelStore.getState().close(t.threadRef));
+  await settle(700);
+  const bars = [...document.querySelectorAll<HTMLElement>("[data-private-sign-in]")].map((b) => [b.checkVisibility({ visibilityProperty: true }), b.getBoundingClientRect().width, b.getBoundingClientRect().left]);
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard("ef");
+  await settle();
+  note("C9 bars after close", JSON.stringify(bars));
+  report("C9 closed", t);
+});
+
+it("C10: panel closed directly on the private tab", async () => {
+  await using t = await openPrivateTab("c-panel-close");
+  await act(() => useRightPanelStore.getState().close(t.threadRef));
+  await settle(700);
+  const bars = [...document.querySelectorAll<HTMLElement>("[data-private-sign-in]")].map((b) => [b.checkVisibility({ visibilityProperty: true }), b.getBoundingClientRect().width, b.getBoundingClientRect().left]);
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard("ef");
+  await settle();
+  note("C10 bars", JSON.stringify(bars));
+  report("C10 closed", t);
+});
+
+it("C11: a stray digit during private sign-in answers the agent's open question", async () => {
+  await using t = await openPrivateTab("c-question", {}, {}, false, true);
+  await userEvent.click(page.getByText("Agents can't see or use this tab until you end it."));
+  (document.activeElement as HTMLElement | null)?.blur();
+  const before = dispatchedCommands().length;
+  await userEvent.keyboard("1");
+  await settle(1500);
+  note("C11 commands", JSON.stringify(dispatchedCommands().slice(before)).slice(0, 500), "pressed:", JSON.stringify([...document.querySelectorAll('[aria-checked="true"],[aria-pressed="true"],[data-selected]')].map((e) => e.textContent?.slice(0, 40))));
+  report("C11", t);
+});
+
+it("C12: stray letters while the floating private tab shows and the panel launcher is open", async () => {
+  await using t = await openPrivateTab("c-launcher", {}, { reveal: false }, true);
+  await act(() => useRightPanelStore.setState((state) => ({ byThreadKey: { ...state.byThreadKey } })));
+  await page.getByRole("button", { name: "Toggle right panel", exact: true }).click();
+  await settle(600);
+  await userEvent.click(page.getByText("Agents can't see or use this tab until you end it."));
+  (document.activeElement as HTMLElement | null)?.blur();
+  note("C12 launcher", String(document.querySelector("[data-surface-launcher-keys]")?.getAttribute("data-surface-launcher-keys")), "bar", String(document.querySelector("[data-private-sign-in]")?.checkVisibility()));
+  await userEvent.keyboard("tabc");
+  await settle(800);
+  const active = document.activeElement!;
+  note("C12 after", active.tagName, active.className.toString().slice(0, 80), String(active.closest("[data-terminal-owner]")?.getAttribute("data-terminal-owner")), "tabs", JSON.stringify([...document.querySelectorAll("[data-active-tab]")].map((e) => e.textContent)), "panel", JSON.stringify(Object.values(useRightPanelStore.getState().byThreadKey).map((p) => [p.isOpen, p.surfaces.map((x) => x.kind)])));
+  report("C12", t);
+});
+
+it("C13: End hangs for one tab, then another private tab is shown", async () => {
+  await using t = await openPrivateTab("c-busy");
+  using _never = answerRpc("preview.setPrivateSignIn" as never, (() => Effect.never) as never);
+  await act(() => t.server.update(tab(t.threadRef.threadId, "tab-2"), "opened"));
+  await page.getByRole("button", { name: "End private sign-in" }).click();
+  await settle();
+  const end = () => [...document.querySelectorAll<HTMLButtonElement>("[data-private-sign-in] button")].map((b) => b.disabled);
+  const before = JSON.stringify(end());
+  await act(() => useRightPanelStore.getState().openBrowser(t.threadRef, "tab-2"));
+  await settle(500);
+  note("C13 tab-1 End disabled", before, "| tab-2 End disabled", JSON.stringify(end()), shownTabs());
+});
+
+it("C14: a non-private press released outside the canvas", async () => {
+  await using t = await openPrivateTab("c-dragout", {}, { privateSignIn: false });
+  const frame = window.frameElement?.getBoundingClientRect();
+  const rect = t.canvas().getBoundingClientRect();
+  const at = (x: number, y: number) => ({ x: rect.left + x, y: rect.top + y });
+  const real: string[] = [];
+  for (const type of ["pointerdown", "pointerup", "pointermove"])
+    window.addEventListener(type, (e) => real.push(`${type}:${(e.target as Element).tagName}`), true);
+  await userEvent.dragAndDrop(t.canvas(), t.composer, { targetPosition: { x: 20, y: 10 } });
+  await settle();
+  const first = stream().sent.map((m) => `${m.type}:${m.action ?? ""}`).join(",");
+  stream().sent.length = 0;
+  await userEvent.click(t.canvas());
+  await settle();
+  const second = stream().sent.map((m) => `${m.type}:${m.action ?? ""}`).join(",");
+  stream().sent.length = 0;
+  await userEvent.click(t.canvas());
+  await settle();
+  const third = stream().sent.map((m) => `${m.type}:${m.action ?? ""}`).join(",");
+  note("C14 frame", JSON.stringify(frame), "real", [...new Set(real)].join(" "), "| first:", first, "| second:", second, "| third:", third);
+});
+
+it("C15: the agent asks for private sign-in while the person types in the chat", async () => {
+  await using t = await openPrivateTab("c-chat-typing", {}, { privateSignIn: false });
+  await userEvent.click(t.composer);
+  await userEvent.keyboard("hello");
+  await act(() => t.server.update(tab(t.threadRef.threadId, "tab-1", { revealRequest: { id: "r9", force: true } })));
+  await userEvent.keyboard("world");
+  await settle(500);
+  report("C15", t);
+  await act(() => t.server.update(tab(t.threadRef.threadId, "tab-1", { privateSignIn: false })));
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard("end");
+  await settle();
+  report("C15 ended", t);
+});
+
+it("C18: another client ends private sign-in mid-word", async () => {
+  await using t = await openPrivateTab("c-ended-elsewhere");
+  await userEvent.click(t.canvas());
+  await userEvent.keyboard("ab");
+  await settle();
+  await act(async () => {
+    stream().control("unclaimed");
+    await t.server.update(tab(t.threadRef.threadId, "tab-1", { privateSignIn: false }));
+  });
+  await settle();
+  await userEvent.keyboard("cd");
+  await settle();
+  report("C18", t);
+});
+
+for (const answer of ["late", "no"] as const)
+  it(`C22: touch in a private page the person already controls, chat box focused, probe ${answer}`, async () => {
+    await using t = await openPrivateTab(`c-touch-${answer}`);
+    await userEvent.click(t.canvas());
+    await settle();
+    await userEvent.click(t.composer);
+    await settle();
+    const seen: string[] = [];
+    window.addEventListener("pointerdown", (e) => seen.push(`${e.pointerType}:${(e.target as Element).tagName}`), true);
+    const rect = t.canvas().getBoundingClientRect();
+    const touchPoints = [{ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }];
+    const session = cdp() as unknown as { send: (m: string, p: unknown) => Promise<unknown> };
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await vi.waitFor(() => expect(stream().sent.some((m) => m.type === "probe")).toBe(true));
+    if (answer === "no") {
+      const probe = stream().sent.find((m) => m.type === "probe")!;
+      stream().emit({ type: "probe", x: probe.x, y: probe.y, editable: false });
+      await settle();
+    }
+    await userEvent.keyboard("pw1");
+    await settle();
+    report(`C22 ${answer} ${seen.join(",")}`, t);
+  });

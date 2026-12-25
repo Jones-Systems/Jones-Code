@@ -1,0 +1,14 @@
+<!doctype html><title>app</title><canvas id=c width=300 height=200 style="background:#ccc"></canvas><textarea id=t aria-label="Browser page"></textarea><div id=composer contenteditable style="border:1px solid">&nbsp;</div>
+<script>
+// The same three listeners as ServerBrowserSurface (documentHidden -> blur) and ChatView (blur/focus + two frames).
+const log=[],name=()=>document.activeElement?.id||document.activeElement?.tagName;window.log=log;
+const add=(e)=>log.push(e+"|active="+name()+"|hidden="+document.hidden+"|hasFocus="+document.hasFocus());
+let focusedOnBlur=document.activeElement;
+addEventListener("blur",()=>{add("window.blur");focusedOnBlur=document.activeElement});
+document.addEventListener("visibilitychange",()=>{add("visibilitychange");if(document.hidden)Promise.resolve().then(()=>{t.blur();add("clearInput")})});
+addEventListener("focus",()=>{add("window.focus");requestAnimationFrame(()=>requestAnimationFrame(()=>{
+ const a=document.activeElement;add("two frames later");
+ if(a!==focusedOnBlur&&a?.matches(":focus-visible"))return add("kept");
+ if(a===null||a.tagName==="BODY"){composer.focus();add("COMPOSER FOCUSED")}else add("kept")}))});
+c.addEventListener("pointerdown",(e)=>{e.preventDefault();t.focus();add("press")});
+</script>

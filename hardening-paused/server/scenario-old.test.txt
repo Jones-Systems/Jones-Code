@@ -1,0 +1,11 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { attach, dots, html, invoke, layer, log, serve, sleep, state } from "./ScratchB.harness.ts";
+it.live("old " + process.env.CHROME_EXE, () => Effect.scoped(Effect.gen(function* () {
+  state.chrome = true; state.version = process.env.CHROME_V!; log("=== chrome", process.env.CHROME_V!);
+  const s = yield* serve({ "/a": html(dots("a")) });
+  yield* invoke("open", { url: s.url + "/a", reuseExistingTab: false, show: false }).pipe(Effect.matchEffect({ onSuccess: (o: any) => Effect.gen(function* () {
+    log("opened", o.url); const v = yield* attach(o.tabId); yield* sleep(1500); log("frames", v.frames().length);
+    const e: any = yield* invoke("evaluate", { expression: "navigator.userAgent" }, o.tabId); log(e);
+  }), onFailure: (x: any) => Effect.sync(() => log("OPEN FAILED", x._tag, x.message)) }));
+})).pipe(Effect.provide(layer)), 60_000);

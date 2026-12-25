@@ -1,0 +1,283 @@
+diff --git a/apps/server/src/preview/ServerBrowser.test.ts b/apps/server/src/preview/ServerBrowser.test.ts
+index c2df94204..a56c63ad1 100644
+--- a/apps/server/src/preview/ServerBrowser.test.ts
++++ b/apps/server/src/preview/ServerBrowser.test.ts
+@@ -5477,3 +5477,278 @@ it.effect.each([
+     }),
+   ).pipe(Effect.provide(layer)),
+ );
++
++// UNFINISHED: reproductions that fail on purpose until their fixes land. See HARDENING-STATUS.md.
++it.effect("REPRO S1: two queued tab settings and a close do not stop the event mirror", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { tabId } = yield* ready;
++      const manager = yield* Manager.PreviewManager;
++      const agent = invokeAs(scope, tabId);
++      const page = contexts[0]!.page;
++      const other = yield* invokeAs(asSession("agent-b"))<PreviewAutomationStatus>("open", {
++        reuseExistingTab: false,
++        show: false,
++      });
++      const second = contexts[1]!.page;
++      const reading = Promise.withResolvers<void>();
++      const finish = Promise.withResolvers<void>();
++      page.ariaSnapshot.mockImplementationOnce(async () => {
++        reading.resolve();
++        await finish.promise;
++        return "- text: x";
++      });
++      const running = yield* agent("snapshot").pipe(Effect.exit, Effect.forkScoped);
++      yield* Effect.promise(() => reading.promise);
++      yield* manager.adjust({ threadId, tabId, colorScheme: "dark" });
++      yield* manager.adjust({ threadId, tabId, colorScheme: "light" });
++      for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
++      yield* manager.close({ threadId, tabId });
++      finish.resolve();
++      yield* Fiber.join(running);
++      const pause = Effect.promise(() => new Promise((r) => setTimeout(r, 200)));
++      yield* pause;
++      yield* manager.close({ threadId, tabId: PreviewTabId.make(other.tabId!) });
++      yield* pause;
++      yield* manager.open({ threadId, runtime: "server", url: "http://localhost:1/a-person-opens" });
++      yield* pause;
++      expect({
++        firstPageClosed: page.isClosed(),
++        laterClosedPageClosed: second.isClosed(),
++        laterOpenedTabGotAPage: contexts.length === 3,
++      }).toEqual({ firstPageClosed: true, laterClosedPageClosed: true, laterOpenedTabGotAPage: true });
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO S2: a dialog in one tab does not hold up closing another tab", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* ready;
++      const manager = yield* Manager.PreviewManager;
++      const other = yield* invokeAs(asSession("agent-b"))<PreviewAutomationStatus>("open", {
++        reuseExistingTab: false,
++        show: false,
++      });
++      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
++      yield* viewer.input({ type: "takeControl" });
++      // The click opened a JS dialog, so Chromium does not answer the press until it is resolved.
++      const viewerSession = contexts[0]!.sessions.at(-1)!;
++      const send = viewerSession.send.getMockImplementation()!;
++      const answered = Promise.withResolvers<void>();
++      viewerSession.send.mockImplementation(async (method, input) => {
++        if (method === "Input.dispatchMouseEvent") await answered.promise;
++        return send(method, input);
++      });
++      yield* viewer
++        .input({ type: "mouse", action: "down", button: "left", x: 1, y: 1 })
++        .pipe(Effect.forkScoped);
++      const pause = Effect.promise(() => new Promise((r) => setTimeout(r, 200)));
++      yield* pause;
++      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
++      yield* pause;
++      yield* manager.close({ threadId, tabId: PreviewTabId.make(other.tabId!) });
++      yield* manager.open({ threadId, runtime: "server", url: "http://localhost:1/a-person-opens" });
++      yield* pause;
++      const during = {
++        otherPageClosed: contexts[1]!.page.isClosed(),
++        openedTabGotAPage: contexts.length === 3,
++      };
++      answered.resolve();
++      yield* pause;
++      const after = {
++        otherPageClosed: contexts[1]!.page.isClosed(),
++        openedTabGotAPage: contexts.length === 3,
++      };
++      expect({ during, after }).toEqual({
++        during: { otherPageClosed: true, openedTabGotAPage: true },
++        after: { otherPageClosed: true, openedTabGotAPage: true },
++      });
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO S6: an agent looks again after a page a person had crashed", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* openAt("http://localhost:5173/form");
++      const agent = invokeAs(scope, tabId);
++      yield* agent("snapshot");
++      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
++      yield* viewer.input({ type: "takeControl" });
++      expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "humanControl" });
++      yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
++      expect(contexts).toHaveLength(2);
++      const acted = yield* agent("evaluate").pipe(Effect.exit);
++      expect(Exit.isSuccess(acted)).toBe(false);
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO S8: a recording that finishes while its tab turns private leaves no file", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* openAt("http://localhost:5173/login");
++      const agent = invokeAs(scope, tabId);
++      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
++      const encoder = makeEncoderPage();
++      const run = encoder.evaluate.getMockImplementation()!;
++      const reading = Promise.withResolvers<void>();
++      const finish = Promise.withResolvers<void>();
++      encoder.evaluate.mockImplementation(async (script, arg) => {
++        const result = await run(script, arg);
++        if (String(script).includes(".chunk(")) {
++          reading.resolve();
++          await finish.promise;
++        }
++        return result;
++      });
++      encoderPageOverride = encoder as unknown as Page;
++      yield* agent("recordingStart");
++      const stopping = yield* agent("recordingStop").pipe(Effect.flip, Effect.forkScoped);
++      yield* Effect.promise(() => reading.promise);
++      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
++      finish.resolve();
++      expect(yield* Fiber.join(stopping)).toMatchObject({ reason: "privateSignIn" });
++      const files = yield* Effect.promise(() => NodeFSP.readdir(attachmentsDir).catch(() => []));
++      expect(files).toEqual([]);
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO S9: a viewer that attaches while the page crashes is told to come back", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* ready;
++      const context = contexts[0]!;
++      const newSession = context.newCDPSession;
++      const asked = Promise.withResolvers<void>();
++      const attach = Promise.withResolvers<void>();
++      context.newCDPSession = async (target) => {
++        asked.resolve();
++        await attach.promise;
++        return newSession(target);
++      };
++      const attaching = yield* browser
++        .attachViewer(viewerInput(tabId, true))
++        .pipe(Effect.forkScoped);
++      yield* Effect.promise(() => asked.promise);
++      const crashed = context.page.emitAsync("crash");
++      attach.resolve();
++      yield* Effect.promise(() => crashed);
++      const viewer = yield* Fiber.join(attaching);
++      yield* Effect.promise(() => new Promise((r) => setTimeout(r, 50)));
++      const tags = (yield* Queue.clear(viewer.output)).map(({ _tag }) => _tag);
++      expect(tags).toContain("reconnect");
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO S2b: closing a tab whose dialog nobody answered closes its page", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* ready;
++      const manager = yield* Manager.PreviewManager;
++      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
++      yield* viewer.input({ type: "takeControl" });
++      const page = contexts[0]!.page;
++      const viewerSession = contexts[0]!.sessions.at(-1)!;
++      const send = viewerSession.send.getMockImplementation()!;
++      // Only answering the dialog or closing the page answers the press.
++      const answered = Promise.withResolvers<void>();
++      page.once("close", () => answered.resolve());
++      viewerSession.send.mockImplementation(async (method, input) => {
++        if (method === "Input.dispatchMouseEvent") await answered.promise;
++        return send(method, input);
++      });
++      yield* viewer
++        .input({ type: "mouse", action: "down", button: "left", x: 1, y: 1 })
++        .pipe(Effect.forkScoped);
++      const pause = Effect.promise(() => new Promise((r) => setTimeout(r, 200)));
++      yield* pause;
++      yield* manager.adjust({ threadId, tabId, colorScheme: "dark" });
++      yield* pause;
++      yield* manager.close({ threadId, tabId });
++      yield* pause;
++      yield* manager.open({ threadId, runtime: "server", url: "http://localhost:1/a-person-opens" });
++      yield* pause;
++      const result = { closed: page.isClosed(), openedTabGotAPage: contexts.length === 2 };
++      answered.resolve();
++      expect(result).toEqual({ closed: true, openedTabGotAPage: true });
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO S5: a dialog a person opened can be answered after they end private sign-in", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* ready;
++      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
++      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
++      yield* viewer.input({ type: "takeControl" });
++      const page = contexts[0]!.page;
++      const viewerSession = contexts[0]!.sessions.at(-1)!;
++      const send = viewerSession.send.getMockImplementation()!;
++      const answered = Promise.withResolvers<void>();
++      viewerSession.send.mockImplementation(async (method, input) => {
++        if (method === "Input.dispatchMouseEvent") await answered.promise;
++        return send(method, input);
++      });
++      yield* viewer
++        .input({ type: "mouse", action: "down", button: "left", x: 1, y: 1 })
++        .pipe(Effect.forkScoped);
++      const pause = Effect.promise(() => new Promise((r) => setTimeout(r, 100)));
++      yield* pause;
++      const accept = vi.fn(async () => answered.resolve());
++      page.emit("dialog", {
++        type: () => "confirm",
++        message: () => "Trust this device?",
++        defaultValue: () => "",
++        accept,
++        dismiss: accept,
++      });
++      const ending = yield* browser
++        .setPrivateSignIn({ threadId, tabId, private: false })
++        .pipe(Effect.forkScoped);
++      yield* pause;
++      yield* viewer.input({ type: "dialog", accept: true });
++      yield* pause;
++      const result = {
++        answered: accept.mock.calls.length,
++        private: (yield* sessionOf(tabId))?.privateSignIn,
++      };
++      answered.resolve();
++      yield* Fiber.join(ending);
++      expect(result).toEqual({ answered: 1, private: undefined });
++    }),
++  ).pipe(Effect.provide(layer)),
++);
++
++it.effect("REPRO A10: an action that ran before private sign-in came and went is not called undone", () =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const { browser, tabId } = yield* openAt("http://localhost:5173/form");
++      const agent = invokeAs(scope, tabId);
++      yield* agent("snapshot");
++      const page = contexts[0]!.page;
++      const running = Promise.withResolvers<void>();
++      const finish = Promise.withResolvers<void>();
++      let done = false;
++      page.waitForLoadState.mockImplementationOnce(async () => {
++        running.resolve();
++        await finish.promise;
++        done = true;
++      });
++      const acting = yield* agent("navigate", { url: "http://localhost:5173/submit" }).pipe(
++        Effect.flip,
++        Effect.forkScoped,
++      );
++      yield* Effect.promise(() => running.promise);
++      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
++      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
++      finish.resolve();
++      const error = (yield* Fiber.join(acting)) as Error;
++      expect({ done, message: error.message }).toEqual({ done: true, message: "x" });
++    }),
++  ).pipe(Effect.provide(layer)),
++);
