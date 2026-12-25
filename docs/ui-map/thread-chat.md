@@ -276,9 +276,10 @@ should restore the waveform without sending, even after a delayed setup reply.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
 A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
 transcribe it again; the second transcript is sent, or the first if none comes.
-A recording has no length limit. If it is cancelled in Superwhisper before it has a
-transcript, the button keeps its turn for the recording that follows, for two
-minutes if the cancelled one was removed.
+A recording has no length limit. If it is cancelled in Superwhisper, or paused for
+over two minutes, the capture ends with a notice and the next recording goes to the
+next waiting thread. A capture started during a recording takes that one, even while
+an earlier recording is still being transcribed.
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.

@@ -282,8 +282,6 @@
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx",
         "apps/desktop/src/jones/superwhisper/recordingTimeline.test.ts",
-        "apps/desktop/src/jones/superwhisper/recordingActivity.test.ts",
-        "apps/desktop/src/jones/superwhisper/retranscription.test.ts",
         "apps/desktop/src/jones/superwhisper/superwhisperSession.test.ts",
         "packages/contracts/src/jones/superwhisper.test.ts"
       ],

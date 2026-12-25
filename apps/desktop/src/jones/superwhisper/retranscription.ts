@@ -1,4 +1,4 @@
-import type { WavAudio, WavStats } from "./metaParser.ts";
+import type { WavStats } from "./metaParser.ts";
 
 // Jarvis hands recordings longer than this to Superwhisper a second time, as a new recording.
 export const LONG_RECORDING_MS = 270_000;
@@ -13,8 +13,8 @@ const SAME_LENGTH_MS = 1_000;
 const LONGEST_GROWTH_MS = 30_000;
 
 /**
- * Whether finished audio is too long to have been spoken since the folder was created. `watchedMs`
- * is how long this app saw it unfinished, which no adjustment of the clock can change.
+ * Whether the audio is too long to have been spoken since the folder was created. `liveMs` is how
+ * much this app knows was spoken, which no adjustment of the clock can change.
  */
 export function isImportedRecording(
   {
@@ -22,19 +22,17 @@ export function isImportedRecording(
     files,
   }: {
     readonly stats: { readonly birthtimeMs: number };
-    readonly files: WavAudio & { readonly wavStats: WavStats | null };
+    readonly files: { readonly wavStats: WavStats | null; readonly audioMs: number | null };
   },
-  watchedMs = 0,
+  liveMs = 0,
 ): boolean {
-  const { wavStats, audioMs, audioState } = files;
-  if (wavStats === null || audioMs === null || audioState === "open" || stats.birthtimeMs <= 0) {
-    return false;
-  }
+  const { wavStats, audioMs } = files;
+  if (wavStats === null || audioMs === null || stats.birthtimeMs <= 0) return false;
   const writtenInMs = wavStats.mtimeMs - stats.birthtimeMs;
   // Audio dated before its folder only proves that the clock was set back.
   return (
     writtenInMs > -IMPORT_MARGIN_MS &&
-    audioMs - Math.max(writtenInMs, watchedMs) >
+    audioMs - Math.max(writtenInMs, liveMs) >
       Math.max(IMPORT_MARGIN_MS, audioMs * IMPORT_MARGIN_SHARE)
   );
 }
@@ -51,10 +49,7 @@ export interface RetryCandidate {
   readonly createdAtMs: number;
   readonly imported: boolean;
   readonly audioMs: number | null;
-  /**
-   * The earliest that Jarvis can have counted it as finished, which can be before this app does.
-   * Null while it is being recorded.
-   */
+  /** When Jarvis or this app first counted its transcript as finished. */
   readonly finishedAtMs: number | null;
 }
 
