@@ -1412,6 +1412,12 @@ async function commitSnapshotChanges(
   return commit;
 }
 
+interface WipSnapshot {
+  readonly fullRef: string;
+  readonly stagedCommit: string;
+  readonly workingCommit: string;
+}
+
 /** Sends exactly the reviewed content, or nothing when the checkout no longer matches it. */
 export async function pushWipSnapshot(input: {
   readonly requestId: string;
@@ -1424,12 +1430,9 @@ export async function pushWipSnapshot(input: {
   readonly reviewedCommits: readonly string[];
   readonly content: SnapshotContent;
   readonly approvedUntrackedPaths: readonly string[];
-}): Promise<{
-  readonly fullRef: string;
-  readonly stagedCommit: string;
-  readonly workingCommit: string;
-  readonly mayHoldMore: boolean;
-}> {
+  /** Records the finished snapshot. It is sent only once this has succeeded. */
+  readonly beforePush: (snapshot: WipSnapshot) => Promise<void>;
+}): Promise<{ readonly mayHoldMore: boolean }> {
   const { root, content, pinnedHeadSha } = input;
   const git = makeBoundedGit(performance.now() + 120_000, new AbortController().signal, 45_000);
   const fullRef = sanitizeTransferBranchSlug(input.branch, input.requestId);
@@ -1485,6 +1488,8 @@ export async function pushWipSnapshot(input: {
     const { stateDigest } = await readChangedPaths(git, root, disclosure.excludes);
     if (stateDigest !== content.stateDigest) throw changed("The set of changed files");
 
+    await input.beforePush({ fullRef, stagedCommit, workingCommit });
+
     // The commit disappears with the scratch repository, so no local reference may record it.
     const { mayHoldMore } = await sendCommit(
       git,
@@ -1501,7 +1506,7 @@ export async function pushWipSnapshot(input: {
       input.defaultBranch,
       NodePath.join(bare, "objects"),
     );
-    return { fullRef, stagedCommit, workingCommit, mayHoldMore };
+    return { mayHoldMore };
   });
 }
 

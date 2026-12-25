@@ -10,8 +10,10 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { beforeAll, it } from "@effect/vitest";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -30,6 +32,7 @@ import {
 import { assertBranchNotFenced } from "./takeoverGuard.ts";
 import * as WorktreePublish from "./WorktreePublishService.ts";
 import { makeWorktreePublishStore } from "./WorktreePublishStore.ts";
+import * as WorktreePublishRegistration from "./registration.ts";
 
 // Fault seam: the common-directory digest that keys takeover fences reports "unknown" (null)
 // when Git cannot resolve it, as it does under a timeout. `beforePush` runs between the last
@@ -162,7 +165,7 @@ function setupRepoFixture(branchName = "feat/demo-work") {
     Layer.provide(sqliteLayer),
     Layer.provide(configLayer),
   );
-  const layer = Layer.mergeAll(sqliteLayer, serviceLayer);
+  const layer = Layer.mergeAll(sqliteLayer, configLayer, serviceLayer);
 
   const seed = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -785,7 +788,7 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
   );
 
   it.effect(
-    "records executing intent and the preparing fence together, and aborts both when a crash precedes the push",
+    "records executing intent and the preparing fence together, and keeps the fence when a crash hides the outcome",
     () => {
       const branch = "feat/crash-after-claim";
       const fx = setupRepoFixture(branch);
@@ -829,9 +832,9 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
 
         const after = yield* svc.getOwnerRequest(requestId);
         expect(after.status).toBe("failed");
-        expect(after.failureCode).toBe("interrupted_during_publish");
+        expect(after.failureCode).toBe("publish_outcome_unknown");
         expect(after.result).toBeNull();
-        expect((yield* readFenceRow(fence!.fenceId))?.state).toBe("aborted");
+        expect((yield* readFenceRow(fence!.fenceId))?.state).toBe("preparing");
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -1026,6 +1029,26 @@ const reviewSnapshot = Effect.fn("test.reviewSnapshot")(function* (
   const reviewed = yield* svc.getOwnerRequest(submitted.requestId);
   return { requestId: submitted.requestId, preflight: reviewed.preflight! };
 });
+
+/** Reviews a snapshot of one edited file and approves it. */
+const publishEditedFile = Effect.fn("test.publishEditedFile")(function* (
+  fx: RepoFixture,
+  clientRequestId: string,
+) {
+  const svc = yield* WorktreePublish.WorktreePublish;
+  NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
+  const { requestId, preflight } = yield* reviewSnapshot(fx, clientRequestId, "commits_and_wip");
+  const decided = yield* Effect.result(
+    svc.decideOwnerRequest(requestId, {
+      decision: "push_wip_snapshot",
+      expectedBindingDigest: preflight.bindingDigest,
+    }),
+  );
+  return { requestId, decided };
+});
+
+const listTransferBranches = (fx: RepoFixture) =>
+  runGit(fx.remoteDir, ["for-each-ref", "--format=%(objectname)", "refs/heads/jones-transfer"]);
 
 /** Makes every takeover-fence lookup fail with a SQL error. */
 const breakFenceLookups = Effect.fn("test.breakFenceLookups")(function* () {
@@ -2128,36 +2151,38 @@ echo "words from the hook"
     }).pipe(Effect.provide(fx.layer));
   });
 
-  it.effect("still warns about other commits when the result could not be saved", () => {
-    const branch = "feat/unsaved-warning";
-    const fx = setupRepoFixture(branch);
-    startFromRelease(fx, branch);
-    changeRemoteDuringPush(fx, releaseGoesAway);
+  it.effect.each(["branch", "snapshot"])(
+    "still warns about other commits when a %s could not be saved",
+    (kind) => {
+      const branch = "feat/unsaved-warning";
+      const fx = setupRepoFixture(branch);
+      startFromRelease(fx, branch);
+      changeRemoteDuringPush(fx, releaseGoesAway);
 
-    return Effect.gen(function* () {
-      yield* fx.seed;
-      const sql = yield* SqlClient.SqlClient;
-      const svc = yield* WorktreePublish.WorktreePublish;
-      yield* sql`
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        yield* sql`
         CREATE TRIGGER test_fail_publish_save BEFORE UPDATE ON jones_worktree_publish_requests
         WHEN NEW.status = 'published'
         BEGIN SELECT RAISE(ABORT, 'injected publish save failure'); END
       `;
-      const { requestId, status } = yield* attemptBranchPublish(
-        fx,
-        "owner_push_branch",
-        "req-unsaved-warning",
-      );
-      expect(status).toBe("executing");
-      yield* sql`DROP TRIGGER test_fail_publish_save`;
+        const { requestId } =
+          kind === "snapshot"
+            ? yield* publishEditedFile(fx, "req-unsaved-warning")
+            : yield* attemptBranchPublish(fx, "owner_push_branch", "req-unsaved-warning");
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+        yield* sql`DROP TRIGGER test_fail_publish_save`;
 
-      yield* svc.reconcileInterrupted();
-      expect(yield* svc.getPeerStatus(fx.peer, requestId)).toMatchObject({
-        status: "published",
-        result: { mayHoldUnreviewedCommits: true },
-      });
-    }).pipe(Effect.provide(fx.layer));
-  });
+        yield* svc.reconcileInterrupted();
+        expect(yield* svc.getPeerStatus(fx.peer, requestId)).toMatchObject({
+          status: "published",
+          result: { mayHoldUnreviewedCommits: true },
+        });
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
 
   it.effect("fails at once when the remote does not let the server push", () => {
     const branch = "feat/read-only";
@@ -2497,7 +2522,10 @@ esac`,
         failureCode: "publish_outcome_unknown",
         result: null,
       });
-      expect((yield* store.findFenceByRequestId(attempt.requestId))?.state).toBe("aborted");
+      const fence = (yield* store.findFenceByRequestId(attempt.requestId))!;
+      expect(fence.state).toBe("preparing");
+      yield* svc.reclaimOwnerTakeover(fence.fenceId, { expectedGeneration: fence.generation });
+      expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2531,7 +2559,220 @@ esac`,
     }).pipe(Effect.provide(fx.layer));
   });
 
-  it.effect("rejects a snapshot reference that holds another commit after a lost answer", () => {
+  it.effect("recovers a snapshot that arrived just before the server stopped", () => {
+    const fx = setupRepoFixture("feat/snapshot-crash");
+    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-crash", "commits_and_wip");
+      // The outcome cannot be written, as when the server stops right after the push.
+      yield* sql`
+        CREATE TRIGGER test_stop_before_outcome BEFORE UPDATE ON jones_worktree_publish_requests
+        WHEN NEW.status = 'published'
+        BEGIN SELECT RAISE(ABORT, 'injected stop'); END
+      `;
+      const decided = yield* Effect.result(
+        svc.decideOwnerRequest(requestId, {
+          decision: "push_wip_snapshot",
+          expectedBindingDigest: preflight.bindingDigest,
+        }),
+      );
+      expect(decided._tag).toBe("Failure");
+      yield* sql`DROP TRIGGER test_stop_before_outcome`;
+
+      const restoreRemote = takeRemoteOffline(fx);
+      expect((yield* Effect.result(svc.reconcileInterrupted()))._tag).toBe("Failure");
+      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+      restoreRemote();
+
+      yield* svc.reconcileInterrupted();
+      const recovered = yield* svc.getOwnerRequest(requestId);
+      expect(recovered.status).toBe("published");
+      const { ref, sha, stagedCommit, mode } = recovered.result!;
+      expect(mode).toBe("wip_snapshot");
+      expect(remoteBranchSha(fx.remoteDir, ref.slice("refs/heads/".length))).toBe(sha);
+      expect(runGit(fx.remoteDir, ["rev-parse", `${sha}^`])).toBe(stagedCommit);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect(
+    "keeps a snapshot open when neither the push nor a read says whether it arrived",
+    () => {
+      const fx = setupRepoFixture("feat/snapshot-unknown");
+      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
+      const offline = `${fx.remoteDir}.offline`;
+      // The remote stores the snapshot, then cannot be reached any more.
+      installRemoteHook(fx, "post-receive", `mv '${fx.remoteDir}' '${offline}'\nkill -9 $PPID`);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const { requestId, preflight } = yield* reviewSnapshot(
+          fx,
+          "req-unknown",
+          "commits_and_wip",
+        );
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "push_wip_snapshot",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+
+        NodeFS.renameSync(offline, fx.remoteDir);
+        yield* svc.reconcileInterrupted();
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("published");
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect("fails a snapshot that the server stopped before sending", () => {
+    const fx = setupRepoFixture("feat/snapshot-unsent");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const store = makeWorktreePublishStore(yield* SqlClient.SqlClient);
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-unsent", "commits_and_wip");
+      yield* store.claimExecution({
+        requestId,
+        decision: "push_wip_snapshot",
+        decidedBy: "owner",
+        policyRevision: 0,
+        approvedUntrackedPaths: [],
+        preflight,
+        destinationFingerprint: pushUrlFingerprint(fx.remoteDir),
+        fence: null,
+      });
+      takeRemoteOffline(fx);
+
+      yield* svc.reconcileInterrupted();
+      expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
+        status: "failed",
+        failureCode: "interrupted_during_publish",
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("does not say that nothing was sent when an older server sent a snapshot", () => {
+    const fx = setupRepoFixture("feat/snapshot-upgrade");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      yield* sql`
+        CREATE TRIGGER test_stop_before_outcome BEFORE UPDATE ON jones_worktree_publish_requests
+        WHEN NEW.status = 'published'
+        BEGIN SELECT RAISE(ABORT, 'injected stop'); END
+      `;
+      const { requestId } = yield* publishEditedFile(fx, "req-snapshot-upgrade");
+      expect(listTransferBranches(fx)).not.toBe("");
+      // The older server recorded where it pushed, but not what.
+      yield* sql`
+        UPDATE jones_worktree_publish_requests
+        SET preflight_json = json_remove(preflight_json, '$.sentSnapshot')
+      `;
+
+      yield* svc.reconcileInterrupted();
+      expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
+        status: "failed",
+        failureCode: "publish_outcome_unknown",
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("sends no snapshot for a request that was settled while it was being built", () => {
+    const fx = setupRepoFixture("feat/snapshot-settled");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      // Another server on this database settles the request right after this one claims it.
+      yield* sql`
+        CREATE TRIGGER test_settled_elsewhere
+        AFTER UPDATE OF status ON jones_worktree_publish_requests WHEN NEW.status = 'executing'
+        BEGIN
+          UPDATE jones_worktree_publish_requests
+          SET status = 'failed', failure_code = 'interrupted_during_publish'
+          WHERE request_id = NEW.request_id;
+        END
+      `;
+      const { requestId, decided } = yield* publishEditedFile(fx, "req-snapshot-settled");
+      expect(decided).toMatchObject({ _tag: "Failure", failure: { code: "git_failed" } });
+      expect(listTransferBranches(fx)).toBe("");
+      expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
+        status: "failed",
+        failureCode: "interrupted_during_publish",
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("shows a snapshot as published when it arrives after recovery gave up on it", () => {
+    const fx = setupRepoFixture("feat/snapshot-overtaken");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      // Another server on this database reads the remote just before the snapshot gets there.
+      yield* sql`
+        CREATE TRIGGER test_overtaken
+        AFTER UPDATE OF preflight_json ON jones_worktree_publish_requests
+        WHEN json_extract(NEW.preflight_json, '$.sentSnapshot.sha') IS NOT NULL
+        BEGIN
+          UPDATE jones_worktree_publish_requests
+          SET status = 'failed', failure_code = 'interrupted_during_publish'
+          WHERE request_id = NEW.request_id;
+        END
+      `;
+      const { requestId } = yield* publishEditedFile(fx, "req-snapshot-overtaken");
+      const settled = yield* svc.getOwnerRequest(requestId);
+      expect(settled).toMatchObject({ status: "published", failureCode: null });
+      expect(listTransferBranches(fx)).toBe(settled.result!.sha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("keeps a verified snapshot when its temporary folder cannot be removed", () => {
+    const fx = setupRepoFixture("feat/snapshot-cleanup");
+    const leftover = NodePath.join(fx.tmpDir, "leftover");
+    // The push runs this hook while the temporary repository exists.
+    const hook = NodePath.join(fx.repoDir, ".git", "hooks", "pre-push");
+    NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+    NodeFS.writeFileSync(
+      hook,
+      `#!/bin/sh
+scratch=$(dirname "$(dirname "$GIT_ALTERNATE_OBJECT_DIRECTORIES")")
+mkdir -p "$scratch/locked/inner"
+chmod 500 "$scratch/locked"
+printf %s "$scratch" > '${leftover}'
+`,
+      { mode: 0o755 },
+    );
+    testFixture.getStore()!.cleanups.push(() => {
+      const scratch = NodeFS.readFileSync(leftover, "utf8");
+      if (NodeFS.existsSync(scratch)) NodeFS.chmodSync(NodePath.join(scratch, "locked"), 0o700);
+      NodeFS.rmSync(scratch, { recursive: true, force: true });
+    });
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const { decided } = yield* publishEditedFile(fx, "req-snapshot-cleanup");
+      expect(NodeFS.existsSync(leftover)).toBe(true);
+      expect(decided).toMatchObject({
+        _tag: "Success",
+        success: { item: { status: "published" } },
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("does not report a snapshot as sent when its branch holds another commit", () => {
     const fx = setupRepoFixture("feat/substituted-snapshot");
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
     installRemoteHook(
@@ -2551,7 +2792,7 @@ esac`,
         }),
       );
       expect(decided._tag).toBe("Failure");
-      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("failed");
+      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2625,6 +2866,224 @@ esac`,
       }).pipe(Effect.provide(fx.layer));
     },
   );
+});
+
+describe.concurrent("WorktreePublishService lost push answers", () => {
+  // The remote drops the connection while it works, and has stored nothing when it is read.
+  const dropConnection = (fx: RepoFixture) => {
+    connectThroughScript(fx, "");
+    return installRemoteHook(fx, "pre-receive", "kill -9 $PPID");
+  };
+
+  it.effect.each(["hand_over", "owner_push_branch"] as const)(
+    "waits for a branch that arrives after the connection dropped (%s)",
+    (mode) => {
+      const branch = "feat/dropped-connection";
+      const fx = setupRepoFixture(branch);
+      const headSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const reconnect = dropConnection(fx);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const attempt = yield* attemptBranchPublish(fx, mode, "req-dropped-connection");
+        expect(attempt).toMatchObject({ status: "executing", failure: { code: "git_failed" } });
+        const locked = (yield* svc.checkBranchFenced(fx.worktreeDir, branch)) !== null;
+        expect(locked).toBe(mode === "hand_over");
+
+        reconnect();
+        runGit(fx.worktreeDir, ["push", fx.remoteDir, `${headSha}:refs/heads/${branch}`]);
+        yield* TestClock.adjust("5 minutes");
+        // Confirming the lock first ends one wait early.
+        const settled = yield* svc
+          .getPeerStatus(fx.peer, attempt.requestId, 25_000)
+          .pipe(Effect.repeat({ until: ({ status }) => status !== "executing" }));
+        expect(settled).toMatchObject({
+          status: "published",
+          result: { sha: headSha, ownership: mode === "hand_over" ? "transferred" : "origin" },
+        });
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect("ends a snapshot as unknown when its connection dropped and it never shows up", () => {
+    const fx = setupRepoFixture("feat/dropped-snapshot");
+    dropConnection(fx);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId } = yield* publishEditedFile(fx, "req-dropped-snapshot");
+      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* svc.getPeerStatus(fx.peer, requestId, 25_000)).toMatchObject({
+        status: "failed",
+        failureCode: "publish_outcome_unknown",
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("keeps a handover locked when its branch moved on before anyone could look", () => {
+    const branch = "feat/moved-on";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-moved-on");
+      const headSha = preflight.headSha!;
+      const tree = runGit(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
+      const peerSha = runGit(fx.worktreeDir, ["commit-tree", tree, "-p", headSha, "-m", "peer"]);
+      runGit(fx.worktreeDir, ["push", "origin", `${peerSha}:refs/peer/work`]);
+      // The remote stores the branch, the peer builds on it, and the answer never arrives.
+      installRemoteHook(
+        fx,
+        "post-receive",
+        `git update-ref refs/heads/${branch} ${peerSha}\nkill -9 $PPID`,
+      );
+      yield* Effect.result(
+        svc.decideOwnerRequest(requestId, {
+          decision: "hand_over",
+          expectedBindingDigest: preflight.bindingDigest,
+        }),
+      );
+      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+
+      yield* svc.reconcileInterrupted();
+      expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
+        status: "failed",
+        failureCode: "publish_outcome_unknown",
+      });
+      const fence = (yield* svc.checkBranchFenced(fx.worktreeDir, branch))!;
+      expect(fence).toMatchObject({ requestId, state: "preparing" });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect.each(["ends the request and takes the branch back", "takes the branch back"])(
+    "lets another server's decision stand while recovery reads the remote: it %s",
+    (decision) => {
+      const branch = "feat/two-servers";
+      const fx = setupRepoFixture(branch);
+      const pause = NodePath.join(fx.tmpDir, "pause");
+      connectThroughScript(
+        fx,
+        `[ -d '${pause}' ] && touch '${pause}/reading'\nwhile [ -d '${pause}' ]; do sleep 0.05; done`,
+      );
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const recovering = yield* WorktreePublish.WorktreePublish;
+        const other = Context.get(
+          yield* Layer.build(Layer.fresh(WorktreePublish.layer)),
+          WorktreePublish.WorktreePublish,
+        );
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-two-servers");
+        const claim = yield* makeWorktreePublishStore(sql).claimExecution({
+          requestId,
+          decision: "hand_over",
+          decidedBy: "owner",
+          policyRevision: 0,
+          approvedUntrackedPaths: [],
+          preflight,
+          destinationFingerprint: pushUrlFingerprint(
+            runGit(fx.repoDir, ["remote", "get-url", "--push", "origin"]),
+          ),
+          fence: {
+            commonDirDigest: "two-servers",
+            projectId: fx.projectId,
+            projectTitle: "Demo Repo",
+            branchRef: `refs/heads/${branch}`,
+            branch,
+            checkoutId: preflight.checkoutId,
+            holderSessionId: fx.sessionId,
+            holderLabel: "Mac Mini",
+            residualLocalChanges: false,
+          },
+        });
+        if (claim.status !== "claimed") throw new Error("The request was not claimed.");
+        const { fenceId } = claim.fence!;
+        // The server pushed and held the branch for the peer, and stopped before it could say so.
+        runGit(fx.worktreeDir, ["push", fx.remoteDir, branch]);
+        yield* sql`
+          UPDATE jones_worktree_takeover_fences
+          SET state = 'held', handoff_sha = ${preflight.headSha} WHERE fence_id = ${fenceId}
+        `;
+
+        NodeFS.mkdirSync(pause);
+        const recovery = yield* Effect.forkChild(Effect.result(recovering.reconcileInterrupted()));
+        yield* Effect.promise(() =>
+          vi.waitFor(() => NodeFS.accessSync(NodePath.join(pause, "reading")), 10_000),
+        );
+        const ends = decision.startsWith("ends");
+        if (ends) yield* other.decideOwnerRequest(requestId, { decision: "deny" });
+        yield* other.reclaimOwnerTakeover(fenceId, { expectedGeneration: 1 });
+        NodeFS.rmSync(pause, { recursive: true });
+
+        expect((yield* Fiber.join(recovery))._tag).toBe(ends ? "Success" : "Failure");
+        expect((yield* recovering.getOwnerRequest(requestId)).status).toBe(
+          ends ? "failed" : "executing",
+        );
+        yield* recovering.reconcileInterrupted();
+        expect(yield* recovering.getPeerStatus(fx.peer, requestId)).toMatchObject({
+          status: "failed",
+          failureCode: ends ? "publish_outcome_unknown" : "takeover_fence_not_held",
+          result: null,
+        });
+        expect(yield* readFenceRow(fenceId)).toMatchObject({ state: "reclaimed", generation: 2 });
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect("gives a push that outlived the server time to arrive before it judges it", () => {
+    const branch = "feat/restart-mid-push";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const store = makeWorktreePublishStore(yield* SqlClient.SqlClient);
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-restart-mid-push");
+      yield* store.claimExecution({
+        requestId,
+        decision: "push_branch",
+        decidedBy: "owner",
+        policyRevision: 0,
+        approvedUntrackedPaths: [],
+        preflight,
+        destinationFingerprint: pushUrlFingerprint(fx.remoteDir),
+        fence: null,
+      });
+
+      yield* Effect.gen(function* () {
+        const restarted = yield* WorktreePublish.WorktreePublish;
+        yield* TestClock.adjust("4 minutes");
+        runGit(fx.worktreeDir, ["push", "origin", branch]);
+        yield* TestClock.adjust("1 minute");
+        const settled = yield* restarted.getPeerStatus(fx.peer, requestId, 25_000);
+        expect(settled).toMatchObject({ status: "published", result: { sha: preflight.headSha } });
+      }).pipe(
+        Effect.provide(
+          Layer.merge(WorktreePublish.layer, WorktreePublishRegistration.reconcileLayer),
+        ),
+      );
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("fails a push that the owner's own hook stopped before it was sent", () => {
+    const branch = "feat/own-hook";
+    const fx = setupRepoFixture(branch);
+    const hook = NodePath.join(fx.repoDir, ".git", "hooks", "pre-push");
+    NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+    NodeFS.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const attempt = yield* attemptBranchPublish(fx, "hand_over", "req-own-hook");
+      expect(attempt.status).toBe("failed");
+      expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
+    }).pipe(Effect.provide(fx.layer));
+  });
 });
 
 describe.concurrent("WorktreePublishService failed push cleanup", () => {
@@ -2702,9 +3161,8 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
 
         const recovered = yield* svc.getOwnerRequest(requestId);
         expect(recovered.status).toBe("failed");
-        expect(recovered.failureCode).toBe("interrupted_during_publish");
-        expect((yield* readFenceRow(fence.fenceId))?.state).toBe("aborted");
-        expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
+        expect(recovered.failureCode).toBe("publish_outcome_unknown");
+        expect((yield* readFenceRow(fence.fenceId))?.state).toBe("preparing");
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -2747,12 +3205,12 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
 
       const recovered = yield* svc.getOwnerRequest(requestId);
       expect(recovered.status).toBe("failed");
-      expect(recovered.failureCode).toBe("interrupted_during_publish");
-      expect((yield* readFenceRow(fence.fenceId))?.state).toBe("aborted");
+      expect(recovered.failureCode).toBe("publish_outcome_unknown");
+      expect((yield* readFenceRow(fence.fenceId))?.state).toBe("preparing");
     }).pipe(Effect.provide(fx.layer));
   });
 
-  it.effect("settles a push whose outcome was unknown without waiting for a restart", () => {
+  it.effect("settles a push whose outcome was unknown, whatever else fails meanwhile", () => {
     const branch = "feat/unknown-outcome";
     const fx = setupRepoFixture(branch);
     const mainSha = runGit(fx.remoteDir, ["rev-parse", "refs/heads/main"]);
@@ -2768,11 +3226,53 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
 
       removeHook();
       runGit(fx.worktreeDir, ["push", "origin", `${localSha}:refs/heads/${branch}`]);
-      yield* TestClock.adjust("5 minutes");
+      const other = yield* reviewSnapshot(fx, "req-unrelated");
+      const failOther = Effect.gen(function* () {
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(other.requestId, {
+            decision: "push_wip_snapshot",
+            expectedBindingDigest: (yield* svc.getOwnerRequest(other.requestId, { refresh: true }))
+              .preflight!.bindingDigest,
+            approvedUntrackedPaths: ["missing.txt"],
+          }),
+        );
+        expect(decided._tag === "Failure" && decided.failure.code).toBe("precondition_failed");
+      });
+      yield* TestClock.adjust("2 minutes");
+      yield* failOther;
+      yield* TestClock.adjust("2 minutes");
+      yield* failOther;
+      yield* TestClock.adjust("1 minute");
       // The test clock stands still here, so only a settled request ends the wait.
       const settled = yield* svc.getPeerStatus(fx.peer, attempt.requestId, 25_000);
       expect(settled.status).toBe("published");
       expect(settled.result?.sha).toBe(localSha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("settles a request although another one cannot be read", () => {
+    const branch = "feat/unreadable-neighbour";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const unreadable = yield* reviewSnapshot(fx, "req-unreadable");
+      yield* sql`
+        UPDATE jones_worktree_publish_requests
+        SET status = 'executing', checkout_id = 'another checkout', preflight_json = '{'
+        WHERE request_id = ${unreadable.requestId}
+      `;
+      const readable = yield* reviewSnapshot(fx, "req-readable");
+      yield* sql`
+        UPDATE jones_worktree_publish_requests SET status = 'executing'
+        WHERE request_id = ${readable.requestId}
+      `;
+
+      const recovery = yield* Effect.result(svc.reconcileInterrupted());
+      expect(recovery._tag === "Failure" && recovery.failure.code).toBe("unavailable");
+      expect((yield* svc.getOwnerRequest(readable.requestId)).status).toBe("failed");
     }).pipe(Effect.provide(fx.layer));
   });
 

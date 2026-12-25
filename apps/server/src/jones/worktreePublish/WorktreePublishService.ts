@@ -26,7 +26,8 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FiberHandle from "effect/FiberHandle";
+import * as Exit from "effect/Exit";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -125,29 +126,19 @@ const MAX_WARNING_LENGTH = 512;
  * Evidence that a takeover actually transferred ownership: the request's own fence,
  * held at the commit that was published.
  */
-function verifiedHeldFence(
-  fence: WorktreeTakeoverFence | null,
-  requestId: string,
-  handoffSha: string,
-): WorktreeTakeoverFence | null {
-  return fence !== null &&
-    fence.requestId === requestId &&
-    fence.state === "held" &&
-    fence.handoffSha === handoffSha
-    ? fence
-    : null;
-}
-
+/** Adds a handover's ownership to a result. It holds once the store has recorded both together. */
 function transferredResult(
   result: WorktreePublishResult,
-  heldFence: WorktreeTakeoverFence,
+  fence: WorktreeTakeoverFence | null,
 ): WorktreePublishResult {
-  return {
-    ...result,
-    ownership: "transferred",
-    fenceId: heldFence.fenceId,
-    fenceGeneration: heldFence.generation,
-  };
+  return fence === null
+    ? result
+    : {
+        ...result,
+        ownership: "transferred",
+        fenceId: fence.fenceId,
+        fenceGeneration: fence.generation,
+      };
 }
 
 function boundedWarning(text: string): string {
@@ -221,8 +212,8 @@ export class WorktreePublish extends Context.Service<
   }
 >()("t3/jones/worktreePublish/WorktreePublishService/WorktreePublish") {}
 
-// Longer than a push can run, so one whose caller went away has ended before it is judged.
-const RECOVERY_DELAY = Duration.minutes(5);
+// Longer than a push can run, so one whose caller or server went away has ended before it is judged.
+export const RECOVERY_DELAY = Duration.minutes(5);
 // Hourly for about a week: a checkout that is gone for good never settles.
 const RECOVERY_RETRY = {
   schedule: Schedule.exponential(RECOVERY_DELAY).pipe(
@@ -237,8 +228,9 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const store = makeWorktreePublishStore(sql);
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const executeGate = yield* Semaphore.make(1);
-  const recovery = yield* FiberHandle.make();
+  const recovery = yield* FiberMap.make<string>();
   // Serializes the fence generation transitions that race each other: a holder's
   // release and an owner reclaim's validate-and-reserve step. The generation
   // compare-and-swap in the store remains the guard across processes.
@@ -715,11 +707,13 @@ const make = Effect.gen(function* () {
           const fence = claim.fence;
 
           const publishedAt = DateTime.formatIso(yield* DateTime.now);
+          let snapshotRecorded = false;
           const pushAttempt = yield* Effect.result(
             Effect.tryPromise({
               try: async (): Promise<WorktreePublishResult> => {
                 if (input.decision === "push_wip_snapshot") {
-                  const wip = await pushWipSnapshot({
+                  let result: WorktreePublishResult | undefined;
+                  const { mayHoldMore } = await pushWipSnapshot({
                     requestId: latest.item.requestId,
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
@@ -730,26 +724,38 @@ const make = Effect.gen(function* () {
                     reviewedCommits: preflight.unpushedSubjects,
                     content: inspection.content,
                     approvedUntrackedPaths: validatedUntracked,
+                    // Recovery needs it when this server stops before the push is recorded.
+                    beforePush: async (wip) => {
+                      result = {
+                        repository: destination.repositoryFingerprint,
+                        remoteName: destination.remoteName,
+                        remoteDisplay: destination.remoteDisplay,
+                        ref: wip.fullRef,
+                        branch: preflight.branch!,
+                        sha: wip.workingCommit,
+                        baseCommit: preflight.headSha!,
+                        stagedCommit: wip.stagedCommit,
+                        workingCommit: wip.workingCommit,
+                        mode: "wip_snapshot",
+                        ownership: "origin",
+                        omissionCounts: inspection.content.omissionCounts,
+                        includedUntrackedCount: validatedUntracked.length,
+                        publishedAt,
+                        fenceId: null,
+                        fenceGeneration: null,
+                      };
+                      snapshotRecorded = await runPromise(
+                        store.recordSentSnapshot({ requestId: latest.item.requestId, result }),
+                      );
+                      if (!snapshotRecorded) {
+                        throw new WorktreePublishGitError(
+                          "publish_already_settled",
+                          "The request was settled elsewhere before its snapshot was sent. Nothing was sent.",
+                        );
+                      }
+                    },
                   });
-                  return {
-                    repository: destination.repositoryFingerprint,
-                    remoteName: destination.remoteName,
-                    remoteDisplay: destination.remoteDisplay,
-                    ref: wip.fullRef,
-                    branch: preflight.branch!,
-                    sha: wip.workingCommit,
-                    baseCommit: preflight.headSha!,
-                    stagedCommit: wip.stagedCommit,
-                    workingCommit: wip.workingCommit,
-                    mode: "wip_snapshot",
-                    ownership: "origin",
-                    omissionCounts: inspection.content.omissionCounts,
-                    includedUntrackedCount: validatedUntracked.length,
-                    publishedAt,
-                    fenceId: null,
-                    fenceGeneration: null,
-                    ...(wip.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
-                  };
+                  return { ...result!, ...(mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}) };
                 }
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
@@ -771,8 +777,7 @@ const make = Effect.gen(function* () {
                   stagedCommit: null,
                   workingCommit: null,
                   mode: "branch",
-                  // Provisional: a takeover reports 'transferred' only after the fence is
-                  // verified held below.
+                  // Provisional: a takeover reports 'transferred' only together with its fence.
                   ownership: "origin",
                   omissionCounts: [],
                   includedUntrackedCount: 0,
@@ -782,24 +787,27 @@ const make = Effect.gen(function* () {
                   ...(pushed.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
                 };
               },
-              // An unexpected failure cannot say whether the push was sent.
+              // An unexpected failure cannot say whether anything was sent, except before a snapshot
+              // was recorded.
               catch: (cause) =>
                 cause instanceof WorktreePublishGitError
                   ? cause
                   : new WorktreePublishGitError(
                       "git_push_failed",
                       cause instanceof Error ? cause.message : "Git push failed.",
-                      { remoteOutcome: "unknown" },
+                      {
+                        remoteOutcome:
+                          publishesBranch || snapshotRecorded ? "unknown" : "unchanged",
+                      },
                     ),
             }),
           );
 
           if (pushAttempt._tag === "Failure") {
             const gitErr = pushAttempt.failure;
-            // A branch push that may have reached the remote stays executing with its fence,
-            // so recovery can read the remote and settle it. A WIP transfer ref has no
-            // such recovery and is settled now.
-            if (publishesBranch && gitErr.remoteOutcome === "unknown") {
+            // A push that may have reached the remote stays executing with its fence, so recovery
+            // can read the remote and settle it.
+            if (gitErr.remoteOutcome === "unknown") {
               yield* Effect.logWarning("WorktreePublish push outcome is unknown", {
                 requestId: latest.item.requestId,
                 code: gitErr.code,
@@ -823,10 +831,7 @@ const make = Effect.gen(function* () {
             yield* store
               .finalizeFailedExecution({
                 requestId: latest.item.requestId,
-                failureCode:
-                  gitErr.remoteOutcome === "unknown"
-                    ? WORKTREE_PUBLISH_OUTCOME_UNKNOWN
-                    : gitErr.code,
+                failureCode: gitErr.code,
                 fenceId: fence?.fenceId ?? null,
               })
               .pipe(
@@ -852,43 +857,34 @@ const make = Effect.gen(function* () {
             });
           }
 
-          let result = pushAttempt.success;
-          if (fence !== null) {
-            // A promotion error leaves the request executing with its preparing fence, so
-            // recovery can still promote and verify it.
-            const promoted = yield* store
-              .markFenceHeld(fence.fenceId, result.sha)
-              .pipe(Effect.mapError(mapSqlError));
-            const held = verifiedHeldFence(promoted, latest.item.requestId, result.sha);
-            if (held === null) {
-              yield* store
-                .markFailed({
-                  requestId: latest.item.requestId,
-                  failureCode: TAKEOVER_FENCE_NOT_HELD,
-                })
-                .pipe(Effect.mapError(mapSqlError));
-              return yield* new WorktreePublishError({
-                code: "conflict",
-                reason:
-                  "The branch was pushed, but its takeover fence could not be verified as held. Ownership was not transferred.",
-              });
-            }
-            result = transferredResult(result, held);
-          }
-
-          const published = yield* store
-            .markPublished({
-              requestId: latest.item.requestId,
-              result,
+          // An error here leaves the request executing with its preparing fence for recovery.
+          const requestId = latest.item.requestId;
+          const settled = yield* store
+            .settleExecution({
+              requestId,
+              revision: null,
+              fence,
+              outcome: { result: transferredResult(pushAttempt.success, fence) },
             })
             .pipe(Effect.mapError(mapSqlError));
-
-          return { item: published!.item, stale: false };
+          const current = yield* store.findById(requestId).pipe(Effect.mapError(mapSqlError));
+          if (!settled && current!.item.status !== "published") {
+            yield* store
+              .markFailed({ requestId, failureCode: TAKEOVER_FENCE_NOT_HELD })
+              .pipe(Effect.mapError(mapSqlError));
+            return yield* new WorktreePublishError({
+              code: "conflict",
+              reason:
+                "The branch was pushed, but its takeover fence could not be verified as held. Ownership was not transferred.",
+            });
+          }
+          return { item: current!.item, stale: false };
         }),
       );
     },
     // A failure or a caller that went away can leave the request executing.
-    Effect.onError(() => recoverLater),
+    (effect, { stored }) =>
+      Effect.onError(effect, () => recoverRequestLater(stored.item.requestId)),
   );
 
   const submitPeerRequest: WorktreePublish["Service"]["submitPeerRequest"] = Effect.fn(
@@ -1184,13 +1180,14 @@ const make = Effect.gen(function* () {
           reason: `Publish request is already ${latest?.item.status ?? "gone"}.`,
         });
       }
-      const fence = yield* store.findFenceByRequestId(requestId);
-      const closed = yield* store.finalizeFailedExecution({
+      // A handover's fence stays until the owner reclaims it: the branch may still arrive.
+      yield* store.settleExecution({
         requestId,
-        failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
-        fenceId: fence?.fenceId ?? null,
+        revision: latest.item.revision,
+        fence: null,
+        outcome: { failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN },
       });
-      return { item: (closed ?? latest).item, stale: false };
+      return { item: ((yield* store.findById(requestId)) ?? latest).item, stale: false };
     },
     executeGate.withPermits(1),
     Effect.mapError((error) => (error._tag === "WorktreePublishError" ? error : mapSqlError())),
@@ -1421,12 +1418,41 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.ignore);
       }
       const fence = yield* store.findFenceByRequestId(requestId).pipe(Effect.mapError(mapSqlError));
-      // Reconcile clean branch push if remote already has the pinned commit. Nothing recorded says
-      // whether a snapshot was sent, or where an older server pushed a branch.
+      // Reading the remote takes time, and another server on this database can end the request or
+      // reclaim the branch meanwhile. Its decision then stands.
+      const settle = Effect.fn("WorktreePublish.settleRecovered")(
+        function* (
+          outcome: { readonly result: WorktreePublishResult } | { readonly failureCode: string },
+        ) {
+          const { revision } = stored.item;
+          if (yield* store.settleExecution({ requestId, revision, fence, outcome })) return;
+          const current = yield* store.findById(requestId);
+          const status = current?.item.status ?? "gone";
+          yield* Effect.logInfo("WorktreePublish recovery found a request that moved on", {
+            requestId,
+            status,
+            fence: (yield* store.findFenceByRequestId(requestId))?.state ?? null,
+          });
+          if (status === "executing") {
+            return yield* new WorktreePublishError({
+              code: "conflict",
+              reason: "The request or its takeover fence changed while recovery read the remote.",
+            });
+          }
+        },
+        Effect.mapError((error) => (error._tag === "WorktreePublishError" ? error : mapSqlError())),
+      );
+      const { sentSnapshot } = stored;
+      const isSnapshot = stored.item.decision === "push_wip_snapshot";
+      // Settle the push if the remote already has the branch's pinned commit or the snapshot. An
+      // older server recorded no snapshot, or no destination; what it sent stays unknown.
       const pf = stored.item.preflight;
-      let failureCode: string = WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
+      const failureCode =
+        isSnapshot && sentSnapshot === null
+          ? "interrupted_during_publish"
+          : WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
       if (
-        (stored.item.decision === "push_branch" || stored.item.decision === "hand_over") &&
+        (!isSnapshot || sentSnapshot) &&
         stored.destinationFingerprint !== null &&
         pf !== null &&
         pf.remoteName !== null &&
@@ -1452,9 +1478,9 @@ const make = Effect.gen(function* () {
             branch: pf.branch!,
             headSha: pf.headSha!,
             reviewedCommits: pf.unpushedSubjects,
-            sha: pf.headSha!,
-            fullRef: `refs/heads/${pf.branch!}`,
-            expectedTip: pf.remoteTipSha,
+            sha: sentSnapshot?.sha ?? pf.headSha!,
+            fullRef: sentSnapshot?.ref ?? `refs/heads/${pf.branch!}`,
+            expectedTip: sentSnapshot ? null : pf.remoteTipSha,
           }),
         );
         if (remote === "unknown") {
@@ -1462,29 +1488,18 @@ const make = Effect.gen(function* () {
             "the remote branch could not be read, or nothing proves the remote still pushes where it did.",
           );
         }
+        const warning = remote.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {};
+        if (remote.arrived && sentSnapshot) {
+          return yield* settle({ result: { ...sentSnapshot, ...warning } });
+        }
         if (remote.arrived) {
-          // A takeover counts as transferred only with its own fence verifiably held at
-          // the pushed commit. Without that evidence the push stands, but ownership stays.
-          let heldFence: WorktreeTakeoverFence | null = null;
+          // A takeover counts as transferred only with its own fence, held at the pushed commit.
+          // Without that evidence the push stands, but ownership stays.
           if (stored.item.decision === "hand_over") {
-            if (fence === null) {
-              yield* store
-                .markFailed({ requestId, failureCode: TAKEOVER_FENCE_MISSING })
-                .pipe(Effect.mapError(mapSqlError));
-              return;
-            }
-            const promoted =
-              fence.state === "preparing"
-                ? yield* store
-                    .markFenceHeld(fence.fenceId, pf.headSha)
-                    .pipe(Effect.mapError(mapSqlError))
-                : fence;
-            heldFence = verifiedHeldFence(promoted, requestId, pf.headSha);
-            if (heldFence === null) {
-              yield* store
-                .markFailed({ requestId, failureCode: TAKEOVER_FENCE_NOT_HELD })
-                .pipe(Effect.mapError(mapSqlError));
-              return;
+            if (fence === null) return yield* settle({ failureCode: TAKEOVER_FENCE_MISSING });
+            const held = fence.state === "held" && fence.handoffSha === pf.headSha;
+            if (fence.state !== "preparing" && !held) {
+              return yield* settle({ failureCode: TAKEOVER_FENCE_NOT_HELD });
             }
           }
           const repoFp = yield* Effect.tryPromise({
@@ -1512,72 +1527,72 @@ const make = Effect.gen(function* () {
             publishedAt,
             fenceId: null,
             fenceGeneration: null,
-            ...(remote.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
+            ...warning,
           };
-          yield* store
-            .markPublished({
-              requestId,
-              result: heldFence === null ? result : transferredResult(result, heldFence),
-            })
-            .pipe(Effect.mapError(mapSqlError));
-          return;
+          return yield* settle({ result: transferredResult(result, fence) });
         }
-        failureCode = "interrupted_during_publish";
       }
-      // The remote is readable and lacks the pinned commit, or nothing can ever tell: abort any
-      // preparing fence and settle the request together.
-      yield* store
-        .finalizeFailedExecution({
-          requestId,
-          failureCode,
-          fenceId: fence?.fenceId ?? null,
-        })
-        .pipe(Effect.mapError(mapSqlError));
+      // Nothing was sent, or nothing can tell any more: the branch lacks the commit now, but may
+      // have held it before it moved on, or may still get it from a push that outlived its server.
+      // A handover's fence therefore stays until the owner reclaims it.
+      yield* settle({ failureCode });
     },
   );
 
-  const settleExecuting = Effect.fn("WorktreePublish.settleExecuting")(function* () {
+  /** Settles one request left executing. */
+  const settleRequest = Effect.fn("WorktreePublish.settleRequest")(
+    function* (requestId: string) {
+      const stored = yield* store.findById(requestId).pipe(Effect.mapError(mapSqlError));
+      if (stored?.item.status === "executing") yield* reconcileExecutingRequest(stored);
+    },
     // Holding the execute gate keeps an execution still running in this process from being
     // mistaken for an interrupted one.
-    return yield* executeGate.withPermits(1)(
-      Effect.gen(function* () {
-        const executing = yield* store.listExecutingRequests().pipe(Effect.mapError(mapSqlError));
-        let unresolved = 0;
-        for (const stored of executing) {
-          const outcome = yield* Effect.result(reconcileExecutingRequest(stored));
-          if (outcome._tag === "Failure") {
-            unresolved += 1;
-            yield* Effect.logWarning("WorktreePublish left an interrupted request executing", {
-              requestId: stored.item.requestId,
-              reason: outcome.failure.reason,
-            });
-          }
-        }
-        if (unresolved > 0) {
-          return yield* new WorktreePublishError({
-            code: "unavailable",
-            reason: `${unresolved} interrupted worktree publish request(s) could not be reconciled and remain executing.`,
-          });
-        }
-      }),
-    );
+    executeGate.withPermits(1),
+    (effect, requestId) =>
+      Effect.tapCause(effect, (cause) =>
+        Effect.logWarning("WorktreePublish left an interrupted request executing", {
+          requestId,
+          cause,
+        }),
+      ),
+  );
+
+  /** Settles every request left executing and returns how many remain. Each one waits on its own. */
+  const settleExecuting = Effect.fn("WorktreePublish.settleExecuting")(function* () {
+    let unresolved = 0;
+    for (const requestId of yield* store
+      .listExecutingRequestIds()
+      .pipe(Effect.mapError(mapSqlError))) {
+      if (Exit.isSuccess(yield* Effect.exit(settleRequest(requestId)))) continue;
+      unresolved += 1;
+      yield* recoverRequestLater(requestId);
+    }
+    return unresolved;
   });
 
-  /** Settles requests left executing without waiting for a restart. A new call starts the wait again. */
-  const recoverLater = Effect.suspend(() =>
-    FiberHandle.run(
+  /** Tries again without waiting for a restart. Only a new call with the same key starts the wait again. */
+  const recoverLater = <A>(key: string, settle: Effect.Effect<A, WorktreePublishError>) =>
+    FiberMap.run(
       recovery,
-      settleExecuting().pipe(
-        Effect.retry(RECOVERY_RETRY),
-        Effect.delay(RECOVERY_DELAY),
-        Effect.ignore,
-      ),
-    ),
-  );
+      key,
+      settle.pipe(Effect.retry(RECOVERY_RETRY), Effect.delay(RECOVERY_DELAY), Effect.ignore),
+    );
+  const recoverRequestLater = (requestId: string) =>
+    recoverLater(requestId, settleRequest(requestId));
 
   const reconcileInterrupted: WorktreePublish["Service"]["reconcileInterrupted"] = Effect.fn(
     "WorktreePublish.reconcileInterrupted",
-  )(() => settleExecuting().pipe(Effect.onError(() => recoverLater)));
+  )(function* () {
+    const unresolved = yield* settleExecuting().pipe(
+      Effect.onError(() => recoverLater("every request", settleExecuting())),
+    );
+    if (unresolved > 0) {
+      return yield* new WorktreePublishError({
+        code: "unavailable",
+        reason: `${unresolved} interrupted worktree publish request(s) could not be reconciled and remain executing.`,
+      });
+    }
+  });
 
   return WorktreePublish.of({
     submitPeerRequest,
