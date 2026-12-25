@@ -5,7 +5,6 @@
     "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts",
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
-    "apps/web/src/jones/previewPrivacy/privateSignInTyping.browser.test.tsx",
     "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts",
     "apps/web/src/jones/previewPrivacy/usePrivateSignIn.ts"
   ],
