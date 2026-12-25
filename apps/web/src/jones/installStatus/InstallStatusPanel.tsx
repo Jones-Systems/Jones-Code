@@ -65,6 +65,7 @@ import {
   readTargetPlan,
   readWritableTarget,
   requestInstallPlan,
+  requestLatestPlan,
   requireWritablePlan,
   supportsSetupFence,
   type InstallPlanBinding,
@@ -121,7 +122,8 @@ import { migrationReview, parseMigrationSeconds } from "./migrationLimit";
 
 interface EditDraft {
   readonly planId: string;
-  readonly revision: number;
+  /** The plan as it was when editing began. */
+  readonly shown: JonesInstallPlan;
   readonly selected: ReadonlySet<EnvironmentId>;
   readonly autoInstall: ReadonlySet<EnvironmentId>;
   readonly laptop?: InstallStatusSnapshot["previewLaptop"];
@@ -585,6 +587,7 @@ function InstallStatusPlan({
     planId: plan.planId,
     archived: view.archived,
     expectedRevision: plan.revision,
+    ...(view.archived ? {} : { shown: plan }),
   };
   const targetFor = (environmentId: EnvironmentId | "laptop"): PanelActionTarget => {
     const laptop = environmentId === "laptop";
@@ -658,12 +661,13 @@ function InstallStatusPlan({
   };
   const validateOptionsEdit = async (
     connection: InstallPlanBinding,
-    revision: number,
+    shown: JonesInstallPlan,
     changingLaptop: boolean,
   ) => {
-    const { state } = await readWritableTarget(connection, {
+    const { state, plan: latest } = await readWritableTarget(connection, {
       ...planTarget,
-      expectedRevision: revision,
+      expectedRevision: shown.revision,
+      shown,
     });
     if (
       changingLaptop &&
@@ -672,6 +676,7 @@ function InstallStatusPlan({
         state.laptop.activeGeneration !== native.laptop.activeGeneration)
     )
       throw new Error("Laptop install options changed. Refresh Install status.");
+    return latest.revision;
   };
   const saveInstallOptions = (
     key: string,
@@ -707,26 +712,27 @@ function InstallStatusPlan({
         });
         return;
       }
-      await validateOptionsEdit(binding, plan.revision, laptop !== undefined);
-      const result = await requestInstallPlan(
-        {
-          type: "edit",
-          planId: plan.planId,
-          expectedRevision: plan.revision,
-          select: [],
-          deselect: [],
-          ...(targets.length === 0
-            ? {}
-            : {
-                autoInstall: targets.map((environmentId) => ({
-                  environmentId,
-                  autoInstall: enabled,
-                })),
-              }),
-          ...(laptop === undefined ? {} : { laptop }),
-        },
-        binding,
-      );
+      const { result } = await requestLatestPlan(async () => ({
+        result: await requestInstallPlan(
+          {
+            type: "edit",
+            planId: plan.planId,
+            expectedRevision: await validateOptionsEdit(binding, plan, laptop !== undefined),
+            select: [],
+            deselect: [],
+            ...(targets.length === 0
+              ? {}
+              : {
+                  autoInstall: targets.map((environmentId) => ({
+                    environmentId,
+                    autoInstall: enabled,
+                  })),
+                }),
+            ...(laptop === undefined ? {} : { laptop }),
+          },
+          binding,
+        ),
+      }));
       const issue = nativePlanIssue(result);
       if (issue !== undefined) throw new Error(issue);
     });
@@ -753,7 +759,6 @@ function InstallStatusPlan({
         });
       } else {
         if (binding === undefined) throw new Error("Install status is not connected.");
-        await validateOptionsEdit(binding, draft!.revision, laptop !== undefined);
         const autoInstallUpdates = supportsAutoInstall
           ? choices.flatMap((c) => {
               if (!canConfigureAutoInstall(c, selected.has(c.environmentId))) return [];
@@ -764,22 +769,28 @@ function InstallStatusPlan({
                 : [];
             })
           : [];
-        const result = await requestInstallPlan(
-          {
-            type: "edit",
-            planId: plan.planId,
-            expectedRevision: draft!.revision,
-            select,
-            deselect: plan.devices
-              .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
-              .map((d) => d.environmentId),
-            ...(laptop === undefined || (automaticReview && laptop.autoInstall === true)
-              ? {}
-              : { laptop }),
-            ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
-          },
-          binding,
-        );
+        const { result } = await requestLatestPlan(async () => ({
+          result: await requestInstallPlan(
+            {
+              type: "edit",
+              planId: plan.planId,
+              expectedRevision: await validateOptionsEdit(
+                binding,
+                draft!.shown,
+                laptop !== undefined,
+              ),
+              select,
+              deselect: plan.devices
+                .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
+                .map((d) => d.environmentId),
+              ...(laptop === undefined || (automaticReview && laptop.autoInstall === true)
+                ? {}
+                : { laptop }),
+              ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
+            },
+            binding,
+          ),
+        }));
         const issue = nativePlanIssue(result);
         if (issue !== undefined) throw new Error(issue);
         const locked = result.applied?.filter((d) => d.result === "locked-started") ?? [];
@@ -1099,22 +1110,27 @@ function InstallStatusPlan({
         ))
       )
         return;
-      await readWritableTarget(binding, planTarget);
-      const result = await requestInstallPlan(
-        {
-          type: "cancel-plan",
-          planId: plan.planId,
-          expectedRevision: plan.revision,
-        },
-        binding,
-      ).catch(() => undefined);
+      let cancelledRevision = plan.revision;
+      const { result } = await requestLatestPlan(async () => {
+        cancelledRevision = (await readWritableTarget(binding, planTarget)).plan.revision;
+        return {
+          result: await requestInstallPlan(
+            {
+              type: "cancel-plan",
+              planId: plan.planId,
+              expectedRevision: cancelledRevision,
+            },
+            binding,
+          ).catch(() => undefined),
+        };
+      });
       await confirmClosedPlan(
         binding,
         plan.planId,
         (closed) =>
           closed.cancelled === true &&
           (closed.cancelledFromRevision === undefined ||
-            closed.cancelledFromRevision === plan.revision),
+            closed.cancelledFromRevision === cancelledRevision),
         result,
       );
       if (store.historySelection() === selection) {
@@ -1150,7 +1166,7 @@ function InstallStatusPlan({
     setLimitDraft(undefined);
     setDraft({
       planId: plan.planId,
-      revision: plan.revision,
+      shown: plan,
       selected: new Set(selected),
       autoInstall: new Set(
         plan.devices
