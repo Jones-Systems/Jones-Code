@@ -497,6 +497,7 @@ it.effect(
         [205, "RemoteDelegationKeyIndexes"],
         [206, "DispatcherRecoveries"],
         [207, "DispatcherRuns"],
+        [208, "ScheduledTaskMainStatus"],
         [212, "ClaudeBillingReadings"],
       ]);
       assert.deepStrictEqual(
