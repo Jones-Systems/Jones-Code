@@ -8276,6 +8276,17 @@
       ]
     },
     {
+      "id": "jones-phone-sign-out",
+      "tests": [
+        "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
+        "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts"
+      ],
+      "commands": [
+        "cd apps/mobile-nitro && vp test run src/jones/signOut --maxWorkers=1 --no-file-parallelism",
+        "cd apps/mobile && vp test run --project unit src/features/cloud/CloudAuthProvider.test.ts src/features/agent-awareness/remoteRegistration.test.ts --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
       "id": "jones-phone-git-shown-branch",
       "tests": [
         "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",

@@ -591,6 +591,7 @@
     "apps/mobile/src/jones/settlementNotifications/navigation.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/readThreadAlerts.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/resolveOrigins.ts": "jones-owned",
+    "apps/mobile/src/jones/signOut/nativePushes.ts": "jones-owned",
     "apps/mobile/src/lib/composerContextClipboard.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.test.ts": "jones-owned",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.ts": "jones-owned",
@@ -658,7 +659,14 @@
     "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts": "jones-owned",
     "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts": "jones-owned",
+    "apps/mobile-nitro/Modules/T3Platform/android/src/main/java/com/margelo/nitro/app/t3platform/HybridT3Platform.kt": "accepted-shared",
+    "apps/mobile-nitro/Modules/T3Platform/ios/HybridT3Platform.swift": "accepted-shared",
+    "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/notifications/pushRegistration.ts": "accepted-shared",
     "apps/mobile-nitro/src/features/thread/git/threadGit.ts": "accepted-shared",
+    "apps/mobile-nitro/src/jones/signOut/signOut.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/state/cloud.ts": "accepted-shared",
+    "apps/mobile/src/features/agent-awareness/remoteRegistration.ts": "accepted-shared",
     "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts": "jones-owned",
     "apps/mobile/src/features/threads/ThreadGitControls.tsx": "accepted-shared",
     "apps/web/src/components/diffs/AnnotatableCodeView.tsx": "accepted-shared",
@@ -4813,6 +4821,10 @@
     {
       "from": "apps/mobile/src/features/home/HomeScreen.tsx",
       "to": "apps/mobile/src/features/workstreams/listProjection.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/agent-awareness/remoteRegistration.ts",
+      "to": "apps/mobile/src/jones/signOut/nativePushes.ts"
     },
     {
       "from": "apps/mobile/src/features/home/HomeScreen.tsx",

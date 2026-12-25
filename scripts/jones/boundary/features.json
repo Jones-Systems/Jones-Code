@@ -5416,6 +5416,14 @@
       "scope": "Files attached to a thread's draft in the trial phone app are saved with the draft and restored after a restart. draftFiles.ts is their only place in memory; composerDrafts.ts reads and saves it together with the text, so nothing moves or saves one without the other. deletedThreadDrafts.ts drops the draft of a thread its server no longer has, and restored files upload only after that check or with a send. composerDrafts.ts deletes a draft's files in one place, after a save that worked and only when no draft names them. sendKeptMessage.ts keeps a sent message in the saved drafts until its server answers and sends the same message again under the same ID; an edited draft gets a new one. Nothing is sent until the saved drafts are on disk, and otherwise the message stays in the composer. Review comments leave their own file only once the draft or outbox entry that carries them is saved; a restart in between drops the copy by context ID. Only computers in the saved connection catalog (readSavedComputers in connection/storage.ts) have drafts, files and review comments: composerDrafts.ts and reviewComments.ts check it when they read and before each save, and a removal also ends running imports. A catalog that cannot be read removes nothing. Hooks: App.tsx, Composer.tsx, composerAttachments.ts, composerDrafts.ts, reviewComments.ts, newChat.ts, threadOutbox.ts, connection/storage.ts and sendMessage in threads.ts. A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
     },
     {
+      "id": "phone-sign-out",
+      "tests": [
+        "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
+        "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts"
+      ],
+      "scope": "Signing out on either phone app is cleaned up by the account that leaves. Its last token and any registration on its way are taken before the next account starts, late answers for it are ignored, and only this phone's own data is waited for. An iPhone turns its own pushes off at once and removes the alerts already shown, which needs no connection; Android already drops pushes of an account that is not configured. Work an account left waiting is dropped, nothing registers while signed out, and the next sign-in always registers again. The trial phone app says so when an account's servers could not be removed. Hooks: cloud.ts, pushRegistration.ts and the T3Platform native module (unregisterForPushNotifications) in apps/mobile-nitro; cloudAccountService.ts and remoteRegistration.ts (jones/signOut/nativePushes.ts) in apps/mobile."
+    },
+    {
       "id": "phone-git-shown-branch",
       "tests": [
         "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
