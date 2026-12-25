@@ -252,10 +252,9 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
     typeof data.rawResult === "string" &&
     (data.result === undefined || typeof data.result === "string") &&
     (data.llmResult === undefined || typeof data.llmResult === "string") &&
-    duration !== null &&
-    duration > 0 &&
-    processingTime !== null &&
-    processingTime > 0;
+    // Superwhisper names the device only once it is done, also for a recording that failed at once.
+    (trimmedString(data.recordingDevice) !== null ||
+      (duration !== null && duration > 0 && processingTime !== null && processingTime > 0));
 
   return {
     ...files,

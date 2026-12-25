@@ -174,6 +174,14 @@ const fixture = Effect.fnUntraced(function* (
         }),
       ),
     ),
+    /** Accepts every delivery, and returns how the last capture ended. */
+    acknowledge: Effect.gen(function* () {
+      for (const { armId, deliveryId } of yield* service.listPendingDeliveries) {
+        yield* service.acknowledgeDelivery({ armId, deliveryId });
+      }
+      const ended = events.at(-1);
+      return ended?.type === "arm-ended" ? [ended.arm.state, ended.arm.reason] : null;
+    }),
     deliveries: () =>
       events.flatMap((event) =>
         event.type === "delivery-ready"
@@ -232,7 +240,7 @@ describe("DesktopSuperwhisperService", () => {
   ])("delivers a question's recording $name", ({ end, timed }) =>
     withFs(
       Effect.gen(function* () {
-        const { service, writeFolder, tick } = yield* fixture();
+        const { service, writeFolder, tick, settle } = yield* fixture();
         const target: SuperwhisperTarget = {
           kind: "question",
           environmentId: EnvironmentId.make("test-environment"),
@@ -249,9 +257,7 @@ describe("DesktopSuperwhisperService", () => {
           duration: 250,
           segments: [{ text: "blue", start: 0.05, end }],
         });
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         yield* tick(500);
         const [delivery] = yield* service.listPendingDeliveries;
         assert.include(delivery, { text: "Blue.", rawText: "blue" });
@@ -328,7 +334,7 @@ describe("DesktopSuperwhisperService", () => {
         const { service, dir, writeFolder, jumpWall, tick, grow } = yield* fixture();
         const ids = ["1000000000", "1000000000000", "archive", ".hidden"];
         for (const id of ids) yield* writeFolder(id, { rawResult: "" });
-        jumpWall(7_300_000);
+        jumpWall(10_900_000);
         using stats = vi.spyOn(MetaParser, "readPathStats");
         using reads = vi.spyOn(MetaParser, "readRecordingFiles");
         const arm = yield* service.arm({ target: draft("archive") });
@@ -404,7 +410,7 @@ describe("DesktopSuperwhisperService", () => {
         const settings = Layer.mock(DesktopAppSettings.DesktopAppSettings, {
           get: Deferred.await(resume).pipe(Effect.as(DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS)),
         });
-        const { service, dir, changes, writeFolder, replaceMeta, tick } = yield* fixture(
+        const { service, dir, changes, writeFolder, replaceMeta, settle } = yield* fixture(
           {},
           settings,
         );
@@ -419,9 +425,7 @@ describe("DesktopSuperwhisperService", () => {
         );
         yield* Deferred.succeed(resume, undefined);
         const arm = yield* Fiber.join(request);
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         assert.include((yield* service.listPendingDeliveries)[0], {
           armId: arm.armId,
           folderId: "existing",
@@ -436,7 +440,7 @@ describe("DesktopSuperwhisperService", () => {
       Effect.gen(function* () {
         const armedAt = "2026-12-13T18:39:44.123Z";
         const fractional = Date.parse(armedAt) + 0.7;
-        const { service, dir, writeFolder, tick } = yield* fixture({ nowWallIso: () => armedAt });
+        const { service, dir, writeFolder, settle } = yield* fixture({ nowWallIso: () => armedAt });
         yield* writeFolder("existing", { rawResult: "old", modeName: "Voice" });
         const readStats = MetaParser.readPathStats;
         using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
@@ -454,9 +458,7 @@ describe("DesktopSuperwhisperService", () => {
             metaMtimeMs: fractional,
           }));
         yield* service.arm({ target: draft("same-ms") });
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
         assert.deepEqual(yield* service.listPendingDeliveries, []);
       }),
@@ -535,7 +537,7 @@ describe("DesktopSuperwhisperService", () => {
   it.effect("re-arms after an empty folder disappears without replaying a past recording", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, tick, events } = yield* fixture();
+        const { service, dir, writeFolder, tick, events, settle } = yield* fixture();
         yield* writeFolder("past", { rawResult: "old speech" });
         const arm = yield* service.arm({ target: draft("retry"), modeProfile: "raw" });
         const ghost = NodePath.join(dir, "ghost");
@@ -552,9 +554,7 @@ describe("DesktopSuperwhisperService", () => {
         assert.deepEqual(yield* service.listPendingDeliveries, []);
 
         yield* writeFolder("real", { rawResult: "new speech" });
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         assert.include((yield* service.listPendingDeliveries)[0], {
           armId: arm.armId,
           folderId: "real",
@@ -636,7 +636,7 @@ describe("DesktopSuperwhisperService", () => {
   it.effect("preserves FIFO while an empty claim is pending and leaves that folder to nobody", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, replaceMeta, tick } = yield* fixture();
+        const { service, dir, writeFolder, replaceMeta, tick, settle } = yield* fixture();
         const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
         yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "empty")));
         yield* tick();
@@ -649,9 +649,7 @@ describe("DesktopSuperwhisperService", () => {
 
         yield* replaceMeta("live", { rawResult: "first speech" });
         yield* replaceMeta("empty", { rawResult: "second speech" });
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         assert.deepEqual(
           (yield* service.listPendingDeliveries).map(({ armId, folderId }) => [armId, folderId]),
           [[first.armId, "live"]],
@@ -665,7 +663,7 @@ describe("DesktopSuperwhisperService", () => {
     () =>
       withFs(
         Effect.gen(function* () {
-          const { service, dir, replaceMeta, tick } = yield* fixture();
+          const { service, dir, replaceMeta, tick, settle } = yield* fixture();
           const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
           yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "empty-a")));
           yield* tick();
@@ -692,9 +690,7 @@ describe("DesktopSuperwhisperService", () => {
             NodeFSP.writeFile(NodePath.join(dir, "empty-b", "output.wav"), "wave"),
           );
           yield* replaceMeta("empty-b", { rawResult: "for first" });
-          yield* tick();
-          yield* tick();
-          yield* tick(500);
+          yield* settle;
           assert.deepEqual(
             (yield* service.listPendingDeliveries).map(({ armId, folderId, text }) => [
               armId,
@@ -713,7 +709,7 @@ describe("DesktopSuperwhisperService", () => {
     (timing) =>
       withFs(
         Effect.gen(function* () {
-          const { service, dir, replaceMeta, tick } = yield* fixture();
+          const { service, dir, replaceMeta, tick, settle } = yield* fixture();
           const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
           const cancelledDir = NodePath.join(dir, "cancelled-empty");
           yield* Effect.promise(() => NodeFSP.mkdir(cancelledDir));
@@ -730,9 +726,7 @@ describe("DesktopSuperwhisperService", () => {
           if (timing === "after write") yield* populate;
           assert.isTrue((yield* service.cancel({ armId: first.armId })).cancelled);
           if (timing === "before write") yield* populate;
-          yield* tick();
-          yield* tick();
-          yield* tick(500);
+          yield* settle;
           assert.deepEqual(yield* service.listPendingDeliveries, []);
           assert.deepEqual(
             (yield* service.listActiveArms).map(({ armId, state, boundFolderId }) => [
@@ -746,93 +740,52 @@ describe("DesktopSuperwhisperService", () => {
       ),
   );
 
-  it.effect.each(["surviving empty", "late disappearance"] as const)(
-    "enforces the start deadline on a provisional empty folder (%s)",
-    (scenario) =>
-      withFs(
-        Effect.gen(function* () {
-          const { service, dir, writeFolder, tick, events } = yield* fixture({
-            armStartTimeoutMs: 5_000,
-          });
-          yield* service.arm({ target: draft("deadline"), modeProfile: "raw" });
-          const emptyDir = NodePath.join(dir, "empty");
-          yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
-          yield* tick(1_000);
-          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+  it.effect.each([
+    { scenario: "stays", bound: null },
+    { scenario: "disappears before the deadline", bound: "late" },
+    { scenario: "disappears after the deadline", bound: null },
+  ])("enforces the start deadline on an empty folder that $scenario", ({ scenario, bound }) =>
+    withFs(
+      Effect.gen(function* () {
+        let now = 0;
+        const { service, dir, writeFolder, events } = yield* fixture({
+          nowMonotonicMs: () => now,
+          armStartTimeoutMs: 5_000,
+        });
+        yield* service.arm({ target: draft("deadline"), modeProfile: "raw" });
+        const emptyDir = NodePath.join(dir, "empty");
+        yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
+        now = 1_000;
+        yield* service.scanNow;
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
 
-          if (scenario === "surviving empty") {
-            yield* writeFolder("late", { rawResult: "too late" });
-            yield* tick(4_000);
-          } else {
-            yield* writeFolder("late", { rawResult: "too late" });
-            const readFiles = MetaParser.readRecordingFiles;
-            let removed = false;
-            using _files = vi
-              .spyOn(MetaParser, "readRecordingFiles")
-              .mockImplementation(async (path) => {
-                if (path === NodePath.join(dir, "late") && !removed) {
-                  removed = true;
-                  await NodeFSP.rm(emptyDir, { recursive: true });
-                }
-                return readFiles(path);
-              });
-            yield* tick(3_999);
-            assert.isTrue(removed);
-            assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "late");
-            return;
-          }
-          const ended = events.at(-1);
-          assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
-            state: "expired",
-            reason: "No Superwhisper recording started before the arm timed out.",
+        yield* writeFolder("late", { rawResult: "too late" });
+        const readFiles = MetaParser.readRecordingFiles;
+        let removed = false;
+        using _files = vi
+          .spyOn(MetaParser, "readRecordingFiles")
+          .mockImplementation(async (path) => {
+            if (scenario !== "stays" && path === NodePath.join(dir, "late") && !removed) {
+              removed = true;
+              if (scenario === "disappears after the deadline") now = 5_000;
+              await NodeFSP.rm(emptyDir, { recursive: true });
+            }
+            return readFiles(path);
           });
-          assert.deepEqual(yield* service.listActiveArms, []);
-          assert.deepEqual(yield* service.listPendingDeliveries, []);
-        }),
-      ),
-  );
-
-  it.effect(
-    "expires instead of rebinding when a provisional folder disappears after the deadline",
-    () =>
-      withFs(
-        Effect.gen(function* () {
-          let now = 0;
-          const { service, dir, writeFolder, events } = yield* fixture({
-            nowMonotonicMs: () => now,
-            armStartTimeoutMs: 5_000,
-          });
-          yield* service.arm({ target: draft("late-rm"), modeProfile: "raw" });
-          const emptyDir = NodePath.join(dir, "empty");
-          yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
-          now = 1_000;
-          yield* service.scanNow;
-          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
-
-          yield* writeFolder("late", { rawResult: "too late" });
-          const readFiles = MetaParser.readRecordingFiles;
-          let removed = false;
-          using _files = vi
-            .spyOn(MetaParser, "readRecordingFiles")
-            .mockImplementation(async (path) => {
-              if (path === NodePath.join(dir, "late") && !removed) {
-                removed = true;
-                now = 5_000;
-                await NodeFSP.rm(emptyDir, { recursive: true });
-              }
-              return readFiles(path);
-            });
-          now = 4_999;
-          yield* service.scanNow;
-          assert.isTrue(removed);
-          const ended = events.at(-1);
-          assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
-            state: "expired",
-            reason: "No Superwhisper recording started before the arm timed out.",
-          });
-          assert.deepEqual(yield* service.listActiveArms, []);
-        }),
-      ),
+        now = scenario === "stays" ? 5_000 : 4_999;
+        yield* service.scanNow;
+        assert.equal(removed, scenario !== "stays");
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId ?? null, bound);
+        if (bound) return;
+        const ended = events.at(-1);
+        assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
+          state: "expired",
+          reason: "No Superwhisper recording started before the arm timed out.",
+        });
+        assert.deepEqual(yield* service.listActiveArms, []);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+      }),
+    ),
   );
 
   it.effect("does not commit a provisional empty folder on a transient metadata stat failure", () =>
@@ -947,7 +900,7 @@ describe("DesktopSuperwhisperService", () => {
     () =>
       withFs(
         Effect.gen(function* () {
-          const { service, writeFolder, tick, jumpWall } = yield* fixture();
+          const { service, writeFolder, tick, jumpWall, settle } = yield* fixture();
           yield* writeFolder("prior-empty", {
             modeName: "Custom",
             languageModelName: "Sonnet 5.5",
@@ -970,9 +923,7 @@ describe("DesktopSuperwhisperService", () => {
             rawResult: "",
             result: "",
           });
-          yield* tick();
-          yield* tick();
-          yield* tick(500);
+          yield* settle;
           assert.include((yield* service.listPendingDeliveries)[0], {
             armId: arm.armId,
             folderId: "current-empty",
@@ -1039,7 +990,7 @@ describe("DesktopSuperwhisperService", () => {
   it.effect("does not deliver a completed recording after a transient baseline read", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, dir, writeFolder, tick } = yield* fixture();
+        const { service, dir, writeFolder, tick, settle } = yield* fixture();
         yield* writeFolder("existing", { rawResult: "old transcript", modeName: "Voice" });
         const readStats = MetaParser.readPathStats;
         let attempts = 0;
@@ -1051,9 +1002,7 @@ describe("DesktopSuperwhisperService", () => {
         });
         yield* service.arm({ target: draft("retry") });
         yield* tick();
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         assert.isAbove(attempts, 2);
         assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
         assert.deepEqual(yield* service.listPendingDeliveries, []);
@@ -1169,7 +1118,7 @@ describe("DesktopSuperwhisperService", () => {
     () =>
       withFs(
         Effect.gen(function* () {
-          const { service, writeFolder, tick, watches } = yield* fixture();
+          const { service, writeFolder, tick, watches, acknowledge } = yield* fixture();
           const a = yield* service.arm({ target: thread("a"), modeProfile: "raw" });
           const b = yield* service.arm({ target: thread("b"), modeProfile: "raw" });
           yield* tick();
@@ -1182,15 +1131,8 @@ describe("DesktopSuperwhisperService", () => {
 
           yield* tick();
           yield* tick(500);
-          const delivery = (yield* service.listPendingDeliveries)[0];
-          if (!delivery) return yield* Effect.die("Expected delivery");
-          assert.deepEqual(
-            yield* service.acknowledgeDelivery({
-              armId: a.armId,
-              deliveryId: delivery.deliveryId,
-            }),
-            { acknowledged: true },
-          );
+          assert.equal((yield* service.listPendingDeliveries)[0]?.armId, a.armId);
+          assert.deepEqual(yield* acknowledge, ["delivered", null]);
           yield* tick(250);
           assert.include((yield* service.listActiveArms)[0], { armId: b.armId, state: "armed" });
           yield* writeFolder("second", { rawResult: "second thread speech" });
@@ -1302,7 +1244,7 @@ describe("DesktopSuperwhisperService", () => {
   it.effect("keeps scans available when the native watcher could not start", () =>
     withFs(
       Effect.gen(function* () {
-        const { service, writeFolder, tick } = yield* fixture({
+        const { service, writeFolder, settle } = yield* fixture({
           watcherFactory: () => {
             throw new Error("watch unavailable");
           },
@@ -1310,9 +1252,7 @@ describe("DesktopSuperwhisperService", () => {
         const arm = yield* service.arm({ target: draft("fallback"), modeProfile: "raw" });
         assert.equal(arm.state, "armed");
         yield* writeFolder("fallback", { rawResult: "spoken" });
-        yield* tick();
-        yield* tick();
-        yield* tick(500);
+        yield* settle;
         assert.include((yield* service.listPendingDeliveries)[0], {
           armId: arm.armId,
           text: "spoken",
@@ -1457,7 +1397,7 @@ describe("DesktopSuperwhisperService", () => {
     () =>
       withFs(
         Effect.gen(function* () {
-          const { service, writeFolder, tick, events } = yield* fixture();
+          const { service, writeFolder, tick, events, settle } = yield* fixture();
           const cancelled = yield* service.arm({ target: draft("cancel"), modeProfile: "raw" });
           yield* writeFolder("cancelled", { rawResult: "cancelled speech" });
           yield* tick();
@@ -1470,9 +1410,7 @@ describe("DesktopSuperwhisperService", () => {
           for (const id of ["pending-cancel", "pending-ack"]) {
             const arm = yield* service.arm({ target: draft(id), modeProfile: "raw" });
             yield* writeFolder(id, { rawResult: "speech" });
-            yield* tick();
-            yield* tick();
-            yield* tick(500);
+            yield* settle;
             const [delivery] = yield* service.listPendingDeliveries;
             if (!delivery) return yield* Effect.die("Expected pending delivery");
             assert.deepEqual(
@@ -1539,7 +1477,7 @@ describe("DesktopSuperwhisperService", () => {
     () =>
       withFs(
         Effect.gen(function* () {
-          const { service, writeFolder, replaceMeta, tick } = yield* fixture();
+          const { service, writeFolder, replaceMeta, tick, settle } = yield* fixture();
           const first = yield* service.arm({ target: thread("first"), modeProfile: "formatted" });
           yield* writeFolder("recent-cancelled", { rawResult: "first thread speech" });
           yield* tick();
@@ -1570,9 +1508,7 @@ describe("DesktopSuperwhisperService", () => {
             rawResult: "second thread speech",
             llmResult: "Second thread speech.",
           });
-          yield* tick();
-          yield* tick();
-          yield* tick(500);
+          yield* settle;
           assert.include((yield* service.listPendingDeliveries)[0], {
             armId: second.armId,
             folderId: "fresh-second",
@@ -1592,67 +1528,22 @@ describe("DesktopSuperwhisperService", () => {
             prefix: "jones-superwhisper-ledger-",
           });
           const stateFilePath = NodePath.join(sharedHome, "state", "superwhisper-consumed.json");
-          const recordingsDir = NodePath.join(sharedHome, "superwhisper", "recordings");
-          yield* Effect.promise(() => NodeFSP.mkdir(recordingsDir, { recursive: true }));
+          const shared = { homeDir: sharedHome, stateFilePath };
 
-          const makeService = Effect.fnUntraced(function* () {
-            let time = 0;
-            const wallBase = yield* Effect.promise(() => folderTime(recordingsDir));
-            const service = yield* makeDesktopSuperwhisperService({
-              platform: "darwin",
-              homeDir: sharedHome,
-              stateFilePath,
-              nowMonotonicMs: () => time,
-              nowWallIso: () => DateTime.formatIso(DateTime.makeUnsafe(wallBase + 1_000 + time)),
-              pollIntervalMs: 0,
-              watcherFactory: () => ({ close: () => undefined }),
-            }).pipe(
-              Effect.provide(
-                Layer.mergeAll(
-                  DesktopAppSettings.layerTest(),
-                  Layer.mock(DesktopWindow.DesktopWindow, {
-                    dispatchSuperwhisperEvent: () => Effect.void,
-                  }),
-                ),
-              ),
-            );
-            const tick = (ms = 0) =>
-              Effect.suspend(() => {
-                time += ms;
-                return service.scanNow;
-              });
-            return { service, tick };
-          });
-
-          const deliveredId = yield* Effect.scoped(
+          yield* Effect.scoped(
             Effect.gen(function* () {
-              const { service, tick } = yield* makeService();
-              const arm = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
-              const folder = NodePath.join(recordingsDir, "sent-once");
-              yield* Effect.promise(async () => {
-                await NodeFSP.mkdir(folder);
-                await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
-                await NodeFSP.writeFile(
-                  NodePath.join(folder, "meta.json"),
-                  JSON.stringify({ rawResult: "spoken once" }),
-                );
+              const { service, writeFolder, settle, acknowledge, deliveries } =
+                yield* fixture(shared);
+              const { target } = yield* service.arm({
+                target: thread("first"),
+                modeProfile: "raw",
               });
-              yield* tick();
-              yield* tick();
-              yield* tick(500);
-              const [delivery] = yield* service.listPendingDeliveries;
-              if (!delivery) return yield* Effect.die("Expected pending delivery");
-              assert.deepEqual(
-                yield* service.acknowledgeDelivery({
-                  armId: arm.armId,
-                  deliveryId: delivery.deliveryId,
-                }),
-                { acknowledged: true },
-              );
-              return delivery.folderId;
+              yield* writeFolder("sent-once", { rawResult: "spoken once" });
+              yield* settle;
+              assert.deepEqual(deliveries(), [[target, "spoken once"]]);
+              assert.deepEqual(yield* acknowledge, ["delivered", null]);
             }),
           );
-          assert.equal(deliveredId, "sent-once");
 
           const persisted = JSON.parse(
             yield* Effect.promise(() => NodeFSP.readFile(stateFilePath, "utf8")),
@@ -1667,50 +1558,33 @@ describe("DesktopSuperwhisperService", () => {
 
           yield* Effect.scoped(
             Effect.gen(function* () {
-              const { service, tick } = yield* makeService();
+              const { service, replaceMeta, settle } = yield* fixture(shared);
               const arm = yield* service.arm({
                 target: thread("second"),
                 modeProfile: "formatted",
               });
               assert.equal(arm.state, "armed");
               assert.isNull(arm.boundFolderId);
-              yield* Effect.promise(() =>
-                NodeFSP.writeFile(
-                  NodePath.join(recordingsDir, "sent-once", "meta.json"),
-                  JSON.stringify({ rawResult: "spoken once", llmResult: "Spoken once." }),
-                ),
-              );
-              yield* tick();
-              yield* tick(500);
+              yield* replaceMeta("sent-once", {
+                rawResult: "spoken once",
+                llmResult: "Spoken once.",
+              });
+              yield* settle;
               assert.deepEqual(yield* service.listPendingDeliveries, []);
               assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
             }),
           );
 
           yield* Effect.promise(() => NodeFSP.writeFile(stateFilePath, "{corrupt json", "utf8"));
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const { service, tick } = yield* makeService();
-              const arm = yield* service.arm({ target: thread("recovered"), modeProfile: "raw" });
-              const folder = NodePath.join(recordingsDir, "after-corrupt");
-              yield* Effect.promise(async () => {
-                await NodeFSP.mkdir(folder);
-                await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
-                await NodeFSP.writeFile(
-                  NodePath.join(folder, "meta.json"),
-                  JSON.stringify({ rawResult: "fresh after corrupt" }),
-                );
-              });
-              yield* tick();
-              yield* tick();
-              yield* tick(500);
-              assert.include((yield* service.listPendingDeliveries)[0], {
-                armId: arm.armId,
-                folderId: "after-corrupt",
-                text: "fresh after corrupt",
-              });
-            }),
-          );
+          const { service, writeFolder, settle } = yield* fixture(shared);
+          const arm = yield* service.arm({ target: thread("recovered"), modeProfile: "raw" });
+          yield* writeFolder("after-corrupt", { rawResult: "fresh after corrupt" });
+          yield* settle;
+          assert.include((yield* service.listPendingDeliveries)[0], {
+            armId: arm.armId,
+            folderId: "after-corrupt",
+            text: "fresh after corrupt",
+          });
         }),
       ),
   );
@@ -1802,8 +1676,10 @@ describe("DesktopSuperwhisperService", () => {
         const bound = yield* service.arm({ target: thread("b") });
         assert.equal(bound.boundFolderId, "two");
         assert.isTrue(yield* detects(service));
-        // The owner cancelled this capture, so the recording belongs to nobody.
+        // Cancelled while it runs, it can be armed again, but not once its words are known.
         yield* service.cancel({ armId: bound.armId });
+        assert.isTrue(yield* detects(service));
+        yield* replaceMeta("two", { rawResult: "two", languageModelName: "Synthetic model" });
         assert.isFalse(yield* detects(service));
       }),
     ),
@@ -1862,16 +1738,17 @@ describe("DesktopSuperwhisperService", () => {
     withFs(
       Effect.gen(function* () {
         let jarvis: "off" | "busy" | "ready" = "ready";
-        const { service, dir, speak, importAudio, tick, settle, deliveries } = yield* fixture({
-          autoRetranscribe: Effect.sync(() => jarvis),
-        });
+        const { service, dir, speak, importAudio, tick, settle, deliveries, acknowledge } =
+          yield* fixture({
+            autoRetranscribe: Effect.sync(() => jarvis),
+          });
         const target = thread("a");
         yield* service.arm({ target });
         yield* speak("one", 300, "first pass");
         yield* settle;
         switch (outcome) {
           case "never starts":
-            yield* tick(59_999);
+            yield* tick(89_999);
             assert.deepEqual(deliveries(), []);
             yield* tick(1);
             break;
@@ -1918,12 +1795,18 @@ describe("DesktopSuperwhisperService", () => {
             break;
         }
         assert.deepEqual(deliveries(), [[target, "first pass"]]);
+        const cause =
+          outcome === "is ambiguous"
+            ? "could belong to another recording of the same size."
+            : "from Jarvis never arrived.";
+        const reason = `Only the first transcript was used: the full one ${cause}`;
+        assert.deepEqual(yield* acknowledge, ["expired", reason]);
 
         yield* service.arm({ target: thread("b") });
         yield* importAudio("late", 300, "late retry");
         yield* settle;
         assert.lengthOf(deliveries(), 1);
-        assert.deepEqual((yield* armStates(service))[1], ["armed", null]);
+        assert.deepEqual(yield* armStates(service), [["armed", null]]);
       }),
     ),
   );
@@ -1944,7 +1827,7 @@ describe("DesktopSuperwhisperService", () => {
             yield* service.arm({ target: thread("a") });
             yield* speak("one", 300, "first pass");
             yield* settle;
-            yield* tick(60_000);
+            yield* tick(90_000);
             assert.lengthOf(deliveries(), 1);
           }),
         );
@@ -2012,7 +1895,7 @@ describe("DesktopSuperwhisperService", () => {
 
   it.effect.each([
     { seconds: 270, jarvis: "ready", waitMs: 0 },
-    { seconds: 270.01, jarvis: "ready", waitMs: 60_000 },
+    { seconds: 270.01, jarvis: "ready", waitMs: 90_000 },
     { seconds: 270, jarvis: "off", waitMs: 0 },
     { seconds: 300, jarvis: "off", waitMs: 2_000 },
   ] as const)(
@@ -2020,7 +1903,7 @@ describe("DesktopSuperwhisperService", () => {
     ({ seconds, jarvis, waitMs }) =>
       withFs(
         Effect.gen(function* () {
-          const { service, speak, tick, settle, deliveries } = yield* fixture({
+          const { service, speak, tick, settle, deliveries, acknowledge } = yield* fixture({
             autoRetranscribe: Effect.succeed(jarvis),
           });
           yield* service.arm({ target: thread("a") });
@@ -2032,24 +1915,23 @@ describe("DesktopSuperwhisperService", () => {
             yield* tick(1);
           }
           assert.lengthOf(deliveries(), 1);
+          const isWarned = seconds > 270 && jarvis === "ready";
+          assert.equal((yield* acknowledge)?.[0], isWarned ? "expired" : "delivered");
         }),
       ),
   );
 
-  it.effect.each([
-    { seconds: 300, timed: true },
-    { seconds: 310, timed: false },
-  ])("times a $seconds s retry of a 300 s recording by when it was spoken", ({ seconds, timed }) =>
+  it.effect("times a retry by when it was spoken", () =>
     withFs(
       Effect.gen(function* () {
         const { service, dir, speak, importAudio, settle } = yield* fixture(ready);
         yield* service.arm({ target: thread("a") });
         yield* speak("one", 300, "first pass");
         yield* settle;
-        yield* importAudio("again", seconds, {
+        yield* importAudio("again", 300, {
           rawResult: "final",
           modeName: "Voice",
-          duration: seconds * 1_000,
+          duration: 300_000,
           segments: [{ text: "final", start: 200, end: 201 }],
         });
         yield* settle;
@@ -2057,15 +1939,10 @@ describe("DesktopSuperwhisperService", () => {
         const birth = yield* Effect.promise(() => folderTime(NodePath.join(dir, "one")));
         assert.equal(delivery?.text, "final");
         assert.closeTo(delivery?.recordingEndedAtMs ?? 0, birth + 300_300, 1);
-        assert.deepEqual(
-          delivery?.timeline,
-          timed
-            ? {
-                recordingStartedAtMs: Math.round(birth + 300),
-                segments: [{ text: "final", startMs: 200_000, endMs: 201_000 }],
-              }
-            : null,
-        );
+        assert.deepEqual(delivery?.timeline, {
+          recordingStartedAtMs: Math.round(birth + 300),
+          segments: [{ text: "final", startMs: 200_000, endMs: 201_000 }],
+        });
       }),
     ),
   );

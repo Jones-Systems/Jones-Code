@@ -7,11 +7,6 @@ export const LONG_RECORDING_MS = 270_000;
 // when the clock is adjusted during a recording.
 const IMPORT_MARGIN_MS = 1_500;
 const IMPORT_MARGIN_SHARE = 1 / 4;
-// An import normally keeps its source's length. One measured import was 14 s longer, and Jarvis
-// accepts up to 30 s.
-const SAME_LENGTH_MS = 1_000;
-const LONGEST_GROWTH_MS = 30_000;
-
 /**
  * Whether the audio is too long to have been spoken since the folder was created. `liveMs` is how
  * much this app knows was spoken, which no adjustment of the clock can change.
@@ -37,58 +32,36 @@ export function isImportedRecording(
   );
 }
 
-export interface RetrySource {
-  readonly id: string;
-  readonly audioMs: number;
-  /** When its transcript was written. Jarvis imports it only after that. */
-  readonly finishedAtMs: number;
-}
-
 export interface RetryCandidate {
   readonly id: string;
   readonly createdAtMs: number;
   readonly imported: boolean;
-  readonly audioMs: number | null;
+  readonly audioBytes: number | null;
   /** When Jarvis or this app first counted its transcript as finished. */
   readonly finishedAtMs: number | null;
 }
 
+export interface RetrySource extends Pick<RetryCandidate, "id"> {
+  readonly audioBytes: number;
+  readonly finishedAtMs: number;
+}
+
 /**
- * The import that is the second transcription of `source`. Any earlier long recording that is as
- * long as an import, or a little shorter, could be its source. Jarvis imports a recording once, so
- * one that already has an import of its own is ruled out. Anything still open is ambiguous.
+ * The import that is the second transcription of `source`: a copy of exactly the same size, made
+ * after it was finished. It is ambiguous when another finished recording has that size too.
  */
 export function findRetry<Folder extends RetryCandidate>(
   source: RetrySource,
   folders: ReadonlyArray<Folder>,
 ): Folder | "ambiguous" | null {
-  const sources: RetrySource[] = [source];
-  for (const { id, imported, audioMs, finishedAtMs } of folders) {
-    if (id === source.id || imported || audioMs === null || finishedAtMs === null) continue;
-    if (audioMs > LONG_RECORDING_MS) sources.push({ id, audioMs, finishedAtMs });
-  }
-  const imports = folders.flatMap((folder) => {
-    const { imported, audioMs, createdAtMs } = folder;
-    if (!imported || audioMs === null) return [];
-    const possible = sources.filter(
-      (item) =>
-        item.finishedAtMs <= createdAtMs &&
-        audioMs >= item.audioMs - SAME_LENGTH_MS &&
-        audioMs <= item.audioMs + LONGEST_GROWTH_MS,
-    );
-    return [{ folder, possible }];
-  });
-  const settled = new Set(
-    imports.flatMap(({ possible }) => (possible.length === 1 ? [possible[0]!] : [])),
+  const alike = folders.filter(({ audioBytes }) => audioBytes === source.audioBytes);
+  const [retry, ...more] = alike.filter(
+    ({ imported, createdAtMs }) => imported && createdAtMs >= source.finishedAtMs,
   );
-  const own = imports.filter(({ possible }) =>
-    settled.has(source)
-      ? possible.length === 1 && possible[0] === source
-      : possible.includes(source),
+  if (retry === undefined) return null;
+  const others = alike.filter(
+    ({ id, imported, finishedAtMs }) =>
+      !imported && id !== source.id && (finishedAtMs ?? Infinity) <= retry.createdAtMs,
   );
-  if (own.length === 0) return null;
-  const [only] = own;
-  return own.length === 1 && only!.possible.every((item) => item === source || settled.has(item))
-    ? only!.folder
-    : "ambiguous";
+  return more.length === 0 && others.length === 0 ? retry : "ambiguous";
 }
