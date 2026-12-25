@@ -9,6 +9,8 @@ import {
   JARVIS_CAPTURE_STATES,
   JarvisDeliverySnapshotSchema,
   JarvisDispatcherTargetSchema,
+  JarvisMissedReasonSchema,
+  JarvisMissedReportSchema,
   type JarvisCaptureState,
   type JarvisControlOutcome,
   type JarvisControlRequest,
@@ -25,6 +27,8 @@ const CAPTURE_STATE_SET: ReadonlySet<string> = new Set(JARVIS_CAPTURE_STATES);
 const CAPTURE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isDeliverySnapshot = Schema.is(JarvisDeliverySnapshotSchema);
 const isDispatcherTarget = Schema.is(JarvisDispatcherTargetSchema);
+const isMissedReport = Schema.is(JarvisMissedReportSchema);
+const isMissedReason = Schema.is(JarvisMissedReasonSchema);
 // After an older supervisor refuses the delivery-target opt-in, poll it with the plain status
 // request and ask again only after this interval, so an upgraded supervisor is picked up.
 const LEGACY_STATUS_RECHECK_MS = 60_000;
@@ -37,7 +41,7 @@ interface SocketOptions {
   readonly now?: () => number;
 }
 
-type SocketCommand = "status" | "mute" | "unmute" | "cancel" | "off" | "on";
+type SocketCommand = "status" | "mute" | "unmute" | "cancel" | "off" | "on" | "report_missed";
 
 interface SocketResponse {
   readonly frame: Record<string, unknown> | null;
@@ -163,6 +167,9 @@ function parseStatus(record: Record<string, unknown> | null): JarvisStatusSnapsh
       : record.last_delivery === null
         ? { lastDelivery: null }
         : {}),
+    ...(typeof record.missed_report_available === "boolean"
+      ? { missedReportAvailable: record.missed_report_available }
+      : {}),
   };
 }
 
@@ -311,6 +318,25 @@ function controlOutcome({ frame }: SocketResponse): JarvisControlOutcome {
   return frame?.ok === true ? "applied" : "unknown";
 }
 
+type ControlReply = Omit<JarvisControlResult, "status">;
+
+/** Reads a missed-phrase answer strictly: anything outside the contract is unconfirmed. */
+function missedReportReply({ frame }: SocketResponse): ControlReply {
+  if (frame?.ok === true && frame.control_outcome === "applied") {
+    const raw = asRecord(frame.missed_report);
+    const missedReport = { id: raw?.id, seconds: raw?.seconds, heard: raw?.heard };
+    if (isMissedReport(missedReport)) return { ok: true, outcome: "applied", missedReport };
+  }
+  if (
+    frame?.ok === false &&
+    frame.control_outcome === "rejected" &&
+    isMissedReason(frame.missed_reason)
+  ) {
+    return { ok: false, outcome: "rejected", missedReason: frame.missed_reason };
+  }
+  return { ok: false, outcome: "unknown" };
+}
+
 function openApplication(appPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     NodeChildProcess.execFile("/usr/bin/open", [appPath], { timeout: 7_000 }, (error) => {
@@ -352,7 +378,11 @@ async function startJarvisApplication(options: ControlOptions): Promise<JarvisCo
 export async function sendJarvisControlCommand(
   options: ControlOptions,
   request: JarvisControlRequest,
-): Promise<Pick<JarvisControlResult, "ok" | "outcome">> {
+): Promise<ControlReply> {
+  if (request.action === "report_missed") {
+    // One request per click: an unconfirmed report may already be saved.
+    return missedReportReply(await requestSocket(options, "report_missed"));
+  }
   const run = async (): Promise<JarvisControlOutcome> => {
     const command = request.action;
     if (command === "cancel") {
