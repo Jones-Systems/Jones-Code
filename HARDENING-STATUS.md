@@ -1,12 +1,60 @@
 # Hardening sweep, group `jones-code-clients`: status at pause
 
 Task `cloud-b9c2cc2e`. Paused on 25 December 2026 at about 08:01 UTC by order of M Jones.
-Work resumes only when M Jones says so.
+Paused again a few minutes after it was resumed: see "Second pause". Work resumes only when M Jones says so.
 
 **This branch is not ready for review and has no pull request.** It holds one finished fix that has
 not been put up for review, plus unfinished notes, tests and trial patches.
 
-## Where things stand
+## Second pause, 25 December 2026, about 08:37 UTC
+
+Work resumed at about 08:32 UTC and was paused again five minutes later by order of M Jones. All sub-agents
+were stopped in the middle of their work. This section is newer than the rest of the file and wins where they
+differ. Nothing has been put up for review and no pull request is open.
+
+**New since the first pause**
+
+- **RT-8 is fixed and tested, but not reviewed by the lead** (`hardening-paused/ci/RT-8-fix.patch`). CI tried to
+  disprove it and it stands, with a smaller fix than first proposed: after replaying a run that selected every suite,
+  `main` keeps its own package tests. The new test failed before the fix; the three related suites then passed, 63 of 63.
+  Lint, the boundary check and the test budget are not recorded for it. The earlier note that the nightly run limits
+  this fault to a day was wrong.
+- **The finished fix now sits on current `main`** (`hardening-paused/lead/server-test-reuse-on-main.patch`, made on
+  `8f3a892bc`), with one more corrected sentence in the contributor guide. 109 tests and lint pass there. The strict
+  boundary check, the wire test and the budget test had not been repeated on the new base. It merges cleanly with #2105
+  as of `078aeef6d`.
+- **WEB-1 is still undecided.** With the corrected test, today's code shows a woken thread 816 to 950 ms after the wake.
+  The runs with the minute clock had not finished, so the possible 60 s delay is neither shown nor ruled out.
+  Files: `runtime/WEB-1-experiment.patch`, `runtime/SnoozeWakeTmp.browser.test.tsx.txt`, `runtime/WEB-1-run.sh.txt`.
+- **No verdict yet** on WEB-3 and WEB-4 (MOBILE had just set up the WEB-3 test) or on RT-6 (WEB had started a server test,
+  `web/doubt-RT6-server.test.ts.txt`). No other finding was fixed.
+
+**New rules from the overseer** (full text in `hardening-paused/restart-rules.md`)
+
+- Leave every file alone that one of the other agents' open pull requests changes, and report the finding instead. Their
+  pull requests are #2105 and those in it, #1949 #1958 #1978 #1969 #2074 #1989 #2011 #1993 #1980 #2051 #2057 #1986 #1950
+  #1981 #2089 and #2101.
+- Check each fault against the head of #2105 as well as `main`.
+- Reuse of server test results (the finished fix) and Workstreams that stop updating (RT-1) are confirmed as ours.
+- `main` fails the web test-file limit until #2107 merges. That is known.
+
+**What this means for delivery**
+
+| Pull request           | Can be fixed                                     | Report only, because their pull requests change the file |
+| ---------------------- | ------------------------------------------------ | -------------------------------------------------------- |
+| CI                     | The finished fix, RT-8, CI-5, CI-3               | CI-1, CI-2, CI-4                                         |
+| Web                    | WEB-1, WEB-3, WEB-4, and WEB-5 if clear of #2054 | WEB-2                                                    |
+| Shared client packages | RT-1, RT-2, RT-3, RT-6, RT-7                     | RT-4, RT-5                                               |
+| Mobile                 | MOB-2, MOB-4 in `ThreadNavigationSidebar.tsx`    | MOB-1, MOB-3, MOB-4 in `HomeScreen.tsx`                  |
+
+**What each sub-agent was told to do next**
+
+- MOBILE: verdicts on WEB-3, WEB-4, RT-1 and WEB-5, then fix MOB-2 and MOB-4, then sweep mobile again.
+- RUNTIME: verdicts on WEB-1, CI-5 and CI-3, then fix RT-2, RT-3, RT-7, RT-6 and RT-1, then sweep its packages again.
+- WEB: verdicts on RT-6, MOB-3, RT-4 and RT-5, then fix WEB-3, WEB-4, WEB-1 and WEB-5, then sweep web again.
+- CI: RT-8 is done. Next CI-5 and CI-3 after RUNTIME's verdicts, then `infra/task-cache` and the leads in `ci-1.md`.
+
+## Where things stood at the first pause
 
 - Sweep 1 of at most 5 is finished in all four areas, except for the CI parts listed under
   "Not covered". Sweep 2 has not started.

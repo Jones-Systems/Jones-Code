@@ -1,0 +1,317 @@
+From bb809dfa02a18695eccf093028d54a0235227467 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 07:41:44 +0000
+Subject: [PATCH 1/2] ci: reuse server test results when an unrelated export is
+ added
+
+Each reusable server test hashed the whole package.json of every workspace
+package it imports. Adding one export to packages/contracts invalidated 897
+of 1,026 results although no resolution changed. Hash the export entries a
+test resolves plus every other manifest field instead.
+
+A shard also ran fresh after a single 5xx from the task cache, while shards
+that asked seconds later succeeded. Repeat that read once after a pause.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019C7unXbu8grzeGdZZVtkb1
+---
+ docs/operations/contributor-guidance.md       |  3 +-
+ scripts/jones/ci/server-result-inputs.mjs     | 29 +++++++++++-
+ .../ci/server-result-inputs.node-test.mjs     | 47 +++++++++++++++++++
+ scripts/jones/ci/server-result-manifest.mjs   | 26 ++++++++--
+ .../ci/server-result-manifest.node-test.mjs   | 23 +++++++++
+ 5 files changed, 122 insertions(+), 6 deletions(-)
+
+diff --git a/docs/operations/contributor-guidance.md b/docs/operations/contributor-guidance.md
+index fe5795d2c3..4166f7e31c 100644
+--- a/docs/operations/contributor-guidance.md
++++ b/docs/operations/contributor-guidance.md
+@@ -699,7 +699,8 @@ it uses the newest marker attempt on which `Test Server 1` through `Test Server
+ `Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
+ incomplete extra or duplicate server shard disqualifies that attempt. A successful
+ workflow needs only the marker and skips job lookups. An ancestor wins a tie,
+-and descendants may be at most 20 commits ahead. It makes one `/fetch`, requires the bytes to hash
++and descendants may be at most 20 commits ahead. It makes one `/fetch`,
++repeated once after a 5xx reply, requires the bytes to hash
+ to the marker's SHA-256, and requires the manifest's repository, commit, run,
+ attempt, Node, platform and architecture to match. Files whose current input
+ digest equals the manifest's are reused. The shard then runs every other file,
+diff --git a/scripts/jones/ci/server-result-inputs.mjs b/scripts/jones/ci/server-result-inputs.mjs
+index 2fdaf1ae87..d60867b65b 100644
+--- a/scripts/jones/ci/server-result-inputs.mjs
++++ b/scripts/jones/ci/server-result-inputs.mjs
+@@ -402,6 +402,28 @@ export function createServerInputs(options) {
+     return packages.get(dir);
+   }
+ 
++  // What a resolution reads from a workspace manifest: every field except the export entries it
++  // does not use, so adding an export for one module does not invalidate the tests of the rest.
++  const bindings = new Map();
++  function manifestBindings(dir, subpath) {
++    const path = relative(NodePath.join(dir, "package.json"));
++    const key = path + "#exports:" + subpath;
++    if (!bindings.has(key)) {
++      const { exports: table, ...fields } = packageManifest(dir);
++      // An exact entry wins over every pattern. Anything else can depend on the whole table.
++      const exact =
++        table &&
++        typeof table === "object" &&
++        !Array.isArray(table) &&
++        Object.hasOwn(table, subpath);
++      bindings.set(key, [
++        [path + "#fields", sha256(JSON.stringify(fields))],
++        [key, sha256(JSON.stringify(exact ? [table[subpath]] : { table }))],
++      ]);
++    }
++    return bindings.get(key);
++  }
++
+   function nearestPackage(file) {
+     for (let dir = NodePath.dirname(file); inside(dir); dir = NodePath.dirname(dir)) {
+       const manifest = packageManifest(dir);
+@@ -451,7 +473,7 @@ export function createServerInputs(options) {
+           /\.d\.[cm]?ts$/.test(file)
+         )
+           return null;
+-        return { files: [NodePath.join(real, "package.json"), file] };
++        return { files: [file], bindings: manifestBindings(real, subpath) };
+       }
+       if (dir === root || dir === NodePath.dirname(dir)) return null;
+     }
+@@ -465,7 +487,9 @@ export function createServerInputs(options) {
+     if (typeof target !== "string" || target.startsWith("#")) return null;
+     const manifest = NodePath.join(entry.dir, "package.json");
+     const resolved = resolveSpecifier(target, manifest, mode);
+-    return resolved ? { files: [manifest, ...(resolved.files ?? [])] } : null;
++    return resolved
++      ? { files: [manifest, ...(resolved.files ?? [])], bindings: resolved.bindings }
++      : null;
+   }
+ 
+   function resolveSpecifier(specifier, from, mode) {
+@@ -1446,6 +1470,7 @@ export function createServerInputs(options) {
+       if (!resolved) {
+         if (!typeOnly) info.problem ??= "unresolved-import:" + relative(file) + ":" + specifier;
+       } else if (resolved.files) {
++        info.trees.push(...(resolved.bindings ?? []));
+         for (const target of resolved.files) {
+           // Erased imports still contribute their source bytes but cannot execute helpers.
+           if (typeOnly) {
+diff --git a/scripts/jones/ci/server-result-inputs.node-test.mjs b/scripts/jones/ci/server-result-inputs.node-test.mjs
+index a06550cb49..3d3cbb5f36 100644
+--- a/scripts/jones/ci/server-result-inputs.node-test.mjs
++++ b/scripts/jones/ci/server-result-inputs.node-test.mjs
+@@ -840,6 +840,53 @@ NodeTest.test("workspace imports require a runtime export and bind its package.j
+   }
+ });
+ 
++NodeTest.test("a workspace manifest counts only by what the test resolves through it", (t) => {
++  const root = repository(t, {
++    "apps/server/src/helper.ts": 'import "@t3tools/shared/a"; import "@t3tools/shared/b";',
++    "packages/shared/src/a.ts": "export {};",
++    "packages/shared/src/b.ts": "export {};",
++    "packages/shared/src/c.ts": "export {};",
++  });
++  const modules = NodePath.join(root, "apps/server/node_modules/@t3tools");
++  NodeFS.mkdirSync(modules, { recursive: true });
++  NodeFS.symlinkSync(
++    NodePath.join(root, "packages/shared"),
++    NodePath.join(modules, "shared"),
++    "dir",
++  );
++  const used = { "./a": "./src/a.ts", "./b": "./src/b.ts" };
++  const withManifest = (exports, fields = {}) => {
++    write(
++      root,
++      "packages/shared/package.json",
++      JSON.stringify({ name: "@t3tools/shared", type: "module", ...fields, exports }),
++    );
++    return digest(root);
++  };
++  const before = withManifest(used);
++  // Another module's export resolves nothing this test imports.
++  NodeAssert.equal(withManifest({ ...used, "./c": "./src/c.ts" }), before);
++  NodeAssert.equal(withManifest({ "./*": "./src/*.ts", ...used }), before);
++  // Swapped targets leave the same two files in the closure.
++  NodeAssert.notEqual(withManifest({ "./a": "./src/b.ts", "./b": "./src/a.ts" }), before);
++  // The same target through another condition, or another way to match it, can load differently.
++  NodeAssert.notEqual(withManifest({ ...used, "./a": { default: "./src/a.ts" } }), before);
++  NodeAssert.notEqual(withManifest({ "./*": "./src/*.ts" }), before);
++  // Every field outside the export map still counts.
++  NodeAssert.notEqual(withManifest(used, { type: "commonjs" }), before);
++  NodeAssert.notEqual(withManifest(used, { sideEffects: false }), before);
++
++  // A test that reads the manifest itself depends on all of it.
++  write(
++    root,
++    "apps/server/src/feature.test.ts",
++    'import * as NodeFS from "node:fs";\nimport "./feature.ts";\n' +
++      'NodeFS.readFileSync(new URL("../../../packages/shared/package.json", import.meta.url));\n',
++  );
++  const reading = withManifest(used);
++  NodeAssert.notEqual(withManifest({ ...used, "./c": "./src/c.ts" }), reading);
++});
++
+ NodeTest.test("workspace require and ESM import hash their own conditional exports", (t) => {
+   const specifier = "@t3tools/shared";
+   const requireTest = "src/require.test.cjs";
+diff --git a/scripts/jones/ci/server-result-manifest.mjs b/scripts/jones/ci/server-result-manifest.mjs
+index 4a9ecd012a..822af0f4fa 100644
+--- a/scripts/jones/ci/server-result-manifest.mjs
++++ b/scripts/jones/ci/server-result-manifest.mjs
+@@ -5,6 +5,7 @@ import * as NodeChildProcess from "node:child_process";
+ import * as NodeCrypto from "node:crypto";
+ import * as NodeFS from "node:fs";
+ import * as NodePath from "node:path";
++import * as NodeTimersPromises from "node:timers/promises";
+ import * as NodeURL from "node:url";
+ import { caseResults } from "./server-result-cases.mjs";
+ import { decodeTestReceipt, serverShardCommand } from "./test-receipt.cjs";
+@@ -259,17 +260,22 @@ export async function workerRequest(
+   }
+ }
+ 
+-/** The exact `value` bytes of the entry whose SHA-256 the canonical main marker named. */
++/**
++ * The exact `value` bytes of the entry whose SHA-256 the canonical main marker named. Shards read
++ * together, so a busy Worker turns some away with a 5xx while others succeed seconds later. This
++ * read changes nothing: repeat it once rather than run the whole shard fresh.
++ */
+ export async function fetchManifestBytes({
+   endpoint,
+   token,
+   identity,
+   expectedSha256,
+   timeoutMs = 15_000,
++  retryDelayMs = 5_000 + Math.random() * 5_000,
+   fetchImpl,
+ }) {
+   const body = encodeEnvelope({ key: manifestKey(identity), secondary_key: secondaryKey });
+-  const { bytes } = await workerRequest(trimSlash(endpoint) + "/fetch", {
++  const request = {
+     method: "POST",
+     headers: {
+       "Content-Type": "application/cbor",
+@@ -280,6 +286,12 @@ export async function fetchManifestBytes({
+     body,
+     timeoutMs,
+     fetchImpl,
++  };
++  const url = trimSlash(endpoint) + "/fetch";
++  const { bytes } = await workerRequest(url, request).catch(async (error) => {
++    if (!error.reason?.startsWith("server-error-")) throw error;
++    await NodeTimersPromises.setTimeout(retryDelayMs);
++    return workerRequest(url, request);
+   });
+   const response = decodeFetchResponse(bytes);
+   if (response.kind !== "exact") throw new CacheFallback("miss", "association only");
+@@ -720,7 +732,14 @@ export function freshPlan(files, reason, detail) {
+ 
+ // The credential-bearing step loads only Node builtins and the pure case digest helper.
+ // Preserve the exact bytes so the next process can repeat the integrity checks.
+-export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHttp, timeoutMs }) {
++export async function prepareManifest({
++  env,
++  runtime,
++  fetchImpl,
++  allowLoopbackHttp,
++  timeoutMs,
++  retryDelayMs,
++}) {
+   try {
+     const config = cacheEnvironment(env, { allowLoopbackHttp });
+     if (!config.enabled) return { reason: config.reason };
+@@ -739,6 +758,7 @@ export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHt
+       expectedSha256: producer.manifestSha256,
+       fetchImpl,
+       timeoutMs,
++      retryDelayMs,
+     });
+     parseManifest(bytes, producer, runtime);
+     const epoch = cacheEpoch(env);
+diff --git a/scripts/jones/ci/server-result-manifest.node-test.mjs b/scripts/jones/ci/server-result-manifest.node-test.mjs
+index dbbb93e884..e0789c2521 100644
+--- a/scripts/jones/ci/server-result-manifest.node-test.mjs
++++ b/scripts/jones/ci/server-result-manifest.node-test.mjs
+@@ -451,6 +451,25 @@ NodeTest.test(
+   },
+ );
+ 
++NodeTest.test("one refused fetch is repeated instead of losing the shard's reuse", async (t) => {
++  const wanted = Buffer.from("the manifest");
++  const worker = await serve(t, (_request, response) =>
++    worker.requests.length === 1
++      ? send(response, 503, "Service unavailable (concurrency_limit)", { "Retry-After": "60" })
++      : send(response, 200, exact(wanted)),
++  );
++  const value = await fetchManifestBytes({
++    endpoint: worker.url + "/projects/t3code",
++    token,
++    identity: producer,
++    expectedSha256: sha256(wanted),
++    retryDelayMs: 1,
++  });
++  NodeAssert.deepEqual(value, wanted);
++  NodeAssert.equal(worker.requests.length, 2);
++  NodeAssert.deepEqual(worker.requests[1].body, worker.requests[0].body);
++});
++
+ NodeTest.test("every Worker failure is a structured fallback, never an exception", async (t) => {
+   const cases = [
+     ["rate-limited", (_request, r) => send(r, 429, "Too many requests")],
+@@ -481,10 +500,13 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
+         identity: producer,
+         expectedSha256: sha256("the manifest"),
+         timeoutMs: 300,
++        retryDelayMs: 1,
+       }),
+       (error) => error instanceof CacheFallback && error.reason === reason,
+       reason,
+     );
++    // Only a busy or failing Worker is asked again, and only once.
++    NodeAssert.equal(worker.requests.length, reason.startsWith("server-error-") ? 2 : 1, reason);
+   }
+   // A closed port is a network error, not a crash.
+   await NodeAssert.rejects(
+@@ -933,6 +955,7 @@ NodeTest.test(
+         runtime: plannedRuntime,
+         allowLoopbackHttp: true,
+         timeoutMs: 400,
++        retryDelayMs: 1,
+       });
+       NodeAssert.equal(plan.mode, "fallback", name);
+       NodeAssert.equal(plan.reason, reason, name);
+-- 
+2.43.0
+
+
+From 162bc4746f1647db21ad48931b6ddb3fb4446cb7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:38:15 +0000
+Subject: [PATCH 2/2] docs(ci): say which part of a package manifest counts as
+ a test input
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019C7unXbu8grzeGdZZVtkb1
+---
+ docs/operations/contributor-guidance.md | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/docs/operations/contributor-guidance.md b/docs/operations/contributor-guidance.md
+index 4166f7e31c..9c8ef0c527 100644
+--- a/docs/operations/contributor-guidance.md
++++ b/docs/operations/contributor-guidance.md
+@@ -677,8 +677,8 @@ the advisory `Server Cache (main R2 publisher)` job checks that the receipts
+ agree on the commit, run, attempt and test environment. It stores one compact
+ manifest in the `jones-task-cache` Worker. Each reusable file has an input
+ digest, a case digest and its passed, skipped and failed counts. Inputs include
+-the test, its transitive runtime imports and package manifests, named fixtures,
+-merged Vitest setup, TypeScript configuration, test environment, shard planner,
++the test, its transitive runtime imports, the package manifests they resolve
++through (of `exports`, only the entries used), named fixtures, merged Vitest setup, TypeScript configuration, test environment, shard planner,
+ lock files and toolchain versions. Unresolved inputs, unbounded directory
+ scans, fixture trees over 400 entries or 8 MiB and designated always-fresh
+ tests require fresh execution. The manifest must fit the Worker's 4 MiB
+-- 
+2.43.0
+

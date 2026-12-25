@@ -1,0 +1,6 @@
+== main MINUTE= WAKE=
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+Error: RESULT race=-1 shown 911 ms after the wake 
+Error: RESULT race=20 shown 950 ms after the wake 
+Error: RESULT race=40 shown 816 ms after the wake 
+      Tests  3 failed (3)

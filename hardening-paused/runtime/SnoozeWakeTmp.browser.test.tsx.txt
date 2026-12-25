@@ -162,7 +162,7 @@ function shell(projectId: ProjectId, index: number, total: number): EnvironmentT
 
 
 describe("snooze wake while threads update", () => {
-  it("shows the woken thread in Done", async () => {
+  it.each([-1, 20, 40])("race %i", async (race) => {
     // Keep the whole test inside one wall-clock minute.
     const left = 60_000 - (Date.now() % 60_000);
     if (left < 25_000) await new Promise((r) => setTimeout(r, left + 200));
@@ -173,7 +173,8 @@ describe("snooze wake while threads update", () => {
     const snoozed = {
       ...base[1]!,
       title: "Snoozed thread",
-      lastVisitedAt: at,
+      hasPendingUserInput: true,
+      pendingUserInputAt: at,
       snoozedAt: new Date(Date.now() - 60_000).toISOString(),
       snoozedUntil: new Date(wake).toISOString(),
     };
@@ -183,7 +184,7 @@ describe("snooze wake while threads update", () => {
     vi.mocked(useQuietThreadShells).mockImplementation(() =>
       useSyncExternalStore((l) => (listeners.add(l), () => listeners.delete(l)), () => threads),
     );
-    sessionStorage.setItem("jones:sidebar:status-filter", JSON.stringify("done"));
+    sessionStorage.setItem("jones:sidebar:status-filter", JSON.stringify("input"));
     await using screen = await render(
       <SidebarProvider>
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
@@ -191,7 +192,6 @@ describe("snooze wake while threads update", () => {
     );
     const seen = () => screen.container.textContent?.includes("Snoozed thread") ?? false;
     // An unrelated thread changes RACE ms after the snooze ends.
-    const race = Number(import.meta.env.VITE_RACE ?? "20");
     if (race >= 0)
       setTimeout(() => {
         threads = threads.map((t, i) => (i === 0 ? { ...t, title: "Thread 0 again" } : t));

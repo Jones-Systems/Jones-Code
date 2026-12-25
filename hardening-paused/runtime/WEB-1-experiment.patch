@@ -1,0 +1,35 @@
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index be93a745da..e60ba5dd68 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -711,7 +711,8 @@ function useSidebarThreads(input: {
+     !input.workstreamsEnabled || workstreamSnooze.snoozed.length === 0
+       ? roster
+       : roster.filter((thread) => !workstreamSnooze.hidesThread(thread));
+-  const [statusWakeAt, setStatusWakeAt] = useState(() => new Date().toISOString());
++  const [statusWakeAt0, setStatusWakeAt] = useState(() => new Date().toISOString());
++  const statusWakeAt = import.meta.env.VITE_WAKE ? new Date(Math.max(Date.parse(statusWakeAt0), snoozeWakeClock)).toISOString() : statusWakeAt0;
+   const unprofiledThreads = applyWorkstreamSnoozes(scopedThreads);
+   // Jones: the selected profile limits every section below; with All selected it changes nothing.
+   const profileFilter = useSidebarProfileFilter({
+diff --git a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
+index 9c9b85431d..bccf2f6466 100644
+--- a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
++++ b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
+@@ -1,6 +1,7 @@
+ import * as Schema from "effect/Schema";
+ import { useClientSettings } from "../../hooks/useSettings";
+ import { useNowSecond } from "../../hooks/useNowSecond";
++import { useNowMinute } from "../../hooks/useNowMinute";
+ import { useState } from "react";
+ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+ import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+@@ -128,7 +129,7 @@ export function useThreadStatusSelection(
+     threadActivityWindowAmount: amount,
+     threadActivityWindowUnit: unit,
+   };
+-  const currentTimeMs = useNowSecond();
++  const currentTimeMs = import.meta.env.VITE_MINUTE ? Date.parse(`${useNowMinute()}Z`) : useNowSecond();
+   const suppliedNow = Date.parse(now ?? "");
+   const observedNowMs = suppliedNow > currentTimeMs ? suppliedNow : currentTimeMs;
+   const windowIdentity = `${activityWindow.threadActivityWindowEnabled}:${activityWindow.threadActivityWindowAmount}:${activityWindow.threadActivityWindowUnit}`;

@@ -1,0 +1,3 @@
+. /root/tools/env.sh; cd /home/user/wt/runtime/apps/web
+go(){ echo "== $1 MINUTE=$2 WAKE=$3"; VITE_MINUTE=$2 VITE_WAKE=$3 ../../node_modules/.bin/vp test run src/components/SnoozeWakeTmp.browser.test.tsx 2>&1 | grep -a "^Error: RESULT\|Tests \|rror:" | sed 's/woke clock text.*//' ; }
+( go main "" "" > $1/a.txt ) & ( go minute 1 "" > $1/b.txt ) & wait; go minute+wake 1 1 > $1/c.txt; cat $1/a.txt $1/b.txt $1/c.txt

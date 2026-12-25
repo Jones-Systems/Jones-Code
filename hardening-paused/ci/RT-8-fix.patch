@@ -1,0 +1,95 @@
+From 5b3c7fe95974d090f431711b4c664bf31d4bc76e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:37:16 +0000
+Subject: [PATCH] fix(ci): keep main's package tests when it replays a full
+ pull request run
+
+A main push can skip suites that a pull request already passed on the same
+tree. When that run selected every suite, main does not ask whether the base
+commit passed. But "every suite" only counts the jobs, not the list of packages
+in the Test job. A change such as packages/shared plus a native crate turns
+every job on and still selects 30 of 36 packages. Main then replayed it on a
+base nobody had qualified and dropped the package list, so six packages were
+tested nowhere for that commit.
+
+Main now keeps its own package list after a run that selected every suite. A
+partial run still needs a base that passed Check, which covers the rest.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019C7unXbu8grzeGdZZVtkb1
+---
+ docs/operations/contributor-guidance.md       |  3 +++
+ scripts/jones/ci/main-tree-replay.cjs         |  6 +++--
+ .../jones/ci/main-tree-replay.node-test.cjs   | 25 +++++++++++++++++++
+ 3 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/docs/operations/contributor-guidance.md b/docs/operations/contributor-guidance.md
+index fe5795d2c3..c0cab9deb5 100644
+--- a/docs/operations/contributor-guidance.md
++++ b/docs/operations/contributor-guidance.md
+@@ -753,6 +753,9 @@ and the native jobs. All of these must hold, or main runs full qualification:
+ - a pull request run that selected only part of the Linux suites replays only
+   when its base commit passed `Check` on main.
+ 
++A run that selected every suite needs no qualified base, but it may have tested
++only some packages, so main still runs the affected-package batch in Test.
++
+ `linux_changes` reports the decision as `main_tree_replay` and logs the pull
+ request, run and tree. `Check` accepts a skipped full suite on a push only when
+ that output is `true`; any other event, or an unclear value, fails. A
+diff --git a/scripts/jones/ci/main-tree-replay.cjs b/scripts/jones/ci/main-tree-replay.cjs
+index 3d72c93710..c80d9af84a 100644
+--- a/scripts/jones/ci/main-tree-replay.cjs
++++ b/scripts/jones/ci/main-tree-replay.cjs
+@@ -386,8 +386,10 @@ function applyMainTreeReplay(outputs, decision) {
+   const result = { ...outputs, main_tree_replay: decision.replay === true ? "true" : "false" };
+   if (decision.replay !== true) return result;
+   for (const gate of REPLAYED_GATES) result[gate] = false;
+-  // Standalone checks still run; only the affected-package batch is replayed.
+-  result.test_packages = "[]";
++  // Standalone checks still run; only the affected-package batch is replayed. A full scope says
++  // every gate was on, not that every package was selected, and nobody asked whether its base
++  // passed, so main keeps the batch.
++  if (decision.scope !== "full") result.test_packages = "[]";
+   return result;
+ }
+ 
+diff --git a/scripts/jones/ci/main-tree-replay.node-test.cjs b/scripts/jones/ci/main-tree-replay.node-test.cjs
+index 6ba9b4e1b4..e32268ebef 100644
+--- a/scripts/jones/ci/main-tree-replay.node-test.cjs
++++ b/scripts/jones/ci/main-tree-replay.node-test.cjs
+@@ -737,6 +737,31 @@ test("replay selects out the redundant Linux suites and keeps typecheck and nati
+     assert.ok(REPLAYED_GATES.includes(gate), gate);
+ });
+ 
++test("a replayed run that selected every gate still leaves main its package tests", () => {
++  const packages = readWorkspace();
++  const selected = select(null, packages);
++  // This change turns every gate on without selecting every package, so its marker says "full".
++  const narrowed = select(
++    ["packages/shared/src/git.ts", "native/resource-monitor/src/main.rs"],
++    packages,
++  );
++  for (const gate of SCOPE_GATES) assert.equal(narrowed[gate], true, gate);
++  assert.notEqual(narrowed.test_packages, selected.test_packages);
++
++  // Main never asks whether the base passed after a full marker, so nothing else covers them.
++  const full = decide((w) => (w.baseRuns = [])).result;
++  assert.equal(full.scope, "full");
++  const replayed = applyMainTreeReplay(selected, full);
++  assert.equal(replayed.test_packages, selected.test_packages);
++  for (const gate of REPLAYED_GATES) assert.equal(replayed[gate], false, gate);
++
++  // A partial run replays only on a base that passed Check, which ran the other packages.
++  const part = decide((w) => {
++    w.artifacts[900][0].name = markerName({ tree: TREE, base: BASE, scope: "part", attempt: 1 });
++  }).result;
++  assert.equal(applyMainTreeReplay(selected, part).test_packages, "[]");
++});
++
+ const results = (outputs, overrides = {}) => ({
+   linux_changes: { result: "success", outputs },
+   ...overrides,
+-- 
+2.43.0
+
