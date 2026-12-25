@@ -6,7 +6,7 @@ import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -18,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -29,16 +30,22 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import clientLaunchMigration from "../persistence/Migrations/112_JonesClientLaunchRequests.ts";
 import bindingMigration from "../persistence/Migrations/176_JonesAutoAccountBindings.ts";
+import policyMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
+import limitMigration from "../persistence/Migrations/201_JonesReactiveAccountLimits.ts";
 import billingMigration from "../persistence/Migrations/212_JonesClaudeBillingReadings.ts";
+import linkMigration from "../persistence/Migrations/213_JonesClaudeAccountLinks.ts";
+import { makeClaudeCompanionUsage } from "../provider/claudeCompanionUsage.ts";
 import * as RoutingControl from "./AccountRoutingControlService.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
+import { linkAccounts, makeAccountLinkStore } from "./accountLinks.ts";
 import {
   claudeReportedBilling,
   makeClaudeBillingLearner,
   makeClaudeBillingStore,
 } from "./claudeBilling.ts";
 import {
+  checkClaudeAutoAccount,
   claudeAutoAccountIdentity,
   claudeAutoAllowanceRefusal,
   claudeAutoOfferRefusal,
@@ -47,8 +54,19 @@ import {
   observeClaudeNativeAccount,
   verifyClaudeAutoIdentity,
 } from "./claudeEvidence.ts";
-import { claudeLaunchFixture } from "./claudeLaunch.testkit.ts";
+import {
+  claudeEmailDigest,
+  claudeFleetSignInMessage,
+  claudeReceiptIdentity,
+} from "./claudeFleetIdentity.ts";
+import {
+  claudeFleetHost,
+  claudeLaunchFixture,
+  claudeRoutingLayer,
+  fleetOwner,
+} from "./claudeLaunch.testkit.ts";
 import type { ReportedBilling } from "./policy.ts";
+import { rejection } from "./reactiveAccountLimits.ts";
 import { layer as policyLayer, RoutingPolicyStore } from "./routingPolicyStore.ts";
 import { selectAutoAccount } from "./selectAutoAccount.ts";
 
@@ -179,7 +197,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         if (id === "newly-configured-third") {
           assert.equal(query.mock.calls.length, 3);
           revokeDuringInit = true;
-          assert.equal(yield* probe, "identityUnverified");
+          assert.equal(yield* probe, "usageAccessOff");
         }
       }
       assert.equal(new Set(identities).size, 3);
@@ -258,6 +276,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         accountConfigPath,
         environment: { HOME: home },
         account: { tokenSource: "oauth_token", apiProvider: "firstParty" },
+        links: undefined,
       };
       const verify = (input: typeof launch) =>
         verifyClaudeAutoIdentity(input).pipe(
@@ -393,6 +412,811 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       // Full SDK account metadata can establish identity for a profile-scoped launcher.
       assert.equal(yield* verifyClaudeAutoIdentity({ ...launch, account }), verified);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "fleet accounts without a full local record",
+  () => {
+    const family = ProviderDriverKind.make("claudeAgent");
+    const key = (identity: string) => accountIdentityDigest("claudeAgent", identity);
+    const receiptIdentity = claudeReceiptIdentity(claudeEmailDigest(fleetOwner.email));
+    const receiptKey = key(receiptIdentity);
+    const recordIdentity = claudeAutoAccountIdentity(
+      fleetOwner.workspaceId,
+      fleetOwner.email,
+      fleetOwner.organization,
+    )!;
+    const recordKey = key(recordIdentity);
+    const setupToken = {
+      rate_limits_available: false,
+      rate_limits: null,
+    } as unknown as Parameters<typeof claudeObservedPaidSafety>[0];
+    type Host = Effect.Success<ReturnType<typeof claudeFleetHost>>;
+
+    const onFleet = <A, E>(
+      options: Parameters<typeof claudeFleetHost>[0],
+      body: (
+        host: Host,
+      ) => Effect.Effect<A, E, Layer.Success<Host["layer"]> | NodeServices.NodeServices>,
+    ) =>
+      Effect.gen(function* () {
+        const host = yield* claudeFleetHost(options);
+        return yield* Effect.gen(function* () {
+          yield* clientLaunchMigration;
+          yield* bindingMigration;
+          yield* policyMigration;
+          yield* limitMigration;
+          yield* billingMigration;
+          yield* linkMigration;
+          return yield* body(host);
+        }).pipe(Effect.provide(host.layer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+    const selectFleet = (excludedAccountDigest?: string) =>
+      Effect.gen(function* () {
+        return yield* selectAutoAccount({
+          projectId: ProjectId.make("synthetic"),
+          modelSelection: { family: "claudeAgent", model: fleetOwner.model },
+          runtimeMode: "full-access",
+          routingPolicyStore: yield* RoutingPolicyStore,
+          ...(excludedAccountDigest === undefined ? {} : { excludedAccountDigest }),
+        });
+      });
+
+    const previewFleet = Effect.gen(function* () {
+      const control = yield* RoutingControl.AccountRoutingControlService;
+      return yield* control.preview({
+        family: "claudeAgent",
+        projectId: ProjectId.make("synthetic"),
+        model: fleetOwner.model,
+      });
+    });
+
+    /** The check a bound thread makes against its running Claude. */
+    const check = (host: Host, digest: string, account = host.state.launcher) =>
+      Effect.gen(function* () {
+        const { links } = yield* RoutingPolicyStore;
+        return yield* checkClaudeAutoAccount({
+          ...host.launch,
+          binaryPath: host.launch.settings.binaryPath,
+          usageAccess: Effect.succeed(true),
+          account,
+          digest,
+          links,
+        });
+      }).pipe(host.onHost);
+
+    /** Both checks before a prompt is offered. */
+    const refusals = (host: Pick<Host, "launch" | "onHost">, digest: string) =>
+      Effect.gen(function* () {
+        const guard = {
+          launch: host.launch,
+          digest,
+          model: fleetOwner.model,
+          usageAccess: Effect.succeed(true),
+          store: yield* RoutingPolicyStore,
+        };
+        return [
+          yield* claudeAutoAllowanceRefusal({ ...guard, readUsage: Effect.succeed(setupToken) }),
+          yield* claudeAutoOfferRefusal(guard),
+        ];
+      }).pipe(host.onHost);
+
+    it.live("Auto selects an account that was only ever given a setup token", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const { binding } = yield* selectFleet();
+          assert.equal(binding.instanceId, "claudeAgent");
+          assert.equal(binding.digest, receiptKey);
+          assert.isTrue(yield* check(host, binding.digest));
+          assert.deepEqual(yield* refusals(host, binding.digest), [undefined, undefined]);
+        }),
+      ),
+    );
+
+    it("pins both kinds of key, because threads, policies and billing readings are saved by them", () => {
+      assert.equal(recordKey, "6cb8ac0e8840b145cd9e5d8bcb7b20249639b5c8a7313e64597c3169380cafcd");
+      assert.equal(receiptKey, "5296791ed914b32a5775acfb6e1a74fa37fbb425183983b3d3b6dcb09a6d56e0");
+      assert.equal(
+        claudeEmailDigest(" Synthetic@Example.INVALID "),
+        claudeEmailDigest(fleetOwner.email),
+      );
+    });
+
+    it.live("names an account the same under every alias, home and host", () =>
+      Effect.gen(function* () {
+        const seen = [];
+        for (const options of [{}, { alias: "other", hostname: "synthetic-second-host" }]) {
+          const observed = yield* onFleet(options, (host) => host.observe());
+          seen.push(typeof observed === "string" ? observed : observed.accountIdentity);
+        }
+        assert.deepEqual(seen, [receiptIdentity, receiptIdentity]);
+        const other = yield* onFleet({}, (host) =>
+          host
+            .writeReceipt(claudeEmailDigest("other@example.invalid"))
+            .pipe(Effect.andThen(host.observe())),
+        );
+        assert.notPropertyVal(other, "accountIdentity", receiptIdentity);
+      }),
+    );
+
+    const record = (oauthAccount: unknown) => JSON.stringify({ oauthAccount });
+    const owner = {
+      organizationUuid: fleetOwner.workspaceId,
+      organizationName: fleetOwner.organization,
+      emailAddress: fleetOwner.email,
+    };
+    const { organizationName: _name, ...withoutOrganization } = owner;
+    const other = "other@example.invalid";
+    const accepts = (name: string, saved: string, expected: string) => ({
+      name,
+      saved,
+      expected,
+      launcher: {},
+      receiver: undefined as string | undefined,
+      receipt: undefined as string | undefined,
+    });
+    const refuses = (
+      name: string,
+      given: {
+        readonly saved?: string;
+        readonly launcher?: object;
+        readonly receiver?: string;
+        readonly receipt?: string;
+      },
+    ) => ({ ...accepts(name, "{}", "identityUnverified"), ...given });
+    it.live.each([
+      accepts("a complete record", record(owner), recordIdentity),
+      accepts("no organization name", record(withoutOrganization), receiptIdentity),
+      accepts("a blank email", record({ ...owner, emailAddress: " " }), receiptIdentity),
+      accepts("a null record", record(null), receiptIdentity),
+      accepts("a file with no record", "{}", receiptIdentity),
+      refuses("a partial record for someone else", {
+        saved: record({ ...withoutOrganization, emailAddress: other }),
+      }),
+      refuses("a complete record for someone else", {
+        saved: record({ ...owner, emailAddress: other }),
+      }),
+      refuses("a launcher signed in as someone else", { launcher: { email: other } }),
+      refuses("a launcher in another organization than its partial record", {
+        saved: record({ organizationName: fleetOwner.organization }),
+        launcher: { organization: "Another Organization" },
+      }),
+      refuses("a launcher on an API key", { launcher: { apiKeySource: "user" } }),
+      refuses("another API provider", { launcher: { apiProvider: "bedrock" } }),
+      refuses("a failing receiver", { receiver: "exit 1" }),
+      refuses("a receipt that holds no digest", { receipt: "synthetic" }),
+      accepts("a corrupt file", "{", "recordUnreadable"),
+      accepts("a field of the wrong type", record({ emailAddress: 7 }), "recordUnreadable"),
+    ])("reads $name", ({ saved, launcher, receiver, receipt, expected }) =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          yield* host.writeRecord(saved);
+          if (receiver !== undefined) yield* host.writeReceiver(receiver);
+          if (receipt !== undefined) yield* host.writeReceipt(receipt);
+          Object.assign(host.state.launcher, launcher);
+          const observed = yield* host.observe();
+          assert.equal(
+            typeof observed === "string" ? observed : observed.accountIdentity,
+            expected,
+          );
+          for (const [identity, digest] of [
+            [receiptIdentity, receiptKey],
+            [recordIdentity, recordKey],
+          ] as const) {
+            // A complete record still answers to the key its account had without one.
+            const answers =
+              expected === identity || (expected === recordIdentity && digest === receiptKey);
+            const otherwise =
+              expected === "recordUnreadable"
+                ? "record_unreadable"
+                : expected === receiptIdentity && "record_changed";
+            assert.equal(yield* check(host, digest), answers || otherwise);
+          }
+          if (expected !== "recordUnreadable") return;
+          const { message } = yield* Effect.flip(selectFleet());
+          assert.match(message, /account record could not be read.*Retry the launch/);
+        }),
+      ),
+    );
+
+    it.live("still needs a full record from an account outside the fleet, and asks nothing", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const settings = { ...host.launch.settings, binaryPath: host.nativeBinary };
+          for (const saved of ["{}", record(withoutOrganization)]) {
+            yield* host.writeRecord(saved);
+            assert.equal(yield* host.observe({ settings }), "identityMissing");
+          }
+          assert.equal(host.query.mock.calls.length, 0);
+        }),
+      ),
+    );
+
+    it.live("keeps threads, paid readings and limits when the full record appears later", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          const sql = yield* SqlClient.SqlClient;
+          const start = yield* Clock.currentTimeMillis;
+          const { binding } = yield* selectFleet();
+          const thread = {
+            id: ThreadId.make("bound"),
+            projectId: ProjectId.make("synthetic"),
+            modelSelection: { instanceId: binding.instanceId, model: fleetOwner.model },
+            runtimeMode: "full-access" as const,
+            worktreePath: null,
+          };
+          yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit(binding, [
+            { threadId: thread.id, payload: thread },
+          ]);
+          yield* store.billing.record({ accountKey: receiptKey, state: "on", observedAt: start });
+
+          yield* host.writeFullRecord;
+          assert.isTrue(yield* check(host, receiptKey), "the bound thread keeps working");
+          assert.isTrue(yield* check(host, recordKey));
+          for (const digest of [receiptKey, recordKey])
+            assert.deepEqual(yield* refusals(host, digest), ["paid_on", "paid_on"]);
+          const vetoed = yield* previewFleet;
+          assert.propertyVal(vetoed.billingSafety?.[0], "accountKey", recordKey);
+          assert.propertyVal(vetoed.billingSafety?.[0], "paidOnVeto", true);
+          assert.equal((yield* Effect.flip(selectFleet())).reason, "paid_usage_enabled");
+          const control = yield* RoutingControl.AccountRoutingControlService;
+          assert.propertyVal(yield* control.advisory(thread), "routingStale", true);
+
+          // A newer reading under the new key replaces the one saved under the old key.
+          const now = yield* Clock.currentTimeMillis;
+          yield* store.billing.record({ accountKey: recordKey, state: "off", observedAt: now });
+          for (const digest of [receiptKey, recordKey])
+            assert.deepEqual(yield* refusals(host, digest), [undefined, undefined]);
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          assert.notPropertyVal(yield* control.advisory(thread), "routingStale", true);
+          assert.equal((yield* Effect.flip(selectFleet(receiptKey))).code, "no_verified_account");
+
+          yield* store.limits.record(
+            rejection(family, receiptKey, now + 3_600_000, now, "five_hour")!,
+          );
+          for (const digest of [receiptKey, recordKey])
+            assert.deepEqual(yield* refusals(host, digest), ["exhausted", "exhausted"]);
+          assert.equal((yield* Effect.flip(selectFleet())).code, "no_available_allowance");
+          for (const limit of yield* store.limits.read(family, now))
+            yield* store.limits.clear(limit);
+
+          yield* store.save(
+            { schemaVersion: 1, family, agentPins: "honor", exclude: [receiptKey], rules: [] },
+            0,
+            now,
+          );
+          assert.equal((yield* previewFleet).candidates?.[0]?.reason, "excluded");
+          assert.equal((yield* Effect.flip(selectFleet())).code, "no_verified_account");
+        }),
+      ),
+    );
+
+    type Store = Effect.Success<typeof RoutingPolicyStore>;
+    const LOST = { absent: "{}", partial: record(withoutOrganization) };
+    /** What can be saved about an account, and what every gate then says about it. */
+    const BLOCKS = {
+      "an exclusion": {
+        save: (store: Store, now: number) =>
+          store.save(
+            { schemaVersion: 1, family, agentPins: "honor", exclude: [recordKey], rules: [] },
+            0,
+            now,
+          ),
+        // An exclusion holds back launches. It never stops a prompt in a thread that already runs.
+        gates: ["no_verified_account", false, true, undefined, undefined],
+      },
+      "a paid report": {
+        save: (store: Store, now: number) =>
+          store.billing.record({ accountKey: recordKey, state: "on", observedAt: now }),
+        gates: ["paid_usage_enabled", false, true, "paid_on", "paid_on"],
+      },
+      "a reached limit": {
+        save: (store: Store, now: number) =>
+          store.limits.record(rejection(family, recordKey, now + 3_600_000, now, "five_hour")!),
+        gates: ["no_available_allowance", false, true, "exhausted", "exhausted"],
+      },
+    };
+    let threads = 0;
+    /** Selection, preview, the running-worker check and both checks before a prompt. */
+    const gates = (host: Host, digest: string) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const control = yield* RoutingControl.AccountRoutingControlService;
+        const instanceId = ProviderInstanceId.make("claudeAgent");
+        const thread = {
+          id: ThreadId.make(`bound-${++threads}`),
+          projectId: ProjectId.make("synthetic"),
+          modelSelection: { instanceId, model: fleetOwner.model },
+          runtimeMode: "full-access" as const,
+          worktreePath: null,
+        };
+        yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit(
+          { instanceId, digest },
+          [{ threadId: thread.id, payload: thread }],
+        );
+        const selection = yield* Effect.result(selectFleet());
+        return [
+          selection._tag === "Success"
+            ? selection.success.binding.digest
+            : (selection.failure.reason ?? selection.failure.code),
+          (yield* previewFleet).eligible,
+          (yield* control.advisory(thread)).routingStale,
+          ...(yield* refusals(host, digest)),
+        ];
+      });
+    /** The same database under a new server, which remembers nothing else. */
+    const restarted = <A, E>(
+      host: Host,
+      effect: Effect.Effect<A, E, Layer.Success<Host["layer"]> | NodeServices.NodeServices>,
+    ) => effect.pipe(Effect.provide(host.layer, { local: true }));
+
+    it.live.each(
+      (Object.keys(BLOCKS) as (keyof typeof BLOCKS)[]).flatMap((block) =>
+        (Object.keys(LOST) as (keyof typeof LOST)[]).map((lost) => ({ block, lost })),
+      ),
+    )("keeps $block once the full record it was saved under is $lost", ({ block, lost }) =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          yield* host.writeFullRecord;
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          const now = yield* Clock.currentTimeMillis;
+          yield* BLOCKS[block].save(yield* RoutingPolicyStore, now);
+          const expected = BLOCKS[block].gates;
+          assert.deepEqual(yield* gates(host, recordKey), expected, "with the full record");
+
+          yield* host.writeRecord(LOST[lost]);
+          for (const digest of [receiptKey, recordKey]) {
+            assert.deepEqual(yield* gates(host, digest), expected);
+            assert.deepEqual(yield* restarted(host, gates(host, digest)), expected, "restarted");
+          }
+
+          // One email in two organizations: this launcher may be on either, so the block stays.
+          const { links } = yield* RoutingPolicyStore;
+          yield* links.learn([{ key: "second organization", earlierKey: receiptKey }]);
+          assert.deepEqual(yield* gates(host, receiptKey), expected, "two organizations");
+        }),
+      ),
+    );
+
+    it.live("keeps a healthy account in use once its full record is lost, and asks nothing", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const { billing } = yield* RoutingPolicyStore;
+          yield* host.writeFullRecord;
+          assert.deepEqual((yield* gates(host, recordKey)).slice(0, 2), [recordKey, true]);
+          const now = yield* Clock.currentTimeMillis;
+          yield* billing.record({ accountKey: recordKey, state: "off", observedAt: now });
+          for (const saved of Object.values(LOST)) {
+            yield* host.writeRecord(saved);
+            const usable = [receiptKey, true, undefined, undefined, undefined];
+            assert.deepEqual(yield* gates(host, receiptKey), usable);
+            assert.deepEqual(yield* restarted(host, gates(host, receiptKey)), usable);
+          }
+        }),
+      ),
+    );
+
+    it.live("honors a sibling's paid report in a thread whose alias never had a record", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const { billing } = yield* RoutingPolicyStore;
+          const sibling = {
+            ...host,
+            launch: { ...host.launch, accountConfigPath: `${host.launch.accountConfigPath}.none` },
+          };
+          yield* host.writeFullRecord;
+          // Nothing but the sibling's own thread ever verified the full record.
+          assert.isTrue(yield* check(host, recordKey));
+          const now = yield* Clock.currentTimeMillis;
+          yield* billing.record({ accountKey: recordKey, state: "on", observedAt: now });
+          assert.deepEqual(yield* refusals(sibling, receiptKey), ["paid_on", "paid_on"]);
+        }),
+      ),
+    );
+
+    it.live.each(
+      (["on", "limited"] as const).flatMap((paid) =>
+        (["before", "after"] as const).map((linked) => ({ paid, linked })),
+      ),
+    )(
+      "keeps a paid $paid report when a second organization on its email, linked $linked, is off",
+      ({ paid, linked }) =>
+        onFleet({}, (host) =>
+          Effect.gen(function* () {
+            const { billing, links } = yield* RoutingPolicyStore;
+            const linkSecond = links.learn([
+              { key: "second organization", earlierKey: receiptKey },
+            ]);
+            const now = yield* Clock.currentTimeMillis;
+            const report = (state: ReportedBilling, ago: number) =>
+              billing.record({ accountKey: receiptKey, state, observedAt: now - ago });
+            yield* host.writeFullRecord;
+            assert.equal((yield* selectFleet()).binding.digest, recordKey);
+            if (linked === "before") yield* linkSecond;
+            // One launcher without a record reports, then one that may be in the other organization.
+            yield* report(paid, 2000);
+            yield* report("off", 1000);
+            if (linked === "after") {
+              assert.equal((yield* gates(host, recordKey))[0], recordKey, "its own newer off");
+              yield* linkSecond;
+            }
+            const refusal = paid === "on" ? "paid_on" : undefined;
+            const blocked = ["paid_usage_enabled", false, true, "paid_on", refusal];
+            assert.deepEqual(yield* gates(host, recordKey), blocked, "with the full record");
+            yield* host.writeRecord("{}");
+            assert.deepEqual(yield* gates(host, receiptKey), blocked, "without it");
+            assert.deepEqual(yield* restarted(host, gates(host, receiptKey)), blocked, "restarted");
+          }),
+        ),
+    );
+
+    it.live("blocks an exclusion's own key when two organizations share it", () =>
+      onFleet({}, () =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          yield* store.links.learn(
+            [recordKey, "second organization"].map((key) => ({ key, earlierKey: receiptKey })),
+          );
+          assert.equal((yield* selectFleet()).binding.digest, receiptKey);
+          yield* store.save(
+            { schemaVersion: 1, family, agentPins: "honor", exclude: [receiptKey], rules: [] },
+            0,
+            yield* Clock.currentTimeMillis,
+          );
+          assert.equal((yield* Effect.flip(selectFleet())).code, "no_verified_account");
+          assert.equal((yield* previewFleet).candidates?.[0]?.reason, "excluded");
+        }),
+      ),
+    );
+
+    it.live("refuses to start or to prompt while the saved links cannot be read", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          const sql = yield* SqlClient.SqlClient;
+          yield* host.writeFullRecord;
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          const now = yield* Clock.currentTimeMillis;
+          yield* store.billing.record({ accountKey: recordKey, state: "on", observedAt: now });
+          // Only the link still leads from this launcher to the report.
+          yield* host.writeRecord("{}");
+          yield* sql`ALTER TABLE jones_claude_account_links RENAME TO unreadable_links`;
+          assert.equal((yield* Effect.flip(selectFleet())).code, "verification_unavailable");
+          assert.deepEqual(yield* refusals(host, receiptKey), ["billing", "billing"]);
+          yield* sql`ALTER TABLE unreadable_links RENAME TO jones_claude_account_links`;
+          assert.equal((yield* Effect.flip(selectFleet())).reason, "paid_usage_enabled");
+          assert.deepEqual(yield* refusals(host, receiptKey), ["paid_on", "paid_on"]);
+        }),
+      ),
+    );
+
+    it.live("checks an unreadable record's account by its saved link, or refuses", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const { billing } = yield* RoutingPolicyStore;
+          yield* host.writeRecord("{");
+          for (const digest of [receiptKey, recordKey])
+            assert.deepEqual(yield* refusals(host, digest), ["billing", "billing"]);
+
+          yield* host.writeFullRecord;
+          assert.isTrue(yield* check(host, receiptKey));
+          yield* host.writeRecord("{");
+          for (const digest of [receiptKey, recordKey])
+            assert.deepEqual(yield* refusals(host, digest), [undefined, undefined]);
+          const now = yield* Clock.currentTimeMillis;
+          yield* billing.record({ accountKey: receiptKey, state: "on", observedAt: now });
+          for (const digest of [receiptKey, recordKey])
+            assert.deepEqual(yield* refusals(host, digest), ["paid_on", "paid_on"]);
+        }),
+      ),
+    );
+
+    it.live("never links an account to another email, or to an alias someone else signed in", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          const sql = yield* SqlClient.SqlClient;
+          const saved = sql`SELECT account_key, earlier_key FROM jones_claude_account_links`;
+          // The record names one person and the receipt another.
+          yield* host.writeFullRecord;
+          yield* host.writeReceipt(claudeEmailDigest(other));
+          assert.equal((yield* Effect.flip(selectFleet())).code, "no_verified_account");
+          assert.isFalse(yield* check(host, recordKey));
+          assert.deepEqual(yield* saved, []);
+
+          yield* host.writeReceipt(claudeEmailDigest(fleetOwner.email));
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          const now = yield* Clock.currentTimeMillis;
+          for (const block of Object.values(BLOCKS)) yield* block.save(store, now);
+          assert.deepEqual(yield* saved, [{ account_key: recordKey, earlier_key: receiptKey }]);
+
+          // The alias passes to someone else, who has only a setup token.
+          yield* host.writeRecord("{}");
+          yield* host.writeReceipt(claudeEmailDigest(other));
+          const otherKey = key(claudeReceiptIdentity(claudeEmailDigest(other)));
+          assert.equal((yield* selectFleet()).binding.digest, otherKey);
+          assert.deepEqual(yield* refusals(host, otherKey), [undefined, undefined]);
+          assert.equal(yield* check(host, receiptKey), "record_changed");
+        }),
+      ),
+    );
+
+    it.effect("keeps a policy phase's progress under the key the policy names", () =>
+      onFleet({}, () =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          yield* store.save(
+            {
+              schemaVersion: 1,
+              family,
+              agentPins: "honor",
+              exclude: [],
+              rules: [
+                {
+                  id: "burn",
+                  label: "Burn",
+                  enabled: true,
+                  onComplete: "hold",
+                  phases: [
+                    {
+                      id: "one",
+                      strategy: "ordered",
+                      drainTo: "zero",
+                      until: "allHitWeeklyZero",
+                      whenStalled: "wait",
+                      accounts: [receiptKey],
+                    },
+                  ],
+                },
+              ],
+            },
+            0,
+            0,
+          );
+          yield* TestClock.adjust("1 minute");
+          const reset = 86_400_000;
+          const blocked = { status: "blocked", resetsAt: reset } as const;
+          const window = {
+            scope: "weekly" as const,
+            usedPercent: 100,
+            resetsAt: reset,
+            durationMs: reset,
+          };
+          const spent = {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            accountIdentityDigest: recordKey,
+            allowanceKey: fleetOwner.model,
+            allowance: blocked,
+            evidence: {
+              observedAt: 60_000,
+              windows: [window],
+            },
+          };
+          const links = linkAccounts([{ key: recordKey, earlierKey: receiptKey }]);
+          const complete = { reason: "ruleComplete" as const, nextReset: reset };
+          for (const input of [
+            { candidates: [spent], links },
+            { candidates: [], links },
+            // The account did not answer this time, so nothing leads to its current key.
+            { candidates: [] },
+          ])
+            assert.deepEqual((yield* store.evaluate({ family, ...input })).decision, complete);
+        }),
+      ),
+    );
+
+    it.effect("treats a sibling that lacks the record as the same account", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        type Identities = NonNullable<Parameters<typeof claudeLaunchFixture>[3]>;
+        let foundOff: number | undefined;
+        let foundOn: number | undefined;
+        const accounts = (...identities: Identities[number][]) => {
+          const fixture = claudeLaunchFixture(
+            root,
+            fleetOwner.model,
+            undefined,
+            identities,
+            (index) =>
+              index === foundOff
+                ? { status: "verified_off", offAt: 1 }
+                : index === foundOn
+                  ? { status: "on" }
+                  : { status: "unknown", attestationAllowed: true },
+          );
+          return Effect.provide(claudeRoutingLayer(fixture.layer, fixture.providerInstances));
+        };
+        const full = { accountIdentity: recordIdentity, earlierIdentity: receiptIdentity };
+        const bare = { accountIdentity: receiptIdentity, earlierIdentity: receiptIdentity };
+        const vetoes = (accountKey: string) =>
+          Effect.gen(function* () {
+            yield* billingMigration;
+            const { billing } = yield* RoutingPolicyStore;
+            yield* billing.record({ accountKey, state: "on", observedAt: 0 });
+            return (yield* previewFleet).billingSafety?.map((row) => row.paidOnVeto);
+          });
+        assert.deepEqual(yield* vetoes(recordKey).pipe(accounts(full, bare)), [true, true]);
+        assert.deepEqual(yield* vetoes(receiptKey).pipe(accounts(full, bare)), [true, true]);
+
+        // The sibling is preferred here. Its launcher can prove nothing but the receipt's key.
+        const bound = yield* selectAutoAccount({
+          projectId: ProjectId.make("synthetic"),
+          modelSelection: { family: "claudeAgent", model: fleetOwner.model },
+          runtimeMode: "full-access",
+          preferredInstanceId: ProviderInstanceId.make("claudeAgent_1"),
+        }).pipe(accounts(full, bare));
+        assert.equal(bound.binding.instanceId, "claudeAgent_1");
+        assert.equal(bound.binding.digest, receiptKey);
+
+        // One email in two organizations. The launcher without a record may be on either one.
+        const second = { ...full, accountIdentity: "second organization" };
+        assert.deepEqual(yield* vetoes(recordKey).pipe(accounts(full, second, bare)), [
+          true,
+          false,
+          true,
+        ]);
+        assert.deepEqual(yield* vetoes(receiptKey).pipe(accounts(full, second, bare)), [
+          true,
+          true,
+          true,
+        ]);
+
+        foundOn = 0;
+        assert.deepEqual(yield* vetoes("someone else").pipe(accounts(full, second, bare)), [
+          true,
+          false,
+          true,
+        ]);
+        foundOn = undefined;
+
+        // The first launcher's live check finds extra usage off. That answers a report only for
+        // the organization it proves it checked. The other may share the email.
+        foundOff = 0;
+        const outcome = (accountKey: string) =>
+          Effect.gen(function* () {
+            yield* linkMigration;
+            const vetoed = yield* vetoes(accountKey);
+            const { billing } = yield* RoutingPolicyStore;
+            const selection = yield* Effect.result(selectFleet());
+            return [
+              vetoed,
+              selection._tag === "Success"
+                ? selection.success.binding.instanceId
+                : selection.failure.reason,
+              (yield* billing.read(0)).get(accountKey)?.state,
+            ];
+          });
+        const paidOn = [[true, true], "paid_usage_enabled", "on"];
+        const firstOnly = [[false, true], "claudeAgent", "on"];
+        for (const { identities, reported, expected } of [
+          { identities: [full, second], reported: receiptKey, expected: firstOnly },
+          { identities: [full, bare], reported: receiptKey, expected: firstOnly },
+          { identities: [bare, full], reported: recordKey, expected: paidOn },
+          { identities: [bare, bare], reported: receiptKey, expected: paidOn },
+          {
+            identities: [full, second],
+            reported: recordKey,
+            expected: [[false, false], "claudeAgent", undefined],
+          },
+        ])
+          assert.deepEqual<unknown>(
+            yield* outcome(reported).pipe(accounts(...identities)),
+            expected,
+          );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect.each([
+      { stalled: "receiver", complete: true },
+      { stalled: "receiver", complete: false },
+      { stalled: "initialize", complete: false },
+      { stalled: "settings", complete: false },
+      { stalled: "version", complete: false },
+    ] as const)(
+      "reports a check that runs out of time as retryable: $stalled, with a full record: $complete",
+      ({ stalled, complete }) =>
+        onFleet({}, (host) =>
+          Effect.gen(function* () {
+            if (complete) yield* host.writeFullRecord;
+            host.state.stalled = stalled;
+            const late = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              Effect.gen(function* () {
+                const running = yield* effect.pipe(Effect.forkChild({ startImmediately: true }));
+                yield* Queue.take(host.stalls);
+                yield* TestClock.adjust("25 seconds");
+                return yield* Fiber.join(running);
+              });
+            assert.equal(yield* late(host.observe()), "probeTimeout");
+            const refused = yield* late(Effect.flip(selectFleet()));
+            // The launch saves every other refusal as final.
+            assert.equal(refused.code, "verification_unavailable");
+            assert.match(refused.message, /claudeAgent.*Nobody needs to sign in\. Retry the same/);
+            assert.deepEqual((yield* late(previewFleet)).candidateDrops, [
+              { instanceId: ProviderInstanceId.make("claudeAgent"), reason: "probeTimeout" },
+            ]);
+
+            if (stalled === "receiver") {
+              assert.equal(yield* late(check(host, complete ? recordKey : receiptKey)), "timeout");
+              const readUsage = yield* makeClaudeCompanionUsage({
+                ...host.launch,
+                usageAccess: Effect.succeed(true),
+              });
+              const shown = readUsage({
+                ...host.state.launcher,
+                slashCommands: [],
+                usage: setupToken,
+              } as unknown as Parameters<typeof readUsage>[0]).pipe(host.onHost);
+              // Not "unsupported", which says that this sign-in can never show usage.
+              assert.deepEqual(yield* late(shown), { unavailable: { reason: "probeFailed" } });
+            }
+
+            host.state.stalled = undefined;
+            assert.equal((yield* selectFleet()).binding.instanceId, "claudeAgent");
+          }),
+        ),
+    );
+
+    it.live("reads a controller's usage companion for an account with a partial record", () =>
+      onFleet({ role: "controller" }, (host) =>
+        Effect.gen(function* () {
+          yield* host.writeRecord(record(withoutOrganization));
+          const veto = claudeCompanionVeto(
+            host.launch,
+            receiptKey,
+            fleetOwner.model,
+            Effect.succeed(true),
+          ).pipe(host.onHost);
+          assert.equal((yield* veto)?.safety.status, "verified_off");
+          host.state.companionPaid = true;
+          assert.equal((yield* veto)?.refusal, "paid_on");
+          assert.equal((yield* Effect.flip(selectFleet())).reason, "paid_usage_enabled");
+          host.state.companionEmail = other;
+          assert.isUndefined(yield* veto, "someone else's usage says nothing about this account");
+          assert.equal((yield* selectFleet()).binding.digest, receiptKey);
+        }),
+      ),
+    );
+
+    it.live("lets a newer live check clear a paid report saved under either key", () =>
+      onFleet({ role: "controller" }, (host) =>
+        Effect.gen(function* () {
+          yield* host.writeFullRecord;
+          const { billing } = yield* RoutingPolicyStore;
+          const start = yield* Clock.currentTimeMillis;
+          const report = Effect.forEach([receiptKey, recordKey], (accountKey, index) =>
+            billing.record({ accountKey, state: "on", observedAt: start - 1 - index }),
+          );
+          const saved = billing.read(start).pipe(Effect.map((readings) => readings.size));
+          // The one under the receipt's key may be about another organization, so it stays saved.
+          for (const digest of [receiptKey, recordKey]) {
+            yield* report;
+            assert.equal(yield* saved, 2);
+            assert.deepEqual(yield* refusals(host, digest), [undefined, undefined]);
+            assert.equal(yield* saved, 1);
+          }
+          yield* report;
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          assert.equal(yield* saved, 1);
+
+          // It counts again for an account that can no longer prove which organization it is in.
+          yield* host.writeRecord("{}");
+          assert.equal((yield* Effect.flip(selectFleet())).reason, "paid_usage_enabled");
+          assert.deepEqual(yield* refusals(host, receiptKey), ["paid_on", "paid_on"]);
+        }),
+      ),
+    );
+
+    it("sends only a fleet account to the fleet's own sign-in", () => {
+      assert.match(
+        claudeFleetSignInMessage("/home/synthetic/bin/claude-fleet-umich") ?? "",
+        /controller laptop with `auth-fleet login claude umich`/,
+      );
+      assert.isUndefined(claudeFleetSignInMessage("/usr/local/bin/claude"));
+    });
+  },
 );
 
 // Rejection evidence for learnRejection: a named bucket reports its own exhausted window.
@@ -642,6 +1466,196 @@ describe("extra usage Claude reports on its turns", () => {
       assert.isUndefined(yield* read(10 * hour));
       yield* at("off", 10 * hour);
       assert.equal(yield* read(10 * hour), "off");
+    }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("lets no reading under a receipt's key hide one under a full key", () =>
+    Effect.gen(function* () {
+      const store = yield* migratedStore;
+      yield* linkMigration;
+      const sql = yield* SqlClient.SqlClient;
+      const { learn } = makeAccountLinkStore(sql, makeJonesTablePresence(sql));
+      const receipt = "receipt";
+      const linked = (keys: readonly string[]) => keys.map((key) => ({ key, earlierKey: receipt }));
+      const hour = 3_600_000;
+      const now = 100 * hour;
+      yield* TestClock.adjust("100 hours");
+      /** What counts for the receipt's key, then for each full key. */
+      const counted = Effect.fnUntraced(function* (
+        full: readonly string[],
+        ...rows: readonly (readonly [string, ReportedBilling, number])[]
+      ) {
+        yield* sql`DELETE FROM jones_claude_billing_readings`;
+        for (const [accountKey, state, hours] of rows)
+          yield* store.record({ accountKey, state, observedAt: now + hours * hour });
+        const read = yield* store.read(now, linkAccounts(linked(full)));
+        return [receipt, ...full].map((key) => read.get(key)?.state);
+      });
+      const one = ["first"];
+      for (const [rows, expected] of [
+        [[[receipt, "off", -1]], ["off", undefined]],
+        // While the receipt leads to one account, a newer "off" clears what that account reported.
+        [
+          [
+            [receipt, "on", -2],
+            [receipt, "off", -1],
+          ],
+          ["off", undefined],
+        ],
+        [
+          [
+            [receipt, "off", -1],
+            [receipt, "on", -2],
+          ],
+          ["off", undefined],
+        ],
+        [
+          [
+            ["first", "on", -2],
+            [receipt, "off", -1],
+          ],
+          ["on", "on"],
+        ],
+        [
+          [
+            ["first", "limited", -2],
+            [receipt, "off", -1],
+          ],
+          ["limited", "limited"],
+        ],
+        // An account that proves its own key answers what its receipt's key reported before.
+        [
+          [
+            [receipt, "on", -2],
+            ["first", "off", -1],
+          ],
+          ["on", "off"],
+        ],
+        [
+          [
+            ["first", "off", -2],
+            [receipt, "on", -1],
+          ],
+          ["on", "on"],
+        ],
+        // A reading dated ahead of the clock predates a correction, so any other outranks it.
+        [
+          [
+            [receipt, "on", 5],
+            ["first", "off", -1],
+          ],
+          ["on", "off"],
+        ],
+        [
+          [
+            ["first", "off", 5],
+            [receipt, "on", -1],
+          ],
+          ["on", "on"],
+        ],
+      ] as const)
+        assert.deepEqual(yield* counted(one, ...rows), [...expected]);
+      // One email in two organizations.
+      const both = ["first", "second"];
+      for (const [rows, expected] of [
+        // Either one may have sent the "off", so it clears nothing, whichever is saved first.
+        [
+          [
+            [receipt, "on", -2],
+            [receipt, "off", -1],
+          ],
+          ["on", "on", "on"],
+        ],
+        [
+          [
+            [receipt, "off", -1],
+            [receipt, "limited", -2],
+          ],
+          ["limited", "limited", "limited"],
+        ],
+        [
+          [
+            [receipt, "on", -24],
+            [receipt, "off", -1],
+          ],
+          ["off", undefined, undefined],
+        ],
+        [
+          [
+            ["first", "on", -3],
+            [receipt, "off", -2],
+            ["second", "off", -1],
+          ],
+          ["on", "on", "off"],
+        ],
+        [
+          [
+            [receipt, "on", -2],
+            ["first", "off", -1],
+          ],
+          ["on", "off", "on"],
+        ],
+      ] as const)
+        assert.deepEqual(yield* counted(both, ...rows), [...expected]);
+
+      // A live check of the first organization answers only for it, and stays answered.
+      const links = yield* learn(linked(both));
+      const states = store
+        .read(now + hour, links)
+        .pipe(Effect.map((read) => both.map((key) => read.get(key)?.state)));
+      for (const accountKey of ["first", receipt])
+        yield* store.record({ accountKey, state: "on", observedAt: now });
+      yield* store.clear("first", now, links);
+      assert.deepEqual(yield* states, ["on", "on"], "a tie keeps the veto");
+      yield* store.clear("first", now + 1, links);
+      assert.deepEqual(yield* states, [undefined, "on"]);
+      yield* store.record({ accountKey: receipt, state: "on", observedAt: now + 2 });
+      assert.deepEqual(yield* states, ["on", "on"], "a newer report");
+      yield* store.record({ accountKey: receipt, state: "off", observedAt: now + 3 });
+      assert.deepEqual(yield* states, ["on", "on"], "an off that may be about the other");
+      yield* TestClock.adjust("1 second");
+      yield* store.clear("first", now + 4, links);
+      assert.deepEqual(yield* states, [undefined, "on"], "a check since that report");
+    }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("lets nothing dated ahead of the clock hide or outlast a genuine report", () =>
+    Effect.gen(function* () {
+      const store = yield* migratedStore;
+      yield* linkMigration;
+      const receipt = "receipt";
+      const links = linkAccounts(["first", "second"].map((key) => ({ key, earlierKey: receipt })));
+      const hour = 3_600_000;
+      const report = (accountKey: string, state: ReportedBilling, at: number) =>
+        store.record({ accountKey, state, observedAt: at * hour });
+      const state = (accountKey: string) =>
+        Effect.gen(function* () {
+          const read = yield* store.read(yield* Clock.currentTimeMillis, links);
+          return read.get(accountKey)?.state;
+        });
+      yield* TestClock.adjust("100 hours");
+
+      // Live checks that ran while the clock was hours or a month ahead.
+      for (const ahead of [2, 720]) {
+        yield* report(receipt, "on", 100);
+        yield* store.clear("first", (100 + ahead) * hour, links);
+        assert.equal(yield* state("first"), "on", "a check that has not happened yet");
+        yield* store.clear("first", 100 * hour + 1, links);
+        yield* TestClock.adjust(1);
+        assert.isUndefined(yield* state("first"), "a later, correct check");
+      }
+
+      yield* store.clear("first", 102 * hour, links);
+      yield* TestClock.adjust("1 hour");
+      yield* report("first", "on", 101);
+      yield* TestClock.adjust("2 hours");
+      assert.equal(yield* state("first"), "on", "once the clock passes the wrong time");
+
+      // A report from a clock that ran ahead cannot return when the clock gets there.
+      yield* report(receipt, "on", 500);
+      yield* report(receipt, "off", 103);
+      yield* TestClock.adjust("397 hours");
+      assert.equal(yield* state(receipt), "off");
     }).pipe(Effect.provide(memory)),
   );
 
@@ -1029,6 +2043,7 @@ describe("extra usage Claude reports on its turns", () => {
           model,
           usageAccess: Effect.succeed(true),
           store,
+          launch: undefined,
         });
         assert.isUndefined(yield* offer);
         yield* store.billing.record({ accountKey: fixtureKey, state: "on", observedAt: 0 });

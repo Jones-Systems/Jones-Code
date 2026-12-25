@@ -28,34 +28,7 @@ export type ObservedPaidSafety = (
 };
 
 /**
- * Saved reports without each "on" that a newer live check found off, so turning extra usage off
- * takes effect at once. The check covers every launcher on the account, unless one still finds it
- * on. A live off can also mean out of credits, so it removes a report and never stands in for one.
- */
-export function reconciledBilling<
-  Reading extends { readonly state: ReportedBilling; readonly observedAt: number },
->(
-  saved: ReadonlyMap<string, Reading>,
-  live: ReadonlyArray<{ readonly accountKey: string; readonly safety: ObservedPaidSafety }>,
-): ReadonlyMap<string, Reading> {
-  const paid = new Set(
-    live.flatMap(({ accountKey, safety }) => (safety.status === "on" ? [accountKey] : [])),
-  );
-  const contradicted = (key: string, observedAt: number) =>
-    !paid.has(key) &&
-    live.some(
-      ({ accountKey, safety }) =>
-        accountKey === key && safety.offAt !== undefined && safety.offAt > observedAt,
-    );
-  return new Map(
-    [...saved].filter(
-      ([key, { state, observedAt }]) => state !== "on" || !contradicted(key, observedAt),
-    ),
-  );
-}
-
-/**
- * The one billing decision for an account, from a live check and its reconciled saved report.
+ * The one billing decision for an account, from a live check and what is saved about it.
  * Selection, preview, the check before a prompt and the running-worker check all use it, so none
  * can refuse a launch that another admitted.
  */

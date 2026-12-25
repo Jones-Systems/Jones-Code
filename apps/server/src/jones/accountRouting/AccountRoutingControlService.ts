@@ -22,6 +22,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
+import { currentKey, namesAccount } from "./accountLinks.ts";
+import { candidateDrop } from "./accountObservation.ts";
+import { billingAnswers } from "./claudeBilling.ts";
 import { matchingLimit } from "./reactiveAccountLimits.ts";
 import { paidSafety } from "./policy.ts";
 import {
@@ -30,6 +33,7 @@ import {
   activeRoutingRule,
   deduplicateCandidatesByAccount,
   isAccountInPreferredSet,
+  liveBilling,
   reroutesAgentPins,
 } from "./routingPolicy.ts";
 import {
@@ -75,10 +79,11 @@ function boundAccountStaleness(
     previewLimits,
     provenance,
   }: Effect.Success<ReturnType<typeof previewRoutingPolicy>>,
-  boundKey: string,
+  savedKey: string,
   { instanceId, model }: ModelSelection,
   stored: AccountRoutingProvenance | undefined,
 ): boolean | undefined {
+  const boundKey = currentKey(observed.links, savedKey);
   // Baseline preferences are built from completed probes. Only an explicit rule
   // can exclude a missing account by preferred-set membership alone.
   const member = evaluation.launchCandidates.find(
@@ -91,11 +96,11 @@ function boundAccountStaleness(
   const billing =
     evaluation.billingSafety.find(
       (row) => row.instanceId === instanceId && row.accountKey === boundKey,
-    )?.decision ?? paidSafety(UNOBSERVED, evaluation.reportedBilling.get(boundKey)?.state);
+    )?.decision ?? paidSafety(UNOBSERVED, evaluation.reportedBilling.get(savedKey)?.state);
   if (
     previewPolicy?.exclude.includes(boundKey) ||
     (evaluation.preferenceSource === "rule" && !isAccountInPreferredSet(evaluation, boundKey)) ||
-    evaluation.billingSafety.some((row) => row.accountKey === boundKey && row.paidOnVeto) ||
+    evaluation.billingSafety.some((row) => row.accountKey === boundKey && row.status === "on") ||
     // A worker whose own check failed has no row above. Its account's saved report still counts.
     billing === "on" ||
     billing === "reported_limited" ||
@@ -112,7 +117,13 @@ function boundAccountStaleness(
       : undefined;
   }
   const bound = observed.members.find((candidate) => candidate.instanceId === instanceId);
-  if (bound && bound.accountIdentityDigest !== boundKey) return true;
+  // Without its full local record, the launcher cannot prove the key the thread was bound to.
+  if (
+    bound &&
+    bound.bindingDigest !== savedKey &&
+    !namesAccount(observed.links, savedKey, bound.bindingDigest)
+  )
+    return true;
   // A paid-on account returned above. A failed usage read also blocks new
   // launches, but says nothing about a running worker.
   if (evaluation.billingDrops.has(instanceId)) return undefined;
@@ -232,9 +243,11 @@ const make = Effect.gen(function* () {
       })();
       return { instanceId, accountKey: digest, reason };
     });
-    const candidateDrops = observed.candidateDrops.concat(
-      Array.from(evaluation.billingDrops, ([instanceId, reason]) => ({ instanceId, reason })),
-    );
+    const candidateDrops = observed.candidateDrops
+      .concat(
+        Array.from(evaluation.billingDrops, ([instanceId, reason]) => ({ instanceId, reason })),
+      )
+      .map(candidateDrop);
     return {
       ...provenance,
       ...(observed.family === "claudeAgent"
@@ -371,8 +384,11 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable));
         const now = yield* Clock.currentTimeMillis;
         issuedAt = now;
-        const reported = yield* store.billing.read(now).pipe(Effect.mapError(unavailable));
-        const billing = billingSnapshot(observed.billingObservations, now, reported);
+        const { billingObservations, links } = observed;
+        const reported = yield* store.billing
+          .read(now, links, billingAnswers(links, liveBilling(billingObservations, now)))
+          .pipe(Effect.mapError(unavailable));
+        const billing = billingSnapshot(billingObservations, now, reported, links);
         if (
           observed.deadlineReached ||
           !billing.some(

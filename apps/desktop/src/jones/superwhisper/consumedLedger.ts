@@ -11,6 +11,8 @@ interface ConsumedSuperwhisperRecording {
   readonly metaSha256: string | null;
   readonly consumedAt: string;
   readonly outcome: ConsumedSuperwhisperOutcome;
+  /** The thread, draft or question it was captured for. Older entries lack it. */
+  readonly targetKey?: string | undefined;
 }
 
 interface PersistedConsumedLedger {
@@ -55,6 +57,7 @@ function parseEntry(value: unknown): ConsumedSuperwhisperRecording | null {
     metaSha256: candidate.metaSha256,
     consumedAt: candidate.consumedAt,
     outcome: candidate.outcome as ConsumedSuperwhisperOutcome,
+    targetKey: typeof candidate.targetKey === "string" ? candidate.targetKey : undefined,
   };
 }
 
@@ -172,6 +175,11 @@ export async function loadConsumedLedger(stateFilePath?: string) {
     /** Whether a capture of it ended in any way. */
     isConsumed(rootDir: string, folderId: string, key: string): boolean {
       return find(rootDir, folderId, key) !== undefined;
+    },
+    /** Whether it expired while something other than `targetKey` was capturing it. */
+    isExpiredForOther(rootDir: string, folderId: string, key: string, targetKey: string): boolean {
+      const entry = find(rootDir, folderId, key);
+      return entry?.outcome === "expired" && entry.targetKey !== targetKey;
     },
     record(entry: ConsumedSuperwhisperRecording): void {
       upsert(entry);

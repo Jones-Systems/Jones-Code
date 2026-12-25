@@ -48,6 +48,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import { claudeFleetSignInMessage } from "../jones/accountRouting/claudeFleetIdentity.ts";
 import type { ClaudeAuthReadiness } from "../jones/provider/claudeAuthReadiness.ts";
 import { claudeUsesApiKey } from "../jones/provider/claudeUsageProbe.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
@@ -218,6 +219,9 @@ function claudeAuthStatus(
 const CAPABILITIES_PROBE_TIMEOUT_MS = 25_000;
 // Native CLI startup on Windows can exceed the shared probe deadline.
 const CLAUDE_VERSION_CHECK_TIMEOUT_MS = 20_000;
+/** Jones: Claude Auto tells a busy computer from a broken launcher by this. */
+export const CLAUDE_VERSION_CHECK_TIMED_OUT =
+  "Claude Agent CLI is installed but failed to run. Timed out while running command.";
 
 const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
   "user",
@@ -740,6 +744,8 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
           { concurrency: "unbounded" },
         );
         if (autoRouting && (!settingsResult || Result.isFailure(settingsResult))) {
+          if (settingsResult && Cause.isTimeoutError(settingsResult.failure))
+            return yield* settingsResult.failure;
           return yield* new ClaudeCapabilitiesProbeSdkError({
             operation: "settings",
             cause: "Effective settings were unavailable from the strict probe.",
@@ -938,8 +944,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         version: null,
         status: "error",
         auth: { status: "unknown" },
-        message:
-          "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+        message: CLAUDE_VERSION_CHECK_TIMED_OUT,
       },
     });
   }
@@ -1063,9 +1068,10 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         status: "error",
         auth: { status: "unauthenticated" },
         message:
-          configDir === undefined
+          claudeFleetSignInMessage(claudeSettings.binaryPath) ??
+          (configDir === undefined
             ? "Claude Code is not signed in. Sign in to Claude Code in this provider's settings, or run `claude auth login`, then try again."
-            : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") }),
+            : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") })),
       },
     });
   }
