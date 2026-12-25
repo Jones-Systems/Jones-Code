@@ -1,3 +1,4 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { RoutingIndexInput, RoutingIndexResult } from "@t3tools/contracts/jones/routingIndex";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -8,9 +9,10 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { readSlot } from "../../dispatcher/slotStore.ts";
 import * as Workstreams from "../../workstreams/personal/service.ts";
-import { byRecency, rankThreads, type RoutingCandidate } from "./ranking.ts";
-import { readOwnerExcerpts, readThreadMetadata } from "./reads.ts";
+import { byRecency, matchesWorkstream, rankThreads, type RoutingCandidate } from "./ranking.ts";
+import { LOOKUP_THREADS, readLookupText, readOwnerExcerpts, readThreadMetadata } from "./reads.ts";
 
 class RoutingIndexError extends Schema.TaggedError<RoutingIndexError>()("RoutingIndexError", {
   cause: Schema.Defect(),
@@ -23,8 +25,10 @@ class RoutingIndexError extends Schema.TaggedError<RoutingIndexError>()("Routing
 export class RoutingIndexMcpService extends Context.Service<
   RoutingIndexMcpService,
   {
+    /** Neither `callingThreadId` nor a Dispatcher's own thread is ever a destination. */
     readonly read: (
       input: RoutingIndexInput,
+      callingThreadId?: ThreadId,
     ) => Effect.Effect<RoutingIndexResult, RoutingIndexError>;
   }
 >()("t3/jones/mcp/routingIndex/RoutingIndexMcpService") {}
@@ -34,11 +38,20 @@ const make = Effect.gen(function* () {
   const workstreams = yield* Workstreams.PersonalWorkstreams;
   const sql = yield* SqlClient.SqlClient;
   const read = Effect.fn("RoutingIndexMcpService.read")(
-    function* (input: RoutingIndexInput) {
+    function* (input: RoutingIndexInput, callingThreadId?: ThreadId) {
+      const query = input.query?.normalize("NFKC").trim();
+      const slot = yield* readSlot().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+      const callers = new Set([callingThreadId, slot.binding?.threadId, slot.previousThreadId]);
+      // Settled threads answer a search, but would bury the open ones in a plain listing.
       const cohort = (yield* threadManagement.listProjectThreads({
         projectId: input.projectId,
         includeSubagents: false,
-      })).filter((thread) => thread.settledOverride !== "settled");
+      })).filter(
+        (thread) =>
+          !callers.has(thread.id) &&
+          !thread.id.startsWith("dispatcher:") &&
+          (query || thread.settledOverride !== "settled"),
+      );
       const definitions = (yield* workstreams.readDefinitions()).filter(
         (w) => w.deletedAt === null,
       );
@@ -62,7 +75,8 @@ const make = Effect.gen(function* () {
           workstreamId: workstream?.id ?? null,
           workstreamName: workstream?.name ?? null,
           workstreamDescription: workstream?.description ?? null,
-          lastNonTrivialOwnerExcerpt: null,
+          settled: thread.settledOverride === "settled",
+          lookupText: null,
         };
       });
       const directory = new Map(
@@ -80,6 +94,7 @@ const make = Effect.gen(function* () {
           ]),
       );
       for (const candidate of candidates.toSorted(byRecency)) {
+        if (candidate.settled) continue;
         const entry =
           candidate.workstreamId === null ? undefined : directory.get(candidate.workstreamId);
         if (!entry) continue;
@@ -95,24 +110,26 @@ const make = Effect.gen(function* () {
           (input.workstreamId === undefined || thread.workstreamId === input.workstreamId) &&
           DateTime.toEpochMillis(DateTime.makeUnsafe(thread.updatedAt)) >= since,
       );
-      const searching = !!input.query?.normalize("NFKC").trim();
-      const matchingExcerpts = searching
-        ? yield* readOwnerExcerpts(
+      const lookupText = query
+        ? yield* readLookupText(
             sql,
-            filtered.map((t) => t.threadId),
+            filtered
+              .toSorted((a, b) => Number(a.settled) - Number(b.settled) || byRecency(a, b))
+              .slice(0, LOOKUP_THREADS)
+              .map((thread) => thread.threadId),
           )
         : null;
       const { page, truncated } = rankThreads(
-        matchingExcerpts === null
+        lookupText === null
           ? filtered
-          : filtered.map((t) => ({
-              ...t,
-              lastNonTrivialOwnerExcerpt: matchingExcerpts.get(t.threadId) ?? null,
+          : filtered.map((thread) => ({
+              ...thread,
+              lookupText: lookupText.get(thread.threadId) ?? null,
             })),
         input,
       );
       const threadIds = page.map(({ candidate }) => candidate.threadId);
-      const excerpts = matchingExcerpts ?? (yield* readOwnerExcerpts(sql, threadIds));
+      const excerpts = yield* readOwnerExcerpts(sql, threadIds);
       const snapshot =
         threadIds.length === 0
           ? null
@@ -121,7 +138,12 @@ const make = Effect.gen(function* () {
       const threads = page.flatMap(({ candidate, matchReason }) => {
         const shell = shells.get(candidate.threadId);
         if (!shell) return [];
-        const { workstreamDescription: _description, ...row } = candidate;
+        const {
+          workstreamDescription: _description,
+          lookupText: _lookupText,
+          settled,
+          ...row
+        } = candidate;
         const status =
           shell.activityRunStatus ??
           (shell.status !== "failed" &&
@@ -135,15 +157,25 @@ const make = Effect.gen(function* () {
             matchReason,
             createdAt: DateTime.formatIso(shell.createdAt),
             lastNonTrivialOwnerExcerpt: excerpts.get(row.threadId) ?? null,
+            ...(settled ? { settled } : {}),
           },
         ];
       });
+      const held = new Set(threads.map((thread) => thread.workstreamId));
       return {
         threads,
-        workstreams: [...directory.values()].sort((a, b) =>
-          a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-        ),
-        totalUnsettled: filtered.length,
+        workstreams: [...directory.values()]
+          .filter(
+            (workstream) =>
+              !query ||
+              input.includeAll ||
+              held.has(workstream.id) ||
+              workstream.id === input.workstreamId ||
+              matchesWorkstream(query, workstream),
+          )
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+        ...(query ? { settledSearched: true as const } : {}),
+        totalUnsettled: filtered.filter((thread) => !thread.settled).length,
         returnedCount: threads.length,
         truncated,
       };

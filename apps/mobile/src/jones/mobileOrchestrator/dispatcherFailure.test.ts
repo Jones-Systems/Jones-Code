@@ -472,6 +472,7 @@ describe("requests that outlive a replaced Dispatcher", () => {
       runId,
       failure: { message: "The provider stopped" },
       retry: { environmentId, threadId, messageId, routingRequestId },
+      sentAgain: true,
     } satisfies DispatcherRecovery;
     const other = { ...record, messageId: MessageId.make("another-message") };
     expect(followRecoveredRequests([failed, other], environmentId, [recovered])).toEqual([

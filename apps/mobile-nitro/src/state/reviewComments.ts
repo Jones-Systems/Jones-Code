@@ -72,7 +72,7 @@ const pendingFamily = Atom.family((key: string) =>
   ),
 );
 
-let loading: Promise<void> | undefined;
+let loading: Promise<boolean> | undefined;
 let loaded = false;
 const clearedBeforeLoad = new Set<string>();
 const inFlight = new Map<string, { count: number }>();
@@ -98,10 +98,10 @@ function mergePendingComments(
   return merged;
 }
 
-function load(): Promise<void> {
+/** Resolves false when the file could not be read; the next call reads it again. */
+function load(): Promise<boolean> {
   loading ??= Promise.resolve()
     .then(() => t3Platform().readCacheFile(COMMENTS_FILE))
-    .catch(() => undefined)
     .then((raw) => {
       const document = raw === undefined ? undefined : decodeDocument(raw);
       const current = appAtomRegistry.get(stateAtom);
@@ -124,6 +124,11 @@ function load(): Promise<void> {
         if (changed) appAtomRegistry.set(stateAtom, next);
         appAtomRegistry.set(readyAtom, true);
       });
+      return true;
+    })
+    .catch(() => {
+      loading = undefined;
+      return false;
     });
   return loading;
 }
@@ -132,7 +137,8 @@ function save(): Promise<void> {
   // After the read, so a save never drops comments the file holds.
   writes = writes
     .then(load)
-    .then(() => {
+    .then((read) => {
+      if (!read) return;
       const comments = Object.fromEntries(
         Object.entries(appAtomRegistry.get(stateAtom)).flatMap(([key, items]) =>
           items.length === 0 ? [] : [[key, items.map((item) => item.record)] as const],
@@ -162,8 +168,8 @@ function setPending(key: string, next: ReadonlyArray<PendingReviewComment>): voi
   void save();
 }
 
-/** Resolves once saved review comments have been read into memory. */
-export function waitForReviewCommentsLoaded(): Promise<void> {
+/** Resolves once saved review comments have been read into memory, or false when they could not be. */
+export function waitForReviewCommentsLoaded(): Promise<boolean> {
   return load();
 }
 
