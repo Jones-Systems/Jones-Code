@@ -1573,6 +1573,8 @@ const make = Effect.gen(function* () {
             // An issued start survives crashes, policy changes and path absence.
             // Recovery observes its original operation and never invokes removal.
             yield* deletionRemoval.observe(original.start.effectId);
+            if (yield* fs.exists(worktreePath))
+              return keep("an earlier removal did not finish; remove this worktree by hand");
             return;
           }
         }

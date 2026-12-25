@@ -2575,6 +2575,39 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );
 
+  it.effect("keeps reporting a deleted thread's worktree whose removal did not finish", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const owner = parent(fixture.worktree);
+      fixture.setDeletedThreads([owner]);
+      fixture.setThreads([]);
+      fixture.lockAtRemoval();
+      const first = yield* fixture.service.runNow;
+      expect(first.entries).toMatchObject([{ path: fixture.worktree, outcome: "failed" }]);
+
+      // A removal is tried once, so nothing but a person takes the folder away now.
+      const later = yield* fixture.service.runNow;
+      expect(fixture.deletionEvidence().worktreeRemovalCalls).toBe(1);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      expect(later.entries).toMatchObject([
+        {
+          path: fixture.worktree,
+          threadId: owner.id,
+          outcome: "kept",
+          reason: "An earlier removal did not finish; remove this worktree by hand",
+        },
+      ]);
+
+      yield* fixture.fs.remove(fixture.worktree, { recursive: true });
+      expect((yield* fixture.service.runNow).entries).toEqual([]);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("removes a deleted thread's worktree once a live thread's session in it stops", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
