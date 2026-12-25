@@ -1075,6 +1075,20 @@
   "8a1f9bbe21d7c3c8": "Wstecz",
   "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
   "5eb8c8980296dbfb": "Dalej",
+  "f7633c6bf9b583b6": ["Zapisano na komputerach: ", ["saved"], " z ", ["total"], "."],
+  "495cbc8bac0b34de": [["count", "plural", { "few": [["names"], " są offline, więc nic tam nie zmieniono."], "many": [["names"], " są offline, więc nic tam nie zmieniono."], "one": [["names"], " jest offline, więc nic tam nie zmieniono."], "other": [["names"], " są offline, więc nic tam nie zmieniono."] }]],
+  "6b771402fc9f4036": [
+    ["count", "plural", { "few": [["names"], " nie były gotowe, więc nic tam nie zmieniono."], "many": [["names"], " nie były gotowe, więc nic tam nie zmieniono."], "one": [["names"], " nie był gotowy, więc nic tam nie zmieniono."], "other": [["names"], " nie były gotowe, więc nic tam nie zmieniono."] }]
+  ],
+  "2f046484feec7d4e": ["Połączone komputery: ", ["connected"], " z ", ["total"]],
+  "fde6bceb61468c16": [["count", "plural", { "few": [["names"], " są offline, więc nic się tam nie zmieni"], "many": [["names"], " są offline, więc nic się tam nie zmieni"], "one": [["names"], " jest offline, więc nic się tam nie zmieni"], "other": [["names"], " są offline, więc nic się tam nie zmieni"] }]],
+  "53bc95510e376b0b": [
+    [
+      "count",
+      "plural",
+      { "few": [["names"], " jeszcze się wczytują, więc nic się tam nie zmieni"], "many": [["names"], " jeszcze się wczytują, więc nic się tam nie zmieni"], "one": [["names"], " jeszcze się wczytuje, więc nic się tam nie zmieni"], "other": [["names"], " jeszcze się wczytują, więc nic się tam nie zmieni"] }
+    ]
+  ],
   "0637c5c7790d4260": ["The settings file on ", { "i": 1, "v": "v" }, " cannot be used"],
   "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
   "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
