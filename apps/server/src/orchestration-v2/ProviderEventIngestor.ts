@@ -1211,7 +1211,10 @@ export const layer: Layer.Layer<
           return yield* eventSink
             .write({
               ...(events.every((event) => decodedEvents.has(event)) && { decoded: true }),
-              guardPendingRequestCancellations: true,
+              ...(events.some(
+                (event) =>
+                  event.type === "runtime-request.updated" && event.payload.status === "cancelled",
+              ) && { guardPendingRequestCancellations: true }),
               skipUnchangedProviderNodes: input.event.type === "node.updated",
               ...runtimeGuard,
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
