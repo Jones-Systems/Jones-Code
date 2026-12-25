@@ -938,6 +938,37 @@ it.effect("the single-environment agent tool leaves closure to the connected app
   }).pipe(Effect.provide(Agent.layer.pipe(Layer.provideMerge(fixture)))),
 );
 
+it.effect("an agent's Workstream edit never undoes an owner's edit saved at the same moment", () =>
+  Effect.gen(function* () {
+    const service = yield* Personal.PersonalWorkstreams;
+    const open = w("agent-race");
+    yield* service.put(open);
+    const renamed = P.editPersonalWorkstream(
+      open,
+      { name: "Renamed by the owner" },
+      "2026-01-02T00:00:00.000Z",
+      "owner-window",
+    );
+    const racing = Layer.succeed(
+      Personal.PersonalWorkstreams,
+      Personal.PersonalWorkstreams.of({
+        ...service,
+        // The owner's rename lands after the agent read the Workstream and before it writes.
+        readDefinitions: (ids) =>
+          service.readDefinitions(ids).pipe(Effect.tap(() => service.put(renamed, open))),
+      }),
+    );
+    yield* TestClock.setTime(Date.parse("2026-01-03T00:00:00.000Z"));
+    const rejected = yield* Agent.AgentWorkstreams.pipe(
+      Effect.flatMap((agent) => agent.update({ id: open.id, color: "#112233" })),
+      Effect.flip,
+      Effect.provide(Agent.layer.pipe(Layer.provide(racing))),
+    );
+    assert.equal(rejected.code, "precondition_failed");
+    assert.deepEqual((yield* service.readDefinitions([open.id]))[0], renamed);
+  }).pipe(Effect.provide(fixture)),
+);
+
 it.effect("two subscribers receive a consistent initial snapshot and committed invalidation", () =>
   Effect.gen(function* () {
     const s = yield* Personal.PersonalWorkstreams;
