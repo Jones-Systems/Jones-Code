@@ -33,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import { countSqlReads } from "../testing/SqlReads.testkit.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Events from "../../orchestration-v2/EventStore.ts";
@@ -1368,6 +1369,43 @@ it.effect("native ownership cycles are finite and never qualify a source as quie
     yield* ctx.service.afterChildWorkSettled(child.thread.id);
     assert.equal((yield* ctx.store.getEvidence(providerTurnId))?.state, "deferred");
     assert.lengthOf(ctx.dispatched, 0);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+// Every finished step of every thread asks for its owners, so the parent's task list must not matter.
+it.effect("a finished step reads the same few rows however many tasks its parent has", () =>
+  Effect.gen(function* () {
+    const ctx = yield* makeService();
+    const child = yield* nativeChild(ctx, "child");
+    const lineage = yield* Lineage.make();
+    const reads = Effect.fnUntraced(function* () {
+      assert.deepEqual(yield* lineage.settleThreadIds(child.thread.id), [
+        child.thread.id,
+        threadId,
+      ]);
+      return {
+        parent: yield* countSqlReads(lineage.settleThreadIds(threadId)),
+        child: yield* countSqlReads(lineage.settleThreadIds(child.thread.id)),
+      };
+    });
+    const few = yield* reads();
+    yield* ctx.sink.write({
+      events: Array.from({ length: 40 }, (_, index) => ({
+        id: EventId.make(`sibling:${index}`),
+        type: "subagent.updated" as const,
+        threadId,
+        occurredAt: ctx.now,
+        payload: {
+          ...child.task,
+          id: NodeId.make(`node:sibling:${index}`),
+          childThreadId: null,
+          providerThreadId: null,
+        },
+      })),
+    });
+    const many = yield* reads();
+    assert.deepEqual(many, few);
+    assert.deepEqual(many.parent, { statements: 1, rows: 1 });
   }).pipe(Effect.provide(testLayer)),
 );
 
