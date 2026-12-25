@@ -816,6 +816,82 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       ),
     );
 
+    it.live.each(
+      (["on", "limited"] as const).flatMap((paid) =>
+        (["before", "after"] as const).map((linked) => ({ paid, linked })),
+      ),
+    )(
+      "keeps a paid $paid report when a second organization on its email, linked $linked, is off",
+      ({ paid, linked }) =>
+        onFleet({}, (host) =>
+          Effect.gen(function* () {
+            const { billing, links } = yield* RoutingPolicyStore;
+            const linkSecond = links.learn([
+              { key: "second organization", earlierKey: receiptKey },
+            ]);
+            const now = yield* Clock.currentTimeMillis;
+            const report = (state: ReportedBilling, ago: number) =>
+              billing.record({ accountKey: receiptKey, state, observedAt: now - ago });
+            yield* host.writeFullRecord;
+            assert.equal((yield* selectFleet()).binding.digest, recordKey);
+            if (linked === "before") yield* linkSecond;
+            // One launcher without a record reports, then one that may be in the other organization.
+            yield* report(paid, 2000);
+            yield* report("off", 1000);
+            if (linked === "after") {
+              assert.equal((yield* gates(host, recordKey))[0], recordKey, "its own newer off");
+              yield* linkSecond;
+            }
+            const refusal = paid === "on" ? "paid_on" : undefined;
+            const blocked = ["paid_usage_enabled", false, true, "paid_on", refusal];
+            assert.deepEqual(yield* gates(host, recordKey), blocked, "with the full record");
+            yield* host.writeRecord("{}");
+            assert.deepEqual(yield* gates(host, receiptKey), blocked, "without it");
+            assert.deepEqual(yield* restarted(host, gates(host, receiptKey)), blocked, "restarted");
+          }),
+        ),
+    );
+
+    it.live("blocks an exclusion's own key when two organizations share it", () =>
+      onFleet({}, () =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          yield* store.links.learn(
+            [recordKey, "second organization"].map((key) => ({ key, earlierKey: receiptKey })),
+          );
+          assert.equal((yield* selectFleet()).binding.digest, receiptKey);
+          yield* store.save(
+            { schemaVersion: 1, family, agentPins: "honor", exclude: [receiptKey], rules: [] },
+            0,
+            yield* Clock.currentTimeMillis,
+          );
+          assert.equal((yield* Effect.flip(selectFleet())).code, "no_verified_account");
+          assert.equal((yield* previewFleet).candidates?.[0]?.reason, "excluded");
+        }),
+      ),
+    );
+
+    it.live("refuses to start or to prompt while the saved links cannot be read", () =>
+      onFleet({}, (host) =>
+        Effect.gen(function* () {
+          const store = yield* RoutingPolicyStore;
+          const sql = yield* SqlClient.SqlClient;
+          yield* host.writeFullRecord;
+          assert.equal((yield* selectFleet()).binding.digest, recordKey);
+          const now = yield* Clock.currentTimeMillis;
+          yield* store.billing.record({ accountKey: recordKey, state: "on", observedAt: now });
+          // Only the link still leads from this launcher to the report.
+          yield* host.writeRecord("{}");
+          yield* sql`ALTER TABLE jones_claude_account_links RENAME TO unreadable_links`;
+          assert.equal((yield* Effect.flip(selectFleet())).code, "verification_unavailable");
+          assert.deepEqual(yield* refusals(host, receiptKey), ["billing", "billing"]);
+          yield* sql`ALTER TABLE unreadable_links RENAME TO jones_claude_account_links`;
+          assert.equal((yield* Effect.flip(selectFleet())).reason, "paid_usage_enabled");
+          assert.deepEqual(yield* refusals(host, receiptKey), ["paid_on", "paid_on"]);
+        }),
+      ),
+    );
+
     it.live("checks an unreadable record's account by its saved link, or refuses", () =>
       onFleet({}, (host) =>
         Effect.gen(function* () {
@@ -1417,6 +1493,22 @@ describe("extra usage Claude reports on its turns", () => {
       });
       const one = ["first"];
       for (const [rows, expected] of [
+        [[[receipt, "off", -1]], ["off", undefined]],
+        // While the receipt leads to one account, a newer "off" clears what that account reported.
+        [
+          [
+            [receipt, "on", -2],
+            [receipt, "off", -1],
+          ],
+          ["off", undefined],
+        ],
+        [
+          [
+            [receipt, "off", -1],
+            [receipt, "on", -2],
+          ],
+          ["off", undefined],
+        ],
         [
           [
             ["first", "on", -2],
@@ -1466,6 +1558,28 @@ describe("extra usage Claude reports on its turns", () => {
       // One email in two organizations.
       const both = ["first", "second"];
       for (const [rows, expected] of [
+        // Either one may have sent the "off", so it clears nothing, whichever is saved first.
+        [
+          [
+            [receipt, "on", -2],
+            [receipt, "off", -1],
+          ],
+          ["on", "on", "on"],
+        ],
+        [
+          [
+            [receipt, "off", -1],
+            [receipt, "limited", -2],
+          ],
+          ["limited", "limited", "limited"],
+        ],
+        [
+          [
+            [receipt, "on", -24],
+            [receipt, "off", -1],
+          ],
+          ["off", undefined, undefined],
+        ],
         [
           [
             ["first", "on", -3],
@@ -1497,6 +1611,51 @@ describe("extra usage Claude reports on its turns", () => {
       assert.deepEqual(yield* states, [undefined, "on"]);
       yield* store.record({ accountKey: receipt, state: "on", observedAt: now + 2 });
       assert.deepEqual(yield* states, ["on", "on"], "a newer report");
+      yield* store.record({ accountKey: receipt, state: "off", observedAt: now + 3 });
+      assert.deepEqual(yield* states, ["on", "on"], "an off that may be about the other");
+      yield* TestClock.adjust("1 second");
+      yield* store.clear("first", now + 4, links);
+      assert.deepEqual(yield* states, [undefined, "on"], "a check since that report");
+    }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("lets nothing dated ahead of the clock hide or outlast a genuine report", () =>
+    Effect.gen(function* () {
+      const store = yield* migratedStore;
+      yield* linkMigration;
+      const receipt = "receipt";
+      const links = linkAccounts(["first", "second"].map((key) => ({ key, earlierKey: receipt })));
+      const hour = 3_600_000;
+      const report = (accountKey: string, state: ReportedBilling, at: number) =>
+        store.record({ accountKey, state, observedAt: at * hour });
+      const state = (accountKey: string) =>
+        Effect.gen(function* () {
+          const read = yield* store.read(yield* Clock.currentTimeMillis, links);
+          return read.get(accountKey)?.state;
+        });
+      yield* TestClock.adjust("100 hours");
+
+      // Live checks that ran while the clock was hours or a month ahead.
+      for (const ahead of [2, 720]) {
+        yield* report(receipt, "on", 100);
+        yield* store.clear("first", (100 + ahead) * hour, links);
+        assert.equal(yield* state("first"), "on", "a check that has not happened yet");
+        yield* store.clear("first", 100 * hour + 1, links);
+        yield* TestClock.adjust(1);
+        assert.isUndefined(yield* state("first"), "a later, correct check");
+      }
+
+      yield* store.clear("first", 102 * hour, links);
+      yield* TestClock.adjust("1 hour");
+      yield* report("first", "on", 101);
+      yield* TestClock.adjust("2 hours");
+      assert.equal(yield* state("first"), "on", "once the clock passes the wrong time");
+
+      // A report from a clock that ran ahead cannot return when the clock gets there.
+      yield* report(receipt, "on", 500);
+      yield* report(receipt, "off", 103);
+      yield* TestClock.adjust("397 hours");
+      assert.equal(yield* state(receipt), "off");
     }).pipe(Effect.provide(memory)),
   );
 

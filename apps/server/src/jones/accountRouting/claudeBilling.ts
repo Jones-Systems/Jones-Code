@@ -9,6 +9,7 @@ import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/cl
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import {
   earlierKeys,
+  isShared,
   mayBeSameAccount,
   NO_ACCOUNT_LINKS,
   type AccountLinks,
@@ -106,6 +107,14 @@ export function withoutAnswer({ offAt: _, ...safety }: ObservedPaidSafety): Obse
   return safety;
 }
 
+const PAID_SUFFIX = ":paid";
+
+/**
+ * Where the newest "on" or "limited" for a key stays after an "off" replaces it. Two accounts can
+ * report under one receipt's key, and the server may learn that only after it saved both reports.
+ */
+const paidKey = (key: AccountKey): AccountKey => `${key}${PAID_SUFFIX}`;
+
 const SEVERITY: Readonly<Record<ReportedBilling, number>> = { off: 0, limited: 1, on: 2 };
 
 /** Whether an account's own reading replaces one that a launcher with only a receipt saved. */
@@ -164,7 +173,7 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
     if (!(yield* available)) return reported as ReportedBillingByAccount;
     const saved = yield* sql<ClaudeBillingReading>`SELECT account_key AS accountKey, state,
       observed_at AS observedAt FROM jones_claude_billing_readings`;
-    const rows = new Map(
+    const current = new Map(
       saved.flatMap((row) =>
         // Either side of now, so a clock set back cannot drop or extend a veto.
         row.state === "off" || Math.abs(now - row.observedAt) < ENABLED_READING_MAX_AGE_MS
@@ -172,11 +181,18 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
           : [],
       ),
     );
+    const rows = new Map([...current].filter(([key]) => !key.endsWith(PAID_SUFFIX)));
+    // An "off" under a shared key may be about only one of its accounts.
+    for (const key of links.keys()) {
+      const paid = isShared(links, key) ? current.get(paidKey(key)) : undefined;
+      if (paid !== undefined) rows.set(key, { ...paid, accountKey: key });
+    }
     const known = new Map(answers);
     if (links.size > 0 && (yield* linksAvailable)) {
+      // A check dated after now predates a clock correction, so it answers nothing.
       const checks = yield* sql<{ accountKey: AccountKey; checkedOffAt: number }>`
         SELECT account_key AS accountKey, checked_off_at AS checkedOffAt
-        FROM jones_claude_account_links WHERE checked_off_at IS NOT NULL`;
+        FROM jones_claude_account_links WHERE checked_off_at <= ${now}`;
       for (const { accountKey, checkedOffAt } of checks)
         known.set(accountKey, Math.max(checkedOffAt, known.get(accountKey) ?? -Infinity));
     }
@@ -187,16 +203,27 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
     return reported as ReportedBillingByAccount;
   });
 
-  const record = Effect.fn("ClaudeBilling.record")(function* (reading: ClaudeBillingReading) {
+  const record = Effect.fn("ClaudeBilling.record")(function* ({
+    accountKey,
+    state,
+    observedAt,
+  }: ClaudeBillingReading) {
     if (!(yield* available)) return;
     const now = yield* Clock.currentTimeMillis;
+    const row = { account_key: accountKey, state, observed_at: observedAt };
+    const paid = { ...row, account_key: paidKey(accountKey) };
     // Sessions finish out of order. A row dated after now predates a clock correction.
-    yield* sql`INSERT INTO jones_claude_billing_readings (account_key, state, observed_at)
-      VALUES (${reading.accountKey}, ${reading.state}, ${reading.observedAt})
+    yield* sql`INSERT INTO jones_claude_billing_readings ${sql.insert(state === "off" ? [row] : [row, paid])}
       ON CONFLICT(account_key) DO UPDATE SET state = excluded.state,
         observed_at = excluded.observed_at
       WHERE observed_at < excluded.observed_at OR observed_at > ${now}
         OR (observed_at = excluded.observed_at AND excluded.state <> 'off')`;
+    // Drop what a wrong clock dated ahead, or it would start to count once the clock gets there.
+    yield* sql`DELETE FROM jones_claude_billing_readings WHERE account_key = ${paidKey(accountKey)}
+      AND observed_at >= ${now + ENABLED_READING_MAX_AGE_MS}`;
+    if (yield* linksAvailable)
+      yield* sql`UPDATE jones_claude_account_links SET checked_off_at = NULL
+        WHERE checked_off_at > ${now}`;
   });
 
   /** Keeps a live check's answer for the next launch. A report saved since the check stays. */
@@ -210,12 +237,16 @@ export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTa
       WHERE account_key = ${accountKey} AND state = 'on' AND observed_at < ${checkedOffAt}`;
     const earlier = earlierKeys(links, accountKey);
     if (earlier.length === 0 || !(yield* linksAvailable)) return;
+    const now = yield* Clock.currentTimeMillis;
     // Another account can share the receipt, so its report stays. It no longer counts here.
-    yield* sql`INSERT INTO jones_claude_account_links (account_key, earlier_key, checked_off_at)
-      SELECT ${accountKey}, account_key, ${checkedOffAt} FROM jones_claude_billing_readings
-      WHERE ${sql.in("account_key", earlier)} AND state = 'on' AND observed_at < ${checkedOffAt}
-      ON CONFLICT(account_key) DO UPDATE SET checked_off_at = excluded.checked_off_at
-      WHERE checked_off_at IS NULL OR checked_off_at < excluded.checked_off_at`;
+    for (const receipt of earlier)
+      yield* sql`INSERT INTO jones_claude_account_links (account_key, earlier_key, checked_off_at)
+        SELECT ${accountKey}, ${receipt}, ${checkedOffAt} FROM jones_claude_billing_readings
+        WHERE ${sql.in("account_key", [receipt, paidKey(receipt)])} AND state = 'on'
+          AND observed_at < ${checkedOffAt}
+        ON CONFLICT(account_key) DO UPDATE SET checked_off_at = excluded.checked_off_at
+        WHERE checked_off_at IS NULL OR checked_off_at < excluded.checked_off_at
+          OR checked_off_at > ${now}`;
   });
 
   return { available, read, record, clear };

@@ -52,9 +52,13 @@ export const earlierKeys = (links: AccountLinks, key: AccountKey): ReadonlyArray
 export const mayBeSameAccount = (links: AccountLinks, a: AccountKey, b: AccountKey) =>
   a === b || earlierKeys(links, a).includes(b) || earlierKeys(links, b).includes(a);
 
+/** Whether a receipt's key leads to several accounts, so what is saved under it may mean any. */
+export const isShared = (links: AccountLinks, key: AccountKey) =>
+  currentKeys(links, key).length > 1;
+
 // A receipt that leads to several accounts may mean any of them, so what blocks one blocks it too.
 const sharedReceipts = (links: AccountLinks, key: AccountKey) =>
-  earlierKeys(links, key).filter((earlier) => currentKeys(links, earlier).length > 1);
+  earlierKeys(links, key).filter((earlier) => isShared(links, earlier));
 
 /** Every key blocked by something saved under this one. */
 export const blockedKeys = (links: AccountLinks, key: AccountKey): ReadonlyArray<AccountKey> => [
