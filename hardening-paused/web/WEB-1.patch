@@ -1,0 +1,21 @@
+diff --git a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
+index 9c9b85431..0c4c12fb2 100644
+--- a/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
++++ b/apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts
+@@ -1,6 +1,6 @@
+ import * as Schema from "effect/Schema";
+ import { useClientSettings } from "../../hooks/useSettings";
+-import { useNowSecond } from "../../hooks/useNowSecond";
++import { useNowMinute } from "../../hooks/useNowMinute";
+ import { useState } from "react";
+ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+ import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+@@ -128,7 +128,7 @@ export function useThreadStatusSelection(
+     threadActivityWindowAmount: amount,
+     threadActivityWindowUnit: unit,
+   };
+-  const currentTimeMs = useNowSecond();
++  const currentTimeMs = Date.parse(`${useNowMinute()}Z`);
+   const suppliedNow = Date.parse(now ?? "");
+   const observedNowMs = suppliedNow > currentTimeMs ? suppliedNow : currentTimeMs;
+   const windowIdentity = `${activityWindow.threadActivityWindowEnabled}:${activityWindow.threadActivityWindowAmount}:${activityWindow.threadActivityWindowUnit}`;

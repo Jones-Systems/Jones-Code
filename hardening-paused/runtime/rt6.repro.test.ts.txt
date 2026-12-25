@@ -1,0 +1,33 @@
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as HttpClient from "effect/http/HttpClient";
+import * as TestClock from "effect/testing/TestClock";
+import { decideWorktreePublishRequest, listWorktreePublishRequests } from "./http.ts";
+
+const prepared = {
+  environmentId: "env" as never,
+  httpBaseUrl: "http://host.invalid",
+  httpAuthorization: { _tag: "Bearer", token: "synthetic" },
+  target: { _tag: "BearerConnectionTarget" },
+} as never;
+const silent = HttpClient.make(() => Effect.never);
+
+for (const [name, run] of [
+  ["list long poll", listWorktreePublishRequests(prepared, { afterRevision: 1, waitMs: 20_000 })],
+  ["decision", decideWorktreePublishRequest(prepared, "request", { decision: "deny" } as never)],
+] as const) {
+  it.effect(`a host that stops answering ends the ${name}`, () =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(
+        (run as Effect.Effect<unknown, unknown, HttpClient.HttpClient>).pipe(
+          Effect.provideService(HttpClient.HttpClient, silent),
+          Effect.exit,
+        ),
+      );
+      yield* TestClock.adjust("1 hour");
+      expect(fiber.pollUnsafe() === undefined ? "still waiting after 1 hour" : "settled").toBe("settled");
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+}

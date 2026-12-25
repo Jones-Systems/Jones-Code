@@ -1,0 +1,28 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { it, vi } from "vite-plus/test";
+import { orderPersonalActiveThreads } from "./personalPresentation";
+import { placePersonalThread } from "./personalThreadPlacement";
+const env = EnvironmentId.make("e");
+const key = (t: any) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id));
+let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+it("fuzz", { timeout: 300000 }, async () => {
+  const out: string[] = [];
+  for (const n of [30, 80, 200]) for (const mode of ["keyless", "mixed", "ties"]) {
+    let max = 0, total = 0, rejected = 0, runs = 0, maxWrites = 0, slow = "";
+    for (let r = 0; r < 15; r++) {
+      const rows: any[] = Array.from({ length: n }, (_, i) => ({ environmentId: env, id: ThreadId.make("t" + i), createdAt: new Date(Date.UTC(2026, 0, 1) + i * 3.6e6).toISOString(), pinnedAt: null,
+        activeOrderKey: mode === "keyless" ? null : mode === "mixed" ? (rnd() < 0.5 ? null : "a" + String.fromCharCode(97 + Math.floor(rnd() * 26)) + String.fromCharCode(98 + Math.floor(rnd() * 24))) : rnd() < 0.2 ? null : "m" + String.fromCharCode(98 + Math.floor(rnd() * 4)) }));
+      const state: any = { workstreams: ["a", "b"].map((id) => ({ id, name: id, lifecycle: "active", color: null, orderKey: id, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" })), environments: [{ environmentId: env, status: "ready", confirmed: true, workstreamCount: 2 }], assignmentsByThreadKey: new Map(), pendingThreadKeys: new Set(), canCreate: true };
+      const active = orderPersonalActiveThreads(rows);
+      const moved = active[Math.floor(rnd() * n)]!; let nb = active[Math.floor(rnd() * n)]!; if (nb === moved) nb = active[(active.indexOf(moved) + 1) % n]!;
+      let writes = 0, rej = false; const reorder = vi.fn(async () => { writes++; return true; });
+      const plan = performance.now();
+      const p = placePersonalThread({ thread: moved, destinationId: null, neighbor: nb, after: rnd() < 0.5, state, savedOrder: { state, readRoster: () => rows }, activeThreads: active, orderRoster: rows, activeKeysById: new Map(rows.map((t) => [key(t), t.activeOrderKey])), reorderableKeys: new Set(rows.map(key)), allowReorder: true, controller: { canAssign: () => true, assign: async () => ({ ok: true, value: undefined }) } as any, canOperate: () => true, supportsExpectedPosition: () => true, reorder, live: { state: () => state }, onAssignmentFailure() {}, onPositionRejected() { rej = true; }, onPositionFailure() {} } as any);
+      const first = performance.now() - plan; await p;
+      runs++; total += first; if (first > max) { max = first; slow = `writes ${writes}, rejected ${rej}`; } if (rej) rejected++; maxWrites = Math.max(maxWrites, writes);
+    }
+    out.push(`${n} ${mode}: max ${max.toFixed(0)}ms (${slow}) avg ${(total / runs).toFixed(0)}ms rejected ${rejected}/${runs} maxWrites ${maxWrites}`);
+  }
+  throw new Error("PERF " + out.join(" | "));
+});

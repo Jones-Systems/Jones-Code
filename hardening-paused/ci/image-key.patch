@@ -1,0 +1,76 @@
+diff --git a/scripts/jones/ci/squashfs-node-modules.mjs b/scripts/jones/ci/squashfs-node-modules.mjs
+index 5637f2d925..92e5b7cc1b 100644
+--- a/scripts/jones/ci/squashfs-node-modules.mjs
++++ b/scripts/jones/ci/squashfs-node-modules.mjs
+@@ -129,8 +129,8 @@ export function directoryDependencies(lockText) {
+   return [...found].sort();
+ }
+ 
+-const defaultGit = (root, args) => {
+-  const result = defaultSpawn("git", args, { cwd: root });
++const defaultGit = (root, args, options) => {
++  const result = defaultSpawn("git", args, { cwd: root, ...options });
+   if (result.status !== 0) {
+     throw fail(`git ${args[0]} failed: ${(result.stderr || result.error?.message || "").trim()}`);
+   }
+@@ -146,6 +146,34 @@ function readIfPresent(fs, filename) {
+   }
+ }
+ 
++// An export map is read from the live manifest, so it cannot change an install. Without this,
++// each added subpath export costs every job of the run a full install.
++function installManifests(root, indexed, copied, git) {
++  const entries = indexed.split("\0").filter(Boolean);
++  const isManifest = (entry) => {
++    const path = entry.slice(entry.indexOf("\t") + 1);
++    return (
++      NodePath.posix.basename(path) === "package.json" &&
++      !copied.some((directory) => path.startsWith(`${directory}/`))
++    );
++  };
++  const manifests = entries.filter(isManifest);
++  // One frame per blob: "<id> <type> <size>\n<contents>\n".
++  let output = Buffer.from(
++    git(root, ["cat-file", "--batch"], {
++      input: manifests.map((entry) => `${entry.split(" ")[1]}\n`).join(""),
++    }),
++  );
++  return entries.map((entry) => {
++    if (!isManifest(entry)) return entry;
++    const header = output.indexOf("\n");
++    const end = header + 1 + Number(output.toString("utf8", 0, header).split(" ")[2]);
++    const { exports: _exports, ...manifest } = JSON.parse(output.toString("utf8", header + 1, end));
++    output = output.subarray(end + 1);
++    return `${entry.slice(entry.indexOf("\t") + 1)}\0${JSON.stringify(manifest)}`;
++  });
++}
++
+ export function computeKey({
+   root,
+   env,
+@@ -161,14 +189,8 @@ export function computeKey({
+   const lockText = fs.readFileSync(NodePath.join(root, "pnpm-lock.yaml"), "utf8");
+   // Git blob ids rather than file reads: a job's sparse checkout may omit files that pnpm
+   // still counts, and the index lists every tracked path either way.
+-  const indexed = git(root, [
+-    "ls-files",
+-    "-s",
+-    "-z",
+-    "--",
+-    ...INPUT_PATHSPECS,
+-    ...directoryDependencies(lockText),
+-  ]);
++  const copied = directoryDependencies(lockText);
++  const indexed = git(root, ["ls-files", "-s", "-z", "--", ...INPUT_PATHSPECS, ...copied]);
+   if (!indexed.includes("\tpnpm-lock.yaml\0"))
+     throw fail("pnpm-lock.yaml is not tracked in this checkout");
+   const disk = DISK_INPUTS.map((name) => {
+@@ -193,7 +215,7 @@ export function computeKey({
+     compression: `${COMPRESSION.name}-${COMPRESSION.level}-${COMPRESSION.blockSize}`,
+     helper: sha256(helperSource),
+     disk,
+-    indexed: sha256(indexed),
++    indexed: sha256(JSON.stringify(installManifests(root, indexed, copied, git))),
+   };
+   const digest = sha256(JSON.stringify(parts)).slice(0, 32);
+   const key = `${KEY_PREFIX}${os}-${arch}-${imageOs}-node${nodeVersion}-pnpm${pnpm}-el-${electron}-${digest}`;

@@ -1,0 +1,10 @@
+import fs from 'node:fs';import path from 'node:path';import {execFileSync} from 'node:child_process';
+const root=process.argv[2];const {serverInputs,serverInputDefaults}=await import(path.join(root,'scripts/jones/ci/server-result-inputs.mjs'));
+const t0=Date.now();const inp=serverInputs(root);
+const tests=execFileSync('git',['ls-files','apps/server'],{cwd:root,encoding:'utf8',maxBuffer:1e9}).split('\n').filter(f=>/\.test\.tsx?$/.test(f)).map(f=>f.slice('apps/server/'.length));
+const rev=new Map(),why={};let ok=0;
+for(const t of tests){const r=inp.inspect(t);if(!r.eligible){const k=r.reason.split(':').slice(0,2).join(':');why[k]=(why[k]||0)+1;continue}ok++;for(const p of r.paths()){if(!rev.has(p))rev.set(p,[]);rev.get(p).push(t)}}
+const d=serverInputDefaults(root);
+fs.writeFileSync(process.argv[3],JSON.stringify({tests:tests.length,ok,global:[...d.plainFiles,...d.implementationFiles,...d.globalRoots],rev:Object.fromEntries(rev)}));
+console.log({tests:tests.length,eligible:ok,ms:Date.now()-t0});console.log(Object.entries(why).sort((a,b)=>b[1]-a[1]).slice(0,25));
+console.log([...rev].map(([k,v])=>[k,v.length]).sort((a,b)=>b[1]-a[1]).slice(0,40).map(x=>x.join(' ')).join('\n'));

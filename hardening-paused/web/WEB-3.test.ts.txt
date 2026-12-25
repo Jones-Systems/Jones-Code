@@ -1,0 +1,43 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
+import { EnvironmentId, ThreadId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import { expect, it, vi } from "vite-plus/test";
+
+// WEB-3: a page reload (or a desktop restart to install an update) with a half-typed answer.
+it("keeps a typed question answer through a reload, like the message box", async () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => void values.set(k, v),
+    removeItem: (k: string) => void values.delete(k),
+    clear: () => values.clear(), key: () => null, length: 0,
+  };
+  vi.stubGlobal("localStorage", storage);
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { localStorage: storage }));
+  const env = EnvironmentId.make("studio");
+  const thread = ThreadId.make("thread-1");
+  const request = RuntimeRequestId.make("request-1");
+  const key = userInputDraftKey(env, thread, request);
+  const open = async () => {
+    vi.resetModules();
+    const answers = await import("./questionAttachments");
+    const drafts = await import("./composerDraftStore");
+    const bridge = await import("./jones/attentionNotifications/answerDraftBridge");
+    const stores = await import("./jones/attentionNotifications/attentionStores");
+    const stop = bridge.startAnswerDraftBridge(stores.getAnswerDraftStore());
+    return { answers, drafts, stop, shared: stores.getAnswerDraftStore() };
+  };
+  const before = await open();
+  before.drafts.useComposerDraftStore.getState().setPrompt(scopeThreadRef(env, thread), "a message");
+  before.answers.usePendingUserInputAnswers.setState({ [key]: { q1: { customAnswer: "ten minutes of typing" } } });
+  window.dispatchEvent(new Event("beforeunload"));
+  window.dispatchEvent(new Event("pagehide"));
+  before.stop();
+  before.shared.dispose();
+  const after = await open();
+  expect({
+    message: after.drafts.useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(env, thread))?.prompt,
+    answer: after.answers.usePendingUserInputAnswers.getState()[key]?.q1?.customAnswer,
+    storageKeys: [...values.keys()],
+  }).toMatchObject({ message: "a message", answer: "ten minutes of typing" });
+});

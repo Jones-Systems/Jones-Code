@@ -1,0 +1,6 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';import {createRequire} from 'node:module';
+const R='/home/user/wt/ci';const require=createRequire(R+'/x.js');const {select}=require(R+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(R+'/.github/scripts/ci-changes.cjs');const pk=readWorkspace();
+const git=(...a)=>execFileSync('git',a,{cwd:R,encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();console.error=()=>{};
+let n=0,rs=0,only=0,onlyScripts=0;const pkgs={};for(const o of JSON.parse(fs.readFileSync('parsed.json'))){if(!o.base)continue;let mb;try{mb=git('merge-base',o.base,o.head)}catch{continue}
+const f=git('diff','--no-renames','--name-only',mb,o.head).split('\n');const s=select(f,pk);n++;if(!s.release_smoke)continue;rs++;const g=f.filter(x=>!x.startsWith('scripts/jones/boundary/'));if(!g.length||!select(g,pk).release_smoke)only++;}
+console.log({n,rs,onlyBecauseOfBoundaryLists:only});

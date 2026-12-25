@@ -1,0 +1,46 @@
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
+index 8fa274729c..5d9e934692 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
++++ b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
+@@ -283,6 +283,16 @@ export function DispatcherFailureRecovery(
+   );
+ }
+ 
++function isFinishedRecovery(record: DispatcherRecovery) {
++  return (
++    record.terminalStatus === "completed" &&
++    !record.attention &&
++    !record.retry &&
++    !record.failure &&
++    record.runId !== undefined
++  );
++}
++
+ function DispatcherScopeRequests({
+   candidates,
+   projection,
+@@ -334,7 +344,15 @@ function DispatcherScopeRequests({
+   for (const record of records) {
+     const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
+     claimed.add(key);
+-    if (!record.dismissed) {
++    // A finished request with nothing in view to change it has nothing to draw or restore.
++    const settled =
++      isFinishedRecovery(record) &&
++      projection !== undefined &&
++      projection.thread.id === record.threadId &&
++      !receiptVisibility(key).showReceipts &&
++      observeDispatcherRequest(record, projection) === null &&
++      dispatcherRoutingCalls(record, projection).length === 0;
++    if (!record.dismissed && !settled) {
+       addDispatcher(
+         key,
+         <DispatcherFailureCard
+@@ -546,6 +564,7 @@ function DispatcherFailureCard({
+   useEffect(() => {
+     if (
+       runId ||
++      isFinishedRecovery(record) ||
+       state.status !== "live" ||
+       !state.history.hasMoreHistory ||
+       state.history.loading ||

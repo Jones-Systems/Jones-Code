@@ -1,0 +1,19 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';import {createRequire} from 'node:module';
+const R='/home/user/wt/ci';const require=createRequire(R+'/x.js');
+const {select}=require(R+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(R+'/.github/scripts/ci-changes.cjs');
+const pk=readWorkspace();const ce=console.error;
+const git=(...a)=>execFileSync('git',a,{cwd:R,encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();
+const files=(a,b)=>git('diff','--no-renames','--name-only',a,b).split('\n').filter(Boolean);
+const sel=(f)=>{const ev=[];console.error=(m)=>ev.push(m);const s=select(f,pk);console.error=ce;return {s,ev}};
+// median minutes per job
+const cost={typecheck:113,build:133,test_web:1244,test_server:3746,test_desktop:171,test_mobile:188,test_client_runtime:85,rust:71,release_smoke:82,test_web_install_rehearsal:86};
+const rows=JSON.parse(fs.readFileSync('parsed.json'));let n=0,behind=0,waste=0,nomb=0,changed=0;const lost={};const out=[];
+for(const o of rows){if(!o.base)continue;let mb;try{mb=git('merge-base',o.base,o.head)}catch{nomb++;continue}n++;
+ const two=files(o.base,o.head),three=files(mb,o.head);const a=sel(two),b=sel(three);const isB=mb!==o.base;if(isB)behind++;
+ const extra=Object.keys(cost).filter(k=>a.s[k]&&!b.s[k]);const gained=Object.keys(cost).filter(k=>!a.s[k]&&b.s[k]);let w=0;for(const k of extra)w+=cost[k];for(const k of gained)w-=cost[k];
+ const pa=JSON.parse(a.s.test_packages).length,pb=JSON.parse(b.s.test_packages).length;
+ if(extra.length||gained.length)changed++;waste+=w;for(const k of extra)lost[k]=(lost[k]??0)+1;for(const k of gained)lost['GAINED '+k]=(lost['GAINED '+k]??0)+1;
+ out.push({id:o.id,branch:o.branch,con:o.con,isB,two:two.length,three:three.length,extra,gained,w,pa,pb});}
+fs.writeFileSync('cmp.json',JSON.stringify(out));
+console.log({n,nomb,behind,changed,wasteMin:waste/60,perRun:waste/60/n,lost});
+for(const r of out.filter(r=>r.extra.length||r.gained.length))console.log(r.id,r.branch,r.con,r.two,r.three,r.extra.join(','),r.gained.length?'GAINED '+r.gained:'',Math.round(r.w/60)+'m',r.pa+'->'+r.pb);

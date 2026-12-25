@@ -1,0 +1,22 @@
+import fs from 'node:fs';import {createRequire} from 'node:module';import {execFileSync} from 'node:child_process';
+const root='/home/user/wt/ci';const require=createRequire(root+'/scripts/jones/x.js');const ts=require('typescript-legacy');
+const files=execFileSync('git',['-C',root,'ls-files','-z','apps','packages','scripts'],{encoding:'utf8',maxBuffer:1e9}).split('\0').filter(f=>/\.(?:[cm]?[jt]sx?)$/.test(f));
+const src=files.map(f=>[f,fs.readFileSync(root+'/'+f,'utf8')]);
+let visits=0;
+function make({parents,jsdoc,prune}){return function imports(name,text){
+ const file=ts.createSourceFile(name,text,jsdoc?ts.ScriptTarget.Latest:{languageVersion:ts.ScriptTarget.Latest,jsDocParsingMode:ts.JSDocParsingMode.ParseNone},parents);
+ const d=file.parseDiagnostics;if(d.length)return 'ERR '+ts.flattenDiagnosticMessageText(d[0].messageText,'\n');
+ const result=[];const add=(node,typeOnly=false)=>result.push({specifier:node&&ts.isStringLiteralLike(node)?node.text:undefined,typeOnly,expression:node?.getText(file)??'<missing>'});
+ let hits,h;if(prune){hits=[];if(text.includes('\\u'))hits=undefined;else for(const m of text.matchAll(/\b(?:import|export|require)\b/g))hits.push(m.index)}
+ const has=(a,b)=>{let lo=0,hi=hits.length;while(lo<hi){const m=(lo+hi)>>1;if(hits[m]<a)lo=m+1;else hi=m}return lo<hits.length&&hits[lo]<b};
+ function visit(node){visits++;
+  if(ts.isImportDeclaration(node)){const clause=node.importClause;const bindings=clause?.namedBindings;add(node.moduleSpecifier,clause?.isTypeOnly===true||(!!clause&&!clause.name&&!!bindings&&ts.isNamedImports(bindings)&&bindings.elements.length>0&&bindings.elements.every(e=>e.isTypeOnly)))}
+  else if(ts.isExportDeclaration(node)&&node.moduleSpecifier)add(node.moduleSpecifier,node.isTypeOnly||(!!node.exportClause&&ts.isNamedExports(node.exportClause)&&node.exportClause.elements.length>0&&node.exportClause.elements.every(e=>e.isTypeOnly)));
+  else if(ts.isImportEqualsDeclaration(node)&&ts.isExternalModuleReference(node.moduleReference))add(node.moduleReference.expression,node.isTypeOnly);
+  else if(ts.isImportTypeNode(node)&&ts.isLiteralTypeNode(node.argument))add(node.argument.literal,true);
+  else if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword||(ts.isIdentifier(node.expression)&&node.expression.text==='require')))add(node.arguments[0]);
+  ts.forEachChild(node,c=>{if(!hits||has(c.pos,c.end))visit(c)});}
+ visit(file);return result}}
+const V={base:{parents:true,jsdoc:true},noParents:{parents:false,jsdoc:true},noParentsNoJsdoc:{parents:false,jsdoc:false},all:{parents:false,jsdoc:false,prune:true}};
+const pick=process.argv[2]?.split(',')??Object.keys(V);let ref;
+for(const k of pick){const f=make(V[k]);visits=0;const s=performance.now();const r=src.map(([n,t])=>f(n,t));const ms=performance.now()-s;const j=r.map(x=>JSON.stringify(x));ref??=j;let bad=0;for(let i=0;i<j.length;i++)if(j[i]!==ref[i]){if(bad++<5)console.log('DIFF',src[i][0],j[i].slice(0,200),ref[i].slice(0,200))}console.log(k,ms.toFixed(0)+'ms',src.length,'files','visits',visits,'diffs',bad)}

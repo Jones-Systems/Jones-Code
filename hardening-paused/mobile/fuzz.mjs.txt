@@ -1,0 +1,41 @@
+// Does any exports edit change what Node or Vite loads while the digest stays the same?
+import * as FS from "node:fs"; import * as P from "node:path"; import * as CP from "node:child_process"; import * as OS from "node:os"; import * as M from "node:module";
+const wt=process.argv[2], N=Number(process.argv[3]??250);
+const { createServerInputs } = await import(wt+"/scripts/jones/ci/server-result-inputs.mjs");
+const req=M.createRequire(wt+"/package.json");
+const vite=await import(process.argv[5]);
+const root=FS.realpathSync(FS.mkdtempSync(P.join(process.argv[4],"fuzz-")));
+const w=(f,t)=>{FS.mkdirSync(P.dirname(P.join(root,f)),{recursive:true});FS.writeFileSync(P.join(root,f),t);};
+w("package.json",'{"name":"root","private":true}'); w("pnpm-lock.yaml","");
+w("apps/server/package.json",'{"name":"t3","type":"module"}');
+w("apps/server/src/feature.test.ts",'import "@t3tools/shared/a"; import "@t3tools/shared/b"; import "@t3tools/shared";\n');
+for(const n of ["a","b","c","index","a.node"]) w("packages/shared/src/"+n+".ts","export const name="+JSON.stringify(n)+";\n");
+FS.mkdirSync(P.join(root,"apps/server/node_modules/@t3tools"),{recursive:true});
+FS.symlinkSync(P.join(root,"packages/shared"),P.join(root,"apps/server/node_modules/@t3tools/shared"),"dir");
+let seed=7; const rnd=()=>(seed=(seed*1103515245+12345)&0x7fffffff)/0x7fffffff; const pick=(a)=>a[Math.floor(rnd()*a.length)];
+const files=["./src/a.ts","./src/b.ts","./src/c.ts","./src/index.ts","./src/a.node.ts",null];
+const conds=["import","require","node","default","types","development","production","module","browser","module-sync"];
+const target=(d=0)=>rnd()<0.55||d>2?pick(files):rnd()<0.15?[target(d+1),target(d+1)]:Object.fromEntries(Array.from({length:1+Math.floor(rnd()*3)},()=>[pick(conds),target(d+1)]));
+const keys=["./a","./b",".","./c","./*","./a*","./src/*","./b/*","./a/","node","import"];
+const base=()=>({".":"./src/index.ts","./a":"./src/a.ts","./b":"./src/b.ts"});
+function mutate(t){ const e=Object.entries(t); const k=rnd();
+ if(k<0.35){ e.splice(Math.floor(rnd()*(e.length+1)),0,[pick(keys),pick(["./src/*.ts",target()])]); }
+ else if(k<0.5&&e.length>1){ e.splice(Math.floor(rnd()*e.length),1); }
+ else if(k<0.8){ e[Math.floor(rnd()*e.length)][1]=target(); }
+ else e.reverse();
+ return Object.fromEntries(e); }
+const put=(x,f={})=>w("packages/shared/package.json",JSON.stringify({name:"@t3tools/shared",version:"1.0.0",type:"module",...f,exports:x}));
+const specs=["@t3tools/shared/a","@t3tools/shared/b","@t3tools/shared"];
+const digest=()=>{ const r=createServerInputs({root,serverDir:"apps/server",plainFiles:[],globalRoots:[],toolchain:{},environmentDigest:"x"}).inspect("src/feature.test.ts"); return r.eligible?r.inputDigest:null; };
+const node=()=>CP.execFileSync(process.execPath,["--input-type=module","-e",`import * as M from "node:module";const r=M.createRequire(${JSON.stringify(P.join(root,"apps/server/src/feature.test.ts"))});const o=[];for(const s of ${JSON.stringify(specs)}){for(const f of [()=>import.meta.resolve(s),()=>r.resolve(s)]){try{o.push(f())}catch(e){o.push(e.code)}}}console.log(JSON.stringify(o))`],{cwd:P.join(root,"apps/server/src"),encoding:"utf8"}).trim();
+const viteR=async()=>{ const s=await vite.createServer({root:P.join(root,"apps/server"),configFile:false,logLevel:"silent",server:{middlewareMode:true,watch:null,hmr:false,ws:false},optimizeDeps:{noDiscovery:true,include:[]}}); const o=[]; for(const x of specs){ try{ o.push((await s.environments.ssr.pluginContainer.resolveId(x,P.join(root,"apps/server/src/feature.test.ts")))?.id??null);}catch(e){o.push("ERR "+String(e.message).slice(0,60));} } await s.close(); return JSON.stringify(o); };
+const state=async()=>({d:digest(),n:node(),v:await viteR()});
+let same=0,changedSame=0,bad=0,inel=0; const sub=[];
+put(base()); const b=await state(); console.log("base",b.v);
+if(!b.d) throw new Error("base ineligible");
+let cur=base(), curS=b;
+for(let i=0;i<N;i++){ let nx=mutate(rnd()<0.5?base():cur); const prev=rnd()<0.5&&curS.d?{t:cur,s:curS}:{t:base(),s:b}; put(nx); const s=await state();
+ if(!s.d) inel++; else if(s.d===prev.s.d){ same++; if(s.n!==prev.s.n||s.v!==prev.s.v){ bad++; sub.push([prev.t,nx,prev.s,s]); } } else if(s.n===prev.s.n&&s.v===prev.s.v) changedSame++;
+ if(s.d&&Object.keys(nx).length<9){cur=nx;curS=s;} }
+console.log({N,ineligible:inel,sameDigest:same,digestChangedNothingElse:changedSame,STALE:bad}); for(const x of sub.slice(0,5)) console.log(JSON.stringify(x,null,1));
+FS.rmSync(root,{recursive:true}); process.exit(0);

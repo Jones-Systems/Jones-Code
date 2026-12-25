@@ -1,0 +1,12 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+const S='/tmp/claude-0/s/383164708477/scratchpad/ci/';const R='/home/user/wt/ci';const git=(...a)=>execFileSync('git',a,{cwd:R,encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();
+const P=new Map(JSON.parse(fs.readFileSync(S+'lc/parsed.json')).map(x=>[x.id,x]));const miss=JSON.parse(fs.readFileSync(S+'nmmiss.json'));
+const isInput=f=>/(^|\/)package\.json$/.test(f)&&!f.startsWith('.repos/')||/^(pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs|\.npmrc)$/.test(f)||f.startsWith('patches/')||f.startsWith('apps/mobile/modules/')||f==='scripts/jones/ci/squashfs-node-modules.mjs';
+const LIFE=['preinstall','install','postinstall','prepare','prepublish','preprepare','postprepare'];
+const inst=t=>{const j=JSON.parse(t);delete j.exports;return JSON.stringify(j)};
+const show=(c,f)=>{try{return git('show',c+':'+f)}catch{return null}};
+let n=0,cos=0;for(const [id,m] of Object.entries(miss)){let base,head=m[4];const p=P.get(id);try{git('cat-file','-e',head)}catch{try{git('fetch','-q','--no-tags','--no-write-fetch-head','origin',head)}catch{}}
+ try{base=p?.base?git('merge-base',p.base,head):git('rev-parse',head+'^1')}catch(e){console.log(id,m[3],'no base');continue}
+ const f=git('diff','--no-renames','--name-only',base,head).split('\n').filter(isInput);const real=f.filter(x=>{if(!x.endsWith('package.json'))return true;const a=show(base,x),b=show(head,x);return a===null||b===null||inst(a)!==inst(b)});
+ n++;if(f.length&&!real.length)cos++;console.log(id,m[3],'inputs changed:',f.slice(0,4).join(', ')||'(none: base ahead of the published image?)','| install-relevant:',real.slice(0,3).join(', ')||'NO')}
+console.log({n,onlyExportsOrScripts:cos});

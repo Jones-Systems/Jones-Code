@@ -1,0 +1,4 @@
+#!/bin/bash
+# openprs <path-substring>... : which open PRs change matching files
+S=/tmp/claude-0/s/383164708477/scratchpad/prs
+for q in "$@"; do grep -F -- "$q" $S/file-to-prs.tsv | while IFS=$'\t' read -r f prs; do echo "$f"; for p in $prs; do echo "    $p $(grep -P "^${p#\#}\t" $S/titles.tsv | cut -f2)"; done; done; done

@@ -1,0 +1,47 @@
+function mobLog(...args: unknown[]) {
+  process.stderr.write(args.join(" ") + "\n");
+}
+describe("MOB repro", () => {
+  function settled(count: number): DispatcherRecovery[] {
+    return Array.from({ length: count }, (_, index) => ({
+      ...target,
+      messageId: MessageId.make(`old-${index}`),
+      routingRequestId: `old-request-${index}`,
+      text: `Old request ${index}`,
+      attachmentNames: [],
+      attachments: [],
+      attachmentIds: [],
+      runId: RunId.make(`old-run-${index}`),
+      terminalStatus: "completed",
+      routingObserved: true,
+      destinations: [routedTarget],
+    }));
+  }
+  it("MOB old finished requests ask for the whole history", async () => {
+    mocks.origin = {
+      messages: [ownerMessage(1, orchestratorRequest("Newest", "newest"))],
+      runs: [],
+      turnItems: [],
+    };
+    mocks.hasEarlierHistory = true;
+    mocks.recoveries = settled(40);
+    using screen = mountScreen();
+    await act(async () => {});
+    mobLog("loadHistory calls", mocks.loadHistory.mock.calls.length, JSON.stringify(mocks.loadHistory.mock.calls[0]));
+    mobLog("visible text", screen.container.textContent?.slice(0, 200));
+  });
+  it.each([0, 100, 300, 1000])("MOB render cost with %s kept requests", async (count) => {
+    const messages = Array.from({ length: 10 }, (_, i) => ownerMessage(i + 1, orchestratorRequest(`Request ${i}`, `req-${i}`)));
+    const make = (n: number): DispatcherFixture => ({ messages: [...messages, { ...ownerMessage(11, "x".repeat(n)), role: "assistant", createdBy: "agent" } as never], runs: [], turnItems: [] });
+    mocks.origin = make(1);
+    mocks.recoveries = settled(count);
+    using screen = mountScreen();
+    await act(async () => {});
+    const start = performance.now();
+    for (let i = 0; i < 20; i++) {
+      mocks.origin = make(i + 2);
+      screen.render();
+    }
+    mobLog(count, "records: ms per streamed update", ((performance.now() - start) / 20).toFixed(2));
+  });
+});

@@ -1,0 +1,120 @@
+import { expect, it, vi } from "vite-plus/test";
+import { createReviewController, type Item, type Page, type ReviewClient, type ChangeBatch } from "./controller.ts";
+
+const item = (id: string): Item =>
+  ({
+    record: {
+      id, bindingDigest: `digest-${id}`, status: "denied",
+      updatedAt: "2026-12-01T00:00:00.000Z", createdAt: "2026-12-01T00:00:00.000Z",
+      envelope: { operation: "t3_thread_launch", receiverPolicy: { revision: "p" }, target: {} },
+    },
+    attempt: "original", blocked: false, accessId: null, grantEligible: false, outcome: null,
+    availability: "unknown", threadId: null, messageStage: null, reason: null,
+    canRetry: false, canRecheck: false,
+  }) as unknown as Item;
+const page = (records: Item[], nextCursor: string | null): Page => ({
+  revision: "snapshot-1", policyRevision: "p",
+  counts: { currentHeldAdmissions: 0, blockedHeldAdmissions: 0, heldAdmissions: 0, inFlightAdmissions: 0,
+    failedAdmissions: 0, unresolvedAdmissions: 0, activeAccessScopes: 0, activeThreads: 0 },
+  records, access: [], nextCursor, recordCount: 4,
+});
+const untilAborted = (signal: AbortSignal) =>
+  new Promise<ChangeBatch>((_r, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+
+function client(overrides: Partial<ReviewClient>): ReviewClient {
+  return {
+    capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2", "changeFeed"] as const) }),
+    page: async (view, cursor) =>
+      view === "done"
+        ? cursor ? page([item("c"), item("d")], null) : page([item("a"), item("b")], "older")
+        : page([], null),
+    lookup: async () => item("a"),
+    lookupAccess: async () => { throw new Error("none"); },
+    mutate: async () => ({}),
+    head: async () => "head-1",
+    changes: (_after, signal) => untilAborted(signal),
+    ...overrides,
+  };
+}
+
+it("an idle poll with no change keeps the older records the owner loaded", async () => {
+  let release!: (batch: ChangeBatch) => void;
+  let calls = 0;
+  const c = createReviewController(
+    client({
+      changes: (_after, signal) =>
+        ++calls === 1 ? new Promise((resolve) => { release = resolve; }) : untilAborted(signal),
+    }),
+  );
+  await c.load("done");
+  const watching = c.watchResults();
+  await vi.waitFor(() => expect(calls).toBe(1));
+  await c.load("done", true);
+  const ids = () => c.getSnapshot().page!.records.map((r) => r.record.id);
+  expect(ids()).toEqual(["a", "b", "c", "d"]);
+  // The server's 50 s long poll returned with the same cursor and nothing in it.
+  release({ cursor: "head-1", revision: "snapshot-1", results: [] });
+  await vi.waitFor(() => expect(calls).toBe(2));
+  const after = ids();
+  c.stopResults();
+  await watching;
+  expect(after).toEqual(["a", "b", "c", "d"]);
+});
+
+it("one failed current-page read does not end the feed", async () => {
+  let calls = 0;
+  let failOnce = false;
+  let current = 0;
+  const base = client({});
+  const c = createReviewController(
+    client({
+      page: async (view, cursor) => {
+        if (view === "current" && ++current && failOnce) {
+          failOnce = false;
+          throw new Error("HTTP 503");
+        }
+        return base.page(view, cursor);
+      },
+      changes: async (_after, signal) => {
+        calls += 1;
+        if (calls === 1) {
+          failOnce = true;
+          return { cursor: "head-2", revision: "snapshot-2", results: [] };
+        }
+        return untilAborted(signal);
+      },
+    }),
+    { feedRetryBaseMs: 1, feedRetryMaxMs: 2 },
+  );
+  await c.load("done");
+  const watching = c.watchResults();
+  let ended = false;
+  void watching.then(() => { ended = true; });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const seen = { ended, changePolls: calls, error: c.getSnapshot().error };
+  // What the message tells the owner to do.
+  await c.load();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect({ afterRefresh: c.getSnapshot().error, changePolls: calls }).toEqual({ afterRefresh: null, changePolls: 2 });
+  c.stopResults();
+  await watching;
+  expect(seen).toEqual({ ended: false, changePolls: 2, error: null });
+});
+
+it("one failed head read at start does not end the feed", async () => {
+  let heads = 0;
+  let calls = 0;
+  const c = createReviewController(
+    client({
+      head: async () => { if (++heads === 1) throw new Error("HTTP 503"); return "head-1"; },
+      changes: (_a, signal) => { calls += 1; return untilAborted(signal); },
+    }),
+    { feedRetryBaseMs: 1, feedRetryMaxMs: 2 },
+  );
+  const watching = c.watchResults();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const seen = { heads, changePolls: calls };
+  c.stopResults();
+  await watching;
+  expect(seen).toEqual({ heads: 2, changePolls: 1 });
+});

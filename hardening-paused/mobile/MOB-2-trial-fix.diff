@@ -1,0 +1,27 @@
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts b/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts
+index 9a9e3602c..65da136db 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts
++++ b/apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts
+@@ -109,6 +109,9 @@ function blockText(node: Nodes): string {
+   return "alt" in node ? (node.alt ?? "") : " ";
+ }
+ 
++// A stream update keeps the other message objects, so their replies need no second parse.
++const sections = new WeakMap<object, ReturnType<typeof answerSection> | null>();
++
+ function answerSection(markdown: string) {
+   if (!markdown.includes(ORCHESTRATOR_ANSWER_HEADER)) return null;
+   // Remark's position offsets exclude a leading BOM.
+@@ -307,7 +310,11 @@ export function reconcileAnswerRecords(
+     if (run.threadId !== threadId || run.status !== "completed") continue;
+     const reply = finalReplies.get(run.id);
+     if (!reply || reply.streaming) continue;
+-    const section = answerSection(reply.text);
++    let section = sections.get(reply);
++    if (section === undefined) {
++      section = answerSection(reply.text) ?? null;
++      sections.set(reply, section);
++    }
+     if (!section) continue;
+     const request = changes.get(section.requestId) ?? scoped.get(section.requestId);
+     if (!request || request.kind === "dismissed") continue;

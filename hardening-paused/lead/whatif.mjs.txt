@@ -1,0 +1,10 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+const S='/tmp/claude-0/s/383164708477/scratchpad/ci/';const d=JSON.parse(fs.readFileSync(S+'rev.json'));const glob=new Set(d.global);
+const git=(...a)=>execFileSync('git',a,{cwd:'/home/user/Jones-Code',encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();
+const runs={};for(const l of fs.readFileSync(S+'alljobs.txt','utf8').trim().split('\n')){const [id,,run,sha]=l.split(' ');let p;try{p=JSON.parse(fs.readFileSync(S+'plans/'+id+'.json','utf8'))}catch{continue}const r=runs[run]??={sha,reused:0,planned:0};r.reused+=p.reused;r.planned+=p.planned;if(p.producer)r.prod=p.producer.commit}
+const noExports=(c,f)=>{const j=JSON.parse(git('show',c+':'+f));delete j.exports;return JSON.stringify(j)};
+let a=0,b=0,n=0;for(const [run,r] of Object.entries(runs)){if(!r.prod)continue;try{git('cat-file','-e',r.sha)}catch{try{git('fetch','-q','--depth=1','origin',r.sha)}catch{console.log(run,'no head');continue}}
+ const files=git('diff','--no-renames','--name-only',r.prod,r.sha).split('\n');const g=files.filter(f=>glob.has(f));const all=new Set(),less=new Set();const pk=[];
+ for(const f of files){const s=d.rev[f]||[];const only=f.endsWith('package.json')&&s.length&&(()=>{try{return noExports(r.prod,f)===noExports(r.sha,f)}catch{return false}})();if(only)pk.push(f);for(const t of s){all.add(t);if(!only)less.add(t)}}
+ console.log(run,'actual reused',r.reused+'/'+r.planned,'| predicted reuse now',g.length?0:d.ok-all.size,'| with exports ignored',g.length?0:d.ok-less.size,g.length?'global:'+g.slice(0,3):'',pk.map(x=>x.split('/')[1]).join(','));if(!g.length){a+=d.ok-all.size;b+=d.ok-less.size;n++}}
+console.log({runs:n,avgNow:a/n,avgAfter:b/n,eligible:d.ok});

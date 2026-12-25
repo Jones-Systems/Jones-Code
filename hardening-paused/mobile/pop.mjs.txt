@@ -1,0 +1,16 @@
+import * as FS from "node:fs"; import * as P from "node:path";
+const root=process.argv[2];
+const { serverInputs } = await import(root+"/scripts/jones/ci/server-result-inputs.mjs");
+const inputs = serverInputs(root);
+const tests=FS.globSync("**/*.test.{ts,tsx,cts,mts}",{cwd:root+"/apps/server",exclude:(n)=>n==="node_modules"||n==="dist"}).sort();
+let eligible=0; const lost=new Map(); const reasons=new Map(); const pkgText=new Map();
+const text=new Map(); const read=(f)=>{ if(!text.has(f)){ try{ text.set(f, FS.statSync(P.join(root,f)).isFile()&&/\.[cm]?[jt]sx?$/.test(f)?FS.readFileSync(P.join(root,f),"utf8"):""); }catch{ text.set(f,""); } } return text.get(f); };
+const names=new Map(); for(const m of FS.globSync("packages/*/package.json",{cwd:root})){ const j=JSON.parse(FS.readFileSync(P.join(root,m),"utf8")); names.set(j.name,{m,exports:j.exports??{}}); }
+for(const t of tests){ const r=inputs.inspect(t.split(P.sep).join("/")); if(!r.eligible){ const k=r.reason.split(":")[0]; reasons.set(k,(reasons.get(k)??0)+1); continue;} eligible++;
+ const paths=new Set(r.paths());
+ for(const f of r.runtime()){ if(f.includes("#")) continue; for(const m of read(f).matchAll(/["'`](@t3tools\/[a-z0-9-]+)((?:\/[\w@.+*-]+)*)["'`]/g)){ const p=names.get(m[1]); if(!p) continue; const sub="."+m[2]; if(!Object.hasOwn(p.exports,sub)) { if(sub!==".") {const k="NOEXPORT "+m[1]+m[2]+" in "+f; lost.set(k,(lost.get(k)??new Set()).add(t));} continue; } if(!paths.has(p.m+"#exports:"+sub)&&!paths.has(p.m)){ const k=m[1]+m[2]+" in "+f; lost.set(k,(lost.get(k)??new Set()).add(t)); } } }
+ // whole manifest still in digest?
+ for(const n of names.values()) if(paths.has(n.m)) pkgText.set(n.m,(pkgText.get(n.m)??0)+1);
+}
+console.log({tests:tests.length,eligible},Object.fromEntries(reasons)); console.log("whole manifests kept",Object.fromEntries(pkgText));
+for(const [k,v] of lost) console.log(v.size,k,[...v][0]);

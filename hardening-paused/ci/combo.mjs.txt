@@ -1,0 +1,8 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';import {createRequire} from 'node:module';
+const R='/home/user/wt/ci';const require=createRequire(R+'/x.js');const {select}=require(R+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(R+'/.github/scripts/ci-changes.cjs');const pk=readWorkspace();
+const git=(...a)=>execFileSync('git',a,{cwd:R,encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();console.error=()=>{};
+const c={},why={};let n=0;for(const o of JSON.parse(fs.readFileSync('parsed.json'))){if(!o.base)continue;let mb;try{mb=git('merge-base',o.base,o.head)}catch{continue}
+const f=git('diff','--no-renames','--name-only',mb,o.head).split('\n');const s=select(f,pk);const k=['test_server','test_web','test_mobile','test_desktop','rust','release_smoke','build','typecheck'].filter(x=>s[x]).join('+')||'none';c[k]=(c[k]??0)+1;n++;
+ // which single files cause everything/release_smoke
+ for(const x of f){const one=select([x],pk);if(one.release_smoke)why[x.replace(/[^/]+$/,'')]=(why[x.replace(/[^/]+$/,'')]??0)+1}}
+console.log(n,Object.entries(c).sort((a,b)=>b[1]-a[1]));console.log(Object.entries(why).sort((a,b)=>b[1]-a[1]).slice(0,25));

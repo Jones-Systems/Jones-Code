@@ -1,0 +1,186 @@
+import appCss from "../index.css?inline";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import * as shelfHooks from "../state/olderSettledShelf";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { LocalApi } from "@t3tools/contracts/ipc";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+import { useState, Profiler } from "react";
+
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
+import { openCommandPalette } from "../commandPaletteBus";
+import { DraftId, useComposerDraftStore } from "../composerDraftStore";
+import { makeThreadFixture } from "../test-fixtures";
+import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useNowMinute } from "../hooks/useNowMinute";
+import { useNowSecond } from "../hooks/useNowSecond";
+import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
+import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+import {
+  ORIGINAL_SIDEBAR_APPEARANCE,
+  SIDEBAR_APPEARANCE_STORAGE_KEY,
+} from "../jones/sidebarAppearance/model";
+import {
+  type SidebarServer,
+  useSidebarServers,
+} from "../jones/navigation/sidebarServerCapabilities";
+import { I18nProvider } from "../i18n/I18nProvider";
+import {
+  readThreadShell,
+  useProjects,
+  useQuietThreadShells,
+  readEnvironmentServerConfigLoaded,
+  readEnvironmentSupportsSettlement,
+} from "../state/entities";
+import { projectFaviconUrlAtom } from "../state/assets";
+import {
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+  useConnectedEnvironmentIds,
+} from "../state/environments";
+import { ensureEnvironmentScope, readEnvironmentScope } from "../state/session";
+import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { useThreadRunningTerminalIds } from "../state/terminalSessions";
+import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { useThreadSelectionStore } from "../threadSelectionStore";
+import { useUiStateStore } from "../uiStateStore";
+import type { Project } from "../types";
+import Sidebar from "./Sidebar";
+import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
+import { SharedTooltipProvider } from "./ui/shared-tooltip";
+import { SidebarProvider, useSidebar } from "./ui/sidebar";
+import { readLocalApi } from "../localApi";
+import { createWorkspaceFocusController } from "../lib/workspaceFocus";
+import { workspaceAreaProps } from "../lib/workspaceFocus";
+
+vi.mock(import("../state/olderSettledShelf"), async (original) => {
+  const actual = await original();
+  return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
+});
+vi.mock("../state/assets", { spy: true });
+vi.mock("@t3tools/client-runtime/state/thread-sort", { spy: true });
+vi.mock("../state/entities", { spy: true });
+vi.mock("../jones/navigation/sidebarServerCapabilities", { spy: true });
+vi.mock("../state/environments", { spy: true });
+vi.mock("../jones/navigation/steadySidebar", () => ({
+  useSteadySidebarThreads: () => useQuietThreadShells(),
+  sidebarRowsAreHeld: () => false,
+}));
+vi.mock("../hooks/useHandleNewThread", { spy: true });
+vi.mock("../hooks/useNowMinute", { spy: true });
+vi.mock("../hooks/useNowSecond", { spy: true });
+vi.mock("../hooks/useThreadRouteTarget", { spy: true });
+vi.mock("./sidebar/SidebarThreadRow", { spy: true });
+vi.mock("../state/session", { spy: true });
+vi.mock("../state/use-orchestration-command", { spy: true });
+vi.mock("../localApi", { spy: true });
+vi.mock("../state/terminalSessions", { spy: true });
+vi.mock(import("../state/server"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
+  // The desktop defaults: holding Mod alone already matches a thread jump.
+  const keybindings = compileResolvedKeybindingsConfig([
+    { key: "mod+1", command: "thread.jump.1" },
+    { key: "mod+2", command: "thread.jump.2" },
+    { key: "mod+shift+[", command: "thread.previous" },
+  ]);
+  return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
+});
+vi.mock("../commandPaletteBus", () => ({
+  openCommandPalette: vi.fn(),
+  isCommandPaletteOpen: () => false,
+}));
+vi.mock("./sidebar/SidebarChrome", () => ({
+  SidebarChromeHeader: () => null,
+  SidebarChromeFooter: () => null,
+}));
+
+function project(id: string): Project {
+  return {
+    id: ProjectId.make(id),
+    environmentId: EnvironmentId.make("local"),
+    title: id,
+    workspaceRoot: `/projects/${id}`,
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    scripts: [],
+  };
+}
+
+
+function shell(projectId: ProjectId, index: number, total: number): EnvironmentThreadShell {
+  const at = new Date(Date.now() - index * 60_000).toISOString();
+  const settled = index >= total / 3;
+  return {
+    ...makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make(`thread-${index}`),
+      projectId,
+      title: `Thread ${index}`,
+      createdAt: at,
+      updatedAt: at,
+      latestUserMessageAt: at,
+      lastVisitedAt: at,
+      latestRun: {
+        runId: RunId.make(`run-${index}`),
+        status: index % 5 === 0 && !settled ? "running" : "completed",
+        assistantMessageId: null,
+        requestedAt: at,
+        startedAt: at,
+        completedAt: index % 5 === 0 && !settled ? null : at,
+      } as never,
+    }),
+    runtime: null,
+    ...(settled ? { settledOverride: "settled" as const, settledAt: at } : {}),
+  };
+}
+
+describe("PERF idle sidebar", () => {
+  it.each([60, 300, 900])("idle seconds with %i threads", async (total) => {
+    const activeProject = project("active");
+    const threads = Array.from({ length: total }, (_, index) => shell(activeProject.id, index, total));
+    vi.mocked(useNowMinute).mockReturnValue(new Date().toISOString().slice(0, 16));
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    let commits = 0;
+    let ms = 0;
+    await using screen = await render(
+      <SidebarProvider>
+        <Profiler id="s" onRender={(_id, _phase, actual) => { commits++; ms += actual; }}>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </Profiler>
+      </SidebarProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 2500));
+    vi.mocked(useQuietThreadShells).mockClear();
+    vi.mocked(useThreadRunningTerminalIds).mockClear();
+    commits = 0; ms = 0;
+    await new Promise((r) => setTimeout(r, 6000));
+    throw new Error(`PERF threads=${total} rows=${screen.container.querySelectorAll("[data-sidebar-row]").length} sidebarRenders=${vi.mocked(useQuietThreadShells).mock.calls.length} rowRenders=${vi.mocked(useThreadRunningTerminalIds).mock.calls.length} commits=${commits} renderMs=${ms.toFixed(1)} in 6s TEXT=${screen.container.textContent?.slice(0,300)}`);
+  }, 60_000);
+});

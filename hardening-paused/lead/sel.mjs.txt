@@ -1,0 +1,3 @@
+import fs from 'node:fs';
+const rows=[];for(const f of fs.readdirSync('runs')){const d=JSON.parse(fs.readFileSync('runs/'+f));let tot=0;const names=[];for(const j of d.jobs){if(!j.started_at||!j.completed_at||j.conclusion==='skipped')continue;const r=(new Date(j.completed_at)-new Date(j.started_at))/1000;tot+=r;names.push(j.name+':'+j.conclusion[0]+r)}rows.push([f,d.jobs[0]?.head_branch,Math.round(tot/60)+'min',names.length].join(' '))}
+console.log(rows.join('\n'));

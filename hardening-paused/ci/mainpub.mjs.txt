@@ -1,0 +1,6 @@
+import {execFileSync} from 'node:child_process';
+const R='/home/user/wt/ci';const git=(...a)=>execFileSync('git',a,{cwd:R,encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();
+const isInput=f=>/(^|\/)package\.json$/.test(f)&&!f.startsWith('.repos/')||/^(pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs)$/.test(f)||f.startsWith('patches/')||/^apps\/mobile\/modules\//.test(f);
+const show=(c,f)=>{try{return git('show',c+':'+f)}catch{return null}};const noExp=t=>{const j=JSON.parse(t);delete j.exports;return JSON.stringify(j)};
+let tot=0,exp=0;for(const l of git('log','--first-parent','--since=2026-12-22','--format=%h %cI %s','origin/main').split('\n')){const c=l.split(' ')[0];let f;try{f=git('diff','--no-renames','--name-only',c+'^1',c).split('\n').filter(isInput)}catch{continue}if(!f.length)continue;tot++;const real=f.filter(x=>!x.endsWith('package.json')||x.startsWith('apps/mobile/modules/')||(()=>{const a=show(c+'^1',x),b=show(c,x);return a===null||b===null||noExp(a)!==noExp(b)})());if(!real.length)exp++;console.log(l.slice(0,90),'|',real.length?'REAL '+real.slice(0,2):'EXPORTS ONLY '+f.join(','))}
+console.log({merges:tot,exportsOnly:exp});

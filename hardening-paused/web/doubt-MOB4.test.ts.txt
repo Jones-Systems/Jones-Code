@@ -1,0 +1,140 @@
+import { generateSpreadPinOrderKeys } from "@t3tools/shared/pinOrderKey";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { buildThreadListItems } from "@t3tools/client-runtime/state/thread-list";
+import { threadOrderAfterMove } from "@t3tools/client-runtime/state/thread-order";
+import { expect, it } from "vite-plus/test";
+
+import { makeThreadShellFixture } from "../../test-fixtures";
+import { buildThreadListRowItems } from "../threads/threadList";
+import { threadListRowsAreEqual } from "../../jones/threadList/rows";
+import { mobileWorkstreamMoveDestination, projectMobileWorkstreamList } from "./listProjection";
+
+const NOW = "2026-06-02T00:00:00.000Z";
+const environmentId = EnvironmentId.make("environment-1");
+const thread = (id: string) => makeThreadShellFixture({ environmentId, id: ThreadId.make(id), title: id });
+const key = (item: EnvironmentThreadShell) => JSON.stringify([item.environmentId, item.id]);
+const order = (t: EnvironmentThreadShell) => `${t.environmentId}:${t.id}`;
+const build = (threads: readonly EnvironmentThreadShell[], all: readonly EnvironmentThreadShell[]) => {
+  const reorder = new Set([environmentId]);
+  const native = buildThreadListRowItems({
+    ...buildThreadListItems({ threads, environmentId: null, searchQuery: "", now: NOW }),
+    pendingTasks: [],
+    pinReorderEnvironmentIds: reorder,
+    activeReorderEnvironmentIds: reorder,
+  }).map((item) => (item.type === "list-thread" ? { ...item, canMoveUp: true, canMoveDown: true } : item));
+  return projectMobileWorkstreamList(native, {
+    enabled: true,
+    groups: [{ key: "w", name: "W", color: "#123456", threadKeys: new Set(all.map(key)) }],
+    collapsedKeys: new Set(),
+    secondaryLabelsByKey: new Map(),
+  });
+};
+const rowOf = (items: ReturnType<typeof build>, t: EnvironmentThreadShell) =>
+  items.find((item) => item.type === "list-thread" && item.item.thread.id === t.id)!;
+const shown = (items: ReturnType<typeof build>) =>
+  items.flatMap((item) => (item.type === "list-thread" ? [String(item.item.thread.id)] : []));
+
+it("MOB4 a row kept by the list acts on the list as it is now", () => {
+  const all = ["a", "b", "c", "d"].map(thread);
+  const before = build(all, all);
+  const ids = shown(before);
+  const byId = (id: string) => all.find((t) => String(t.id) === id)!;
+  const [first, second, third, last] = ids.map(byId) as [EnvironmentThreadShell, EnvironmentThreadShell, EnvironmentThreadShell, EnvironmentThreadShell];
+  // `second` settles or is deleted, so it leaves the group.
+  const after = build(all.filter((t) => t !== second), all);
+  process.stderr.write(`before ${ids.join()} after ${shown(after).join()}\n`);
+  // The list only draws a row again when this is false, so `third` keeps its first handler.
+  expect(threadListRowsAreEqual(rowOf(before, third), rowOf(after, third))).toBe(true);
+  const live = [first, third, last].map(order);
+  const stale = mobileWorkstreamMoveDestination(before, third, "up")!;
+  const current = mobileWorkstreamMoveDestination(after, third, "up")!;
+  process.stderr.write(`stale handler -> ${JSON.stringify(threadOrderAfterMove(live, order(third), stale))}\n`);
+  process.stderr.write(`fresh handler -> ${JSON.stringify(threadOrderAfterMove(live, order(third), current))}\n`);
+  expect(threadOrderAfterMove(live, order(third), stale)).toEqual([third, first, last].map(order));
+});
+
+it("MOB4b after one thread moves up, the next one's Move up lands in the wrong place", () => {
+  const all = ["a", "b", "c", "d"].map(thread);
+  const before = build(all, all);
+  const byId = (id: string) => all.find((t) => String(t.id) === id)!;
+  const [a, b, c, d] = shown(before).map(byId) as [EnvironmentThreadShell, EnvironmentThreadShell, EnvironmentThreadShell, EnvironmentThreadShell];
+  // The user moves the second thread up. The projection keeps the native list order, so use it as shown.
+  const swap = (items: ReturnType<typeof build>) => {
+    const rows = [...items];
+    const i = rows.indexOf(rowOf(items, a));
+    const j = rows.indexOf(rowOf(items, b));
+    // Position flags follow the new places, as projectMobileWorkstreamList sets them.
+    rows[i] = { ...rowOf(items, b), canMoveUp: false, canMoveDown: true } as never;
+    rows[j] = { ...rowOf(items, a), canMoveUp: true, canMoveDown: true } as never;
+    return rows;
+  };
+  const after = swap(before) as ReturnType<typeof build>;
+  expect(threadListRowsAreEqual(rowOf(before, c), rowOf(after, c))).toBe(true);
+  const live = [b, a, c, d].map(order);
+  const stale = threadOrderAfterMove(live, order(c), mobileWorkstreamMoveDestination(before, c, "up")!);
+  const fresh = threadOrderAfterMove(live, order(c), mobileWorkstreamMoveDestination(after, c, "up")!);
+  process.stderr.write(`shown ${JSON.stringify(live)}\nstale ${JSON.stringify(stale)}\nfresh ${JSON.stringify(fresh)}\n`);
+  expect(stale).toEqual(fresh);
+});
+import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
+import { computeThreadMoveAvailability, createPendingThreadOrder, createThreadMovePlanner, reconcilePendingThreadOrder } from "@t3tools/client-runtime/state/thread-order";
+import { useStableCallback as _unused } from "../../lib/useStableCallback";
+
+// Same steps as useThreadList, with the real pending order.
+const real = (threads: readonly EnvironmentThreadShell[], pendingOrder: any = null) => {
+  const env = new Set([environmentId]);
+  const ordered = getThreadListOrderedSection({ threads, section: "active", pendingOrder, now: NOW, queuedThreadKeys: new Set() } as never) as readonly EnvironmentThreadShell[];
+  const moveAvailability = computeThreadMoveAvailability({ allThreads: threads, section: "active", pendingOrder, reorderableEnvironmentIds: pendingOrder ? new Set() : env, ordered });
+  const native = buildThreadListRowItems({
+    ...buildThreadListItems({ threads, environmentId: null, searchQuery: "", now: NOW, pendingOrder }),
+    pendingTasks: [], pinReorderEnvironmentIds: env, activeReorderEnvironmentIds: env, moveAvailability,
+  });
+  const items = projectMobileWorkstreamList(native, { enabled: true, groups: [{ key: "w", name: "W", color: "#123456", threadKeys: new Set(threads.map(key)) }], collapsedKeys: new Set(), secondaryLabelsByKey: new Map() });
+  return { items, ordered };
+};
+/** Redraws a row only as the list does: when itemsAreEqual says the row changed. */
+function listOf(threads: readonly EnvironmentThreadShell[], id: string) {
+  const cell = { row: undefined as any, handlerItems: undefined as any, draws: 0 };
+  const commit = (next: ReturnType<typeof real>) => {
+    const row = next.items.find((item) => item.type === "list-thread" && String(item.item.thread.id) === id)!;
+    if (!cell.row || !threadListRowsAreEqual(cell.row, row)) { cell.row = row; cell.handlerItems = next.items; cell.draws++; }
+    return next;
+  };
+  commit(real(threads));
+  return { cell, commit };
+}
+const keyed = (id: string, k: string, extra: object = {}) => ({ ...thread(id), activeOrderKey: k, ...extra }) as EnvironmentThreadShell;
+const result = (cell: any, now: ReturnType<typeof real>, t: EnvironmentThreadShell) => {
+  const f = (items: any) => { const d = mobileWorkstreamMoveDestination(items, t, "up"); return d === null ? "null destination" : JSON.stringify(threadOrderAfterMove(now.ordered.map(order), order(t), d))?.replaceAll("environment-1:", "") ?? "no move"; };
+  return `kept handler -> ${f(cell.handlerItems)} | current -> ${f(now.items)} | draws of c ${cell.draws}`;
+};
+it("DOUBT real builders", () => {
+  const out: string[] = [];
+  const ks = generateSpreadPinOrderKeys(4); const a = keyed("a", ks[0]!), b = keyed("b", ks[1]!), c = keyed("c", ks[2]!), d = keyed("d", ks[3]!);
+  const all = [a, b, c, d];
+  out.push("start " + shown(real(all).items).join());
+  { // own Move up of b on this phone, pending order included
+    const list = listOf(all, "c");
+    const ordered = real(all).ordered;
+    const assignments = createThreadMovePlanner({ allThreads: all, ordered, section: "active", reorderableEnvironmentIds: new Set([environmentId]) })(order(b), "up")!;
+    const pending = createPendingThreadOrder({ section: "active", ordered, movedId: order(b), direction: "up", assignments });
+    list.commit(real(all, pending));
+    const moved = all.map((t) => { const x = assignments.find((e) => e.id === order(t)); return x ? { ...t, activeOrderKey: x.orderKey } as EnvironmentThreadShell : t; });
+    list.commit(real(moved, pending));
+    const now = list.commit(real(moved));
+    out.push(`own move: writes ${assignments.map((x) => x.id.split(":")[1])}, shown ${shown(now.items)}; ${result(list.cell, now, c)}`);
+    const other = listOf(all, "c");
+    const now2 = other.commit(real(moved));
+    out.push(`same move made on another device: shown ${shown(now2.items)}; ${result(other.cell, now2, c)}`);
+  }
+  { // b settles
+    const list = listOf(all, "c");
+    const after = all.map((t) => t === b ? { ...b, settledOverride: "settled", settledAt: NOW } as EnvironmentThreadShell : t);
+    const now = list.commit(real(after));
+    out.push(`b settles: shown ${shown(now.items)}; ${result(list.cell, now, c)}`);
+    const now3 = list.commit(real([a, c, d]));
+    out.push(`b removed: shown ${shown(now3.items)}; ${result(list.cell, now3, c)}`);
+  }
+  throw new Error("OUT\n" + out.join("\n"));
+});

@@ -1,0 +1,55 @@
+--- a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx
++++ b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx
+@@ -3904,3 +3904,52 @@
+     expect(mocks.savedTarget).toEqual(newTarget);
+   });
+ });
++
++describe("DOUBT", () => {
++  const blockedOutput = compactT3McpToolOutput("t3_thread_send", {
++    isError: true,
++    content: [{ type: "text", text: JSON.stringify({ _tag: "OrchestratorMcpFailure", code: "orchestration_error", deliveryDisposition: "destination_unreachable", message: "Laptop is unreachable" }) }],
++  });
++  const heldOutput = compactT3McpToolOutput("t3_thread_send", {
++    isError: true,
++    content: [{ type: "text", text: JSON.stringify({ _tag: "OrchestratorMcpFailure", code: "remote_admission_pending", message: "Waiting for approval" }) }],
++  });
++  function setup() {
++    dispatcherReceiptFixture(routedTarget);
++    const origin = mocks.origin!;
++    const run = { ...(origin.runs[0] as OrchestrationV2Run), status: "completed" as const };
++    const message = origin.messages![0]!;
++    const base = { ...origin, runtimeRequests: [], runs: [run], turnItems: [] };
++    const record: DispatcherRecovery = {
++      ...target, messageId: message.id, routingRequestId: "routing-request", text: "Route a request",
++      attachmentNames: [], attachments: [], attachmentIds: [], runId: run.id, terminalStatus: "completed",
++    } as DispatcherRecovery;
++    const item = origin.turnItems[0]!;
++    return { base, run, record, item };
++  }
++  it.each([["held", heldOutput], ["unreachable", blockedOutput]] as const)("DOUBT later run %s", async (_name, output) => {
++    const { base, run, record, item } = setup();
++    mocks.origin = base as never;
++    mocks.recoveries = [record];
++    mocks.dispatcherSlot = readySlot;
++    using screen = mountScreen();
++    await act(async () => {});
++    const before = screen.container.textContent;
++    const later = { ...run, id: RunId.make("later-run"), userMessageId: MessageId.make("answer-message"), ordinal: 2 };
++    mocks.origin = { ...base, runs: [run, later], turnItems: [{ ...item, runId: later.id, input: { ...routedTarget, clientRequestId: "routing-request:send" }, output }] } as never;
++    screen.render();
++    await act(async () => {});
++    throw new Error("OUT before=" + before + " || after=" + screen.container.textContent + " || saved=" + JSON.stringify(mocks.recoveries[0]));
++  });
++  it("DOUBT rolled back", async () => {
++    const { base, run, record } = setup();
++    mocks.origin = base as never;
++    mocks.recoveries = [record];
++    using screen = mountScreen();
++    await act(async () => {});
++    mocks.origin = { ...base, runs: [{ ...run, status: "rolled_back" }] } as never;
++    screen.render();
++    await act(async () => {});
++    throw new Error("OUT rolled=" + screen.container.textContent + " || saved=" + JSON.stringify(mocks.recoveries[0]));
++  });
++});

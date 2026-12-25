@@ -1,0 +1,11 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+const strip=s=>s.replace(/^\S+Z /,'');
+const rows=fs.readFileSync('runs.tsv','utf8').trim().split('\n').map(l=>l.split('\t'));
+const out=[];
+for(const [id,ev,att,branch,sha,st,con,cr] of rows){const p='logs/'+id+'.txt';if(!fs.existsSync(p))continue;const t=fs.readFileSync(p,'utf8');
+ const m=t.match(/Exact PR diff ([0-9a-f]{40})\.\.([0-9a-f]{40})/);const fb=t.match(/Z (Full fallback: .*|Same-head.*)/);
+ const every=[...t.matchAll(/Runs everything: (.*)/g)].map(x=>x[1].trim());
+ out.push({id,branch,sha,con,cr,base:m?.[1],head:m?.[2],fallback:fb?.[1],every});}
+fs.writeFileSync('parsed.json',JSON.stringify(out));
+const c={};for(const o of out){const k=o.base?(o.every.length?'exact+everything':'exact'):(o.fallback??'none');c[k]=(c[k]??0)+1}
+console.log(out.length,c);const e={};for(const o of out)for(const f of o.every)e[f]=(e[f]??0)+1;console.log(Object.entries(e).sort((a,b)=>b[1]-a[1]).slice(0,40));

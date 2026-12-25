@@ -1,0 +1,17 @@
+set -e
+rm -rf "$1"; mkdir -p "$1"; cd "$1"; git init -q -b main .; git config user.email a@b; git config user.name x; git config commit.gpgsign false
+c(){ git add -A; git commit -qm "$1"; git rev-parse HEAD; }
+echo 1 > keep; echo base > X; echo a > server; echo a > web; M0=$(c m0)
+# main: M1 sets X=pr value ; M2 sets it back
+echo pr > X; echo b > web; M1=$(c m1)
+echo base > X; M2=$(c m2)
+git checkout -q -b pr $M0; echo pr > X; echo b > server; H=$(c h)
+m(){ git checkout -q --detach $1; git merge -q --no-ff -m merge $H; git rev-parse HEAD; }
+echo "case A: event base.sha=M1, GitHub merged onto M2 (9 of 40 real runs have a newer first parent)"
+G=$(m $M2)
+echo " today  base.sha..head :" $(git diff --no-renames --name-only $M1 $H)
+echo " fix    HEAD^1..HEAD   :" $(git diff --no-renames --name-only $G^1 $G)
+echo " wrong  HEAD^1..HEAD^2 :" $(git diff --no-renames --name-only $G^1 $G^2)
+echo "case B: PR change already on main (event base = M1, merge onto M1)"
+git checkout -q -b pr2 $M0; echo pr > X; H=$(c h2); G=$(m $M1)
+echo " today:" $(git diff --no-renames --name-only $M1 $H) "| fix: [$(git diff --no-renames --name-only $G^1 $G)]"

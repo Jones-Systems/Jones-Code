@@ -1,0 +1,14 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+const d=JSON.parse(fs.readFileSync(process.argv[2]));const rev=new Map(Object.entries(d.rev).map(([k,v])=>[k,new Set(v)]));const glob=new Set(d.global);
+const git=(...a)=>execFileSync('git',a,{cwd:'/home/user/Jones-Code',encoding:'utf8',maxBuffer:1e9}).trim();
+const log=git('log','--first-parent','--format=%h','-n','150','origin/main').split('\n');
+let n=0,g=0;const gcount={},lost=[];const only={};
+for(const c of log){let ok=1;try{execFileSync('git',['cat-file','-e',c+'^1'],{cwd:'/home/user/Jones-Code',stdio:'ignore'})}catch{ok=0}if(!ok)break;const files=git('diff','--no-renames','--name-only',c+'^1',c).split('\n').filter(Boolean);if(!files.length)continue;n++;
+ const gh=files.filter(f=>glob.has(f));if(gh.length){g++;for(const f of gh)gcount[f]=(gcount[f]||0)+1;lost.push(d.ok);continue}
+ const inv=new Set();const by=[];for(const f of files){const s=rev.get(f);if(s){by.push([f,s.size]);for(const t of s)inv.add(t)}}
+ lost.push(inv.size);
+ if(inv.size>300){const pk=by.filter(([f])=>f.endsWith('package.json'));const noPk=new Set();for(const [f] of by)if(!f.endsWith('package.json'))for(const t of rev.get(f))noPk.add(t);
+  const top=by.sort((a,b)=>b[1]-a[1])[0];only[top[0]]=(only[top[0]]||0)+1;if(pk.length&&noPk.size<inv.size/2)only['*pkgjson-dominant']=(only['*pkgjson-dominant']||0)+1}
+}
+lost.sort((a,b)=>a-b);console.log({merges:n,eligible:d.ok,globalInvalidations:g,gcount,medianInvalidated:lost[n>>1],p75:lost[Math.floor(n*.75)],over300:lost.filter(x=>x>300).length,none:lost.filter(x=>x===0).length});
+console.log(Object.entries(only).sort((a,b)=>b[1]-a[1]).slice(0,20));

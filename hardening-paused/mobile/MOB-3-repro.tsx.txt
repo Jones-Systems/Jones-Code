@@ -1,0 +1,23 @@
+
+describe("MOB-3 repro", () => {
+  it("MOB3 an answered clarification does not leave its old dispatcher in the list", async () => {
+    mocks.savedTarget = newTarget;
+    mocks.replies = [
+      {
+        ...target,
+        requestId: "old-request" as never,
+        questionId: "old-question",
+        originalMessageId: "old-message" as never,
+        routingRequestId: "old-routing",
+        text: "Use main.",
+        commandId: CommandId.make("old-command"),
+        state: "accepted",
+      },
+    ];
+    using screen = mountScreen();
+    expect(screen.container.textContent).not.toContain("Other dispatcher requests and drafts");
+    process.stderr.write("LIST: " + screen.container.textContent + "\n");
+    await act(async () => button(screen.container, "Dispatcher")?.click());
+    process.stderr.write("OPENED: " + screen.container.textContent + "\n");
+  });
+});

@@ -1,0 +1,232 @@
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { test } = require("node:test");
+const { readWorkspace } = require("/home/user/wt/runtime/.github/scripts/ci-changes.cjs");
+const { requiresFullQualification, select } = require("/home/user/wt/runtime/scripts/jones/ci/linux-changes.cjs");
+const {
+  CANONICAL_REPOSITORY,
+  REPLAYED_GATES,
+  SCOPE_GATES,
+  applyMainTreeReplay,
+  buildTestedTreeMarker,
+  evaluateMainTreeReplay,
+  markerName,
+  parseMarkerName,
+} = require("/home/user/wt/runtime/scripts/jones/ci/main-tree-replay.cjs");
+
+const REPOSITORY = CANONICAL_REPOSITORY;
+const REPOSITORY_ID = 4242;
+const WORKFLOW = ".github/workflows/ci.yml";
+const NOW = Date.parse("2026-12-17T12:00:00.000Z");
+const hex = (digit) => digit.repeat(40);
+const MERGE = hex("a");
+const BASE = hex("b");
+const HEAD = hex("c");
+const TREE = hex("d");
+const BLOB = hex("e");
+const OTHER = hex("f");
+
+/**
+ * A fake git and Actions API for one main push. `change` edits the world before it is served;
+ * every request is recorded so a test can prove a refusal stopped before asking for more.
+ */
+function world(change = (w) => w) {
+  const w = {
+    commit: `tree ${TREE}\nparent ${BASE}\nparent ${HEAD}\nauthor a <a> 1 +0000\n\nMerge pull request #7\n`,
+    head: MERGE,
+    blobs: { [MERGE]: BLOB, [BASE]: BLOB },
+    diff: "apps/server/src/a.ts\0docs/b.md\0",
+    pulls: [
+      {
+        number: 7,
+        state: "closed",
+        merged_at: "2026-12-17T11:00:00Z",
+        merge_commit_sha: MERGE,
+        base: { ref: "main", repo: { full_name: REPOSITORY, id: REPOSITORY_ID } },
+        head: { sha: HEAD, repo: { full_name: REPOSITORY, id: REPOSITORY_ID, fork: false } },
+      },
+    ],
+    oracleRuns: [
+      {
+        id: 700,
+        run_attempt: 2,
+        event: "schedule",
+        head_sha: BASE,
+        head_branch: "main",
+        path: ".github/workflows/jones-nightly-oracle.yml",
+        status: "completed",
+        conclusion: "success",
+        updated_at: "2026-12-17T06:40:00Z",
+        repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+        head_repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+      },
+    ],
+    oracleJobs: Array.from({ length: 8 }, (_, index) => ({
+      name: `Serial server oracle ${index + 1}`,
+      run_id: 700,
+      run_attempt: 2,
+      head_sha: BASE,
+      status: "completed",
+      conclusion: "success",
+    })),
+    prRuns: [
+      {
+        id: 900,
+        event: "pull_request",
+        head_sha: HEAD,
+        path: WORKFLOW,
+        updated_at: "2026-12-17T10:30:00Z",
+        repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+        head_repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+      },
+    ],
+    artifacts: {
+      900: [
+        {
+          name: markerName({ tree: TREE, base: BASE, scope: "full", attempt: 1 }),
+          expired: false,
+          created_at: "2026-12-17T10:40:00Z",
+          workflow_run: { id: 900, head_sha: HEAD },
+        },
+      ],
+    },
+    jobs: {
+      "900/1": [{ name: "Check", status: "completed", conclusion: "success", head_sha: HEAD }],
+    },
+    baseRuns: [
+      {
+        id: 800,
+        run_attempt: 1,
+        event: "push",
+        head_sha: BASE,
+        head_branch: "main",
+        path: WORKFLOW,
+        updated_at: "2026-12-17T09:00:00Z",
+        repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+      },
+    ],
+    baseJobs: {
+      "800/1": [{ name: "Check", status: "completed", conclusion: "success", head_sha: BASE }],
+    },
+  };
+  change(w);
+  return w;
+}
+
+function runner(w) {
+  const calls = [];
+  const run = (command, args) => {
+    calls.push([command, ...args].join(" "));
+    if (command === "git") {
+      const [verb, ...rest] = args;
+      if (verb === "rev-parse" && rest[0] === "HEAD") return `${w.head}\n`;
+      if (verb === "rev-parse") {
+        const [revision, path] = rest[0].split(":");
+        assert.equal(path, WORKFLOW);
+        if (!(revision in w.blobs)) throw new Error("unknown revision");
+        return `${w.blobs[revision]}\n`;
+      }
+      if (verb === "cat-file") {
+        assert.equal(rest[0], "commit");
+        if (rest[1] !== MERGE) throw new Error("unknown commit");
+        return w.commit;
+      }
+      if (verb === "diff") return w.diff;
+      throw new Error(`unexpected git ${args.join(" ")}`);
+    }
+    assert.equal(command, "gh");
+    assert.equal(args[0], "api");
+    const path = args[1];
+    if (path === `repos/${REPOSITORY}/commits/${MERGE}/pulls?per_page=100`)
+      return JSON.stringify(w.pulls);
+    if (
+      path ===
+      `repos/${REPOSITORY}/actions/workflows/jones-nightly-oracle.yml/runs?branch=main&status=success&per_page=5`
+    )
+      return JSON.stringify({ workflow_runs: w.oracleRuns });
+    if (path === `repos/${REPOSITORY}/actions/runs/700/attempts/2/jobs?per_page=100`)
+      return JSON.stringify({ jobs: w.oracleJobs });
+    if (path.includes("/actions/workflows/ci.yml/runs?event=pull_request&"))
+      return JSON.stringify({ workflow_runs: w.prRuns });
+    if (path.includes("/actions/workflows/ci.yml/runs?event=push&branch=main&"))
+      return JSON.stringify({ workflow_runs: w.baseRuns });
+    let match = /\/actions\/runs\/(\d+)\/artifacts\?/.exec(path);
+    if (match) return JSON.stringify({ artifacts: w.artifacts[match[1]] ?? [] });
+    match = /\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs\?/.exec(path);
+    if (match) {
+      const key = `${match[1]}/${match[2]}`;
+      const jobs = w.baseJobs[key] ?? w.jobs[key];
+      if (!jobs) throw new Error(`no such attempt ${key}`);
+      return JSON.stringify({ jobs });
+    }
+    throw new Error(`unexpected gh api ${path}`);
+  };
+  return { run, calls };
+}
+
+function push(overrides = {}) {
+  return {
+    env: {
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_REPOSITORY: REPOSITORY,
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: MERGE,
+      ...overrides.env,
+    },
+    event: {
+      ref: "refs/heads/main",
+      after: MERGE,
+      repository: {
+        full_name: REPOSITORY,
+        id: REPOSITORY_ID,
+        default_branch: "main",
+      },
+      ...overrides.event,
+    },
+  };
+}
+
+function decide(change, trigger = push()) {
+  const w = world(change);
+  const { run, calls } = runner(w);
+  const result = evaluateMainTreeReplay({ ...trigger, run, now: NOW, requiresFullQualification });
+  return { result, calls, w };
+}
+
+const FS=require('fs');
+const S=process.env.SIM;const git=(...a)=>execFileSync('git',a,{cwd:S,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+const RR='/home/user/wt/runtime';const RW=require(RR+'/.github/scripts/ci-changes.cjs');const pk=RW.readWorkspace();
+const today=require(RR+'/scripts/jones/ci/linux-changes.cjs');const fix=require(process.env.PATCHED);
+FS.rmSync(S,{recursive:true,force:true});FS.mkdirSync(S,{recursive:true});git('init','-q','-b','main','.');git('config','user.email','a@b');git('config','user.name','x');
+const put=(f,v)=>{FS.mkdirSync(S+'/'+f.replace(/[^/]+$/,''),{recursive:true});FS.writeFileSync(S+'/'+f,v)};const ci=m=>{git('add','-A');git('commit','-qm',m);return git('rev-parse','HEAD')};
+const X='apps/web/src/x.ts',Y='apps/server/src/a.ts',Z='apps/mobile/src/z.ts';
+put(X,'base\n');put(Y,'a\n');put(Z,'a\n');const M0=ci('m0');put(X,'pr\n');const M1=ci('m1: main has the same change');put(X,'base\n');put(Z,'b\n');const M2=ci('m2: main reverts it');
+git('checkout','-q','-b','pr',M0);put(X,'pr\n');put(Y,'b\n');const H=ci('pr');git('checkout','-q','--detach',M2);git('merge','-q','--no-ff','-m','merge',H);const G=git('rev-parse','HEAD');
+const repo={full_name:REPOSITORY,id:REPOSITORY_ID,default_branch:'main'};
+const ev=(base)=>({repository:repo,pull_request:{number:7,state:'open',base:{sha:base,ref:'main',repo},head:{sha:H,repo}}});
+const run=(base)=>(c,a,o={})=>c==='gh'?JSON.stringify({number:7,state:'open',base:{sha:base,ref:'main',repo},head:{sha:H,repo}}):execFileSync(c,a,{encoding:'utf8',stdio:['pipe','pipe','pipe'],...o,cwd:S});
+const on=(s)=>Object.entries(s).filter(([k,v])=>v===true).map(([k])=>k).join(' ');
+const err=console.error;console.error=()=>{};
+for(const [n,m] of [['today',today],['fix  ',fix]]){const c=m.changedPaths('pull_request',ev(M1),run(M1),REPOSITORY,'1');const s=m.select(c.files,pk);console.log('A',n,c.reason,c.files,c.serverCacheEligible,'=>',on(s))}
+// moved base rerun
+{const c=fix.changedPaths('pull_request',ev(M1),(cmd,a,o)=>cmd==='gh'?JSON.stringify({number:7,state:'open',base:{sha:M2,ref:'main',repo},head:{sha:H,repo}}):run(M1)(cmd,a,o),REPOSITORY,'2');console.log('rerun, main moved:',c.files,c.serverCacheEligible,c.reason)}
+// head is not the merge's second parent, checkout is a plain commit
+git('checkout','-q','--detach',H);{const c=fix.changedPaths('pull_request',ev(M1),run(M1),REPOSITORY,'1');console.log('not a merge:',c.files)}
+// change already on main
+git('checkout','-q','-b','pr2',M0);put(X,'pr\n');const H2=ci('pr2');git('checkout','-q','--detach',M1);git('merge','-q','--no-ff','-m','merge',H2);{const e=ev(M1);e.pull_request.head.sha=H2;const c=fix.changedPaths('pull_request',e,(cmd,a,o)=>cmd==='gh'?JSON.stringify({number:7,state:'open',base:{sha:M1,ref:'main',repo},head:{sha:H2,repo}}):run(M1)(cmd,a,o),REPOSITORY,'1');console.log('empty delta:',c.files,c.reason)}
+// B: full marker with a partial package batch, base never qualified
+const sel=today.select(['packages/shared/src/git.ts','native/resource-monitor/src/main.rs'],pk);const str=Object.fromEntries(Object.entries(sel).map(([k,v])=>[k,String(v)]));
+const w0=world();const marker=buildTestedTreeMarker({env:{GITHUB_EVENT_NAME:'pull_request',GITHUB_REPOSITORY:REPOSITORY,GITHUB_SHA:MERGE,GITHUB_RUN_ID:'900',GITHUB_RUN_ATTEMPT:'1'},event:{repository:repo,pull_request:{number:7,head:{sha:HEAD,repo},base:{ref:'main'}}},results:{linux_changes:{result:'success',outputs:str}},run:runner(w0).run});
+const {result}=decide((w)=>{w.artifacts[900][0].name=marker.name;w.baseRuns=[]});const out=applyMainTreeReplay(today.select(null,pk),result);
+const all=today.packageBatch(pk),ran=JSON.parse(str.test_packages);
+console.log('B marker',marker.payload.scope,'| base run on main: none | replay',result.replay,result.reason,'| main test_packages',out.test_packages,'| package tests run nowhere:',all.filter(x=>!ran.includes(x)).join(' '));

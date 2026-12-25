@@ -1,0 +1,8 @@
+import fs from 'node:fs';
+const jobs={},steps={};
+for(const f of fs.readdirSync('runs')){const d=JSON.parse(fs.readFileSync('runs/'+f));
+ for(const j of d.jobs){ if(j.conclusion!=='success'||!j.started_at)continue; const run=(new Date(j.completed_at)-new Date(j.started_at))/1000, q=(new Date(j.started_at)-new Date(j.created_at))/1000;
+  (jobs[j.name]??=[]).push([run,q]); for(const s of j.steps??[]){ if(s.conclusion!=='success'||!s.started_at)continue; (steps[j.name+' > '+s.name]??=[]).push((new Date(s.completed_at)-new Date(s.started_at))/1000)}}}
+const med=a=>{a=[...a].sort((x,y)=>x-y);return a[a.length>>1]};
+console.log('JOB  n  medRun  medQueue');for(const [k,v] of Object.entries(jobs).sort((a,b)=>med(b[1].map(x=>x[0]))-med(a[1].map(x=>x[0]))).slice(0,34))console.log(k.padEnd(46),v.length,med(v.map(x=>x[0])),med(v.map(x=>x[1])));
+console.log('\nSTEP n med');for(const [k,v] of Object.entries(steps).sort((a,b)=>med(b[1])-med(a[1])).slice(0,45))console.log(k.padEnd(80),v.length,med(v));

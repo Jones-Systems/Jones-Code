@@ -1,0 +1,5 @@
+const R='/home/user/wt/runtime';const {select,packageBatch}=require(R+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(R+'/.github/scripts/ci-changes.cjs');
+const {SCOPE_GATES}=require(R+'/scripts/jones/ci/main-tree-replay.cjs');
+const pk=readWorkspace();console.error=()=>{};const all=packageBatch(pk);
+const t=(f)=>{const s=select(f,pk);const b=JSON.parse(s.test_packages);console.log(JSON.stringify(f),'full marker:',SCOPE_GATES.every(g=>s[g]===true),'packages',b.length+'/'+all.length,'missing',all.filter(x=>!b.includes(x)).join(' ').slice(0,300))};
+t(['packages/shared/src/git.ts']);t(['packages/contracts/src/rpc.ts','native/resource-monitor/src/main.rs']);t(['packages/shared/src/git.ts','native/resource-monitor/src/main.rs']);t(['native/resource-monitor/src/main.rs','packages/client-runtime/src/x.ts','apps/server/src/x.ts','packages/contracts/src/x.ts']);

@@ -1,0 +1,88 @@
+diff --git a/scripts/jones/check-boundary.ts b/scripts/jones/check-boundary.ts
+index 96e6704396..1b111cd312 100644
+--- a/scripts/jones/check-boundary.ts
++++ b/scripts/jones/check-boundary.ts
+@@ -469,13 +469,18 @@ export type ImportReference = {
+   expression: string;
+ };
+ export function imports(name: string, text: string): ImportReference[] {
+-  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
++  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, false);
+   const diagnostics = (file as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] })
+     .parseDiagnostics;
+   if (diagnostics.length)
+     throw new Error(
+       `Cannot parse source ${name}: ${ts.flattenDiagnosticMessageText(diagnostics[0]!.messageText, "\n")}`,
+     );
++  // Only these words start a reference, so subtrees without one are not walked. An escaped
++  // identifier can spell `require` another way; such a file is walked whole.
++  const words = text.includes("\\u")
++    ? undefined
++    : Array.from(text.matchAll(/\b(?:import|export|require)\b/g), (match) => match.index);
+   const result: ImportReference[] = [];
+   function add(node: ts.Node | undefined, typeOnly = false) {
+     result.push({
+@@ -520,7 +525,9 @@ export function imports(name: string, text: string): ImportReference[] {
+         (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+     )
+       add(node.arguments[0]);
+-    ts.forEachChild(node, visit);
++    ts.forEachChild(node, (child) => {
++      if (!words || words.some((index) => index >= child.pos && index < child.end)) visit(child);
++    });
+   }
+   visit(file);
+   return result;
+@@ -627,9 +634,16 @@ export function checkBoundary(
+     for (const entry of fragment.tombstones) retired.add(entry);
+     for (const { from, to } of fragment.allowedImports) allowed.add(`${from}\0${to}`);
+   }
++  const ownedEntries = new Set(owned);
++  const isOwned = (name: string) => {
++    if (ownedEntries.has(name) && !name.endsWith("/")) return true;
++    for (let end = name.indexOf("/"); end >= 0; end = name.indexOf("/", end + 1))
++      if (ownedEntries.has(name.slice(0, end + 1))) return true;
++    return false;
++  };
+   // Source ancestry wins over ownership overrides: an existing upstream file cannot become an exempt directory member.
+   for (const name of upstreamPaths) {
+-    if (owns(name, owned)) throw new Error(`Jones ownership overlaps upstream source: ${name}`);
++    if (isOwned(name)) throw new Error(`Jones ownership overlaps upstream source: ${name}`);
+   }
+   for (const entry of hooks)
+     if (!upstreamPaths.has(entry) && inventory.paths[entry] !== "hook")
+@@ -640,14 +654,14 @@ export function checkBoundary(
+       !from ||
+       !to ||
+       !(upstreamPaths.has(from) || inventory.paths[from] === "hook" || hooks.has(from)) ||
+-      !(owns(to, owned) || inventory.paths[to] === "jones-owned")
++      !(isOwned(to) || inventory.paths[to] === "jones-owned")
+     )
+       throw new Error(`Invalid boundary edge: ${edge.replace("\0", " -> ")}`);
+   }
+   const categoryFor = (name: string) =>
+     hooks.has(name)
+       ? "hook"
+-      : (inventory.paths[name] ?? (owns(name, owned) ? "jones-owned" : undefined));
++      : (inventory.paths[name] ?? (isOwned(name) ? "jones-owned" : undefined));
+   for (const name of changedPaths) {
+     safePath(name);
+     const category = categoryFor(name);
+@@ -703,7 +717,7 @@ export function checkBoundary(
+     if (!sourcePattern.test(name) || !/^(?:apps|packages|scripts)\//.test(name)) continue;
+     const isUpstream =
+       upstreamPaths.has(name) || inventory.paths[name] === "hook" || hooks.has(name);
+-    const isJones = owns(name, owned) || inventory.paths[name] === "jones-owned";
++    const isJones = isOwned(name) || inventory.paths[name] === "jones-owned";
+     const contract =
+       isJones && name.startsWith("packages/contracts/src/") && !/\.(?:test|cases)\./.test(name);
+     if (!isUpstream && !contract) continue;
+@@ -711,7 +725,7 @@ export function checkBoundary(
+     function inspectTarget(target: string, reference: ImportReference) {
+       if (
+         isUpstream &&
+-        (owns(target, owned) || inventory.paths[target] === "jones-owned") &&
++        (isOwned(target) || inventory.paths[target] === "jones-owned") &&
+         !allowed.has(`${name}\0${target}`)
+       )
+         violations.push({ code: "unlisted-upstream-import", path: name, detail: target });

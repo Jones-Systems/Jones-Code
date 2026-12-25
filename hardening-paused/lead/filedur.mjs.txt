@@ -1,0 +1,3 @@
+import fs from 'node:fs';
+const agg={};for(const f of process.argv.slice(2)){const t=fs.readFileSync(f,'utf8').replace(/\x1b\[[0-9;]*m/g,'');for(const m of t.matchAll(/✓\s+(?:(\S+)\s\s?)?(\S+\.(?:test|spec)\.[cm]?tsx?) \((\d+) tests?[^)]*\) (\d+)ms/g)){(agg[(m[1]??'')+' '+m[2]]??=[]).push(+m[4])}}
+const med=a=>a.sort((x,y)=>x-y)[a.length>>1];const r=Object.entries(agg).map(([k,v])=>[k,v.length,med(v)]).sort((a,b)=>b[2]-a[2]);console.log(r.slice(0,40).map(x=>x.join(' ')).join('\n'));console.log('sum',r.reduce((a,b)=>a+b[2],0));

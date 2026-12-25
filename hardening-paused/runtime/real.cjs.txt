@@ -1,0 +1,18 @@
+const fs=require('fs');const {execFileSync}=require('child_process');const W='/tmp/claude-0/s/383164708477/scratchpad/runtime/ci';const R='/home/user/wt/runtime';
+const {select}=require(R+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(R+'/.github/scripts/ci-changes.cjs');const pk=readWorkspace();console.error=()=>{};
+const {SCOPE_GATES}=require(R+'/scripts/jones/ci/main-tree-replay.cjs');
+const git=(...a)=>execFileSync('git',['--git-dir='+W+'/m.git',...a],{encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','pipe']}).trim();
+const files=(a,b)=>git('diff-tree','-r','--no-renames','--name-only',a,b).split('\n').filter(Boolean);
+const c={n:0,notMerge:0,secondParentWrong:0,firstParentIsEventBase:0,firstParentDiffers:0,empty:0,missedFileToday:0,missedSuiteToday:0,narrower:0,fullToPart:0};
+for(const l of fs.readFileSync(W+'/merges.tsv','utf8').trim().split('\n')){const [id,base,head,g,con,branch]=l.split('\t');c.n++;
+ const p=git('rev-list','--parents','-n1',g).split(' ').slice(1);if(p.length!==2){c.notMerge++;continue}if(p[1]!==head){c.secondParentWrong++;continue}
+ p[0]===base?c.firstParentIsEventBase++:c.firstParentDiffers++;
+ const now=files(base,head),fix=files(p[0],g);if(!fix.length){c.empty++;continue}
+ const miss=fix.filter(f=>!now.includes(f));const a=select(now,pk),b=select(fix,pk);
+ const lost=Object.keys(b).filter(k=>b[k]===true&&a[k]===false&&k!=='test_web_install_rehearsal');
+ if(miss.length){c.missedFileToday++;console.log('today misses',id,branch,con,miss.length,miss.slice(0,3).join(' '),'suites missed:',lost.join()||'-')}
+ if(lost.length)c.missedSuiteToday++;
+ if(Object.keys(a).some(k=>a[k]===true&&b[k]===false))c.narrower++;
+ const F=s=>SCOPE_GATES.every(x=>s[x]);if(F(a)&&!F(b))c.fullToPart++;
+}
+console.log(c);

@@ -1,0 +1,56 @@
+import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { summarizeThreadChecklists, type ThreadChecklist } from "@t3tools/contracts/jones/threadChecklist";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+import { render } from "../../../test/render";
+
+// What a request gets when the app closes its own session under it (sleep, missed heartbeat,
+// network change): the real Effect RPC client, with a request in flight, whose scope closes.
+const cutOff = Effect.runPromise(
+  Effect.gen(function* () {
+    const group = RpcGroup.make(Rpc.make("add", { success: Schema.String }));
+    const scope = yield* Scope.make();
+    const { client } = yield* RpcClient.makeNoSerialization(group, { onFromClient: () => Effect.void }).pipe(Scope.provide(scope));
+    const fiber = yield* Effect.forkDetach((client as any).add());
+    yield* Effect.sleep(20);
+    yield* Scope.close(scope, Exit.void);
+    return AsyncResult.fromExit(yield* Fiber.await(fiber)) as any;
+  }),
+);
+vi.mock(import("./atoms"), async (original) => {
+  const actual = await original();
+  const now = "2026-12-14T19:00:00.000Z" as any;
+  const lists = [{ threadId: "t", checklistId: "default", title: "Release", revision: 1, createdAt: now, updatedAt: now,
+    items: [{ id: "a", text: "Ship it", status: "open", section: null, note: null, position: 0, createdAt: now, updatedAt: now, completedAt: null, restorePlacement: null }] }] as any;
+  return {
+    ...actual,
+    useThreadChecklist: () => ({ capabilityKnown: true, supported: true, multipleSupported: true, loading: false, failed: false, reconnecting: false, noAccess: false, canEdit: true, checklists: lists, summary: summarizeThreadChecklists(lists) }),
+    useThreadChecklistActions: () => new Proxy({}, { get: () => () => cutOff }) as any,
+  };
+});
+import ThreadChecklistPanel from "./ThreadChecklistPanel";
+
+it("WEB-4: a checklist change cut off by a reconnect is not reported as saved", async () => {
+  const cause = (await cutOff).cause;
+  await using screen = await render(<div className="h-[640px] w-[380px]"><ThreadChecklistPanel threadRef={{ environmentId: EnvironmentId.make("e"), threadId: ThreadId.make("t") }} /></div>);
+  const input = screen.getByTestId("thread-checklist-add-input");
+  await userEvent.fill(input, "Call the landlord about the lease");
+  await screen.getByTestId("thread-checklist-add-submit").click();
+  await screen.getByRole("checkbox", { name: 'Mark "Ship it" as done' }).click();
+  await new Promise((r) => setTimeout(r, 500));
+  expect({
+    cause: String(cause),
+    typed: (input.element() as HTMLInputElement).value,
+    checkedOnScreen: screen.container.querySelector("[data-checklist-checkbox]")?.getAttribute("data-checklist-checkbox"),
+    toast: document.querySelector('[data-slot="toast"]')?.textContent ?? null,
+  }).toEqual({ cause: "", typed: "Call the landlord about the lease", checkedOnScreen: "unchecked", toast: null });
+});

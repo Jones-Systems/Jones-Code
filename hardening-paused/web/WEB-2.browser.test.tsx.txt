@@ -1,0 +1,27 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import { createHashHistory } from "@tanstack/react-router";
+import { toastManager } from "../../components/ui/toast";
+import { reconcilePersonalConditions, showPersonalFailure } from "./personalNotifications";
+
+describe("WEB-2 repro", () => {
+  it("toast buttons stay inside the running app", () => {
+    const add = vi.spyOn(toastManager, "add");
+    const seen: { url: string; sameDocument: boolean; hashChange: boolean }[] = [];
+    const listener = (event: any) => {
+      seen.push({ url: event.destination.url, sameDocument: event.destination.sameDocument, hashChange: event.hashChange });
+      event.preventDefault();
+    };
+    (window as any).navigation.addEventListener("navigate", listener);
+    showPersonalFailure({ action: "assign", reason: "offline", environmentId: "studio" as never, dedupeKey: "k" });
+    (add.mock.calls[0]![0] as any).actionProps.onClick();
+    reconcilePersonalConditions({
+      environments: [{ environmentId: "studio", status: "sync_failed" } as never],
+      workstreams: [], assignmentsByThreadKey: new Map(), pendingThreadKeys: new Set(), canCreate: false,
+    });
+    (add.mock.calls[1]![0] as any).actionProps.onClick();
+    (window as any).navigation.removeEventListener("navigate", listener);
+    const location = { pathname: "/settings/connections", search: "", hash: "" };
+    const desktop = createHashHistory({ window: { ...{ history: window.history, addEventListener() {}, removeEventListener() {} }, location } as never });
+    expect({ seen, desktopRouteAfterReload: desktop.location.pathname }).toEqual({ seen: [], desktopRouteAfterReload: "/settings/connections" });
+  });
+});

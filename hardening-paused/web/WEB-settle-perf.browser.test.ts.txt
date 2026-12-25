@@ -1,0 +1,55 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
+import { createSettlementNotificationController } from "@t3tools/client-runtime/jones/settlement-notifications";
+import { it } from "vite-plus/test";
+import { createLocalStorageSettlementStore } from "./localStorageStore";
+import { env, shell, thread } from "../../../../../packages/client-runtime/src/jones/settlementNotifications/testFixtures.ts";
+
+it.each([[300, 200], [1500, 1000], [1500, 4000]])("PERF %i threads %i dismissed", async (count, dismissed) => {
+  localStorage.clear();
+  const base = 1_700_000_000_000;
+  const id = (i: number) => `0193f2c4-7f4e-7a31-9d5c-${String(i).padStart(12, "0")}`;
+  // Notices the owner already dismissed, as saveInbox leaves them.
+  const inbox = {
+    version: 1 as const,
+    entries: Array.from({ length: dismissed }, (_, i) => ({ id: `${env}:${id(i)}:${base + i}`, environmentId: env, threadId: ThreadId.make(id(i)), title: `Fix the thing number ${i} in the project`, settledAtMs: base + i, detectedAtMs: base + i, threadGone: false })),
+    acknowledged: Array.from({ length: dismissed }, (_, i) => `${env}:${id(i)}:${base + i}`),
+  };
+  createLocalStorageSettlementStore().saveInbox(JSON.stringify(inbox));
+  const threads = Array.from({ length: count }, (_, i) => thread(id(i), i >= 40 ? base + i : null, { title: `Fix the thing number ${i} in the project` }));
+  let saveMs = 0, saves = 0;
+  const inner = createLocalStorageSettlementStore();
+  const controller = createSettlementNotificationController({
+    store: {
+      ...inner,
+      saveInbox: (json) => { const t = performance.now(); try { return inner.saveInbox(json); } finally { saveMs += performance.now() - t; saves++; } },
+      saveBaseline: (e, json) => { const t = performance.now(); try { return inner.saveBaseline(e, json); } finally { saveMs += performance.now() - t; } },
+    },
+  });
+  await controller.hydrate();
+  let seq = 1;
+  controller.observe(env, shell(seq, threads), {});
+  await controller.flush();
+  const ticks = 100;
+  let observeMs = 0;
+  for (let i = 0; i < ticks; i++) {
+    const next = threads.slice();
+    next[0] = { ...next[0]!, updatedAt: DateTime.makeUnsafe(base + 10_000 + i) };
+    const state = shell(++seq, next);
+    const t = performance.now();
+    controller.observe(env, state, {});
+    observeMs += performance.now() - t;
+  }
+  saveMs = 0; saves = 0;
+  const flushes = 5;
+  let flushMs = 0;
+  for (let i = 0; i < flushes; i++) {
+    const next = threads.slice();
+    next[0] = { ...next[0]!, updatedAt: DateTime.makeUnsafe(base + 20_000 + i) };
+    controller.observe(env, shell(++seq, next), {});
+    const t = performance.now();
+    await controller.flush();
+    flushMs += performance.now() - t;
+  }
+  throw new Error(`PERF threads=${count} dismissed=${dismissed} observePerTick=${(observeMs / ticks).toFixed(2)}ms savePerIdleSecond=${(flushMs / flushes).toFixed(1)}ms (storage part ${(saveMs / flushes).toFixed(1)}ms, inbox saves ${saves}/${flushes}, storedBytes=${JSON.stringify(localStorage).length})`);
+}, 60_000);

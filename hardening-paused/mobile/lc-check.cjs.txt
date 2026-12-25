@@ -1,0 +1,14 @@
+// For recent main merges: does first-parent selection ever drop a suite that merge-base..head selects?
+const cp=require("child_process"); const wt=process.argv[2]; const lc=require(wt+"/scripts/jones/ci/linux-changes.cjs"); const {readWorkspace}=require(wt+"/.github/scripts/ci-changes.cjs"); process.chdir(wt);
+const g=(...a)=>cp.execFileSync("git",a,{encoding:"utf8",maxBuffer:1<<28}).trim(); const pk=readWorkspace();
+const names=(a,b)=>g("diff","--no-renames","--name-only","-z",a,b,"--").split("\0").filter(Boolean);
+const ms=g("log","--merges","--first-parent","--format=%H %P","-n","300","origin/main").split("\n");
+let n=0,behind=0,eq=0,fewerFiles=0,moreFiles=0,dropped=0,narrowed=0,emptyN=0; const ex=[];
+const on=(f)=>{const s=lc.select(f,pk);return Object.entries(s).filter(([k,v])=>v===true).map(([k])=>k).concat(JSON.parse(s.test_packages));};
+const G=["build","test_web","test_server","test_desktop","test_mobile","test_client_runtime","rust","release_smoke","typecheck"];let fullToday=0,fullFp=0,fullLost=0;
+for(const l of ms){ const [m,b,h,x]=l.split(" "); if(!h||x) continue; let mb; try{mb=g("merge-base",b,h);}catch{continue;} n++; if(mb!==b) behind++;
+ const fp=names(b,m), mbh=names(mb,h), two=names(b,h); if(!fp.length){emptyN++;continue;}
+ const A=new Set(fp),B=new Set(mbh); const lost=[...B].filter(f=>!A.has(f)), extra=[...A].filter(f=>!B.has(f)); if(!lost.length&&!extra.length) eq++; if(lost.length) fewerFiles++; if(extra.length) moreFiles++;
+ const sa=new Set(on(fp)), sb=on(mbh), st=on(two); const F=(a)=>G.every(k=>new Set(a).has(k)); if(F(st))fullToday++; if(F([...sa]))fullFp++; if(F(st)&&!F([...sa]))fullLost++; const d=sb.filter(k=>!sa.has(k)); if(st.filter(k=>!sa.has(k)).length) narrowed++; if(d.length){dropped++; ex.push([m.slice(0,9),d,lost.slice(0,5)]);} }
+console.log({fullToday,fullFp,fullLost});
+console.log({merges:n,behind,sameFiles:eq,firstParentHasFewer:fewerFiles,firstParentHasMore:moreFiles,emptyN,narrowedVsToday:narrowed,suitesDroppedVsOwnChanges:dropped}); for(const e of ex.slice(0,10)) console.log(JSON.stringify(e));

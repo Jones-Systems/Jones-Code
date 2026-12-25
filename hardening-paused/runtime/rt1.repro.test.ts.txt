@@ -1,0 +1,59 @@
+import { expect, it, vi } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { createSidebarProfilesController } from "./controller.ts";
+import { createSidebarProfilesRpcTransport } from "./transport.ts";
+import { createPersonalWorkstreamsRpcTransport } from "../workstreams/personal/transport.ts";
+import { createPersonalWorkstreamsController } from "../workstreams/personal/controller.ts";
+
+const c = { environmentId: "env-a" as never, generation: 1, connected: true, capable: true, writable: true, fleetCapable: true };
+const profiles = (sequence: number) => ({ environmentId: "env-a", sequence, profiles: [], memberships: [] });
+const streams = (snap: (n: number) => unknown, first: "fails" | "ends") => {
+  let calls = 0;
+  return {
+    get calls() { return calls; },
+    open: () => {
+      calls += 1;
+      if (calls === 1)
+        return first === "fails" ? Stream.fail({ _tag: "X", code: "storage_unavailable" }) : Stream.empty;
+      return Stream.concat(Stream.make(snap(calls)), Stream.never);
+    },
+  };
+};
+for (const first of ["fails", "ends"] as const) {
+  it(`sidebar profiles recover on the same session after the stream ${first}`, async () => {
+    vi.useFakeTimers();
+    const s = streams(profiles, first);
+    const registry = AtomRegistry.make();
+    const controller = createSidebarProfilesController({
+      registry, origin: "w", randomUUID: () => "id",
+      transport: createSidebarProfilesRpcTransport(() => ({ "sidebarProfiles.subscribe": s.open }) as never),
+    });
+    controller.setEnvironments([c]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    controller.setEnvironments([c]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    console.log("PROFILES", first, "subscribes", s.calls, "canEdit", registry.get(controller.state).canEdit, await controller.create({ name: "x", color: null }));
+    vi.useRealTimers();
+    expect(s.calls).toBeGreaterThan(1);
+  });
+  it(`workstreams recover on the same session after the stream ${first}`, async () => {
+    vi.useFakeTimers();
+    const s = streams((sequence) => ({ environmentId: "env-a", sequence, workstreams: [], assignments: [], alwaysShow: [] }), first);
+    const registry = AtomRegistry.make();
+    const controller = createPersonalWorkstreamsController({
+      registry, origin: "w", randomUUID: () => "id",
+      transport: createPersonalWorkstreamsRpcTransport(() => ({ "workstreamsPersonal.subscribe": s.open }) as never),
+    } as never);
+    registry.subscribe(controller.state, () => undefined);
+    controller.setEnvironments([c] as never);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    controller.setEnvironments([c] as never);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const st = registry.get(controller.state) as any;
+    console.log("WORKSTREAMS", first, "subscribes", s.calls, JSON.stringify(st.environments ?? st));
+    vi.useRealTimers();
+    expect(s.calls).toBeGreaterThan(1);
+  });
+}

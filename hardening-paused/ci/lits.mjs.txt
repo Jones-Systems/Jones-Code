@@ -1,0 +1,13 @@
+import fs from 'node:fs';import {createRequire} from 'node:module';import {execFileSync} from 'node:child_process';import path from 'node:path';
+const root='/home/user/wt/ci';const require=createRequire(root+'/x.js');const {select}=require(root+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(root+'/.github/scripts/ci-changes.cjs');const pk=readWorkspace();console.error=()=>{};
+const tracked=execFileSync('git',['ls-files'],{cwd:root,encoding:'utf8',maxBuffer:1e9}).split('\n').filter(Boolean);const T=new Set(tracked);const dirs=new Set();for(const f of tracked){let d=path.posix.dirname(f);while(d!=='.'&&!dirs.has(d)){dirs.add(d);d=path.posix.dirname(d)}}
+const byDir=new Map(pk.map(p=>[p.dir,p]));const ownerOf=f=>{let d=path.posix.dirname(f);while(d!=='.'){if(byDir.has(d))return byDir.get(d);d=path.posix.dirname(d)}};
+const job={'t3':'test_server','@t3tools/web':'test_web','@t3tools/desktop':'test_desktop','@t3tools/mobile':'test_mobile','@t3tools/client-runtime':'test_client_runtime'};
+const cache=new Map();const sel=f=>{if(!cache.has(f))cache.set(f,select([f],pk));return cache.get(f)};
+const runs=(s,p)=>job[p.name]?s[job[p.name]]:JSON.parse(s.test_packages).includes(p.name);
+const out=new Map();
+for(const f of tracked){if(f.startsWith('.repos/')||!/\.(?:test|testkit|fixtures?)\.[cm]?[jt]sx?$|test[-A-Z]\w*\.[cm]?[jt]sx?$/.test(f))continue;if(/node-test/.test(f))continue;const p=ownerOf(f);if(!p||!p.hasTest)continue;const t=fs.readFileSync(path.join(root,f),'utf8');
+ for(const m of t.matchAll(/["'`]((?:\.\.?\/)*[\w@.][\w@.+\/-]*)["'`]/g)){const l=m[1];if(!/\//.test(l)&&!/^(AGENTS|CLAUDE|README|CONTRIBUTING)\.md$/.test(l))continue;
+  const c=new Set([path.posix.normalize(l),path.posix.join(path.posix.dirname(f),l),path.posix.join(p.dir,l)]);const stripped=l.replace(/^(?:\.\.\/)+/,'');c.add(stripped);
+  for(const x of c){if(!(T.has(x)))continue;if(x.startsWith(p.dir+'/'))continue;const s=sel(x);if(!runs(s,p)){const k=p.name+' <- '+x;(out.get(k)??out.set(k,new Set()).get(k)).add(f)}}}}
+for(const [k,v] of [...out].sort())console.log(k,'|',[...v].slice(0,3).join(' '));

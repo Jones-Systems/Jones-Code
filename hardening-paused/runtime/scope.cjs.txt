@@ -1,0 +1,14 @@
+const fs=require('fs');const {execFileSync}=require('child_process');const R='/home/user/wt/runtime';
+const {select,packageBatch}=require(R+'/scripts/jones/ci/linux-changes.cjs');const {readWorkspace}=require(R+'/.github/scripts/ci-changes.cjs');const {SCOPE_GATES}=require(R+'/scripts/jones/ci/main-tree-replay.cjs');
+const pk=readWorkspace();const all=packageBatch(pk).length;console.error=()=>{};
+const git=(...a)=>execFileSync('git',a,{cwd:R,encoding:'utf8',maxBuffer:1e9,stdio:['ignore','pipe','ignore']}).trim();
+const files=(a,b)=>git('diff','--no-renames','--name-only',a,b).split('\n').filter(Boolean);
+const rows=JSON.parse(fs.readFileSync('/tmp/claude-0/s/383164708477/scratchpad/ci/lc/parsed.json'));
+const c={n:0,oldFull:0,newFull:0,oldFullPartialPkgs:0,newFullPartialPkgs:0,flip:0,flipSuccess:0,nomb:0};
+for(const o of rows){if(!o.base)continue;let mb;try{mb=git('merge-base',o.base,o.head)}catch{c.nomb++;continue}
+ const a=select(files(o.base,o.head),pk),b=select(files(mb,o.head),pk);c.n++;
+ const F=s=>SCOPE_GATES.every(g=>s[g]);const P=s=>JSON.parse(s.test_packages).length;
+ if(F(a)){c.oldFull++;if(P(a)<all){c.oldFullPartialPkgs++;console.log('OLD full marker, packages',P(a)+'/'+all,o.id,o.branch,o.con)}}
+ if(F(b)){c.newFull++;if(P(b)<all){c.newFullPartialPkgs++;console.log('NEW full marker, packages',P(b)+'/'+all,o.id,o.branch,o.con)}}
+ if(F(a)&&!F(b)){c.flip++;if(o.con==='success'){c.flipSuccess++;}console.log('full->part',o.id,o.branch,o.con)}}
+console.log(c);

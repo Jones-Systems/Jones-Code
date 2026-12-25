@@ -1,0 +1,60 @@
+import re
+src=open('/home/user/wt/web/apps/web/src/components/Sidebar.browser.test.tsx').read()
+i=src.index('describe("sidebar header new thread"')
+head=src[:i].replace('import { useState } from "react";','import { useState, Profiler } from "react";')
+body='''
+import { writeFileSync as _unused } from "node:fs";
+'''
+test='''
+function shell(projectId: ProjectId, index: number, total: number): EnvironmentThreadShell {
+  const at = new Date(Date.now() - index * 60_000).toISOString();
+  const settled = index >= total / 3;
+  return {
+    ...makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make(`thread-${index}`),
+      projectId,
+      title: `Thread ${index}`,
+      createdAt: at,
+      updatedAt: at,
+      latestUserMessageAt: at,
+      lastVisitedAt: at,
+      latestRun: {
+        runId: RunId.make(`run-${index}`),
+        status: index % 5 === 0 && !settled ? "running" : "completed",
+        assistantMessageId: null,
+        requestedAt: at,
+        startedAt: at,
+        completedAt: index % 5 === 0 && !settled ? null : at,
+      } as never,
+    }),
+    ...(settled ? { settledOverride: "settled" as const, settledAt: at } : {}),
+  };
+}
+
+describe("PERF idle sidebar", () => {
+  it.each([60, 300, 900])("idle seconds with %i threads", async (total) => {
+    const activeProject = project("active");
+    const threads = Array.from({ length: total }, (_, index) => shell(activeProject.id, index, total));
+    vi.mocked(useNowMinute).mockReturnValue(new Date().toISOString().slice(0, 16));
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    let commits = 0;
+    let ms = 0;
+    await using screen = await render(
+      <SidebarProvider>
+        <Profiler id="s" onRender={(_id, _phase, actual) => { commits++; ms += actual; }}>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </Profiler>
+      </SidebarProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 2500));
+    vi.mocked(useQuietThreadShells).mockClear();
+    vi.mocked(useThreadRunningTerminalIds).mockClear();
+    commits = 0; ms = 0;
+    await new Promise((r) => setTimeout(r, 6000));
+    console.log(`PERF threads=${total} rows=${screen.container.querySelectorAll("[data-sidebar-row]").length} sidebarRenders=${vi.mocked(useQuietThreadShells).mock.calls.length} rowRenders=${vi.mocked(useThreadRunningTerminalIds).mock.calls.length} commits=${commits} renderMs=${ms.toFixed(1)} in 6s`);
+  }, 60_000);
+});
+'''
+open('/home/user/wt/web/apps/web/src/components/SidebarPerfTmp.browser.test.tsx','w').write(head+test)

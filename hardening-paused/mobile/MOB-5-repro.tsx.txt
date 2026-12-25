@@ -1,0 +1,39 @@
+
+it("MOB5 a second closed Workstream does not show the first one's threads", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const closed = (id: string, name: string) => ({
+    ...state.workstreams[0]!,
+    id,
+    name,
+    lifecycle: "completed" as const,
+  });
+  const readHistory = vi.fn((id: string) =>
+    id === "one"
+      ? Promise.resolve({
+          members: [{ ...thread, title: "Thread of one", settled: true }],
+          complete: true,
+        })
+      : new Promise<never>(() => {}),
+  );
+  const controller = { canAssign: () => true, readHistory } as unknown as PersonalWorkstreamsController;
+  element = document.createElement("div");
+  document.body.append(element);
+  root = createRoot(element);
+  const view = (selection: { groupKey?: string }) => (
+    <MobileWorkstreamControls
+      key={KEYED ? (selection.groupKey ?? "all") : "same"}
+      controller={controller}
+      state={{ ...state, workstreams: [closed("one", "First"), closed("two", "Second")] }}
+      selection={selection as never}
+      onSelect={() => {}}
+      onClose={() => {}}
+      environmentNames={new Map()}
+      perform={async (action) => (await action()).ok}
+    />
+  );
+  await act(async () => root!.render(view({ groupKey: "one" })));
+  process.stderr.write(`one: ${element.textContent}\n`);
+  await act(async () => root!.render(view({ groupKey: "two" })));
+  process.stderr.write(`two: ${element.textContent}\n`);
+  expect(element.textContent).not.toContain("Thread of one");
+});

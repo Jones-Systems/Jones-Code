@@ -1,0 +1,26 @@
+--- a/scripts/jones/ci/linux-changes.cjs
++++ b/scripts/jones/ci/linux-changes.cjs
+@@ -253,7 +253,11 @@
+     if (pr.head.repo?.full_name === repository) {
+       pilotComparison = `repos/${repository}/compare/${pr.base.sha}...${pr.head.sha}`;
+     }
+-    const missing = missingCommits(run, [...new Set([pr.base.sha, pr.head.sha])]);
++    let parents = [];
++    try { parents = [...run("git", ["cat-file", "commit", "HEAD"]).split("\n\n", 1)[0].matchAll(/^parent ([0-9a-f]{40})$/gm)].map((m) => m[1]); } catch {}
++    const merge = parents.length === 2 && parents[1] === pr.head.sha;
++    const [from, to] = merge ? [parents[0], "HEAD"] : [pr.base.sha, pr.head.sha];
++    const missing = missingCommits(run, merge ? parents : [...new Set([pr.base.sha, pr.head.sha])]);
+     if (missing.length) {
+       const verifyRecoveryIdentity = (candidate) => {
+         if (
+@@ -275,8 +279,8 @@
+       "--no-renames",
+       "--name-only",
+       "-z",
+-      pr.base.sha,
+-      pr.head.sha,
++      from,
++      to,
+       "--",
+     ]);
+     if (paths && !paths.endsWith("\0")) throw new Error("Incomplete changed-path output");

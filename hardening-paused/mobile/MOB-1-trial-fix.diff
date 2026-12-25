@@ -1,0 +1,19 @@
+diff --git a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
+index 8fa274729..77509e200 100644
+--- a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
++++ b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
+@@ -334,7 +334,13 @@ function DispatcherScopeRequests({
+   for (const record of records) {
+     const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
+     claimed.add(key);
+-    if (!record.dismissed) {
++    const finished =
++      record.terminalStatus === "completed" &&
++      !record.attention &&
++      !record.retry &&
++      !record.failure &&
++      !!record.runId;
++    if (!record.dismissed && !(finished && !receiptVisibility(key).showReceipts)) {
+       addDispatcher(
+         key,
+         <DispatcherFailureCard

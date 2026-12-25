@@ -1,0 +1,5 @@
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+const d=JSON.parse(fs.readFileSync('/tmp/claude-0/s/383164708477/scratchpad/ci/rev.json'));const glob=new Set(d.global);
+const [a,b]=process.argv.slice(2);const files=execFileSync('git',['diff','--no-renames','--name-only',a,b],{cwd:'/home/user/Jones-Code',encoding:'utf8',maxBuffer:1e9}).trim().split('\n');
+const inv=new Set();const by=[];for(const f of files){const s=new Set(d.rev[f]||[]);if(s.size)by.push([s.size,f]);for(const t of s)inv.add(t)}
+console.log(a,b,{files:files.length,global:files.filter(f=>glob.has(f)),invalidated:inv.size,of:d.ok});console.log(by.sort((x,y)=>y[0]-x[0]).slice(0,8).map(x=>x.join(' ')).join('\n'));

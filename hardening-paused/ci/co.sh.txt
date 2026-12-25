@@ -1,0 +1,8 @@
+mode=$1; depth=$2; sha=$3; rm -rf w; mkdir w; cd w; export GIT_TERMINAL_PROMPT=0
+git init -q . 2>/dev/null; git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+git sparse-checkout init --no-cone; printf '/*\n!/.repos/\n' | git sparse-checkout set --no-cone --stdin
+s=$(date +%s.%N)
+F=""; [ $mode = blob ] && F="--filter=blob:none"
+if [ $depth = 0 ]; then git -c protocol.version=2 fetch -q $F --tags origin '+refs/heads/*:refs/remotes/origin/*' $sha; else git -c protocol.version=2 fetch -q $F --no-tags --depth=$depth origin $sha; fi
+m=$(date +%s.%N); git -c advice.detachedHead=false checkout -q --detach $sha; e=$(date +%s.%N)
+echo "$mode depth=$depth fetch=$(echo "$m-$s"|bc) checkout=$(echo "$e-$m"|bc) total=$(echo "$e-$s"|bc) git=$(du -sm .git|cut -f1)MB files=$(git ls-files -t | grep -c '^H')"

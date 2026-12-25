@@ -1,0 +1,7 @@
+import fs from 'node:fs';import path from 'node:path';import {execFileSync} from 'node:child_process';
+const [root,label]=process.argv.slice(2);const {serverInputs}=await import(path.join(root,'scripts/jones/ci/server-result-inputs.mjs'));
+const tests=execFileSync('git',['ls-files','apps/server'],{cwd:root,encoding:'utf8',maxBuffer:1e9}).split('\n').filter(f=>/\.test\.tsx?$/.test(f)).map(f=>f.slice(12));
+const all=()=>{const i=serverInputs(root);const t=Date.now();const m=new Map();for(const x of tests){const r=i.inspect(x);if(r.eligible)m.set(x,r.inputDigest)}return [m,Date.now()-t]};
+const pkg=path.join(root,'packages/contracts/package.json');const old=fs.readFileSync(pkg,'utf8');
+const [a,t1]=all();let b;try{fs.writeFileSync(pkg,old.replace('"exports": {','"exports": {\n    "./jones/zzProbe": "./src/jones/workMode.ts",'));if(fs.readFileSync(pkg,'utf8')===old)throw new Error('no edit');[b]=all()}finally{fs.writeFileSync(pkg,old)}
+let same=0;for(const [k,v] of a)if(b.get(k)===v)same++;console.log(label,{eligible:a.size,stillReusableAfterOneNewExport:same,planMs:t1});

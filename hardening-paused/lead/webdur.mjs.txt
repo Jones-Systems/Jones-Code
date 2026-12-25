@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+const jobs=fs.readFileSync('webjobs.txt','utf8').trim().split('\n').map(l=>l.split(' '));
+const per={};const files={};for(const [id,s,run] of jobs){const p='weblogs/'+id+'.txt';if(!fs.existsSync(p))continue;const t=fs.readFileSync(p,'utf8').replace(/\x1b\[[0-9;]*m/g,'');
+ const x=per[s]??=[];const o={run,unit:0,browser:0,nu:0,nb:0};
+ for(const m of t.matchAll(/✓\s+(unit|browser[^\/]*?)\s+(src\/\S+|scripts\/\S+|\S+\.test\.tsx?) \((\d+) tests?[^)]*\) (\d+)ms/g)){const b=m[1].startsWith('browser');o[b?'browser':'unit']+=+m[4];o[b?'nb':'nu']++;(files[m[2]]??={s,b,d:[]}).d.push(+m[4])}
+ // first / last times
+ const ts=[...t.matchAll(/^(\S+Z)\s+✓\s+(unit|browser)/gm)];const at=k=>{const a=ts.filter(q=>q[2]===k).map(q=>Date.parse(q[1]));return a.length?[(a[0]),a.at(-1)]:null};const run0=Date.parse(t.match(/^(\S+Z)\s+RUN /m)?.[1]);const u=at('unit'),b=at('browser');
+ o.unitEnd=u?((u[1]-run0)/1000).toFixed(0):'';o.brStart=b?((b[0]-run0)/1000).toFixed(0):'';o.brEnd=b?((b[1]-run0)/1000).toFixed(0):'';x.push(o)}
+for(const s of [1,2,3,4])for(const o of per[s]??[])console.log(s,o.run,'unit',o.nu,(o.unit/1000).toFixed(0)+'s end',o.unitEnd,'| browser',o.nb,(o.browser/1000).toFixed(0)+'s',o.brStart,'->',o.brEnd);
+const med=a=>a.sort((x,y)=>x-y)[a.length>>1];
+const r=Object.entries(files).map(([f,o])=>[o.s,o.b?'B':'U',med(o.d),f]).sort((a,b)=>b[2]-a[2]);console.log(r.slice(0,30).map(x=>x.join(' ')).join('\n'));
+fs.writeFileSync('webfiles.json',JSON.stringify(r));
