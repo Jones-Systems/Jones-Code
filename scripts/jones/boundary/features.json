@@ -5389,9 +5389,9 @@
       "tests": [
         "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
         "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
-        "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx"
+        "apps/web/src/jones/filePreview/workspacePdfSession.browser.test.tsx"
       ],
-      "scope": "Adding a ChatGPT account creates only that account instead of sending back a copy of the whole provider list. A device setting that could not be stored shows an error. A browser reload asks first while typed file text is not saved. Hooks: AddCodexAccountDialog.tsx, useSettings.ts, fileSaveSessions.ts and projectFilesQueryState.ts."
+      "scope": "Adding a ChatGPT account creates only that account instead of sending back a copy of the whole provider list. A device setting that could not be stored shows an error. A browser reload asks first while typed file text is not saved. A diff comment names its file by its repository, so it is not placed on or sent about another repository's file. Hooks: AddCodexAccountDialog.tsx, useSettings.ts, fileSaveSessions.ts, projectFilesQueryState.ts, DiffPanel.tsx and AnnotatableCodeView.tsx."
     },
     {
       "id": "pending-input-priority",
