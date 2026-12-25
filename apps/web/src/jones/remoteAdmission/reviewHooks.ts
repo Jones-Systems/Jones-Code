@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type FocusEvent } from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore, type FocusEvent } from "react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   refreshPinnedRows,
@@ -29,6 +29,17 @@ export function useReview(receiver: EnvironmentId) {
   return { ...state, controller };
 }
 
+/** Calls `expire` once `ms` has passed. Null stops the clock; a later value starts it afresh. */
+export function useExpiry(ms: number | null, expire: () => void) {
+  const onExpire = useEffectEvent(() => expire());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own one browser timer per mounted notice and clear it when the notice is paused or unmounted.
+  useEffect(() => {
+    if (ms === null) return;
+    const timer = setTimeout(() => onExpire(), ms);
+    return () => clearTimeout(timer);
+  }, [ms]);
+}
+
 export function useFrozenRows<T>(
   rows: readonly T[],
   key: (item: T) => string,
@@ -45,8 +56,13 @@ export function useFrozenRows<T>(
     rows: shown,
     frozen,
     isGone: (row: T) => !rows.some((current) => key(current) === key(row)),
+    // Pin whatever is live once the last pinned row goes, so a waiting request is not hidden.
     evict: (itemKey: string) =>
-      setPinned((current) => current.filter((item) => key(item) !== itemKey)),
+      setPinned((current) => {
+        const others = (items: readonly T[]) => items.filter((item) => key(item) !== itemKey);
+        const left = others(current);
+        return left.length > 0 ? left : others(rows);
+      }),
     handlers: {
       onPointerEnter: () => {
         if (!frozen) setPinned(rows);

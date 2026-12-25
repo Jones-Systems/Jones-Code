@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -8,9 +8,10 @@ import {
   attentionKey,
   bindingKey,
   type Item,
+  type Mutation,
   type ReviewState,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowRightIcon,
   ArrowUpRightIcon,
@@ -33,6 +34,7 @@ import { toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { m } from "../i18n/messages";
 import { cn } from "../../lib/utils";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useProject, useThreadShell } from "../../state/entities";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
@@ -41,29 +43,47 @@ import { SubagentTag } from "../remoteAgentLineage/SubagentTag";
 import { requestWorkstreamSidebarFocus } from "../workstreams/workstreamSidebarFocus";
 import { WorktreePublishNotifications } from "../worktreePublish/WorktreePublishNotifications";
 import {
+  approvalHeading,
+  approvalReason,
+  decidedLabel,
+  decidedTone,
+  decisionNeedsOwner,
+} from "./approvalCard";
+import {
   attentionRevision,
   dismissedIncoming,
   dismissedResults,
   receiverAttention,
   subscribeAttention,
 } from "./attentionPersistence";
-import { requestLink, threadLink } from "./navigation";
 import {
-  notificationResultDetail,
-  requestOutcomeLabel,
-  resolvedOutcomeDetail,
-} from "./outcomePresentation";
+  closeAllDecisions,
+  closeDecision,
+  forgetDecision,
+  lingeringDecisions,
+  recordDecision,
+  useDecisions,
+} from "./decidedRequests";
+import { requestLink, threadLink } from "./navigation";
+import { notificationResultDetail, resolvedOutcomeDetail } from "./outcomePresentation";
 import { admissionPresentation } from "./presentation";
 import { RequestReviewRow } from "./RequestReviewRow";
 import { RequestStatusBadge } from "./RequestStatusBadge";
 import { RequestThreadStatus, RequestThreadTitle } from "./RequestThreadStatus";
-import { requestTone } from "./requestTone";
+import { formatRequestTime } from "./requestTime";
+import type { RequestTone } from "./requestTone";
 import { ReviewControls } from "./ReviewControls";
-import { useFrozenRows, useReview } from "./reviewHooks";
+import { useExpiry, useFrozenRows, useReview } from "./reviewHooks";
 import { reviewSupportKnownMissing, useReviewController } from "./reviewRuntime";
 import { SenderProjectIcon } from "./SenderProjectIcon";
 import { actionableAdmissions, admissionBindingKey } from "./store";
 import { useAdmission } from "./useAdmission";
+
+/** How long a healthy start, and the outcome of a decision, stay on screen. */
+const STARTED_NOTICE_MS = 8_000;
+const DECIDED_NOTICE_MS = 4_000;
+/** After a row leaves, ignore a click that was aimed at what used to be under the pointer. */
+const SHIFT_GUARD_MS = 700;
 
 const NOTIFICATION_BASE_CLASS =
   "flex max-h-[calc(100dvh-var(--toast-header-offset)-5rem)] min-w-0 flex-1 items-start gap-2.5 overflow-y-auto overscroll-contain";
@@ -93,7 +113,10 @@ function receiverAttentionItems(
   attention: number,
 ) {
   return {
-    hasIncoming: incoming.some((item) => !dismissedIncoming.has(attentionKey(receiver, item))),
+    hasIncoming: incoming.some(
+      (item) =>
+        item.record.status === "held" && !dismissedIncoming.has(attentionKey(receiver, item)),
+    ),
     results: undismissedResults(receiver, results, attention),
   };
 }
@@ -141,12 +164,15 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const visible = canShowOwnerAttention(state);
-  const { hasIncoming, results } = receiverAttentionItems(
+  const decisions = useDecisions(receiver);
+  const { hasIncoming: hasHeld, results } = receiverAttentionItems(
     receiver,
     visible ? state.incoming : [],
     visible ? state.results : [],
     attention,
   );
+  const hasIncoming =
+    hasHeld || (visible && lingeringDecisions(decisions, state, state.incoming).length > 0);
   const incomingId = useRef<string | null>(null);
   const resultId = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the receiver result-feed lease and online/visibility listeners bound to this mounted notification owner; release listeners and stop its feed on unmount.
@@ -177,8 +203,10 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
           explicitDismissOnly: true,
           hideCopyButton: true,
           onClose: () => {
-            for (const item of state.controller.getSnapshot().incoming)
+            const snapshot = state.controller.getSnapshot();
+            for (const item of snapshot.incoming)
               dismissedIncoming.add(attentionKey(receiver, item));
+            closeAllDecisions(receiver, snapshot);
             incomingId.current = null;
           },
           bodyContent: (
@@ -455,7 +483,7 @@ function IncomingStatusIcon({
   }
   const tones = resolvedItems
     .filter((item): item is Item => item !== null)
-    .map((item) => requestTone(item));
+    .map((item) => decidedTone(item));
   if (tones.includes("error")) {
     return (
       <CircleAlertIcon
@@ -506,67 +534,70 @@ function IncomingStack({
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const visible = canShowOwnerAttention(state);
+  const decisions = useDecisions(receiver);
+  const shiftedAt = useRef(Number.NEGATIVE_INFINITY);
   const { records, dismissedCount } = incomingStackAttention(receiver, state.incoming, attention);
-  const sorted = [...records].sort(
-    (a, b) =>
-      b.record.createdAt.localeCompare(a.record.createdAt) ||
-      b.record.id.localeCompare(a.record.id),
-  );
-  const frozen = useFrozenRows(sorted.slice(0, 3), (item) => bindingKey(item.record));
+  // Outcomes still being shown sit beside up to three pending requests, never in their place.
+  const candidates = [
+    ...lingeringDecisions(decisions, state, state.incoming),
+    ...[...records].sort(newestFirst).slice(0, 3),
+  ].sort(newestFirst);
+  const frozen = useFrozenRows(candidates, (item) => bindingKey(item.record));
   const count = Math.max(records.length, state.currentHeldCount - dismissedCount);
-  const isMulti = useMultiRowLayout(count, frozen.frozen);
-  const empty = records.length === 0 && frozen.rows.length === 0;
+  const isMulti = useMultiRowLayout(Math.max(count, candidates.length), frozen.frozen);
+  const empty = candidates.length === 0 && frozen.rows.length === 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
   useEffect(() => {
     if (visible && empty) dismiss();
   }, [visible, empty, dismiss]);
+  const soloItem = !isMulti ? (frozen.rows[0] ?? null) : null;
+  const soloThread = useThreadShell(
+    soloItem?.threadId ? scopeThreadRef(receiver, ThreadId.make(soloItem.threadId)) : null,
+  );
   if (!visible || empty) return null;
 
-  const soloItem = !isMulti ? frozen.rows[0] : null;
-  const soloKey = soloItem ? bindingKey(soloItem.record) : null;
-  const soloCurrent = soloKey
-    ? (records.find((entry) => bindingKey(entry.record) === soloKey) ?? null)
-    : null;
-  const soloResolved = soloKey && !soloCurrent ? (state.resolvedItems[soloKey] ?? null) : null;
-  const soloUncertain =
-    soloKey !== null && !soloCurrent && !soloResolved && state.uncertain.has(soloKey);
-  const resolvedPinned = frozen.rows
-    .filter(
-      (item) => !records.some((entry) => bindingKey(entry.record) === bindingKey(item.record)),
-    )
-    .map((item) => state.resolvedItems[bindingKey(item.record)] ?? null);
-  const hasPending = isMulti ? count > 0 : Boolean(soloCurrent);
-  const hasUncertain = frozen.rows.some((item) => {
+  const rows = frozen.rows.map((item) => {
     const key = bindingKey(item.record);
-    return (
-      !records.some((entry) => bindingKey(entry.record) === key) &&
-      !state.resolvedItems[key] &&
-      state.uncertain.has(key)
-    );
+    const held = records.some((entry) => bindingKey(entry.record) === key);
+    const resolved = held ? null : (state.resolvedItems[key] ?? null);
+    return {
+      item,
+      key,
+      held,
+      resolved,
+      status: decisionStatus({
+        held,
+        resolved,
+        pending: state.pending.has(key),
+        uncertain: state.uncertain.has(key),
+        resolve: resolveMessage,
+      }),
+    };
   });
-  const headerTitle = !isMulti
-    ? soloCurrent
-      ? gt`Approval requested`
-      : soloResolved
-        ? requestOutcomeLabel(soloResolved, resolveMessage)
-        : soloUncertain
-          ? gt`Outcome unknown`
-          : gt`Request updated`
+  const soloStatus = isMulti ? null : (rows[0]?.status ?? null);
+  const headerTitle = soloItem
+    ? (soloStatus?.label ?? approvalHeading(soloItem, soloThread, resolveMessage))
     : count === 0
-      ? hasUncertain
+      ? rows.some((row) => !row.resolved && row.status?.needsOwner)
         ? gt`Outcome unknown`
         : gt`Requests updated`
       : count === 1
         ? gt`1 approval requested`
         : gt`${{ count }} approvals requested`;
   const receiverMachine = resolveMachineIdentity(label);
+  const currentPolicyRevision = state.policyRevision ?? state.page?.policyRevision;
+  const blocked = state.loadFailed
+    ? gt`Review unavailable; refresh Requests.`
+    : state.policyBarrier
+      ? gt`Evaluator settings are changing.`
+      : null;
 
   return (
     <section aria-label={`Incoming approval requests on ${label}`} className={NOTIFICATION_CLASS}>
       <IncomingStatusIcon
-        hasPending={hasPending}
-        hasUncertain={hasUncertain}
-        resolvedItems={resolvedPinned}
+        hasPending={isMulti ? count > 0 : soloStatus === null}
+        hasUncertain={rows.some((row) => !row.resolved && row.status?.needsOwner)}
+        resolvedItems={rows.filter((row) => !row.held).map((row) => row.resolved)}
       />
       <div className="min-w-0 flex-1">
         <NotificationHeader receiver={receiver} item={soloItem} title={headerTitle} />
@@ -582,56 +613,43 @@ function IncomingStack({
           </p>
         ) : null}
         <div {...frozen.handlers} className="mt-2 divide-y divide-border/70">
-          {frozen.rows.map((item) => {
-            const current = records.find(
-              (entry) => bindingKey(entry.record) === bindingKey(item.record),
-            );
-            const key = bindingKey(item.record);
-            const resolved = !current ? (state.resolvedItems[key] ?? null) : null;
-            const currentPolicyRevision = state.policyRevision ?? state.page?.policyRevision;
-            const blocked = !current
-              ? resolved
-                ? requestOutcomeLabel(resolved, resolveMessage)
-                : state.uncertain.has(key)
-                  ? gt`Outcome unknown · do not resend`
-                  : gt`Resolved · open Request for outcome`
-              : state.loadFailed
-                ? gt`Review unavailable; refresh Requests.`
-                : state.policyBarrier
-                  ? gt`Evaluator settings are changing.`
-                  : state.pending.has(key)
-                    ? gt`Recording this decision…`
-                    : state.uncertain.has(key)
-                      ? gt`Outcome unknown · do not resend`
-                      : null;
-            const approveBlocked =
-              !blocked &&
-              currentPolicyRevision !== undefined &&
-              item.record.envelope.receiverPolicy.revision !== currentPolicyRevision
-                ? gt`Evaluator settings changed. Review in Requests.`
-                : null;
-            return (
-              <IncomingRow
-                key={key}
-                item={item}
-                resolved={resolved}
-                isResolved={!current}
-                receiver={receiver}
-                label={label}
-                multi={isMulti}
-                disabled={blocked}
-                approveDisabled={approveBlocked}
-                grants={state.capabilities?.features.has("grants") ?? false}
-                dismiss={() => {
-                  dismissedIncoming.add(attentionKey(receiver, item));
-                  frozen.evict(key);
-                }}
-                decide={(input) => {
-                  if (!reviewSupportKnownMissing(receiver)) void state.controller.mutate(input);
-                }}
-              />
-            );
-          })}
+          {rows.map(({ item, key, resolved, status }) => (
+            <IncomingRow
+              key={key}
+              item={item}
+              resolved={resolved}
+              status={status}
+              receiver={receiver}
+              label={label}
+              multi={isMulti}
+              disabled={blocked}
+              approveDisabled={
+                !blocked &&
+                currentPolicyRevision !== undefined &&
+                item.record.envelope.receiverPolicy.revision !== currentPolicyRevision
+                  ? gt`Evaluator settings changed. Review in Requests.`
+                  : null
+              }
+              grants={state.capabilities?.features.has("grants") ?? false}
+              dismiss={() => {
+                dismissedIncoming.add(attentionKey(receiver, item));
+                forgetDecision(receiver, key);
+                frozen.evict(key);
+              }}
+              expire={() => {
+                shiftedAt.current = performance.now();
+                closeDecision(receiver, key, resolved);
+                frozen.evict(key);
+              }}
+              decide={(input) => {
+                if (performance.now() - shiftedAt.current < SHIFT_GUARD_MS) return false;
+                if (reviewSupportKnownMissing(receiver)) return false;
+                recordDecision(receiver, item);
+                void state.controller.mutate(input);
+                return true;
+              }}
+            />
+          ))}
         </div>
         {count > 3 ? (
           <div className="mt-2 border-t border-border/70 pt-2">
@@ -649,10 +667,76 @@ function IncomingStack({
   );
 }
 
+const newestFirst = (a: Item, b: Item) =>
+  b.record.createdAt.localeCompare(a.record.createdAt) || b.record.id.localeCompare(a.record.id);
+
+interface DecisionStatus {
+  readonly label: string;
+  readonly tone: RequestTone;
+  /** The effect failed or is unknown, so the row stays until the owner dismisses it. */
+  readonly needsOwner: boolean;
+  readonly expires: boolean;
+}
+
+/** What replaces a row's controls once it is decided, or null while it still needs a decision. */
+function decisionStatus({
+  held,
+  resolved,
+  pending,
+  uncertain,
+  resolve,
+}: {
+  held: boolean;
+  resolved: Item | null;
+  pending: boolean;
+  uncertain: boolean;
+  resolve: ReturnType<typeof useMessages>;
+}): DecisionStatus | null {
+  if (held && pending)
+    return {
+      label: resolve(msg("Recording this decision…")),
+      tone: "neutral",
+      needsOwner: false,
+      expires: false,
+    };
+  if (held && !uncertain) return null;
+  const needsOwner = decisionNeedsOwner(resolved, uncertain);
+  if (resolved)
+    return {
+      label: decidedLabel(resolved, resolve),
+      tone: decidedTone(resolved),
+      needsOwner,
+      expires: !needsOwner,
+    };
+  return uncertain
+    ? {
+        label: resolve(msg("Outcome unknown · do not resend")),
+        tone: "warning",
+        needsOwner,
+        expires: false,
+      }
+    : {
+        label: resolve(msg("Resolved · open Request for outcome")),
+        tone: "neutral",
+        needsOwner,
+        expires: true,
+      };
+}
+
+/** Moves keyboard focus on before a row leaves; a pointer user's focus is simply released. */
+function releaseRowFocus(row: HTMLElement | null) {
+  const focused = row?.ownerDocument.activeElement;
+  if (!row || !(focused instanceof HTMLElement) || !row.contains(focused)) return;
+  const next = row.nextElementSibling ?? row.previousElementSibling;
+  const link = next?.querySelector<HTMLElement>("a");
+  if (link && focused.matches(":focus-visible")) link.focus();
+  else focused.blur();
+}
+
 function IncomingRow({
   item,
   resolved,
-  isResolved,
+  status,
   receiver,
   label,
   multi,
@@ -660,24 +744,37 @@ function IncomingRow({
   approveDisabled,
   grants,
   dismiss,
+  expire,
   decide,
 }: {
   item: Item;
   resolved: Item | null;
-  isResolved: boolean;
+  status: DecisionStatus | null;
   receiver: EnvironmentId;
   label: string;
   multi: boolean;
   disabled: string | null;
-  approveDisabled?: string | null | undefined;
+  approveDisabled: string | null;
   grants: boolean;
   dismiss: () => void;
-  decide: ComponentProps<typeof ReviewControls>["mutate"];
+  expire: () => void;
+  /** Returns false when the click was not acted on. */
+  decide: (input: Mutation) => boolean;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const { environments } = useEnvironments();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const row = useRef<HTMLElement>(null);
+  const titleLink = useRef<HTMLAnchorElement>(null);
   const activeItem = resolved ?? item;
+  const thread = useThreadShell(
+    item.threadId ? scopeThreadRef(receiver, ThreadId.make(item.threadId)) : null,
+  );
+  useExpiry(status?.expires ? DECIDED_NOTICE_MS : null, () => {
+    releaseRowFocus(row.current);
+    expire();
+  });
   const view = admissionPresentation(activeItem.record);
   const resolvedSource = resolveEnvironmentMachine(
     environments,
@@ -685,23 +782,15 @@ function IncomingRow({
     view.source,
   );
   const failure =
-    !isResolved &&
+    !status &&
     (item.record.category === "evaluation_unavailable" ||
       item.record.category === "evaluation_interrupted");
-  const showRowDismiss = multi && failure;
+  const showRowDismiss = multi && (failure || status?.needsOwner === true);
   const outcomeDetail = resolved ? resolvedOutcomeDetail(resolved, resolveMessage) : null;
-  const statusContent = resolved ? (
-    <div className="space-y-1">
-      <RequestStatusBadge tone={requestTone(resolved)}>
-        {requestOutcomeLabel(resolved, resolveMessage)}
-      </RequestStatusBadge>
-      {outcomeDetail ? (
-        <p className="text-xs text-muted-foreground wrap-anywhere">{outcomeDetail}</p>
-      ) : null}
-    </div>
-  ) : undefined;
+  const reason = approvalReason(item, resolveMessage);
+  const asked = formatRequestTime(item.record.createdAt, timestampFormat);
   return (
-    <article className="min-w-0 py-2.5 first:pt-0 last:pb-0">
+    <article ref={row} className="min-w-0 py-2.5 first:pt-0 last:pb-0">
       <div className="flex min-w-0 items-start gap-2">
         <NotificationProjectIcon
           environmentId={receiver}
@@ -709,7 +798,13 @@ function IncomingRow({
           project={view.project}
         />
         <div className="min-w-0 flex-1">
+          {multi && !status ? (
+            <p className="text-xs font-medium text-muted-foreground wrap-anywhere">
+              {approvalHeading(item, thread, resolveMessage)}
+            </p>
+          ) : null}
           <Link
+            ref={titleLink}
             className="block text-sm/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
             {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
           >
@@ -734,7 +829,15 @@ function IncomingRow({
               <span aria-hidden="true" className="opacity-50">
                 ·
               </span>
-              <span className="wrap-anywhere">{view.operation}</span>
+              <span className="wrap-anywhere">
+                {thread
+                  ? gt`Started ${{ time: formatRequestTime(thread.createdAt, timestampFormat) }}`
+                  : view.operation}
+              </span>
+              <span aria-hidden="true" className="opacity-50">
+                ·
+              </span>
+              <span className="wrap-anywhere">{gt`Asked ${{ time: asked }}`}</span>
             </span>
             {multi || showRowDismiss ? (
               <span className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
@@ -772,26 +875,53 @@ function IncomingRow({
               </span>
             ) : null}
           </div>
+          <p
+            data-slot="approval-reason"
+            className="mt-1 line-clamp-3 text-xs text-foreground/85 wrap-anywhere"
+          >
+            {status ? (
+              <T>
+                <span className="font-medium">Why you were asked:</span> <Var>{reason}</Var>
+              </T>
+            ) : (
+              <T>
+                <span className="font-medium">Why you're being asked:</span> <Var>{reason}</Var>
+              </T>
+            )}
+          </p>
           <p className="mt-1 line-clamp-2 text-xs text-muted-foreground wrap-anywhere">
             {view.message.slice(0, 280)}
           </p>
-          {failure ? (
-            <p className="mt-1 text-xs text-warning-foreground">
-              <T>Evaluation did not complete. Open the request for recovery actions.</T>
-            </p>
-          ) : null}
         </div>
       </div>
-      <div className="mt-2.5">
-        <ReviewControls
-          item={item}
-          disabled={disabled}
-          approveDisabled={approveDisabled}
-          grantSupported={grants}
-          reserveStatusSpace={false}
-          statusContent={statusContent}
-          mutate={decide}
-        />
+      {/* The outcome takes the controls' place and height, so rows below it do not move. */}
+      <div className="mt-2.5 min-h-7">
+        {status ? null : (
+          <ReviewControls
+            item={item}
+            disabled={disabled}
+            approveDisabled={approveDisabled}
+            grantSupported={grants}
+            reserveStatusSpace={false}
+            mutate={(input) => {
+              // The clicked button is about to go, so keep focus in the row that reports the outcome.
+              if (decide(input)) titleLink.current?.focus({ preventScroll: true });
+            }}
+          />
+        )}
+        <div role="status" className="space-y-1">
+          {status ? (
+            <>
+              {/* A single request's header already shows this label. */}
+              <span className={multi ? undefined : "sr-only"}>
+                <RequestStatusBadge tone={status.tone}>{status.label}</RequestStatusBadge>
+              </span>
+              {outcomeDetail ? (
+                <p className="text-xs text-muted-foreground wrap-anywhere">{outcomeDetail}</p>
+              ) : null}
+            </>
+          ) : null}
+        </div>
       </div>
     </article>
   );
@@ -966,6 +1096,12 @@ function CreatedStack({
   const soloHealthy = soloItem !== null && soloItem !== undefined && isHealthyStarted(soloItem);
   const summarySource = rows.length > 0 ? rows : frozen.rows;
   const toggleWide = () => setWide((current) => !current);
+  const expireStarted = (item: Item) => {
+    const key = attentionKey(receiver, item);
+    // Recorded like a dismissal, so a reload, reconnect or later result cannot raise it again.
+    dismissedResults.add(key);
+    frozen.evict(key);
+  };
 
   const sectionClass = wide ? NOTIFICATION_BASE_CLASS : NOTIFICATION_CLASS;
 
@@ -985,6 +1121,8 @@ function CreatedStack({
           inlineRequestLink
           onToggleWide={toggleWide}
           dismiss={null}
+          paused={frozen.frozen}
+          expire={() => expireStarted(soloItem)}
         />
       </section>
     );
@@ -1034,6 +1172,8 @@ function CreatedStack({
                     }
                   : null
               }
+              paused={frozen.frozen}
+              expire={() => expireStarted(item)}
             />
           );
         })}
@@ -1050,6 +1190,8 @@ function CreatedRow({
   inlineRequestLink,
   onToggleWide,
   dismiss,
+  paused,
+  expire,
 }: {
   receiver: EnvironmentId;
   item: Item;
@@ -1058,8 +1200,12 @@ function CreatedRow({
   inlineRequestLink: boolean;
   onToggleWide?: (() => void) | undefined;
   dismiss: (() => void) | null;
+  paused: boolean;
+  expire: () => void;
 }) {
   const gt = useGT();
+  const healthy = isHealthyStarted(item);
+  useExpiry(healthy && !paused ? STARTED_NOTICE_MS : null, expire);
   const view = admissionPresentation(item.record);
   const available =
     item.outcome === "created" && item.availability === "available" && item.threadId;
@@ -1211,6 +1357,20 @@ function CreatedRow({
                 {parentTitle}
               </Link>
             </div>
+          ) : null}
+          {healthy ? (
+            <p className="mt-0.5 flex items-center gap-1 text-xs text-foreground/85">
+              <CircleCheckIcon aria-hidden="true" className="size-3 shrink-0 text-success" />
+              <span className="wrap-anywhere">
+                {item.record.resolvedBy ? (
+                  <T>Started after you approved it.</T>
+                ) : item.attempt === "original" && !item.accessId ? (
+                  <T>Started. No approval was needed.</T>
+                ) : (
+                  <T>Started.</T>
+                )}
+              </span>
+            </p>
           ) : null}
           {detail ? (
             <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{detail}</p>
