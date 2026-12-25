@@ -664,12 +664,12 @@ export const make = Effect.gen(function* () {
                 },
           );
         }
+        // The peer encodes with this JSON form, which sends an optional field held as `undefined` as null.
+        const success = Schema.toCodecJson(input.success);
         return yield* (
           hasStructured
-            ? // oxlint-disable-next-line t3code/no-inline-schema-compile -- The caller supplies its result schema per invocation.
-              Schema.decodeUnknownEffect(input.success)(result.structuredContent)
-            : // oxlint-disable-next-line t3code/no-inline-schema-compile -- The caller supplies its result schema per invocation.
-              Schema.decodeEffect(Schema.fromJsonString(input.success))(text)
+            ? Schema.decodeUnknownEffect(success)(result.structuredContent)
+            : Schema.decodeEffect(Schema.fromJsonString(success))(text)
         ).pipe(
           Effect.mapError(
             () =>

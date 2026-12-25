@@ -49,9 +49,11 @@ import * as LaunchPreparation from "../jones/ordinaryCheckout/LaunchPreparation.
 import * as LegacyBootstrapLaunch from "../jones/legacyBootstrap/LegacyBootstrapLaunch.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { launchFailureMessage } from "../jones/launchFailure/launchFailureMessage.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as AutoLaunchStrategy from "../jones/conversationWorkspace/LaunchStrategy.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
+import { logPreparationFailure } from "../jones/launchDiagnostics/preparationFailureLog.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
@@ -492,12 +494,9 @@ export class ThreadLaunchService extends Context.Service<
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
 
 function failureDetail(error: unknown): string {
-  if (isThreadLaunchError(error)) {
-    const cause = error.cause;
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    return `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${detail}`;
-  }
-  return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
+  return launchFailureMessage(
+    isThreadLaunchError(error) ? { stage: error.operation, cause: error.cause } : { cause: error },
+  );
 }
 
 const make = Effect.fn("ThreadLaunchService.make")(function* (
@@ -2154,7 +2153,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     const runIsPreparing = isPreparing(threadId, runId, input.retryStartedAt).pipe(
       Effect.catchCause(() => Effect.succeed(true)),
     );
-    return persistFailure.pipe(
+    return logPreparationFailure({ commandId: input.commandId, threadId, runId, cause }).pipe(
+      Effect.andThen(persistFailure),
       Effect.catchCause((persistCause) =>
         Effect.gen(function* () {
           yield* Effect.logWarning("Failed to persist thread workspace preparation failure", {

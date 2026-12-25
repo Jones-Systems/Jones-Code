@@ -5,8 +5,10 @@ import { suppressThreadReadDwell } from "@t3tools/client-runtime/jones/thread-re
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createMobileThreadVisitTracker } from "./tracker";
+import type { NetworkState } from "expo-network";
+import { isUnmetered } from "../idlePageSaves/unmeteredConnection";
 
 const registries: AtomRegistry.AtomRegistry[] = [];
 const environmentId = EnvironmentId.make("mobile-dwell-environment");
@@ -166,4 +168,40 @@ it("drops a rejected visit when the view closes, so a reopen needs its own dwell
   await vi.advanceTimersByTimeAsync(1);
   expect(f.visits.map((visit) => visit.visitedAt)).toEqual([at(10)]);
   again();
+});
+
+const state = (type: string, extra: object = {}) =>
+  ({ type, isConnected: true, isInternetReachable: true, ...extra }) as unknown as NetworkState;
+
+describe("isUnmetered", () => {
+  it.each<[string, NetworkState, boolean]>([
+    ["Wi-Fi", state("WIFI"), true],
+    [
+      "Wi-Fi, limits reported off",
+      state("WIFI", { isExpensive: false, isConstrained: false }),
+      true,
+    ],
+    ["Ethernet", state("ETHERNET"), true],
+    ["Wi-Fi in Low Data Mode", state("WIFI", { isConstrained: true }), false],
+    ["Wi-Fi from a hotspot", state("WIFI", { isExpensive: true }), false],
+    ["cellular", state("CELLULAR"), false],
+    ["unknown", state("UNKNOWN"), false],
+    ["VPN on an app without cost readings", state("VPN"), false],
+    [
+      "VPN the system calls free",
+      state("UNKNOWN", { isExpensive: false, isConstrained: false }),
+      true,
+    ],
+    ["VPN over cellular", state("UNKNOWN", { isExpensive: true, isConstrained: false }), false],
+    ["VPN in Low Data Mode", state("UNKNOWN", { isExpensive: false, isConstrained: true }), false],
+    [
+      "cellular the carrier calls free",
+      state("CELLULAR", { isExpensive: false, isConstrained: false }),
+      false,
+    ],
+    ["offline", state("NONE", { isConnected: false }), false],
+    ["empty", {}, false],
+  ])("%s", (_, value, expected) => {
+    expect(isUnmetered(value)).toBe(expected);
+  });
 });

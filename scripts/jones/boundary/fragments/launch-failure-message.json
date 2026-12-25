@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "launch-failure-message",
+  "jonesOwnedPaths": ["apps/server/src/jones/launchFailure/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.ts",
+      "to": "apps/server/src/jones/launchFailure/launchFailureMessage.ts"
+    }
+  ]
+}
