@@ -266,6 +266,37 @@ it.effect("bounds content and distinguishes denial, retirement and internal outa
   }).pipe(Effect.scoped),
 );
 
+it.effect("keeps admission available after an accepted socket disconnects", () =>
+  Effect.gen(function* () {
+    const accepted = Promise.withResolvers<NodeNet.Socket>();
+    const listen = NodeHttp.Server.prototype.listen;
+    using _listen = vi.spyOn(NodeHttp.Server.prototype, "listen").mockImplementation(function (
+      this: NodeHttp.Server,
+      ...args: Parameters<typeof listen>
+    ) {
+      this.once("connection", accepted.resolve);
+      return listen.apply(this, args);
+    } as typeof listen);
+    const f = yield* fixture;
+    yield* Effect.promise(async () => {
+      const client = NodeNet.connect({ host: "127.0.0.1", port: f.port });
+      try {
+        await NodeEvents.EventEmitter.once(client, "connect");
+        const peer = await accepted.promise;
+        const errorHandlers = peer.listenerCount("error");
+        const closed = new Promise<void>((resolve) => peer.once("close", () => resolve()));
+        client.resetAndDestroy();
+        await closed;
+        // The listener owns a handler even while Node's HTTP parser is still attached.
+        expect(errorHandlers).toBeGreaterThan(1);
+      } finally {
+        client.destroy();
+      }
+    });
+    expect((yield* request(f.port, f.body)).status).toBe(200);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("scope retirement interrupts a deferred verifier and closes its owned socket", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
