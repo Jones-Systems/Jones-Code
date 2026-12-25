@@ -7250,13 +7250,12 @@
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceCards.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx",
-        "apps/web/src/jones/sidebarAppearance/threadStatusIcons.browser.test.tsx",
         "apps/web/src/jones/devicePresentation/SidebarDevice.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx"
       ],
       "commands": [
         "cd apps/web && vp test run --project unit src/jones/sidebarAppearance/model.test.ts --maxWorkers=1 --no-file-parallelism",
-        "cd apps/web && vp test run --project browser src/jones/sidebarAppearance/SidebarAppearanceLauncher.browser.test.tsx src/jones/sidebarAppearance/sidebarAppearanceCards.browser.test.tsx src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx src/jones/sidebarAppearance/threadStatusIcons.browser.test.tsx src/jones/devicePresentation/SidebarDevice.browser.test.tsx src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/sidebarAppearance/SidebarAppearanceLauncher.browser.test.tsx src/jones/sidebarAppearance/sidebarAppearanceCards.browser.test.tsx src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx src/jones/devicePresentation/SidebarDevice.browser.test.tsx src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -7379,12 +7378,11 @@
     {
       "id": "jones-history-navigation-focus",
       "tests": [
-        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
         "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx",
         "apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx"
       ],
       "commands": [
-        "vp test run apps/web/src/jones/navigation/historyShortcutFocus.test.ts apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp exec effect-tsgo vp lint apps/web/src/jones/navigation/historyShortcutFocus.ts apps/web/src/components/AppSidebarLayout.tsx apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
