@@ -40,6 +40,7 @@ const STATUS_TONE: Record<StageStatus, StatusTone> = {
 const SKIP_TEXT = {
   "not-needed": msg("Not needed"),
   "already-staged": msg("Already staged"),
+  "newer-build": msg("Already on a newer build"),
 } as const;
 
 /** Whether any stage has started, so a device with nothing to show renders no timeline. */
@@ -57,6 +58,7 @@ function skipText(stage: StageView, m: M): string {
 /** "Setup not needed" or "Download already staged", for stages the full page folds into one line. */
 function foldedText(stage: StageView, m: M): string {
   const name = m(STAGE_NAME[stage.key]);
+  if (stage.skipped === "newer-build") return skipText(stage, m);
   return stage.skipped === "already-staged"
     ? m(msg`${{ name }} already staged`)
     : m(msg`${{ name }} not needed`);

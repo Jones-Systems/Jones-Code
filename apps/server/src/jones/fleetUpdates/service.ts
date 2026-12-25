@@ -1394,6 +1394,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           ...released,
           state: "waiting-for-leader",
           reason: `The Laptop's update plan for ${directive.targetSource.slice(0, 7)} is older than the build running here, so its hold expired.`,
+          newerThanSource: directive.targetSource,
         };
         return;
       }
@@ -1458,6 +1459,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         state: "waiting-for-leader",
         reason:
           "This host runs a newer build than the last one the laptop reported. It will wait for a newer report.",
+        newerThanSource: target,
       });
 
     const intended =

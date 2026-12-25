@@ -525,6 +525,7 @@ function InstallStatusPlan({
         ...(member === undefined ? {} : { membership: member.membership }),
         operationCount: member?.operations.length ?? 0,
         runningTarget: row?.runningTarget === true,
+        runsNewerBuild: row?.runsNewerBuild === true,
         launcherOutcomeUnconfirmed: row?.launcherOutcomeUnconfirmed === true && !row.settled,
         setupUnconfirmed: row?.setupUnconfirmed === true,
         recoveryPending: view.archived && row?.hasRecoveryDuty === true,
@@ -2090,8 +2091,6 @@ function InstallStatusPlan({
                 operation?.step === "directive" && operationOutstanding(operation);
               const launcherUnconfirmed =
                 operation?.step === "install" && receipt?.code === "launcher-unconfirmed";
-              const receiptMessage =
-                operationAdmissionMessage(receipt?.code, messages) ?? receipt?.message;
               const routeMessage =
                 enrollment === "route-changed" &&
                 member?.membership === "selected" &&
@@ -2099,6 +2098,10 @@ function InstallStatusPlan({
                   ? operationAdmissionMessage("admission-route-changed", messages)
                   : undefined;
               const rowMatchesAttempt = row?.operationId === operationId;
+              const receiptMessage =
+                rowMatchesAttempt && row?.runsNewerBuild
+                  ? undefined
+                  : (operationAdmissionMessage(receipt?.code, messages) ?? receipt?.message);
               const attemptHeld = rowMatchesAttempt
                 ? held
                 : operation !== undefined &&
