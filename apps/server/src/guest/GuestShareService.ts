@@ -519,39 +519,45 @@ const make = Effect.gen(function* () {
     return stored;
   });
 
-  const submit = Effect.fn("GuestShareService.submit")(
-    function* (session: string, request: GuestSubmitRequest, uploads: ReadonlyArray<GuestUpload>) {
-      const { thread, share } = yield* authorize(session, "session");
-      if (request.shareId !== share.id) {
-        return yield* new GuestShareAccessError({ reason: "stale_page" });
-      }
-      if (request.text === "" && uploads.length === 0) {
-        return yield* new GuestShareAccessError({ reason: "empty" });
-      }
-      const attachments = yield* storeUploads(thread.id, uploads);
-      yield* dispatchGuestCommand({
-        type: "thread.guest-message.submit",
-        commandId: yield* commandId("submit"),
-        threadId: thread.id,
-        shareId: share.id,
-        guestMessageId: GuestMessageId.make(
-          request.submissionId === undefined
-            ? yield* random.uuidV4()
-            : `${share.id}:${request.submissionId}`,
-        ),
-        text: request.text,
-        ...(attachments.length === 0 ? {} : { attachments }),
-      }).pipe(Effect.onError(() => removeStored(attachments)));
-      yield* analytics.record("feature.used", {
-        feature: "guest_message.submit",
-        variant: attachments.length === 0 ? "text_only" : "with_files",
-      });
-    },
-    Effect.catchIf(
-      (error) => error.reason === "already_arrived",
-      () => Effect.void,
-    ),
-  );
+  const submit = Effect.fn("GuestShareService.submit")(function* (
+    session: string,
+    request: GuestSubmitRequest,
+    uploads: ReadonlyArray<GuestUpload>,
+  ) {
+    const { thread, share } = yield* authorize(session, "session");
+    if (request.shareId !== share.id) {
+      return yield* new GuestShareAccessError({ reason: "stale_page" });
+    }
+    if (request.text === "" && uploads.length === 0) {
+      return yield* new GuestShareAccessError({ reason: "empty" });
+    }
+    const attachments = yield* storeUploads(thread.id, uploads);
+    yield* dispatchGuestCommand({
+      type: "thread.guest-message.submit",
+      commandId: yield* commandId("submit"),
+      threadId: thread.id,
+      shareId: share.id,
+      guestMessageId: GuestMessageId.make(
+        request.submissionId === undefined
+          ? yield* random.uuidV4()
+          : `${share.id}:${request.submissionId}`,
+      ),
+      text: request.text,
+      ...(attachments.length === 0 ? {} : { attachments }),
+    }).pipe(Effect.onError(() => removeStored(attachments)));
+    yield* analytics.record("feature.used", {
+      feature: "guest_message.submit",
+      variant: attachments.length === 0 ? "text_only" : "with_files",
+    });
+  });
+  /** A page that lost the answer sends its message again, which is then already done. */
+  const submitOnce = (...args: Parameters<typeof submit>) =>
+    submit(...args).pipe(
+      Effect.catchIf(
+        (error) => error.reason === "already_arrived",
+        () => Effect.void,
+      ),
+    );
 
   const endsShareFor = (shareId: GuestShareId) => (event: OrchestrationV2DomainEvent) => {
     if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
@@ -943,7 +949,7 @@ const make = Effect.gen(function* () {
     create,
     redeem,
     check,
-    submit,
+    submit: submitOnce,
     stream,
     render,
     item,

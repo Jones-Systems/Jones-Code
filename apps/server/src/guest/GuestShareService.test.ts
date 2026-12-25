@@ -1082,45 +1082,6 @@ it.effect("deletes a waiting message's files when the owner dismisses it or stop
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("stores a message once when its page has to send it again", () =>
-  Effect.gen(function* () {
-    const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
-    const send = Effect.fn(function* (submissionId: string) {
-      const uploads = yield* uploadsOf([png("a.png")]);
-      yield* guestShares.submit(session, { shareId, text: "See this", submissionId }, uploads);
-    });
-    yield* send("first");
-    const files = yield* storedFiles;
-    const [message] = yield* waitingMessages;
-    // Again after a lost answer, and twice at once from a gateway that also retries.
-    yield* send("first");
-    yield* Effect.all([send("first"), send("first")], { concurrency: "unbounded" });
-    assert.deepEqual(yield* waitingMessages, [message!]);
-    // Its own file still opens, and the copies are gone.
-    assert.deepEqual(yield* storedFiles, files);
-    yield* guestShares.attachment(session, message!.attachments![0]!.id);
-
-    // The same words under another ID were sent on purpose.
-    yield* send("second");
-    yield* send("third");
-    assert.lengthOf(yield* waitingMessages, 3);
-
-    // A refused message is not lost: it can be sent again once the owner has answered.
-    assert.equal((yield* Effect.flip(send("fourth"))).reason, "busy");
-    yield* orchestrator.dispatch({
-      type: "thread.guest-message.dismiss",
-      commandId: CommandId.make("dismiss-one"),
-      threadId,
-      guestMessageId: message!.id,
-    });
-    yield* send("fourth");
-    assert.lengthOf(yield* waitingMessages, 4);
-    // Sending one the owner already answered does not ask them again.
-    yield* send("first");
-    assert.lengthOf(yield* waitingMessages, 4);
-  }).pipe(Effect.scoped, Effect.provide(layerTest)),
-);
-
 it.effect("sends a guest's files as the guest's message and keeps them the guest's to load", () =>
   Effect.gen(function* () {
     const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
@@ -1183,6 +1144,45 @@ it.effect("sends a guest's files as the guest's message and keeps them the guest
     }
     assert.isFalse((yield* waitingMessages).some((next) => next.id === message!.id));
     assert.equal((yield* guestShares.attachment(session, copied.id)).attachment.id, copied.id);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("stores a message once when its page has to send it again", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
+    const send = Effect.fn(function* (submissionId: string) {
+      const uploads = yield* uploadsOf([png("a.png")]);
+      yield* guestShares.submit(session, { shareId, text: "See this", submissionId }, uploads);
+    });
+    yield* send("first");
+    const files = yield* storedFiles;
+    const [message] = yield* waitingMessages;
+    // Again after a lost answer, and twice at once from a gateway that also retries.
+    yield* send("first");
+    yield* Effect.all([send("first"), send("first")], { concurrency: "unbounded" });
+    assert.deepEqual(yield* waitingMessages, [message!]);
+    // Its own file still opens, and the copies are gone.
+    assert.deepEqual(yield* storedFiles, files);
+    yield* guestShares.attachment(session, message!.attachments![0]!.id);
+
+    // The same words under another ID were sent on purpose.
+    yield* send("second");
+    yield* send("third");
+    assert.lengthOf(yield* waitingMessages, 3);
+
+    // A refused message is not lost: it can be sent again once the owner has answered.
+    assert.equal((yield* Effect.flip(send("fourth"))).reason, "busy");
+    yield* orchestrator.dispatch({
+      type: "thread.guest-message.dismiss",
+      commandId: CommandId.make("dismiss-one"),
+      threadId,
+      guestMessageId: message!.id,
+    });
+    yield* send("fourth");
+    assert.lengthOf(yield* waitingMessages, 4);
+    // Sending one the owner already answered does not ask them again.
+    yield* send("first");
+    assert.lengthOf(yield* waitingMessages, 4);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
