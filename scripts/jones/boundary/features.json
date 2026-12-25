@@ -5467,6 +5467,11 @@
         "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
       ],
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
+    },
+    {
+      "id": "native-client-build-limits",
+      "tests": ["scripts/mobile-native-client.test.ts"],
+      "scope": "Local native client builds use a third of the logical CPUs, between one and six jobs, at low priority. T3_NATIVE_CLIENT_JOBS cannot exceed six. xcodebuild also gets single-threaded whole-module Swift compiles, because Xcode sizes those by CPU count and ignores -jobs. Gradle gets the same worker cap and a low-priority daemon. All heavy build commands start in runBuildTool. The cases stay in the upstream test because they run the upstream command path. Fingerprints, cache keys and output are unchanged."
     }
   ]
 }
