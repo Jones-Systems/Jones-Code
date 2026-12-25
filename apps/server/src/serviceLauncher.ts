@@ -214,6 +214,7 @@ const runRuntimeServicePreflight = (
   entryPath: string,
   databasePath: string,
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
+  limits: { readonly timeout?: number; readonly signal?: AbortSignal } = {},
 ): Promise<{ readonly code: number; readonly stdout: string }> => {
   const env = { ...environment };
   delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
@@ -227,7 +228,7 @@ const runRuntimeServicePreflight = (
         "--launcher-protocol",
         String(SERVICE_LAUNCHER_PROTOCOL),
       ],
-      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8", ...limits },
       (error, stdout) => {
         if (
           error !== null &&
@@ -1144,6 +1145,14 @@ async function openDatabaseSnapshot(
   }
 }
 
+const QUALIFIED_DATABASE_COPY_ATTEMPTS = 3;
+
+// Only a checkpoint writes the main file; a reader that adds or removes -wal and -shm does not.
+const databaseFileStamp = async (dbPath: string) => {
+  const { ino, size, mtimeNs } = await NodeFSP.stat(dbPath, { bigint: true });
+  return `${ino}:${size}:${mtimeNs}`;
+};
+
 /**
  * A completed backup is never overwritten because a restarted launcher may be looking at
  * database writes from an earlier attempt by the same trial.
@@ -1187,21 +1196,35 @@ async function backupDatabaseOnce(
     let copyMs = 0;
     let syncMs = 0;
     if (pending.qualified !== undefined) {
-      for (const suffix of DB_FILE_SUFFIXES) {
-        signal?.throwIfAborted();
-        const source = `${dbPath}${suffix}`;
-        if (suffix !== "" && !(await pathExists(source))) continue;
-        const destination = databaseBackupFile(stagingDir, suffix);
-        const copyStarted = performance.now();
-        const copied = await copyQualifiedBackupFile(source, destination, adapter, {
-          cloneRequired: pending.stateRecovery === "clone-required",
-        });
-        copyMs += performance.now() - copyStarted;
-        bytes += copied.bytes;
-        if (copied.method === "copy") method = "copy";
-        const syncStarted = performance.now();
-        await syncFile(destination);
-        syncMs += performance.now() - syncStarted;
+      // Stopped-server ownership does not hold back a `t3` CLI command, and its close checkpoints
+      // into the main file. A copy that overlapped one can be torn, so it is taken again.
+      for (let attempt = 1; ; attempt++) {
+        const before = await databaseFileStamp(dbPath);
+        method = "clone";
+        bytes = 0;
+        for (const suffix of DB_FILE_SUFFIXES) {
+          signal?.throwIfAborted();
+          const source = `${dbPath}${suffix}`;
+          if (suffix !== "" && !(await pathExists(source))) continue;
+          const destination = databaseBackupFile(stagingDir, suffix);
+          const copyStarted = performance.now();
+          const copied = await copyQualifiedBackupFile(source, destination, adapter, {
+            cloneRequired: pending.stateRecovery === "clone-required",
+          });
+          copyMs += performance.now() - copyStarted;
+          bytes += copied.bytes;
+          if (copied.method === "copy") method = "copy";
+          const syncStarted = performance.now();
+          await syncFile(destination);
+          syncMs += performance.now() - syncStarted;
+        }
+        if ((await databaseFileStamp(dbPath)) === before) break;
+        if (attempt === QUALIFIED_DATABASE_COPY_ATTEMPTS)
+          throw new Error(
+            "recovery-state-changed: The database kept changing while it was copied.",
+          );
+        for (const suffix of DB_FILE_SUFFIXES)
+          await NodeFSP.rm(databaseBackupFile(stagingDir, suffix), { force: true });
       }
       const settingsTiming = await backupPairedSettings(
         baseDir,
@@ -3321,8 +3344,11 @@ export class Launcher {
         undefined,
         this.#digestOptions(update.id, "full", "launcher-activation"),
       );
+      const { activeVersion, activeSourceSha } = update.qualified.binding;
       if (
-        retained.sourceSha !== update.qualified.binding.activeSourceSha ||
+        // The update recorded only the build it replaced. A launcher from another build, which
+        // adoption or a missed handoff leaves, is proved by its own receipt alone.
+        (pointer.currentVersion === activeVersion && retained.sourceSha !== activeSourceSha) ||
         JSON.stringify(selected) !== JSON.stringify(update.qualified.receipt)
       )
         throw new Error("Launcher handoff qualified runtime identity differs.");
@@ -4195,6 +4221,9 @@ export class Launcher {
           executable,
           configuredDatabasePathForBaseDir(this.#baseDir),
           { ...this.#environment, T3CODE_HOME: this.#baseDir },
+          // A cold start can take over a minute on a loaded host, and nothing checks again after
+          // this one. Service managers allow a stop 90 seconds, so a stop ends it.
+          { timeout: 3 * 60_000, signal: this.#stopSignal.signal },
         );
         const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
         if (result?.version === version) {
@@ -4208,7 +4237,7 @@ export class Launcher {
     } catch (cause) {
       if (cause instanceof StateDirOwnedError) return { kind: "owned" };
       return blocked(
-        `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`,
+        `Could not verify t3@${version} against the live database. Restart the service to check again.`,
       );
     }
   }

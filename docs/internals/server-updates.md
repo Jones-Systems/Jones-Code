@@ -622,7 +622,11 @@ one fresh fence check.
 This journal-only settlement requires matching manifest and transaction evidence
 in intent/preparing/quiescent state, or a matching intent alone, before any state
 pairing or app swap. Trial, cold, paired, swapped, blocked, legacy and unknown states
-are not eligible. A valid candidate trial or later paired rollback still follows
+are not eligible. The fence recognizes fewer of these than the helper, for example
+not an update that used Clone, so startup also asks the helper once about an
+unsettled or unknown transaction that has an ID. If the helper refuses, the
+fence's own refusal stands. A claimed preparation without an activation intent is
+withdrawn and retired instead, unless another desktop holds the owner lease. A valid candidate trial or later paired rollback still follows
 its existing path. No automatic broad repair or artifact deletion is implied.
 
 If the fence still refuses, startup reports **Jones Code could not start safely**

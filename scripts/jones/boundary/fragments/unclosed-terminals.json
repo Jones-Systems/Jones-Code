@@ -1,0 +1,14 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "unclosed-terminals",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "apps/web/src/components/terminal/closingTerminals.test.ts",
+    "apps/web/src/components/terminal/closingTerminals.ts",
+    "apps/web/src/hooks/useRightPanelSurfaceClose.browser.test.tsx",
+    "apps/web/src/terminalUiStateStore.test.ts",
+    "apps/web/src/terminalUiStateStore.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}

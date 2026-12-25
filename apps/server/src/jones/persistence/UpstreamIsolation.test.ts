@@ -495,6 +495,8 @@ it.effect(
         [201, "ReactiveAccountLimits"],
         [202, "SidebarProfiles"],
         [205, "RemoteDelegationKeyIndexes"],
+        [206, "DispatcherRecoveries"],
+        [207, "DispatcherRuns"],
         [212, "ClaudeBillingReadings"],
         [213, "ClaudeAccountLinks"],
       ]);

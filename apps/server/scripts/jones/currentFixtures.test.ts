@@ -302,6 +302,8 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 201, name: "ReactiveAccountLimits" },
           { id: 202, name: "SidebarProfiles" },
           { id: 205, name: "RemoteDelegationKeyIndexes" },
+          { id: 206, name: "DispatcherRecoveries" },
+          { id: 207, name: "DispatcherRuns" },
           { id: 212, name: "ClaudeBillingReadings" },
           { id: 213, name: "ClaudeAccountLinks" },
         ]);

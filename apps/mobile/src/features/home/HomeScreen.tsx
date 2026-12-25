@@ -1022,12 +1022,15 @@ export function HomeScreen(props: HomeScreenProps) {
         {workstreams.sheet}
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
-            <View
-              className={cn(
-                "flex-1 items-center justify-center px-8",
-                Platform.OS !== "android" && contentBackground,
-              )}
-              style={{
+            {/* Scrolls when large text makes the notice taller than the screen. */}
+            <ScrollView
+              className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+              contentInsetAdjustmentBehavior="never"
+              alwaysBounceVertical={false}
+              contentContainerStyle={{
+                flexGrow: 1,
+                alignItems: "center",
+                justifyContent: "center",
                 paddingBottom:
                   Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
                 paddingTop: emptyTopInset,
@@ -1061,7 +1064,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   </View>
                 ) : null}
               </View>
-            </View>
+            </ScrollView>
             {recentSearchesOverlay}
           </View>
         </ScreenContent>

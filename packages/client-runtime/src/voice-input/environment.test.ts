@@ -6,8 +6,11 @@ import {
 } from "@t3tools/contracts/speech";
 import { encodeSpeechPcmRequest, speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   BearerConnectionTarget,
@@ -17,6 +20,7 @@ import {
 import { errorI18nMessage } from "../errors/translatable.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import {
+  awaitOpenRouterSignIn,
   downloadSpeechSynthesisModel,
   finishOpenRouterSignIn,
   getCloudSpeechKeys,
@@ -263,6 +267,37 @@ describe("finishOpenRouterSignIn", () => {
       );
       expect(error._tag).toBe("OpenRouterSignInError");
       expect(error.message).toBe("OpenRouter didn’t accept this sign-in. Sign in again.");
+    }),
+  );
+});
+
+describe("awaitOpenRouterSignIn", () => {
+  const ends = Effect.fnUntraced(function* (answers: ReadonlyArray<string | null>) {
+    let asked = 0;
+    const waiting = yield* awaitOpenRouterSignIn(SPEECH_PREPARED, "state").pipe(
+      Effect.provide(
+        RpcHttp.layerRemoteHttpClient(() => {
+          const status = answers[Math.min(asked++, answers.length - 1)];
+          return status === null
+            ? Promise.reject(new Error("offline"))
+            : Promise.resolve(Response.json({ status }));
+        }),
+      ),
+      Effect.exit,
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 minute");
+    const exit = yield* Fiber.join(waiting);
+    return { asked, status: Exit.isSuccess(exit) ? exit.value : "failed" };
+  });
+
+  it.effect("asks until the sign-in ends, through a short drop but not a lasting one", () =>
+    Effect.gen(function* () {
+      expect(yield* ends(["pending", null, "pending", "rejected"])).toEqual({
+        asked: 4,
+        status: "rejected",
+      });
+      expect(yield* ends(["pending", null])).toEqual({ asked: 5, status: "failed" });
     }),
   );
 });

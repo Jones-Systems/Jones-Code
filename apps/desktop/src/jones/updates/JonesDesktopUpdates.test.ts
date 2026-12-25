@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
+import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
@@ -746,6 +747,28 @@ describe("Jones desktop updates", () => {
       expect(f.controller.state.jones?.phase).toBe("blocked");
       expect(f.controller.state.jones?.installedSource).toBeUndefined();
       expect(await NodeFSP.readFile(file, "utf8")).toBe(occupied);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("finishes a helper whose write was cut off and holds any other file of its name", async () => {
+    const f = await fixture();
+    try {
+      const digest = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
+      const updates = NodePath.join(f.home, "runtime", "jones-updates");
+      const helper = NodePath.join(updates, `activate-v1-${digest}.py`);
+      await NodeFSP.mkdir(updates);
+      for (const [found, phase, kept] of [
+        ["foreign helper", "blocked", "foreign helper"],
+        [jonesNativeHelperSource.slice(0, 4096), "no-new", jonesNativeHelperSource],
+      ]) {
+        await NodeFSP.writeFile(helper, found!);
+        const controller = f.restart();
+        await controller.configure();
+        expect(controller.state.jones?.phase).toBe(phase);
+        expect(await NodeFSP.readFile(helper, "utf8")).toBe(kept);
+      }
     } finally {
       await f.cleanup();
     }
@@ -1708,6 +1731,38 @@ describe("Jones desktop updates", () => {
       }
     },
   );
+  it("starts without running the helper for the updates this app came from", async () => {
+    const f = await fixture(true, "committed");
+    const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+    try {
+      const transactions = NodePath.join(f.home, "runtime", "jones-updates", "transactions");
+      const file = (id: string) => NodePath.join(transactions, id, "journal.json");
+      const { intent, phase } = JSON.parse(await NodeFSP.readFile(file(handle), "utf8"));
+      const line = [handle, "1".repeat(64), "2".repeat(64), "3".repeat(64)];
+      await NodeFSP.mkdir(NodePath.join(transactions, "3".repeat(64)));
+      for (const [index, transactionId] of line.slice(0, -1).entries()) {
+        const prior = { transactionId: line[index + 1], generation: line[index + 1] };
+        const expected = { ...intent.expected, ...prior };
+        await NodeFSP.mkdir(NodePath.dirname(file(transactionId)), { recursive: true });
+        await NodeFSP.writeFile(
+          file(transactionId),
+          JSON.stringify({ phase, intent: { ...intent, transactionId, expected } }),
+        );
+      }
+      const operations: unknown[] = [];
+      nativeCommand.mockImplementation((_command, args, _options, callback) => {
+        operations.push(args?.[3]);
+        callback?.(new Error("Unexpected helper run."), "", "");
+        return new NodeChildProcess.ChildProcess();
+      });
+      await f.controller.configure();
+      expect(operations).toEqual([]);
+      expect(f.controller.state.jones?.phase).toBe("committed");
+    } finally {
+      nativeCommand.mockReset();
+      await f.cleanup();
+    }
+  });
   it.each(["retired", "writer-busy", "uncertain", "wrong-binding"] as const)(
     "retains current and failed generations while guarded old-success retirement reports %s",
     async (outcome) => {

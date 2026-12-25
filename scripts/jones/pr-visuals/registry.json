@@ -98,6 +98,15 @@
         "apps/web/src/jones/sidebarProfiles/NewWorkstreamProfilePicker.tsx",
         "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx"
       ]
+    },
+    {
+      "id": "linkedRequests",
+      "title": "Requests from linked computers",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/remoteAdmission/RemoteAdmissionNotifications.tsx",
+        "apps/web/src/jones/remoteAdmission/ReviewControls.tsx"
+      ]
     }
   ]
 }

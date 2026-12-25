@@ -58,7 +58,8 @@ const make = Effect.gen(function* () {
             });
           // The Jones subscription precedes all reads; event replay starts at a captured cursor.
           const subscription = yield* changes.subscribe;
-          const triggers = yield* Queue.unbounded<void>();
+          // One pending trigger is enough: each read sees everything recorded before it.
+          const triggers = yield* Queue.sliding<void, Orchestrator.OrchestratorV2Error>(1);
           yield* Stream.fromSubscription(subscription).pipe(
             Stream.runForEach(() => Queue.offer(triggers, undefined)),
             Effect.forkScoped,
@@ -86,7 +87,16 @@ const make = Effect.gen(function* () {
               yield* orchestrator
                 .streamStoredEventsFrom({ threadId: target, afterSequence: cursor })
                 .pipe(
+                  // Streamed text and tool progress never change what this watch reads.
+                  Stream.filter(
+                    ({ event }) =>
+                      event.type !== "node.updated" &&
+                      event.type !== "turn-item.updated" &&
+                      (event.type !== "message.updated" || event.payload.role === "user"),
+                  ),
                   Stream.runForEach(() => Queue.offer(triggers, undefined)),
+                  // A lost stream ends the wait, so the caller retries instead of waiting forever.
+                  Effect.catch((error) => Queue.fail(triggers, error)),
                   Effect.forkScoped,
                 );
               // The first request read may have preceded subscription; repeat it below.

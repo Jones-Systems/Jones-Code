@@ -297,6 +297,37 @@ NodeTest.describe("cache key", () => {
     NodeAssert.equal(key(root), base);
   });
 
+  NodeTest.test("counts everything in a workspace manifest except its export map", () => {
+    const root = makeWorkspace();
+    const withManifest = (relative, manifest) => {
+      write(root, relative, typeof manifest === "string" ? manifest : JSON.stringify(manifest));
+      git(root, "add", "-A");
+      return key(root);
+    };
+    const web = "apps/web/package.json";
+    const base = key(root);
+    const seen = new Set([base]);
+    const record = (name, value) => {
+      NodeAssert.ok(!seen.has(value), `${name} must change the key`);
+      seen.add(value);
+    };
+    // pnpm links workspace packages, so an export map is read from the live manifest.
+    for (const exports of [{ "./a": "./src/a.ts" }, { "./*": "./src/*.ts" }, "./src/main.ts", null])
+      NodeAssert.equal(withManifest(web, { name: "web", exports }), base);
+    const exports = { "./a": "./src/a.ts" };
+    record("dependency", withManifest(web, { name: "web", dependencies: { a: "1" }, exports }));
+    record("bin", withManifest(web, { name: "web", bin: "./cli.js", exports }));
+    record("name", withManifest(web, { name: "renamed", exports }));
+    // Not JSON, so nothing can be left out of it.
+    record("unreadable manifest", withManifest(web, "{"));
+    record("another unreadable manifest", withManifest(web, "{ "));
+    withManifest(web, { name: "web" });
+    // pnpm copies this directory, manifest included.
+    const copied = "apps/mobile/modules/t3-native/package.json";
+    record("copied package", withManifest(copied, { name: "native" }));
+    record("export of a copied package", withManifest(copied, { name: "native", exports }));
+  });
+
   NodeTest.test("does not depend on which files a sparse checkout left on disk", () => {
     const root = makeWorkspace();
     const base = key(root);
