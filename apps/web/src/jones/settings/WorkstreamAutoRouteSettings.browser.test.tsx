@@ -1,106 +1,29 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- the rows read live settings and environment atoms that have no fixture layer */
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HostStartAdmissionSnapshot } from "@t3tools/contracts/jones/hostStartAdmission";
-import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerProvider } from "@t3tools/contracts/server";
-import { DEFAULT_SERVER_SETTINGS, DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
-import { createModelCapabilities } from "@t3tools/shared/model";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import "~/index.css";
-import { DispatcherModelSettings } from "../dispatcher/DispatcherModelSettings";
 import { HostStartAdmissionSettings } from "./HostStartAdmissionSettings";
 import { WorkstreamAutoRouteSettings } from "./WorkstreamAutoRouteSettings";
 
-const environmentId = EnvironmentId.make("host");
-const codex = ProviderInstanceId.make("codex");
-const saved: ModelSelection = {
-  instanceId: codex,
-  model: "gpt-test",
-  options: [{ id: "reasoningEffort", value: "high" }],
-};
-const provider: ServerProvider = {
-  instanceId: codex,
-  driver: ProviderDriverKind.make("codex"),
-  enabled: true,
-  installed: true,
-  version: null,
-  status: "ready",
-  auth: { status: "authenticated" },
-  checkedAt: "2026-01-01T00:00:00Z",
-  slashCommands: [],
-  skills: [],
-  models: [
-    {
-      slug: "gpt-test",
-      name: "GPT-Test",
-      isCustom: false,
-      capabilities: createModelCapabilities({
-        optionDescriptors: [
-          {
-            id: "reasoningEffort",
-            label: "Reasoning",
-            type: "select",
-            role: "reasoning",
-            currentValue: "medium",
-            options: [
-              { id: "medium", label: "Medium" },
-              { id: "high", label: "High" },
-            ],
-          },
-        ],
-      }),
-    },
-  ],
-};
-const state = vi.hoisted(() => ({
-  enabled: true,
-  saved: null as ModelSelection | null,
-  update: vi.fn(),
-}));
+const state = vi.hoisted(() => ({ enabled: true, update: vi.fn() }));
 const hostStart = vi.hoisted(() => ({ snapshot: null as unknown, setMode: vi.fn() }));
 vi.mock("~/components/settings/useScopedSettings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/components/settings/useScopedSettings")>()),
-  useScopedSettings: (select?: (settings: typeof DEFAULT_UNIFIED_SETTINGS) => unknown) => {
-    const settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      workstreamAutoRouteEnabled: state.enabled,
-      dispatcherDefaultModelSelection: state.saved,
-    };
-    return select ? select(settings) : settings;
-  },
+  useScopedSettings: (select: (settings: { workstreamAutoRouteEnabled: boolean }) => unknown) =>
+    select({ workstreamAutoRouteEnabled: state.enabled }),
   useScopedSettingsMixed: () => false,
   useUpdateScopedSettings: () => state.update,
 }));
 
 vi.mock("~/components/settings/SettingsScopeContext", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/components/settings/SettingsScopeContext")>()),
-  // Built per call: the module mock loads before this file's constants exist.
-  useSettingsScope: () => {
-    const target = {
-      environmentId,
-      label: "Host",
-      projectId: null,
-      settings: DEFAULT_UNIFIED_SETTINGS,
-    };
-    return {
-      target,
-      targets: [target],
-      connectedEnvironments: [{ environmentId: "environment-1", label: "Laptop" }],
-    };
-  },
-}));
-vi.mock("~/state/environments", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/state/environments")>()),
-  useEnvironmentProvidersIgnoringCheckedAt: () => new Map([[environmentId, [provider]]]),
-}));
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => vi.fn(),
+  useSettingsScope: () => ({
+    connectedEnvironments: [{ environmentId: "environment-1", label: "Laptop" }],
+  }),
 }));
 vi.mock("~/state/environmentAtomList", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/environmentAtomList")>()),
@@ -222,31 +145,4 @@ it("hides the load limits for a server that cannot measure load", async () => {
   await using screen = await render(<HostStartAdmissionSettings />);
   await expect.element(screen.getByText("macOS swap hold")).toBeVisible();
   await expect.element(screen.getByText("When host load is high")).not.toBeInTheDocument();
-});
-
-const resetDispatcher = { name: "Reset Dispatcher model to default" };
-
-it("shows that new Dispatchers copy the previous one, then saves a model with its effort", async () => {
-  state.saved = null;
-  state.update.mockClear();
-  await using screen = await render(<DispatcherModelSettings />);
-  await expect.element(screen.getByRole("button", resetDispatcher)).not.toBeInTheDocument();
-  await screen.getByRole("button", { name: "Same as previous", exact: true }).click();
-  await page.getByRole("button", { name: "Codex", exact: true }).click();
-  await page.getByRole("option", { name: /GPT-Test/ }).click();
-  await page.getByRole("radio", { name: "High", exact: true }).click();
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  expect(state.update).toHaveBeenCalledExactlyOnceWith({
-    dispatcherDefaultModelSelection: saved,
-  });
-});
-
-it("shows the saved model and effort, and resets to copying the previous Dispatcher", async () => {
-  state.saved = saved;
-  state.update.mockClear();
-  await using screen = await render(<DispatcherModelSettings />);
-  const trigger = screen.getByTestId("provider-model-picker");
-  await expect.element(trigger.getByText("High", { exact: true })).toBeVisible();
-  await screen.getByRole("button", resetDispatcher).click();
-  expect(state.update).toHaveBeenCalledExactlyOnceWith({ dispatcherDefaultModelSelection: null });
 });

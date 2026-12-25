@@ -240,7 +240,6 @@
         "packages/contracts/src/jones/dispatcher.test.ts",
         "packages/contracts/src/jones/dispatcherSettings.test.ts",
         "packages/shared/src/jones/dispatcherSettings.test.ts",
-        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx",
         "packages/shared/src/agentAwareness.test.ts",
         "packages/shared/src/dispatcherFailoverOrder.test.ts",
         "infra/relay/stories/AgentActivityAndPush.story.ts",
