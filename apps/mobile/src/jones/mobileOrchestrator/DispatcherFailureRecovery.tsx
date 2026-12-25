@@ -41,18 +41,20 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import {
-  dismissDispatcherRecovery,
+  deriveMobileDispatcherFailure,
   dispatcherDeferredWork,
   dispatcherEnvelopeMetadata,
   dispatcherRecoveryKey,
   dispatcherRoutingCalls,
   dispatcherRoutingOutcome,
   observeDispatcherRequest,
+  settleDispatcherRetry,
   type DispatcherRecovery,
   type DispatcherRecoveryTarget,
 } from "./dispatcherFailure";
 import {
   ProjectedDispatcherFailure,
+  SendAgainNote,
   type ProjectedDispatcherNotice,
 } from "./ProjectedDispatcherFailure";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
@@ -84,6 +86,7 @@ import {
   resolveDispatcherReply,
   routingReceiptEntries,
 } from "./receipts";
+import { useDispatcherResend } from "./useDispatcherResend";
 
 interface RetryDispatcher extends ScopedThreadRef {
   readonly modelSelection: ModelSelection;
@@ -680,7 +683,7 @@ function DispatcherFailureCard({
     if (retryConfirmed && retryRecord) {
       void editRecord((current) =>
         current.retry?.messageId === retryRecord.messageId
-          ? [dismissDispatcherRecovery(current), retryRecord]
+          ? settleDispatcherRetry(current, retryRecord)
           : current,
       ).catch(() => setStorageError(true));
     }
@@ -822,17 +825,84 @@ function DispatcherFailureCard({
     } else if (status === "accepted") {
       await editRecord((current) =>
         current.retry?.messageId === next.messageId
-          ? [
-              dismissDispatcherRecovery(current),
-              {
-                ...next,
-                text: rawText,
-                attachmentIds: current.attachmentIds,
-                attachmentNames: current.attachmentNames,
-              },
-            ]
+          ? settleDispatcherRetry(current, {
+              ...next,
+              text: rawText,
+              attachmentIds: current.attachmentIds,
+              attachmentNames: current.attachmentNames,
+            })
           : current,
       );
+    }
+  }
+
+  const startedFailure =
+    recoveryTarget && failed && !record.retry && !record.sentAgain && !record.routingObserved
+      ? deriveMobileDispatcherFailure(recoveryTarget, projection, state.status === "live")
+      : null;
+  const sendAgain =
+    startedFailure?.sendAgainId &&
+    startedFailure.message?.id === record.messageId &&
+    destinationCount === 0 &&
+    calls.length === 0
+      ? startedFailure
+      : null;
+  const { canResend, resend } = useDispatcherResend(
+    recoveryTarget ?? { ...record, slot: undefined, canOperate: false },
+    sendAgain,
+  );
+
+  async function sendRequestAgain() {
+    const messageId = sendAgain?.sendAgainId;
+    if (!messageId || !sendAgain.message || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setRetryError(null);
+    await deliverAgain(messageId, sendAgain.message.text)
+      .catch(() => setStorageError(true))
+      .finally(() => {
+        inFlight.current = false;
+        setBusy(false);
+      });
+  }
+
+  async function deliverAgain(messageId: string, sentText: string) {
+    const next = {
+      environmentId: record.environmentId,
+      threadId: record.threadId,
+      routingRequestId: record.routingRequestId,
+      messageId: MessageId.make(messageId),
+      ...dispatcherEnvelopeMetadata(sentText),
+    };
+    const outcome = await resend(async () => {
+      let claimed = false;
+      await editRecord((current) => {
+        if (current.retry || current.sentAgain || current.routingObserved) return current;
+        claimed = true;
+        return { ...current, retry: next, sentAgain: true };
+      });
+      return claimed;
+    });
+    if (outcome === "accepted") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId
+          ? settleDispatcherRetry(current, {
+              ...next,
+              text: current.text,
+              attachmentIds: current.attachmentIds,
+              attachmentNames: current.attachmentNames,
+            })
+          : current,
+      );
+    } else if (outcome === "rejected") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId
+          ? { ...current, retry: undefined, sentAgain: undefined }
+          : current,
+      );
+      setRetryError(gt`The retry was not delivered. Check the dispatcher and try again.`);
+    } else if (outcome !== "unknown") {
+      setRetryError(gt`Could not prepare the dispatcher retry.`);
     }
   }
 
@@ -916,6 +986,15 @@ function DispatcherFailureCard({
               },
             ]
           : []),
+        ...(sendAgain && canResend
+          ? [
+              {
+                label: gt`Send again`,
+                disabled: busy,
+                onPress: () => void sendRequestAgain(),
+              },
+            ]
+          : []),
         ...(displayedFailure
           ? [
               { label: gt`Change provider/model`, onPress: () => actions.onChangeModel(record) },
@@ -986,6 +1065,12 @@ function DispatcherFailureCard({
         <Text className="text-sm text-foreground-muted">
           {gt`Retry delivery is unconfirmed. Check the dispatcher before sending again.`}
         </Text>
+      ) : record.sentAgain ? (
+        <Text className="text-sm text-foreground-muted">
+          {gt`Sent again. This is the first attempt's receipt.`}
+        </Text>
+      ) : sendAgain && canResend ? (
+        <SendAgainNote />
       ) : displayedFailure &&
         !outcome.canRetry &&
         (outcome.unknown ||

@@ -1,5 +1,6 @@
 import {
   deriveDispatcherFailureRecovery,
+  dispatcherResendId,
   dispatcherRetryInput,
   dispatcherRoutingDestinations,
   dispatcherSlotFailure,
@@ -159,23 +160,26 @@ function DispatcherRecoveryContent({
         ? gt`Mobile`
         : gt`Desktop/Web`;
 
+  const resendId = dispatcherResendId(recovery);
   function currentRetry() {
     const observed = readObservedDispatcherSlot(threadRef.environmentId);
     if (observed?.binding?.threadId !== threadRef.threadId || observed.revision !== slot.revision) {
       return null;
     }
     const current = appAtomRegistry.get(environmentThreadDetails.stateAtom(threadRef));
-    return deriveDispatcherFailureRecovery({
-      ref: threadRef,
-      projection: Option.getOrUndefined(current.data),
-      slotFailure: dispatcherSlotFailure(observed),
-      live: current.status === "live",
-    })?.retryId;
+    return dispatcherResendId(
+      deriveDispatcherFailureRecovery({
+        ref: threadRef,
+        projection: Option.getOrUndefined(current.data),
+        slotFailure: dispatcherSlotFailure(observed),
+        live: current.status === "live",
+      }),
+    );
   }
 
   async function retryPrompt() {
-    if (!shell || !host.canRotate || !recovery.retryId || started.current) return;
-    if (currentRetry() !== recovery.retryId) {
+    if (!shell || !host.canRotate || !resendId || started.current) return;
+    if (currentRetry() !== resendId) {
       setFeedback("changed");
       return;
     }
@@ -197,7 +201,7 @@ function DispatcherRecoveryContent({
         environmentId: threadRef.environmentId,
         input,
         beforeDispatch: async () => {
-          stale = currentRetry() !== recovery.retryId;
+          stale = currentRetry() !== resendId;
           if (stale) throw new Error("Dispatcher recovery changed.");
         },
       });
@@ -247,14 +251,19 @@ function DispatcherRecoveryContent({
           <span>{gt`Routing was attempted. Check the turn before retrying.`}</span>
         )}
       </div>
+      {recovery.sendAgainId && (
+        <p className="mt-1 break-words text-xs">
+          {gt`The first attempt reached the agent, then failed before it routed anything or replied. Sending again starts a second attempt.`}
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap gap-1">
-        {recovery.retryId && shell && host.canRotate && (
+        {resendId && shell && host.canRotate && (
           <Button
             size="compact"
             onClick={() => void retryPrompt()}
             disabled={feedback !== null || rotation.busy || !!pendingRotation}
           >
-            {gt`Retry prompt`}
+            {recovery.sendAgainId ? gt`Send again` : gt`Retry prompt`}
           </Button>
         )}
         {shell && composer && host.canRotate && (
@@ -287,9 +296,13 @@ function DispatcherRecoveryContent({
           {rotation.error ??
             (pendingRotation && rotation.unconfirmedMessage(pendingRotation)) ??
             (feedback === "sending"
-              ? gt`Submitting retry…`
+              ? recovery.sendAgainId
+                ? gt`Sending again…`
+                : gt`Submitting retry…`
               : feedback === "submitted"
-                ? gt`Retry submitted.`
+                ? recovery.sendAgainId
+                  ? gt`Sent again. The failed turn stays in this thread.`
+                  : gt`Retry submitted.`
                 : feedback === "changed"
                   ? gt`The Dispatcher turn changed. Check its latest state.`
                   : gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`)}

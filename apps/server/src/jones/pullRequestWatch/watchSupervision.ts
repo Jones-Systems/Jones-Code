@@ -184,19 +184,23 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
   });
 
   const missed = new Map<string, Missed>();
-  /** Threads told the watch failed them, until a read of theirs works again. */
-  const told = new Set<ThreadId>();
+  /**
+   * The pull requests each thread was told the watch failed, until a read of one works again. By
+   * pull request, since a notice names only its own and the thread still waits on the others.
+   */
+  const told = new Set<string>();
+  const toldKey = ({ threadId, pullRequest }: AwaitedWatch) => `${threadId} ${pullRequest}`;
 
   const giveUp = Effect.fnUntraced(function* (
     watches: ReadonlyArray<AwaitedWatch>,
     failureOf: (watch: AwaitedWatch) => WatchFailure,
   ) {
-    const untold = watches.filter(({ threadId }) => !told.has(threadId));
+    const untold = watches.filter((watch) => !told.has(toldKey(watch)));
     if (untold.length === 0) return;
     const woken = yield* loops.giveUp(
       new Map(untold.map((watch) => [watch.key, failureOf(watch)])),
     );
-    for (const threadId of woken) told.add(threadId);
+    for (const watch of untold) if (woken.has(watch.threadId)) told.add(toldKey(watch));
     yield* Effect.logError("pull request watch could not be repaired", {
       threads: [...woken],
       notReached: [...new Set(untold.map(({ threadId }) => threadId))].filter(
@@ -315,7 +319,7 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
     const awaited = yield* loops.awaited;
     const healthy = yield* checkLoop(now, justSlept, awaited);
     if (healthy) {
-      for (const watch of awaited) if (loops.wasRead(watch)) told.delete(watch.threadId);
+      for (const watch of awaited) if (loops.wasRead(watch)) told.delete(toldKey(watch));
     }
     yield* checkMissed(now, awaited);
   }).pipe(Effect.withSpan("PullRequestWatch.check"));
