@@ -12,13 +12,17 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -38,6 +42,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import { limitRecoveryCommand } from "../orchestration-v2/usageLimitRecovery.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo } from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
@@ -1411,52 +1416,83 @@ const turnThatTakesMessages = Effect.fnUntraced(function* (
       },
     ],
   });
-  const finish = Effect.fnUntraced(function* (reply: string) {
-    const completedAt = yield* DateTime.now;
+  const end = Effect.fnUntraced(function* (
+    status: "completed" | "failed",
+    completedAt: DateTime.Utc,
+    said:
+      | { readonly type: "assistant_message"; readonly text: string }
+      | { readonly type: "error"; readonly failure: OrchestrationV2ProviderFailure },
+  ) {
     const ended = { ...common, occurredAt: completedAt };
+    const item = {
+      id: TurnItemId.make(`item:${said.type}:${run.id}`),
+      threadId,
+      runId: run.id,
+      nodeId: attempt.rootNodeId,
+      providerThreadId: providerThread.id,
+      providerTurnId: turn.id,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1_000,
+      status,
+      title: null,
+      startedAt: completedAt,
+      completedAt,
+      updatedAt: completedAt,
+    } as const;
     yield* a.sink.write({
       events: [
         {
           ...ended,
           id: EventId.make(`event:reply:${run.id}`),
           type: "turn-item.updated",
-          payload: {
-            id: TurnItemId.make(`item:reply:${run.id}`),
-            threadId,
-            runId: run.id,
-            nodeId: attempt.rootNodeId,
-            providerThreadId: providerThread.id,
-            providerTurnId: turn.id,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1_000,
-            status: "completed",
-            title: null,
-            startedAt: completedAt,
-            completedAt,
-            updatedAt: completedAt,
-            type: "assistant_message",
-            messageId: MessageId.make(`message:reply:${run.id}`),
-            text: reply,
-            streaming: false,
-          },
+          payload:
+            said.type === "error"
+              ? { ...item, ...said }
+              : {
+                  ...item,
+                  ...said,
+                  messageId: MessageId.make(`message:reply:${run.id}`),
+                  streaming: false,
+                },
         },
         {
           ...ended,
           id: EventId.make(`event:turn-ended:${run.id}`),
           type: "provider-turn.updated",
-          payload: { ...turn, status: "completed", completedAt },
+          payload: { ...turn, status, completedAt },
+        },
+        {
+          ...ended,
+          id: EventId.make(`event:attempt-ended:${run.id}`),
+          type: "run-attempt.updated",
+          payload: { ...attempt, providerTurnId: turn.id, status, startedAt: now, completedAt },
         },
         {
           ...ended,
           id: EventId.make(`event:ended:${run.id}`),
           type: "run.updated",
-          payload: { ...run, status: "completed", startedAt: now, completedAt },
+          payload: { ...run, status, startedAt: now, completedAt },
         },
       ],
     });
   });
-  return { runId: run.id, finish };
+  const finish = (text: string) =>
+    Effect.flatMap(DateTime.now, (at) => end("completed", at, { type: "assistant_message", text }));
+  const reachLimit = Effect.fnUntraced(function* (resetsIn: Duration.Input) {
+    const at = yield* DateTime.now;
+    yield* end("failed", at, {
+      type: "error",
+      failure: {
+        class: "usage_limit",
+        code: null,
+        message: "You have reached your usage limit.",
+        retryable: null,
+        resetAt: DateTime.formatIso(DateTime.addDuration(at, resetsIn)),
+      },
+    });
+  });
+  return { runId: run.id, finish, reachLimit };
 });
 
 it.effect("a task that a handoff bound to a run there is watched without being asked", () =>
@@ -1533,6 +1569,110 @@ it.effect.each(["the parent", "its owner"] as const)(
         expect(told.filter((text) => text?.includes("Published without"))).toEqual([]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** What the box's own sweep does for one thread: arm a resume, then send it once it is due. */
+const sweepLimits = Effect.fnUntraced(function* (
+  a: Effect.Success<ReturnType<typeof makeLaptop>>,
+  threadId: ThreadId,
+) {
+  const now = yield* DateTime.now;
+  const { autoResumeLimitedThreads: autoResume } = yield* a.threadSettings.getSettings;
+  const [candidate] = yield* a.projections.getLimitRecoveryCandidates({
+    threadId,
+    now,
+    autoResume,
+    snooze: false,
+  });
+  const command =
+    candidate && limitRecoveryCommand(candidate, autoResume, DateTime.toEpochMillis(now));
+  if (command) yield* a.orchestrator.dispatch(command);
+  return command?.type;
+});
+
+it.effect("a task whose thread there resumes after its usage limit reports once, at the end", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+      yield* a.threadSettings.updateSettings({ autoResumeLimitedThreads: true });
+      let turn = yield* turnThatTakesMessages(a, remoteThreadId);
+      const { runId } = turn;
+      yield* turn.reachLimit("30 seconds");
+      expect(yield* sweepLimits(a, remoteThreadId)).toBe("thread.metadata.update");
+
+      yield* TestClock.adjust("40 seconds");
+      expect(yield* sweepLimits(a, remoteThreadId)).toBe("message.dispatch");
+      turn = yield* turnThatTakesMessages(a, remoteThreadId);
+      expect(turn.runId).not.toBe(runId);
+      yield* turn.finish("The slow suite passes too.");
+      expect(yield* taskResult(a, started)).toMatchObject({
+        status: "completed",
+        result: "The slow suite passes too.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task whose thread there will not resume after its usage limit fails at once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+      const turn = yield* turnThatTakesMessages(a, remoteThreadId);
+      yield* turn.reachLimit("30 seconds");
+      expect(yield* taskResult(a, started)).toMatchObject({ status: "failed" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["before its resume is armed", "while its resume waits"] as const)(
+  "cancelling a task held for its usage limit %s also stops the resume there",
+  (when) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        yield* a.threadSettings.updateSettings({ autoResumeLimitedThreads: true });
+        const turn = yield* turnThatTakesMessages(a, remoteThreadId);
+        yield* turn.reachLimit("30 seconds");
+        if (when === "while its resume waits") yield* sweepLimits(a, remoteThreadId);
+
+        yield* a.call("task_cancel", { taskId: started });
+        yield* stoppedThere(a, started, null);
+        yield* TestClock.adjust("40 seconds");
+        yield* sweepLimits(a, remoteThreadId);
+        yield* sweepLimits(a, remoteThreadId);
+        const { runs } = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        expect(runs.map(({ id, status }) => ({ id, status }))).toEqual([
+          { id: turn.runId, status: "failed" },
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task held for its usage limit ends without the answer its owner asks for there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+      yield* a.threadSettings.updateSettings({ autoResumeLimitedThreads: true });
+      yield* (yield* turnThatTakesMessages(a, remoteThreadId)).reachLimit("30 seconds");
+      yield* sweepLimits(a, remoteThreadId);
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:owner-takes-over"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId: remoteThreadId,
+        messageId: MessageId.make("message:owner-takes-over"),
+        text: "Draft my reply instead.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* (yield* turnThatTakesMessages(a, remoteThreadId)).finish("The owner's own draft.");
+      expect(yield* taskResult(a, started)).toMatchObject({
+        status: "failed",
+        result: expect.stringContaining("usage limit"),
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each([

@@ -1918,6 +1918,15 @@ const make = Effect.gen(function* () {
                 send: input.delegatedResultForSend,
               })
               .pipe(Effect.mapError(loadError)),
+            limitResumePlanned: (run) =>
+              serverSettings.getSettings.pipe(
+                Effect.flatMap(
+                  ({ autoResumeLimitedThreads: autoResume }) =>
+                    remoteHooks.limitResumePlanned?.(input.threadId, run, autoResume) ??
+                    Effect.succeed(false),
+                ),
+                Effect.mapError(loadError),
+              ),
             read: (fields, filter) =>
               getProjectThreadRecords(input, fields, filter).pipe(Effect.mapError(loadError)),
           },

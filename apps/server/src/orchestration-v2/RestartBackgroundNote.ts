@@ -497,13 +497,20 @@ export function delegatedTaskRuns(
   );
 }
 
-/** The receiving thread has no local task ID for its linked root run. */
+/**
+ * The receiving thread has no local task ID for its linked root run. The run the server starts
+ * after a usage limit resets goes on with the same work.
+ */
 export function linkedDelegatedRuns(
   projection: DelegatedRunProjection,
   originalRunId: RunId,
   automatic?: AutomaticRunContinuations,
 ) {
-  return delegatedRunClosure(projection, new Set([originalRunId]), automatic);
+  return delegatedRunClosure(projection, new Set([originalRunId]), {
+    excludedRunIds: new Set(),
+    failover: [],
+    ...automatic,
+  });
 }
 
 /**

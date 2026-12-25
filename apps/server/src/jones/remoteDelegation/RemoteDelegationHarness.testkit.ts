@@ -1419,6 +1419,7 @@ export const makeLaptop = (
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
       forwarding: Context.get(here, PeerForwarding.PeerForwarding),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
+      threadSettings: Context.get(here, ServerSettings.ServerSettingsService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sessions: Context.get(here, ProviderSessionManager.ProviderSessionManagerV2),
       sink: Context.get(here, EventSink.EventSinkV2),

@@ -10,6 +10,7 @@ import {
   RemoteTaskObservation,
 } from "@t3tools/contracts/jones/remoteTaskObservation";
 import type {
+  OrchestrationV2Run,
   OrchestrationV2ServerCommand,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -24,6 +25,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { GOAL_STOP } from "./BlockingQuestions.ts";
+import * as LimitResume from "./LimitResume.ts";
 import { isTerminalStatus, terminalRetentionCutoffMillis } from "./shared.ts";
 
 type Questions = RemoteBlockingQuestions["requests"];
@@ -118,6 +120,11 @@ export interface ObservationPorts {
     parentThreadId: ThreadId,
     taskId: NodeId,
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
+  readonly limitResumePlanned?: (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+    autoResume: boolean,
+  ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
 }
 const decodeObservation = Schema.decodeUnknownEffect(Schema.fromJsonString(RemoteTaskObservation));
 const decodeNotices = Schema.decodeUnknownEffect(
@@ -408,10 +415,13 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
       yield* reconcileRemoteTaskQuestions(row.parent_thread_id, row.task_id);
     }
   }).pipe(Effect.mapError(failed));
+  const limitResumePlanned = LimitResume.make(projections);
   return {
     observeRemoteTask,
     readRemoteTaskObservation,
     reconcileRemoteTaskQuestions,
     recoverRemoteTaskQuestions,
+    limitResumePlanned: (threadId, run, autoResume) =>
+      limitResumePlanned(threadId, run, autoResume).pipe(Effect.mapError(failed)),
   } satisfies Required<ObservationPorts>;
 });

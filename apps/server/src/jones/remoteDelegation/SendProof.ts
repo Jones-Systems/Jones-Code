@@ -178,6 +178,7 @@ interface NamedTaskState {
 export const readNamedTask = Effect.fn("RemoteDelegation.readNamedTask")(function* <E>(
   ports: {
     readonly state: Effect.Effect<NamedTaskState, E>;
+    readonly limitResumePlanned: (run: OrchestrationV2Run) => Effect.Effect<boolean, E>;
     readonly read: <K extends ProjectionRecordField>(
       fields: ReadonlyArray<K>,
       filter?: ProjectionRecordFilter,
@@ -192,7 +193,12 @@ export const readNamedTask = Effect.fn("RemoteDelegation.readNamedTask")(functio
 ): Effect.fn.Return<NamedTaskState, E> {
   const { run, ended, send } = input;
   const state = yield* ports.state;
-  if (!ended || state.resultRun !== undefined) return state;
+  if (!ended) return state;
+  // A usage limit is not the end while this server will start the same work again.
+  if (state.resultRun !== undefined)
+    return (yield* ports.limitResumePlanned(state.resultRun))
+      ? { questions: state.questions }
+      : state;
   const { thread, attempts } = yield* ports.read(["attempts"], { attemptRunIds: [run.id] });
   const replacements = attempts.filter(({ reason }) => reason === "steering_restart");
   if (replacements.length === 0 && thread.settledOverride !== "settled") return state;
