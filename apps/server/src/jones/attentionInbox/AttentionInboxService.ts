@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a synchronous, non-secret digest keeps the bounded item ID a pure function of the request ID.
 import * as NodeCrypto from "node:crypto";
 
-import { type RuntimeRequestId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ATTENTION_INBOX_ITEM_ID_MAX_LENGTH,
   type AttentionInboxEvent,
@@ -11,32 +11,41 @@ import {
   AttentionInboxError,
   attentionInboxItemKey,
 } from "@t3tools/contracts/jones/attentionInbox";
-import { isVoiceIngressChannel } from "@t3tools/contracts/jones/ingressProvenance";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
-import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
+import * as PubSub from "effect/PubSub";
+import * as RcRef from "effect/RcRef";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
-import { backgroundRead } from "../serverParallelism/readClassification.ts";
-import { makeGuardedRead, type ReadMode, refreshDelayMillis } from "./guardedRead.ts";
-import { readStartFailures } from "./startFailures.ts";
+import { attentionInboxImpact } from "./changes.ts";
+import { refreshDelayMillis } from "./guardedRead.ts";
+import {
+  type AttentionReads,
+  type AttentionThreads,
+  type OpenThread,
+  readAttentionThreads,
+  readOpenThreads,
+  readRunOrigins,
+  withVoiceOrigin,
+} from "./threadReads.ts";
+import { makeTrackedRead } from "./trackedRead.ts";
 
 export class AttentionInbox extends Context.Service<
   AttentionInbox,
@@ -47,10 +56,12 @@ export class AttentionInbox extends Context.Service<
   }
 >()("t3/jones/attentionInbox/AttentionInboxService/AttentionInbox") {}
 
-const isProviderRequestKind = Schema.is(ProviderRequestKind);
-const REFRESH_INTERVAL = Duration.seconds(2);
-/** Thread shells are the costly part of a refresh; many subscribers share one read this often. */
-const SHELL_READ_MIN_AGE_MILLIS = 1_500;
+/** A full read this often repairs anything an event did not report. */
+const FULL_READ_INTERVAL_MILLIS = 60_000;
+/** Spacing for the inputs without an event, and for resuming the event stream. */
+const CHECK_INTERVAL_MILLIS = 2_000;
+/** Threads are the costly part of a full read; callers this close together share one. */
+const THREAD_READ_MIN_AGE_MILLIS = 1_500;
 
 const sameItem = Schema.toEquivalence(AttentionInboxItem);
 const sameItems = Schema.toEquivalence(Schema.Array(AttentionInboxItem));
@@ -97,9 +108,6 @@ export const partitionEncodableAttentionInboxItems = (
   return { encodable, rejected };
 };
 
-const excerpt = (text: string, max: number) =>
-  text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
-
 /** Guard holds first, then the oldest waiting request first. Pure so the order is testable. */
 export const compareAttentionInboxItems = (left: AttentionInboxItem, right: AttentionInboxItem) => {
   const byKind = Number(right.kind === "guard_hold") - Number(left.kind === "guard_hold");
@@ -134,38 +142,10 @@ export const diffAttentionInbox = (
   return events;
 };
 
-const active = (thread: Pick<OrchestrationV2ThreadShell, "archivedAt" | "deletedAt">) =>
-  thread.archivedAt === null && thread.deletedAt === null;
-
-/**
- * Targeted indexed query for active threads that may currently surface a pending request
- * or secret card in the inbox. Reads existing upstream indexes instead of scanning every
- * active thread shell.
- */
-export const PENDING_ATTENTION_THREAD_IDS_SQL = `
-  WITH candidate_threads AS (
-    SELECT request.thread_id
-    FROM orchestration_v2_projection_runtime_requests request
-    WHERE request.status = 'pending'
-    UNION
-    SELECT r.thread_id
-    FROM orchestration_v2_projection_runs r
-    CROSS JOIN orchestration_v2_projection_turn_items secret
-      ON secret.thread_id = r.thread_id
-      AND secret.run_id = r.run_id
-      AND secret.type = 'secret_request'
-      AND secret.status = 'waiting'
-    WHERE r.status IN ('preparing', 'starting', 'running', 'waiting')
-  )
-  SELECT t.thread_id
-  FROM candidate_threads c
-  JOIN orchestration_v2_projection_threads t
-    ON t.thread_id = c.thread_id
-  WHERE t.deleted_at IS NULL
-    AND t.archived_at IS NULL
-`;
-
-type PendingRuntimeRequest = NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>;
+interface InboxList {
+  readonly revision: number;
+  readonly items: ReadonlyArray<AttentionInboxItem>;
+}
 
 /**
  * A subscription that cannot open yet keeps trying for about an hour. The web client does not
@@ -182,16 +162,27 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const projections = yield* ProjectionStoreV2;
+  const sink = yield* EventSinkV2;
   const holds = yield* GuardHoldService;
-  const provenance = yield* Effect.serviceOption(IngressProvenanceService);
+  const provenance = Option.getOrUndefined(yield* Effect.serviceOption(IngressProvenanceService));
   const environmentId = yield* environment.getEnvironmentId;
   const storageError = () => new AttentionInboxError({ code: "storage_unavailable" });
+  const reads: AttentionReads = {
+    sql,
+    environmentId,
+    projections,
+    provenance,
+    itemIdOf: boundedAttentionInboxItemId,
+  };
 
+  // What the list is built from, as last read. Each guarded read below replaces only its own part.
+  let threads: AttentionThreads = new Map();
+  let pendingHolds: ReadonlyArray<DestructiveGuardHold> = [];
+  let holdThreads: ReadonlyMap<ThreadId, OpenThread> = new Map();
   // The revision rises only when the list does; it starts at the clock so a restart never goes back.
-  const state = yield* Ref.make<{
-    readonly revision: number;
-    readonly items: ReadonlyArray<AttentionInboxItem>;
-  }>({ revision: yield* Clock.currentTimeMillis, items: [] });
+  let list: InboxList = { revision: yield* Clock.currentTimeMillis, items: [] };
+  // Only the newest list matters to a subscriber: it compares that with what it last sent.
+  const updates = yield* PubSub.sliding<InboxList>(1);
 
   const warnedItemKeys = new Set<string>();
   const warnUnencodable = (item: AttentionInboxItem, reason: string) =>
@@ -212,166 +203,237 @@ const make = Effect.gen(function* () {
       );
     });
 
-  const voiceTainted = Effect.fn("AttentionInbox.voiceTainted")(function* (
-    threadId: ThreadId,
-    requestId: RuntimeRequestId,
-  ) {
-    if (Option.isNone(provenance)) return undefined;
-    return yield* provenance.value.lineageForRequest(threadId, requestId).pipe(
-      Effect.map((lineage) => lineage !== undefined && isVoiceIngressChannel(lineage.channel)),
-      Effect.orElseSucceed(() => undefined),
-    );
-  });
-
-  const pendingRequestItem = Effect.fn("AttentionInbox.pendingRequestItem")(function* (
-    thread: OrchestrationV2ThreadShell,
-    request: PendingRuntimeRequest,
-  ) {
-    const base = {
-      environmentId,
-      threadId: thread.id,
-      threadTitle: thread.title,
-      projectId: thread.projectId,
-      createdAt: DateTime.formatIso(request.createdAt),
-      itemId: boundedAttentionInboxItemId(request.id),
-    };
-    const context = yield* projections.getRuntimeResponseContext(thread.id, request.id);
-    if (context.request !== undefined) {
-      const kind = context.request.kind;
-      if (kind === "user_input") {
-        const item = context.item;
-        const questions = item?.type === "user_input_request" ? item.questions : [];
-        const first = questions[0];
-        return {
-          ...base,
-          kind: "user_input",
-          requestId: request.id,
-          questionCount: questions.length,
-          ...(first === undefined ? {} : { contextExcerpt: excerpt(first.question, 400) }),
-        } satisfies AttentionInboxItem;
-      }
-      // Dynamic tool calls and auth refreshes are not approvals the owner gives here.
-      if (!isProviderRequestKind(kind)) return undefined;
-      const prompt = context.item?.type === "approval_request" ? context.item.prompt : undefined;
-      const tainted = yield* voiceTainted(thread.id, request.id);
-      return {
-        ...base,
-        kind: "tool_approval",
-        requestId: request.id,
-        requestKind: kind,
-        summary: excerpt(prompt ?? `Approve ${kind}`, 400),
-        ...(tainted === undefined ? {} : { voiceTainted: tainted }),
-      } satisfies AttentionInboxItem;
-    }
-    // A card, not a runtime request: only a secret card is offered, and never as a question.
-    const turnItem = yield* projections.getTurnItem({
-      threadId: thread.id,
-      itemId: TurnItemId.make(request.id),
-    });
-    if (turnItem?.type !== "secret_request" || turnItem.secretStatus !== "pending")
-      return undefined;
-    return {
-      ...base,
-      kind: "secret_request",
-      turnItemId: turnItem.id,
-      label: excerpt(turnItem.label, 240),
-    } satisfies AttentionInboxItem;
-  });
-
-  const readShellItems = Effect.gen(function* () {
-    const candidateRows = yield* sql
-      .unsafe<{ readonly thread_id: string }>(PENDING_ATTENTION_THREAD_IDS_SQL)
-      .pipe(NodeSqliteClient.readOnly);
-    const items: Array<AttentionInboxItem> = [
-      ...(yield* readStartFailures(sql, environmentId, boundedAttentionInboxItemId)),
-    ];
-    for (const row of candidateRows) {
-      const thread = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
-      if (thread === null || !active(thread) || thread.pendingRuntimeRequest === null) continue;
-      const item = yield* pendingRequestItem(thread, thread.pendingRuntimeRequest);
-      if (item !== undefined) items.push(item);
-    }
-    return items;
-  }).pipe(Effect.mapError(storageError));
-
-  const shellItems = yield* makeGuardedRead({
-    name: "requests",
-    read: readShellItems,
-    minAgeMillis: SHELL_READ_MIN_AGE_MILLIS,
-  });
-
-  const readHoldItems = Effect.gen(function* () {
-    const items: Array<AttentionInboxItem> = [];
-    const pendingHolds = yield* holds.list({ statuses: ["pending"] });
+  /** Builds the list again from what was last read, and tells subscribers when it changed. */
+  const rebuild = Effect.suspend(() => {
+    const all = [...threads.values()].flatMap((thread) => thread.items);
     for (const hold of pendingHolds) {
-      const thread = yield* projections.getThreadShell(hold.threadId);
-      if (thread === null || !active(thread)) continue;
-      items.push({
+      const thread = holdThreads.get(hold.threadId);
+      if (thread === undefined) continue;
+      all.push({
         environmentId,
         kind: "guard_hold",
         itemId: boundedAttentionInboxItemId(hold.holdId),
-        threadId: thread.id,
+        threadId: hold.threadId,
         threadTitle: thread.title,
         projectId: thread.projectId,
         createdAt: hold.createdAt,
         hold,
       });
     }
-    return items;
-  }).pipe(Effect.mapError(storageError));
-
-  const holdItems = yield* makeGuardedRead({
-    name: "guard holds",
-    read: readHoldItems,
-    minAgeMillis: 0,
-  });
-
-  const collect = Effect.fnUntraced(function* (mode: ReadMode) {
-    const items = [
-      // Only holds announce their changes.
-      ...(yield* shellItems(mode === "changed" ? "periodic" : mode)),
-      ...(yield* holdItems(mode)),
-    ];
-    const { encodable, rejected } = partitionEncodableAttentionInboxItems(items);
-    for (const { item, reason } of rejected) yield* warnUnencodable(item, reason);
-    return encodable.toSorted(compareAttentionInboxItems);
-  });
-
-  const read = Effect.fnUntraced(function* (mode: ReadMode) {
-    const items = yield* collect(mode);
-    const generatedAt = DateTime.formatIso(yield* DateTime.now);
-    const next = yield* Ref.modify(state, (current) => {
-      const revision = sameItems(current.items, items) ? current.revision : current.revision + 1;
-      const updated = { revision, items };
-      return [updated, updated] as const;
+    const { encodable, rejected } = partitionEncodableAttentionInboxItems(all);
+    const items = encodable.toSorted(compareAttentionInboxItems);
+    if (!sameItems(list.items, items)) {
+      list = { revision: list.revision + 1, items };
+      PubSub.publishUnsafe(updates, list);
+    }
+    return Effect.forEach(rejected, ({ item, reason }) => warnUnencodable(item, reason), {
+      discard: true,
     });
-    return { environmentId, revision: next.revision, generatedAt, items };
   });
-  const snapshot: AttentionInbox["Service"]["snapshot"] = read("explicit");
+
+  /** What the next read of the threads must cover, beside every thread once that is due. */
+  let everyThread = false;
+  const changedThreads = new Set<ThreadId>();
+  /** What the read now running covers, if one is. */
+  let readingThreads: { readonly every: boolean } | undefined;
+  let everyThreadReadAt = Number.NEGATIVE_INFINITY;
+  let everyThreadDueAt = Number.NEGATIVE_INFINITY;
+  let everyThreadFailures = 0;
+  let originsReadAt = Number.NEGATIVE_INFINITY;
+  const originsDueAt = () =>
+    provenance !== undefined &&
+    [...threads.values()].some((thread) => thread.approvalRunId !== undefined)
+      ? originsReadAt + CHECK_INTERVAL_MILLIS
+      : Number.POSITIVE_INFINITY;
+
+  /** `threads` with `ids` read again and, when asked, the origin of each approval's run. */
+  const readChangedThreads = Effect.fnUntraced(function* (
+    ids: ReadonlyArray<ThreadId>,
+    withOrigins: boolean,
+  ) {
+    const next = new Map(threads);
+    if (ids.length > 0) {
+      const read = yield* readAttentionThreads(reads, ids);
+      for (const id of ids) next.delete(id);
+      for (const [id, thread] of read) next.set(id, thread);
+    }
+    if (withOrigins) {
+      const origins = yield* readRunOrigins(
+        reads,
+        [...next.values()].flatMap(({ approvalRunId }) => approvalRunId ?? []),
+      );
+      for (const [id, thread] of next)
+        next.set(id, {
+          ...thread,
+          items: thread.items.map((item) => withVoiceOrigin(item, thread.approvalRunId, origins)),
+        });
+    }
+    return next;
+  });
+
+  const requests = yield* makeTrackedRead({
+    name: "requests",
+    read: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const every = everyThread || now >= everyThreadDueAt;
+      const origins = every || now >= originsDueAt();
+      const ids = [...changedThreads];
+      readingThreads = { every };
+      everyThread = false;
+      changedThreads.clear();
+      yield* (every ? readAttentionThreads(reads) : readChangedThreads(ids, origins)).pipe(
+        Effect.flatMap((next) =>
+          Effect.map(Clock.currentTimeMillis, (readAt) => {
+            threads = next;
+            if (every) {
+              everyThreadReadAt = readAt;
+              everyThreadDueAt = readAt + FULL_READ_INTERVAL_MILLIS;
+              everyThreadFailures = 0;
+            }
+            if (origins) originsReadAt = readAt;
+          }),
+        ),
+        Effect.onExit((exit) =>
+          Effect.map(Clock.currentTimeMillis, (endedAt) => {
+            readingThreads = undefined;
+            if (Exit.isSuccess(exit)) return;
+            for (const id of ids) changedThreads.add(id);
+            if (!every) return;
+            // Whoever joined an interrupted read starts another, which must cover as much.
+            if (Cause.hasInterruptsOnly(exit.cause)) everyThread = true;
+            // Until then a change still gets its own small read, not this large one again.
+            else everyThreadDueAt = endedAt + refreshDelayMillis((everyThreadFailures += 1));
+          }),
+        ),
+      );
+      yield* rebuild;
+    }).pipe(Effect.mapError(storageError)),
+  });
+
+  let readingHolds = false;
+  let holdsReadAt = Number.NEGATIVE_INFINITY;
+  const guardHolds = yield* makeTrackedRead({
+    name: "guard holds",
+    read: Effect.gen(function* () {
+      readingHolds = true;
+      const pending = yield* holds.list({ statuses: ["pending"] });
+      const open = yield* readOpenThreads(sql, [...new Set(pending.map((hold) => hold.threadId))]);
+      holdsReadAt = yield* Clock.currentTimeMillis;
+      pendingHolds = pending;
+      holdThreads = open;
+      yield* rebuild;
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          readingHolds = false;
+        }),
+      ),
+      Effect.mapError(storageError),
+    ),
+  });
+  /** The minute's read, or when the earliest hold ends; no event reports a hold reaching its time. */
+  const holdsDueAt = () =>
+    Math.min(
+      holdsReadAt + FULL_READ_INTERVAL_MILLIS,
+      Math.max(
+        Math.min(...pendingHolds.map((hold) => Date.parse(hold.expiresAt))),
+        holdsReadAt + CHECK_INTERVAL_MILLIS,
+      ),
+    );
+
+  /** Done once both parts have been read; until then only a request reads. */
+  const opened = yield* Deferred.make<void>();
+
+  const snapshot: AttentionInbox["Service"]["snapshot"] = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (now - everyThreadReadAt >= THREAD_READ_MIN_AGE_MILLIS) {
+      if (readingThreads?.every !== true) everyThread = true;
+      yield* requests.request;
+    }
+    yield* guardHolds.request;
+    yield* Deferred.succeed(opened, undefined);
+    const { revision, items } = list;
+    return {
+      environmentId,
+      revision,
+      generatedAt: DateTime.formatIso(yield* DateTime.now),
+      items,
+    };
+  });
+
+  /**
+   * Keeps the list current while anyone is subscribed. It listens before the first read it trusts,
+   * so nothing committed between the two is missed.
+   */
+  const live = yield* RcRef.make({
+    acquire: Effect.gen(function* () {
+      const holdChanges = yield* holds.subscribeChanges;
+      let cursor = yield* sink.latestSequence().pipe(
+        // The reader pool interrupts a statement that hangs.
+        Effect.catchCause(() => Effect.fail(storageError())),
+        Effect.retry(OPENING_RETRY),
+      );
+      yield* Stream.suspend(() =>
+        sink.stream({ afterSequence: cursor, reactor: "withTurnItems" }),
+      ).pipe(
+        Stream.runForEachArray((batch) =>
+          Effect.sync(() => {
+            for (const { sequence, event } of batch) {
+              cursor = sequence;
+              const { threadId } = event;
+              const impact = attentionInboxImpact(event);
+              if (impact === "none") continue;
+              // A read still running may be about to list the thread.
+              if (impact === "any" || threads.has(threadId) || readingThreads !== undefined) {
+                changedThreads.add(threadId);
+                requests.changed();
+              }
+              if (
+                impact === "any" &&
+                (readingHolds || pendingHolds.some((hold) => hold.threadId === threadId))
+              )
+                guardHolds.changed();
+            }
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Attention inbox events stopped and will resume", { cause }),
+        ),
+        // The cursor makes a resumed stream replay what it missed.
+        Effect.repeat(Schedule.spaced(Duration.millis(CHECK_INTERVAL_MILLIS))),
+        Effect.forkScoped,
+      );
+      yield* holdChanges.pipe(
+        Stream.runForEach(() => Effect.sync(guardHolds.changed)),
+        Effect.forkScoped,
+      );
+      // A read that began before the lines above cannot vouch for what they now report.
+      everyThread = true;
+      requests.changed();
+      guardHolds.changed();
+      // Apart, so one that is slow or failing does not hold up the other.
+      for (const follow of [
+        requests.follow(() => Math.min(everyThreadDueAt, originsDueAt())),
+        guardHolds.follow(holdsDueAt),
+      ])
+        yield* Deferred.await(opened).pipe(Effect.andThen(follow), Effect.forkScoped);
+    }),
+  });
 
   const events: AttentionInbox["Service"]["events"] = Stream.unwrap(
     Effect.gen(function* () {
+      yield* RcRef.get(live);
+      const subscription = yield* PubSub.subscribe(updates);
       const first = yield* snapshot.pipe(Effect.retry(OPENING_RETRY));
-      const last = yield* Ref.make(first);
+      let last: InboxList = first;
       const opening: AttentionInboxEvent = { type: "snapshot", snapshot: first };
-      const triggers: Stream.Stream<ReadMode> = Stream.merge(
-        holds.changes.pipe(Stream.map((): ReadMode => "changed")),
-        // Drop the immediate t=0 tick because `first` already took the opening snapshot.
-        Stream.tick(REFRESH_INTERVAL).pipe(
-          Stream.drop(1),
-          Stream.map((): ReadMode => "periodic"),
-        ),
-      );
-      const deltas: Stream.Stream<AttentionInboxEvent, AttentionInboxError> = triggers.pipe(
-        Stream.mapEffect((mode) =>
-          Effect.gen(function* () {
-            const next = yield* read(mode).pipe(backgroundRead);
-            const previous = yield* Ref.getAndSet(last, next);
-            return next.revision === previous.revision
-              ? []
-              : diffAttentionInbox(previous.items, next.items, next.revision);
-          }),
-        ),
+      const deltas = Stream.fromSubscription(subscription).pipe(
+        Stream.map((next) => {
+          if (next.revision <= last.revision) return [];
+          const previous = last;
+          last = next;
+          return diffAttentionInbox(previous.items, next.items, next.revision);
+        }),
         Stream.flattenIterable,
       );
       return Stream.concat(Stream.make(opening), deltas);
