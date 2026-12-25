@@ -55,6 +55,15 @@ const watchTask = (threadId: string, main: WatchedMain) => ({
   },
 });
 
+// Shared by both themes: a subscription outlives the unmounted app for a while, so the second
+// theme can still be reading the one the first opened.
+const taskLists = Effect.runSync(
+  SubscriptionRef.make<{ readonly tasks: ReadonlyArray<ReturnType<typeof watchTask>> }>({
+    tasks: [],
+  }),
+);
+const slots = Effect.runSync(SubscriptionRef.make<DispatcherSlotState | null>(null));
+
 export const dispatcherMains: VisualScene = {
   id: "dispatcherMains",
   title: "Watched mains in the Dispatcher card",
@@ -99,8 +108,8 @@ export const dispatcherMains: VisualScene = {
         },
       }) as DispatcherSlotState;
 
-    const taskLists = Effect.runSync(SubscriptionRef.make(tasks(true)));
-    const slots = Effect.runSync(SubscriptionRef.make(slot("ready")));
+    Effect.runSync(SubscriptionRef.set(taskLists, tasks(true)));
+    Effect.runSync(SubscriptionRef.set(slots, slot("ready")));
     using _tasks = answerRpc("scheduledTasks.subscribe", () => SubscriptionRef.changes(taskLists));
     using _slots = answerRpc("jones.dispatcher.subscribe", () => SubscriptionRef.changes(slots));
 
