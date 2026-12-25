@@ -339,7 +339,11 @@ async function createProof(
   }
   if (created !== undefined) {
     try {
-      await created.writeFile(bytes);
+      await created.writeFile(bytes).catch(async (error: unknown) => {
+        // Half a proof, such as on a full disk, can never match, so no retry could get past it.
+        await NodeFSP.unlink(file);
+        throw error;
+      });
       await syncFile(file, created);
     } finally {
       await created.close();

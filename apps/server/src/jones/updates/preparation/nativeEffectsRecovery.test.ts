@@ -943,6 +943,30 @@ it("replaces an incomplete lifecycle temporary left by an interrupted apply", ()
   }));
 
 it.each(["proof", "release temporary"] as const)(
+  "finishes after the disk was full while it wrote the %s",
+  async (kind) =>
+    fixture(async (f) => {
+      const inspected = await f.inspect();
+      const proof = String(inspected.proofSha256);
+      const target =
+        kind === "proof" ? inspected.proofPath : `${f.lifecycle}.recovery-${proof}.partial`;
+      const originalOpen = NodeFSP.open;
+      const open = vi.spyOn(NodeFSP, "open").mockImplementation(async (...args) => {
+        const handle = await originalOpen(...args);
+        if (args[0] === target && args[1] === "wx")
+          vi.spyOn(handle, "writeFile").mockRejectedValue(new Error("synthetic full disk"));
+        return handle;
+      });
+      try {
+        await expect(f.apply(proof)).rejects.toThrow("synthetic full disk");
+      } finally {
+        open.mockRestore();
+      }
+      expect((await f.apply(proof)).state).toBe("released");
+    }),
+);
+
+it.each(["proof", "release temporary"] as const)(
   "syncs a retained %s after write-before-sync failure before releasing lifecycle",
   async (kind) =>
     fixture(async (f) => {
