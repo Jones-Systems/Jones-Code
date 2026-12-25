@@ -1734,3 +1734,36 @@ it.effect("answers with a plain error where profile storage is not installed", (
     assert.equal(error.code, "storage_unavailable");
   }),
 );
+
+it.effect(
+  "reads batch thread memberships in one query, separating unassigned from missing or deleted threads",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* Personal.PersonalWorkstreams;
+      const sql = yield* SqlClient.SqlClient;
+      const unassignedId = ThreadId.make("unassigned-thread");
+      const deletedId = ThreadId.make("deleted-thread");
+      const missingId = ThreadId.make("missing-thread");
+      yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id, deleted_at)
+        VALUES (${unassignedId}, NULL), (${deletedId}, '2026-01-02T00:00:00.000Z')`;
+      const group = w("batch-group");
+      yield* service.put(group);
+      yield* service.assign({ threadId, workstream: group, expectedRevision: 0 });
+      // Also verify an assignment on a deleted thread is still omitted.
+      yield* sql`INSERT INTO jones_personal_workstream_assignments(thread_id, workstream_id, revision, updated_at)
+        VALUES (${deletedId}, ${group.id}, 2, '2026-01-01T00:00:00.000Z')`;
+
+      assert.equal((yield* service.readThreadMemberships([])).size, 0);
+      const batch = yield* service.readThreadMemberships([
+        threadId,
+        unassignedId,
+        deletedId,
+        missingId,
+        threadId,
+      ]);
+      assert.deepEqual(Array.from(batch.entries()), [
+        [threadId, { workstreamId: group.id, name: group.name, revision: 1 }],
+        [unassignedId, null],
+      ]);
+    }).pipe(Effect.provide(fixture)),
+);
