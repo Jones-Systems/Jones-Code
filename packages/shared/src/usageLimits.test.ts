@@ -9,7 +9,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
-import { limitsNotice } from "./usageLimitsCopy.ts";
+import { limitsNotice, resetCreditChoices } from "./usageLimitsCopy.ts";
 import {
   type LimitAccount,
   collectProviderUsageLimits,
@@ -55,6 +55,21 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
     ...overrides,
   };
 }
+
+it("offers every choice for an unconfirmed reset that was used through a hub", () => {
+  const hub = { sourceId: UsageLimitSourceId.make("hub"), accountId: "codex.json" };
+  const options = ["credit-1", "after:request-1:credit-2"].map((creditId) => ({
+    creditId,
+    label: "Full reset",
+    description: "",
+    availableCount: 1,
+  }));
+  const credits = { availableCount: 1, nextCreditId: "credit-1", options };
+  const choices = resetCreditChoices(credits, { ...hub, creditId: "credit-1" }, now);
+  expect(choices.map(({ input }) => input)).toEqual(
+    options.map(({ creditId }) => ({ ...hub, creditId })),
+  );
+});
 
 it("shows a streamed Claude rejection even while subscription probes are unsupported", () => {
   const limits = {

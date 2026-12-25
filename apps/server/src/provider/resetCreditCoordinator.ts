@@ -25,7 +25,7 @@ export class ResetCreditCoordinator extends Context.Service<
       consume: (idempotencyKey: string) => Effect.Effect<ProviderConsumeResetCreditOutcome, E, R>,
       isSettled?: (error: E) => boolean,
     ) => Effect.Effect<ProviderConsumeResetCreditOutcome, E | PlatformError.PlatformError, R>;
-    /** Claude has several resets to pick from and keeps each request across restarts. */
+    /** Claude and Codex resets, which keep each request across restarts. */
     readonly resets: ResetClaims;
   }
 >()("t3/provider/resetCreditCoordinator") {}

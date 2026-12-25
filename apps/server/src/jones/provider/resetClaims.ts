@@ -111,11 +111,14 @@ export interface ResetAccount {
     }>,
     ResetRefused
   >;
+  /** The ID that is sent for a reset, when it isn't a new one for each request. */
+  readonly requestIdFor?: (id: string) => Effect.Effect<string>;
   /** Fails with ResetRefused only when this request can't have used one. */
   readonly use: (reset: {
     readonly id: string;
     /** The provider counts a repeated one once. */
     readonly requestId: string;
+    readonly isRetry: boolean;
   }) => Effect.Effect<ProviderConsumeResetCreditOutcome, ResetRefused | { readonly _tag: string }>;
 }
 
@@ -213,7 +216,9 @@ export const makeResetClaims = Effect.fnUntraced(function* (
     if (!workspaceId || !email) return undefined;
     const state = resets
       ?.filter((reset) => canBeSameAccount(reset, { workspaceId, email }))
-      .map((reset) => `${reset.requestId} ${isUnconfirmed(reset) ? "unconfirmed" : "used"}`)
+      .map((reset) =>
+        [reset.requestId, reset.startedAt, isUnconfirmed(reset) ? "unconfirmed" : "used"].join(" "),
+      )
       .toSorted();
     return accountIdentityDigest(
       "reset-binding",
@@ -284,10 +289,10 @@ export const makeResetClaims = Effect.fnUntraced(function* (
     // A clock that was ahead can leave a time in the future, which must not hold anything back.
     const isRecent = (at: number) => Math.abs(now - at) <= WINDOW_MS;
 
-    const ask = Effect.fnUntraced(function* ({ grantId, requestId }: SavedReset) {
+    const ask = Effect.fnUntraced(function* ({ grantId, requestId }: SavedReset, isRetry: boolean) {
       yield* requireUsageAccess(request);
       if (!(yield* account.isStillSignedIn)) return yield* refuse(CHANGED);
-      return yield* account.use({ id: grantId, requestId });
+      return yield* account.use({ id: grantId, requestId, isRetry });
     });
     const change = (reset: SavedReset, changed: Partial<SavedReset>) =>
       write(resets.map((each) => (each === reset ? { ...reset, ...changed } : each))).pipe(
@@ -309,7 +314,7 @@ export const makeResetClaims = Effect.fnUntraced(function* (
           `${reset.label}: ${provider} still has not confirmed the one you used first, so it may or may not have been used. No other was used now. ${reason}${howToEnd}`,
           cause,
         );
-      const outcome = yield* ask(reset).pipe(
+      const outcome = yield* ask(reset, true).pipe(
         Effect.mapError((error) =>
           stillUnknown(isResetRefused(error) ? `${error.message} ` : "", error),
         ),
@@ -380,7 +385,7 @@ export const makeResetClaims = Effect.fnUntraced(function* (
     const chosen = again ?? found;
     const reset: SavedReset = {
       kind: chosen.kind,
-      requestId: yield* newRequestId,
+      requestId: yield* account.requestIdFor?.(chosen.id) ?? newRequestId,
       grantId: chosen.id,
       label: chosen.label,
       holder,
@@ -393,7 +398,7 @@ export const makeResetClaims = Effect.fnUntraced(function* (
     // It used nothing, so what was saved before still holds, even one the person gave up on. If this
     // fails, the next request only asks about the same reset again.
     const undo = write(before).pipe(Effect.ignore({ log: true }));
-    const outcome = yield* ask(reset).pipe(
+    const outcome = yield* ask(reset, false).pipe(
       Effect.catch((error) =>
         isResetRefused(error)
           ? Effect.andThen(undo, Effect.fail(error))

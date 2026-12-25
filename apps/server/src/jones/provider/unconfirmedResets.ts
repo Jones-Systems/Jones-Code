@@ -56,12 +56,15 @@ const markUnconfirmed = (
   credits: ServerProviderResetCredits | undefined,
   reset: SavedReset,
 ): ServerProviderResetCredits => {
-  const { availableCount = 0, nextExpiresAt } = credits ?? {};
+  // A hub names the next one. Codex doesn't, and `use` finds it.
+  const { availableCount = 0, nextExpiresAt, nextCreditId = "" } = credits ?? {};
   const expiry = nextExpiresAt ? { expiresAt: nextExpiresAt } : {};
   // Without options, every reset is of the same kind.
   const left =
     credits?.options ??
-    (availableCount > 0 ? [{ creditId: "", label: reset.label, availableCount, ...expiry }] : []);
+    (availableCount > 0
+      ? [{ creditId: nextCreditId, label: reset.label, availableCount, ...expiry }]
+      : []);
   return {
     // The one to ask about counts too: with none, the screen shows no buttons.
     availableCount: Math.max(1, availableCount),
@@ -106,7 +109,7 @@ const holdAll = (shown: KnownAccount): ServerProviderResetCredits => {
 };
 
 /** `resets` is undefined while the record can't be read. */
-const markUsageLimits = (
+export const markUsageLimits = (
   claims: Pick<ResetClaims, "bindingOf">,
   { provider, holder }: Holder,
   shown: KnownAccount,

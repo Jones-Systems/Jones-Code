@@ -6,6 +6,7 @@ import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderResetCredits } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -35,6 +36,8 @@ import { claudeResetCreditsToContract } from "../../provider/claudeResetCredits.
 import { claudeUsageResponseToLimits } from "../../provider/claudeUsageLimits.ts";
 import { makeClaudeCompanionUsage } from "./claudeCompanionUsage.ts";
 import { claudeResetAccount } from "./claudeResetAccount.ts";
+import { codexResetAccount } from "./codex/codexResetAccount.ts";
+import { makeCodexResets } from "./codex/codexResets.testkit.ts";
 import { makeClaudeFullCapabilitiesProbe } from "./claudeUsageProbe.full.ts";
 import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
 import { makeResetClaims } from "./resetClaims.ts";
@@ -1671,6 +1674,405 @@ describe("using a Claude reset", () => {
         const { usageLimits } = Option.getOrThrow(yield* Fiber.join(next));
         assert.isUndefined(usageLimits?.resetCredits?.unconfirmed);
         assert.equal(yield* use("session_a"), "reset");
+      }),
+    ),
+  );
+});
+
+describe("using a Codex reset", () => {
+  const withCodex = <E>(
+    body: (
+      codex: ReturnType<typeof makeCodexResets> & {
+        /** Another account's limits stay on screen until they are read again. */
+        readonly shown: { accountId: string | undefined; email: string };
+        readonly recordFile: string;
+        readonly startServer: Effect.Effect<
+          ((requested?: string) => Effect.Effect<string>) & {
+            readonly press: (
+              requested: string | undefined,
+              binding: string | undefined,
+            ) => Effect.Effect<string>;
+            readonly show: Effect.Effect<ServerProviderResetCredits | undefined>;
+          }
+        >;
+      },
+    ) => Effect.Effect<void, E, FileSystem.FileSystem>,
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped();
+      const codex = makeCodexResets();
+      const shown = { accountId: "workspace-1" as string | undefined, email: "one@example.com" };
+      let ids = 0;
+      const checked = Effect.sync(() =>
+        signedIn({
+          auth: {
+            status: "authenticated",
+            email: shown.email,
+            ...(shown.accountId === undefined ? {} : { workspaceId: shown.accountId }),
+          },
+          usageLimits: {
+            checkedAt: measuredAt,
+            windows: [],
+            resetCredits: { availableCount: codex.available().length },
+          },
+        }),
+      );
+      const records = { provider: "Codex" as const, stateDir, holder: "codex" };
+      let servers = 0;
+      const startServer = Effect.gen(function* () {
+        const claims = yield* makeResetClaims(
+          Effect.sync(() => `request-${++ids}`),
+          `server-${++servers}`,
+        );
+        const press = (requested: string | undefined, binding: string | undefined) =>
+          claims
+            .use({
+              ...records,
+              usageAccess: Effect.succeed(true),
+              account: codexResetAccount({ binaryPath: "codex" }).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, codex.spawner),
+              ),
+              requested,
+              binding,
+              refresh: () => Effect.succeed(true),
+            })
+            .pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, path),
+              Effect.match({ onSuccess: String, onFailure: (error) => error.message }),
+            );
+        const published = yield* showUnconfirmedResets(
+          {
+            resolveMaintenance: () => Effect.die("unused"),
+            getSnapshot: checked,
+            refresh: checked,
+            streamChanges: Stream.never,
+            applyUsageLimits: () => Effect.void,
+          },
+          claims,
+          records,
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        const show = Effect.map(
+          published.getSnapshot,
+          ({ usageLimits }) => usageLimits?.resetCredits,
+        );
+        const use = (requested?: string) =>
+          Effect.flatMap(show, (credits) => press(requested, credits?.binding));
+        return Object.assign(use, { press, show });
+      });
+      const recordFile = path.join(stateDir, "codex-resets.json");
+      yield* body({ ...codex, shown, recordFile, startServer });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+  it.effect("asks about the same reset from a retry, two windows and a restarted server", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.codex = "loses the answer";
+        assert.include(yield* use(), "may or may not have been used");
+        assert.include(yield* use(), "may or may not have been used");
+        const restarted = yield* startServer;
+        assert.include(yield* restarted(), "may or may not have been used");
+        state.codex = "answers";
+        // Codex says "alreadyRedeemed": the first request went through.
+        const seen = (yield* restarted.show)?.binding;
+        const window = restarted.press(undefined, seen);
+        const [first, second] = yield* Effect.all([window, window], { concurrency: "unbounded" });
+        assert.equal(first, "reset");
+        assert.include(second, CHANGED);
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.deepEqual(
+          requests,
+          Array.from({ length: 4 }, () => ({ requestId: "request-1", creditId: "credit-soon" })),
+        );
+      }),
+    ),
+  );
+
+  it.effect("names the reset it uses: the one picked, else the next to expire", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ requests, spent, startServer }) {
+        const use = yield* startServer;
+        const afterTheLast = Effect.gen(function* () {
+          yield* TestClock.adjust("11 minutes");
+          assert.include(yield* use(), "the last one you used went through");
+          return yield* use();
+        });
+        assert.equal(yield* use("credit-forever"), "reset");
+        assert.equal(yield* afterTheLast, "reset");
+        assert.equal(yield* afterTheLast, "reset");
+        assert.equal(yield* afterTheLast, "noCredit");
+        assert.equal(yield* use("credit-soon"), "noCredit");
+        assert.deepEqual(spent(), ["credit-forever", "credit-soon", "credit-late"]);
+        assert.equal(requests.length, 3);
+      }),
+    ),
+  );
+
+  it.effect("uses none when it can't tell whose resets these are, or which ones", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, shown, requests, startServer }) {
+        const use = yield* startServer;
+        state.accountId = null;
+        assert.include(yield* use(), "did not say which account is signed in");
+        state.accountId = "workspace-1";
+        state.email = "";
+        assert.include(yield* use(), "did not say which account is signed in");
+        state.email = "one@example.com";
+
+        state.accountId = "workspace-2";
+        assert.include(yield* use(), CHANGED);
+        state.accountId = "workspace-1";
+        state.email = "two@example.com";
+        assert.include(yield* use(), CHANGED);
+        state.email = "one@example.com";
+        shown.accountId = undefined;
+        assert.include(yield* use(), "didn't say which limits you saw");
+        shown.accountId = "workspace-1";
+
+        state.lists = false;
+        assert.include(yield* use(), "did not say which resets you have left");
+        assert.include(yield* use("credit-soon"), "did not say which resets you have left");
+        assert.deepEqual(requests, []);
+      }),
+    ),
+  );
+
+  it.effect("uses none for an answer to an older question", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, shown, requests, spent, startServer }) {
+        const use = yield* startServer;
+        const atFirst = (yield* use.show)?.binding;
+        // By now the limits on screen are of the new account too, but not where the person answers.
+        state.email = shown.email = "two@example.com";
+        assert.include(yield* use.press(undefined, atFirst), CHANGED);
+        state.email = shown.email = "one@example.com";
+
+        state.codex = "loses the answer";
+        yield* use();
+        state.codex = "answers";
+        for (const picked of [undefined, "credit-late", "after:request-1:"]) {
+          assert.include(yield* use.press(picked, atFirst), CHANGED);
+        }
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.equal(requests.length, 1);
+      }),
+    ),
+  );
+
+  it.effect("holds Codex resets back too while their record can't be read", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, spent, recordFile, startServer }) {
+        state.codex = "loses the answer";
+        yield* (yield* startServer)();
+        state.codex = "answers";
+        const fs = yield* FileSystem.FileSystem;
+        const record = yield* fs.readFileString(recordFile);
+        yield* fs.writeFileString(recordFile, "");
+        const use = yield* startServer;
+        assert.deepEqual((yield* use.show)?.unconfirmed, {
+          email: "one@example.com",
+          workspaceId: "workspace-1",
+        });
+        assert.include(yield* use(), "The record of your resets can't be read");
+        yield* fs.writeFileString(recordFile, record);
+        assert.equal((yield* use.show)?.nextCreditId, "credit-soon");
+        assert.equal(yield* use(), "reset");
+        assert.deepEqual(spent(), ["credit-soon"]);
+      }),
+    ),
+  );
+
+  it.effect("keeps every answer it can't trust, and starts over only after a refusal", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.codex = "refuses";
+        assert.include(yield* use(), "refused the reset, so nothing was used now");
+        for (const codex of ["never gets it", "exits", "answers something new"] as const) {
+          state.codex = codex;
+          assert.include(yield* use(), "may or may not have been used");
+        }
+        // This refusal says nothing about the requests before it.
+        state.codex = "refuses";
+        yield* use();
+        state.codex = "answers";
+        assert.equal(yield* use(), "reset");
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.deepEqual(
+          requests.map(({ requestId }) => requestId),
+          ["request-1", ...Array.from({ length: 5 }, () => "request-2")],
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps asking about an unconfirmed reset, whatever a retry is told", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.codex = "loses the answer";
+        yield* use();
+        // Codex may stop listing it, or fall back to a bare count.
+        state.lists = false;
+        for (const [codex, reason] of [
+          ["has nothing to reset", "Codex says there is nothing to reset now"],
+          ["has none left", "Codex no longer offers it"],
+          ["refuses", "Codex refused the reset"],
+          ["exits", "it may or may not have been used"],
+        ] as const) {
+          yield* TestClock.adjust("30 days");
+          state.codex = codex;
+          const message = yield* use();
+          assert.include(message, "Codex still has not confirmed the one you used first");
+          assert.include(message, reason);
+        }
+        state.codex = "answers";
+        assert.include(yield* use("credit-late"), "the one you started earlier went through");
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.deepEqual([...new Set(requests.map(({ requestId }) => requestId))], ["request-1"]);
+      }),
+    ),
+  );
+
+  it.effect("starts a new one for a person who says that they checked", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        const atFirst = yield* use.show;
+        assert.deepEqual(atFirst, { availableCount: 3, binding: atFirst?.binding });
+        state.codex = "never gets it";
+        assert.include(yield* use(), "Another computer could use a second one");
+        const shown = yield* use.show;
+        assert.deepEqual(shown?.unconfirmed, {
+          email: "one@example.com",
+          workspaceId: "workspace-1",
+        });
+        assert.deepEqual(
+          shown?.options?.map((option) => [option.creditId, option.label, option.availableCount]),
+          [
+            ["credit-soon", "Full reset (not confirmed)", 1],
+            ["after:request-1:", "Full reset: I checked, start a new one", 3],
+          ],
+        );
+
+        // A refusal uses nothing, so the first one is as uncertain as it was.
+        state.codex = "refuses";
+        assert.include(
+          yield* use("after:request-1:"),
+          "refused the reset, so nothing was used now",
+        );
+        assert.deepEqual(yield* use.show, shown);
+
+        // The first one is still listed, so a new request for it can't use a second.
+        state.codex = "answers";
+        assert.equal(yield* use("after:request-1:"), "reset");
+        assert.include(yield* use("after:request-1:"), CHANGED);
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.deepEqual(
+          requests.map(({ requestId }) => requestId),
+          ["request-1", "request-2", "request-3"],
+        );
+        const atLast = yield* use.show;
+        assert.deepEqual(atLast, { availableCount: 2, binding: atLast?.binding });
+      }),
+    ),
+  );
+
+  it.effect("starts a new one with the next reset once the first is no longer listed", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, spent, startServer }) {
+        const use = yield* startServer;
+        state.codex = "never gets it";
+        yield* use();
+        // It expired, or another computer used it.
+        state.credits = state.credits.filter(({ id }) => id !== "credit-soon");
+        state.codex = "answers";
+        for (const again of [undefined, "credit-late", undefined]) {
+          assert.include(yield* use(again), "Codex no longer offers it");
+        }
+        assert.deepEqual(spent(), []);
+        assert.equal(yield* use("after:request-1:"), "reset");
+        assert.deepEqual(spent(), ["credit-late"]);
+      }),
+    ),
+  );
+
+  it.effect("uses no second one for a press that repeats a success", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ spent, startServer }) {
+        assert.equal(yield* (yield* startServer)(), "reset");
+        const use = yield* startServer;
+        for (const again of [undefined, "credit-late"]) {
+          assert.include(yield* use(again), "the one you just used went through");
+        }
+        yield* TestClock.adjust("30 days");
+        assert.include(yield* use(), "the last one you used went through");
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.equal(yield* use(), "reset");
+        assert.deepEqual(spent(), ["credit-soon", "credit-late"]);
+      }),
+    ),
+  );
+
+  it.effect("asks again about an old reset, though the request names none", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.codex = "never gets it";
+        yield* use();
+        yield* TestClock.adjust("30 days");
+        assert.include(yield* use(), "Codex still has not confirmed");
+        yield* TestClock.adjust("30 days");
+        state.codex = "answers";
+        assert.include(yield* use(), "the one you started earlier went through");
+        assert.deepEqual(spent(), ["credit-soon"]);
+        assert.deepEqual(
+          requests,
+          Array.from({ length: 3 }, () => ({ requestId: "request-1", creditId: "credit-soon" })),
+        );
+      }),
+    ),
+  );
+
+  it.effect("isn't held back by a record from a clock that was ahead", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ spent, startServer }) {
+        const use = yield* startServer;
+        const today = yield* Clock.currentTimeMillis;
+        yield* TestClock.setTime(today + 90 * 86_400_000);
+        assert.equal(yield* use(), "reset");
+        yield* TestClock.setTime(today);
+        assert.include(yield* use(), "the last one you used went through");
+        assert.equal(yield* use(), "reset");
+        assert.deepEqual(spent(), ["credit-soon", "credit-late"]);
+      }),
+    ),
+  );
+
+  it.effect("keeps the requests of two people in one workspace apart", () =>
+    withCodex(
+      Effect.fnUntraced(function* ({ state, shown, requests, startServer }) {
+        const use = yield* startServer;
+        const signIn = (email: string) => {
+          state.email = email;
+          shown.email = email;
+        };
+        state.codex = "never gets it";
+        yield* use();
+        signIn("two@example.com");
+        yield* use();
+        signIn("one@example.com");
+        yield* use();
+        assert.deepEqual(
+          requests.map(({ requestId }) => requestId),
+          ["request-1", "request-2", "request-1"],
+        );
       }),
     ),
   );

@@ -165,7 +165,11 @@ export type ProviderConsumeResetCreditInput = typeof ProviderConsumeResetCreditI
 
 export class UsageLimitSourceError extends Schema.TaggedError<UsageLimitSourceError>()(
   "UsageLimitSourceError",
-  { detail: Schema.String },
+  {
+    detail: Schema.String,
+    /** Jones: the provider may have carried out the request that failed. */
+    unconfirmed: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return this.detail;
