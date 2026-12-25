@@ -1,5 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
-import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
+import {
+  getSuperwhisperTargetKey,
+  type SuperwhisperQuestionTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { useGT } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
@@ -60,6 +63,9 @@ export function QuestionSuperwhisperButton({
             data-question-capture={
               capture ? (current ? "current" : covered ? "covered" : "available") : "idle"
             }
+            // Plain Enter finds the open question here.
+            data-question-request={getSuperwhisperTargetKey(target)}
+            data-question-id={target.questionId}
             onPointerDown={(event) => event.preventDefault()}
             onClick={() => pressQuestionCaptureFromCard(target, router)}
           >

@@ -19,13 +19,13 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -35,6 +35,7 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
 import { backgroundRead } from "../serverParallelism/readClassification.ts";
+import { makeGuardedRead, type ReadMode, refreshDelayMillis } from "./guardedRead.ts";
 import { readStartFailures } from "./startFailures.ts";
 
 export class AttentionInbox extends Context.Service<
@@ -166,26 +167,16 @@ export const PENDING_ATTENTION_THREAD_IDS_SQL = `
 
 type PendingRuntimeRequest = NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>;
 
-type InFlightShellRead =
-  | { readonly _tag: "ok"; readonly items: ReadonlyArray<AttentionInboxItem> }
-  | { readonly _tag: "retry" };
-
-type ShellReadAction =
-  | { readonly _tag: "hit"; readonly items: ReadonlyArray<AttentionInboxItem> }
-  | {
-      readonly _tag: "join";
-      readonly deferred: Deferred.Deferred<InFlightShellRead, AttentionInboxError>;
-    }
-  | {
-      readonly _tag: "lead";
-      readonly deferred: Deferred.Deferred<InFlightShellRead, AttentionInboxError>;
-    };
-
-interface ShellItemsCache {
-  readonly readAt: number;
-  readonly items: ReadonlyArray<AttentionInboxItem>;
-  readonly inFlight: Deferred.Deferred<InFlightShellRead, AttentionInboxError> | undefined;
-}
+/**
+ * A subscription that cannot open yet keeps trying for about an hour. The web client does not
+ * reopen one that failed until it reconnects.
+ */
+const OPENING_RETRY = {
+  times: 240,
+  schedule: Schedule.forever.pipe(
+    Schedule.modifyDelay(({ attempt }) => Effect.succeed(refreshDelayMillis(attempt))),
+  ),
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -201,11 +192,6 @@ const make = Effect.gen(function* () {
     readonly revision: number;
     readonly items: ReadonlyArray<AttentionInboxItem>;
   }>({ revision: yield* Clock.currentTimeMillis, items: [] });
-  const shellItems = yield* Ref.make<ShellItemsCache>({
-    readAt: Number.NEGATIVE_INFINITY,
-    items: [],
-    inFlight: undefined,
-  });
 
   const warnedItemKeys = new Set<string>();
   const warnUnencodable = (item: AttentionInboxItem, reason: string) =>
@@ -308,64 +294,14 @@ const make = Effect.gen(function* () {
     return items;
   }).pipe(Effect.mapError(storageError));
 
-  const cachedShellItems: Effect.Effect<
-    ReadonlyArray<AttentionInboxItem>,
-    AttentionInboxError
-  > = Effect.suspend(() =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const nextDeferred = yield* Deferred.make<InFlightShellRead, AttentionInboxError>();
-        const action = yield* Ref.modify(
-          shellItems,
-          (current): [ShellReadAction, ShellItemsCache] => {
-            if (now - current.readAt < SHELL_READ_MIN_AGE_MILLIS) {
-              return [{ _tag: "hit", items: current.items }, current];
-            }
-            if (current.inFlight !== undefined) {
-              return [{ _tag: "join", deferred: current.inFlight }, current];
-            }
-            return [
-              { _tag: "lead", deferred: nextDeferred },
-              { ...current, inFlight: nextDeferred },
-            ];
-          },
-        );
+  const shellItems = yield* makeGuardedRead({
+    name: "requests",
+    read: readShellItems,
+    minAgeMillis: SHELL_READ_MIN_AGE_MILLIS,
+  });
 
-        if (action._tag === "hit") return action.items;
-        if (action._tag === "join") {
-          const joined = yield* restore(Deferred.await(action.deferred));
-          if (joined._tag === "ok") return joined.items;
-          return yield* restore(cachedShellItems);
-        }
-
-        const exit = yield* Effect.exit(restore(readShellItems));
-        if (Exit.isSuccess(exit)) {
-          const completedAt = yield* Clock.currentTimeMillis;
-          yield* Ref.set(shellItems, {
-            readAt: completedAt,
-            items: exit.value,
-            inFlight: undefined,
-          });
-          yield* Deferred.succeed(action.deferred, { _tag: "ok", items: exit.value });
-          return exit.value;
-        }
-
-        yield* Ref.update(shellItems, (current) =>
-          current.inFlight === action.deferred ? { ...current, inFlight: undefined } : current,
-        );
-        if (Cause.hasInterruptsOnly(exit.cause)) {
-          yield* Deferred.succeed(action.deferred, { _tag: "retry" });
-        } else {
-          yield* Deferred.done(action.deferred, Exit.failCause(exit.cause));
-        }
-        return yield* Effect.failCause(exit.cause);
-      }),
-    ),
-  );
-
-  const collect = Effect.gen(function* () {
-    const items: Array<AttentionInboxItem> = [...(yield* cachedShellItems)];
+  const readHoldItems = Effect.gen(function* () {
+    const items: Array<AttentionInboxItem> = [];
     const pendingHolds = yield* holds.list({ statuses: ["pending"] });
     for (const hold of pendingHolds) {
       const thread = yield* projections.getThreadShell(hold.threadId);
@@ -381,13 +317,28 @@ const make = Effect.gen(function* () {
         hold,
       });
     }
+    return items;
+  }).pipe(Effect.mapError(storageError));
+
+  const holdItems = yield* makeGuardedRead({
+    name: "guard holds",
+    read: readHoldItems,
+    minAgeMillis: 0,
+  });
+
+  const collect = Effect.fnUntraced(function* (mode: ReadMode) {
+    const items = [
+      // Only holds announce their changes.
+      ...(yield* shellItems(mode === "changed" ? "periodic" : mode)),
+      ...(yield* holdItems(mode)),
+    ];
     const { encodable, rejected } = partitionEncodableAttentionInboxItems(items);
     for (const { item, reason } of rejected) yield* warnUnencodable(item, reason);
     return encodable.toSorted(compareAttentionInboxItems);
-  }).pipe(Effect.mapError(storageError));
+  });
 
-  const snapshot: AttentionInbox["Service"]["snapshot"] = Effect.gen(function* () {
-    const items = yield* collect;
+  const read = Effect.fnUntraced(function* (mode: ReadMode) {
+    const items = yield* collect(mode);
     const generatedAt = DateTime.formatIso(yield* DateTime.now);
     const next = yield* Ref.modify(state, (current) => {
       const revision = sameItems(current.items, items) ? current.revision : current.revision + 1;
@@ -396,21 +347,25 @@ const make = Effect.gen(function* () {
     });
     return { environmentId, revision: next.revision, generatedAt, items };
   });
+  const snapshot: AttentionInbox["Service"]["snapshot"] = read("explicit");
 
   const events: AttentionInbox["Service"]["events"] = Stream.unwrap(
     Effect.gen(function* () {
-      const first = yield* snapshot;
+      const first = yield* snapshot.pipe(Effect.retry(OPENING_RETRY));
       const last = yield* Ref.make(first);
       const opening: AttentionInboxEvent = { type: "snapshot", snapshot: first };
-      const triggers: Stream.Stream<void> = Stream.merge(
-        holds.changes,
+      const triggers: Stream.Stream<ReadMode> = Stream.merge(
+        holds.changes.pipe(Stream.map((): ReadMode => "changed")),
         // Drop the immediate t=0 tick because `first` already took the opening snapshot.
-        Stream.tick(REFRESH_INTERVAL).pipe(Stream.drop(1)),
+        Stream.tick(REFRESH_INTERVAL).pipe(
+          Stream.drop(1),
+          Stream.map((): ReadMode => "periodic"),
+        ),
       );
       const deltas: Stream.Stream<AttentionInboxEvent, AttentionInboxError> = triggers.pipe(
-        Stream.mapEffect(() =>
+        Stream.mapEffect((mode) =>
           Effect.gen(function* () {
-            const next = yield* snapshot.pipe(backgroundRead);
+            const next = yield* read(mode).pipe(backgroundRead);
             const previous = yield* Ref.getAndSet(last, next);
             return next.revision === previous.revision
               ? []

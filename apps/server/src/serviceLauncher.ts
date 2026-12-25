@@ -24,6 +24,8 @@ import {
   readLauncherHandoff,
   requestLauncherHandoff,
   settleLauncherHandoff,
+  linkLauncherApp,
+  runtimeOpensMacApp,
 } from "./jones/cloud/launcherPointer.ts";
 import { launcherHandoffProcessesQuiet } from "./jones/cloud/launcherHandoffProcesses.ts";
 import {
@@ -1983,6 +1985,8 @@ export async function publishServiceLauncher(
   version: string,
 ): Promise<void> {
   await NodeFSP.mkdir(launcherDir, { recursive: true });
+  // Jones: a Mac app runtime's entry is a script that needs its app beside the copy.
+  await linkLauncherApp(launcherDir, NodePath.dirname(entryPath));
   const staging = await NodeFSP.mkdtemp(NodePath.join(launcherDir, ".staging-"));
   try {
     const entry = NodePath.join(staging, NodePath.basename(entryPath));
@@ -2007,8 +2011,15 @@ async function refreshServiceLauncher(baseDir: string, version: string): Promise
   const current = (
     await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
   ).trim();
-  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) return;
-  await publishServiceLauncher(launcherDir, runtimePaths(baseDir, version).entryPath, version);
+  const { entryPath, versionDir } = runtimePaths(baseDir, version);
+  // Jones: the copy of a Mac app runtime opens that runtime's app, so it follows the active version.
+  if (
+    !runtimeOpensMacApp(versionDir) &&
+    isExactServiceVersion(current) &&
+    compareExactServiceVersions(current, version) >= 0
+  )
+    return;
+  await publishServiceLauncher(launcherDir, entryPath, version);
 }
 
 // An exclusive SQLite transaction, like the server's owner lock: the OS drops it when the holder dies.
