@@ -28,6 +28,12 @@ const FENCES_TABLE = "jones_worktree_takeover_fences";
 const stringArrayJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const projectIdArrayJson = Schema.fromJsonString(Schema.Array(ProjectId));
 const preflightJson = Schema.fromJsonString(WorktreePublishPreflight);
+// Kept beside the claimed preflight and read only by recovery; clients never see it.
+const claimedDestination = { destinationFingerprint: Schema.optionalKey(Schema.String) };
+const claimedDestinationJson = Schema.fromJsonString(Schema.Struct(claimedDestination));
+const claimedPreflightJson = Schema.fromJsonString(
+  Schema.Struct({ ...WorktreePublishPreflight.fields, ...claimedDestination }),
+);
 const resultJson = Schema.fromJsonString(WorktreePublishResult);
 
 const decodeStringArray = Schema.decodeUnknownSync(stringArrayJson);
@@ -36,6 +42,8 @@ const decodeProjectIds = Schema.decodeUnknownSync(projectIdArrayJson);
 const encodeProjectIds = Schema.encodeSync(projectIdArrayJson);
 const decodePreflight = Schema.decodeUnknownSync(preflightJson);
 const encodePreflight = Schema.encodeSync(preflightJson);
+const encodeClaimedPreflight = Schema.encodeSync(claimedPreflightJson);
+const decodeClaimedDestination = Schema.decodeUnknownSync(claimedDestinationJson);
 const decodeResult = Schema.decodeUnknownSync(resultJson);
 const encodeResult = Schema.encodeSync(resultJson);
 
@@ -126,6 +134,8 @@ export interface StoredWorktreePublishRequest {
   readonly requestDigest: string;
   readonly policyRevision: number | null;
   readonly scratchPath: string | null;
+  /** The repository an execution pushes to; null before one starts, and for older executions. */
+  readonly destinationFingerprint: string | null;
 }
 
 function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
@@ -168,6 +178,10 @@ function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
     requestDigest: row.request_digest,
     policyRevision: row.policy_revision,
     scratchPath: row.scratch_path,
+    destinationFingerprint:
+      row.preflight_json === null
+        ? null
+        : (decodeClaimedDestination(row.preflight_json).destinationFingerprint ?? null),
   };
 }
 
@@ -532,13 +546,19 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     readonly policyRevision: number;
     readonly approvedUntrackedPaths: readonly string[];
     readonly preflight: WorktreePublishPreflight;
+    readonly destinationFingerprint?: string;
     readonly fence: PreparingFenceInput | null;
     /** The branch this execution pushes; a takeover's fence scope applies when omitted. */
     readonly fencedBranch?: FencedBranchScope | null;
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const approvedJson = encodeStringArray([...input.approvedUntrackedPaths]);
-    const encodedPreflight = encodePreflight(input.preflight);
+    const encodedPreflight = encodeClaimedPreflight({
+      ...input.preflight,
+      ...(input.destinationFingerprint === undefined
+        ? {}
+        : { destinationFingerprint: input.destinationFingerprint }),
+    });
     const fenceInput = input.fence;
     const fencedBranch = input.fencedBranch ?? fenceInput;
     const claim = Effect.gen(function* () {

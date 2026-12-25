@@ -77,7 +77,51 @@ export class WorktreePublishGitError extends Error {
   }
 }
 
+/** The one repository a publication reads from and pushes to, fixed when it is inspected. */
+export interface PushDestination {
+  readonly remoteName: string;
+  /** Where Git pushes after the owner's rewrite rules. It can hold a login: never store or show it. */
+  readonly url: string;
+  readonly remoteDisplay: string;
+  readonly fingerprint: string;
+  readonly repositoryFingerprint: string;
+  /** Keeps the local record of the remote current; empty when it fetches from somewhere else. */
+  readonly fetchRefspecs: readonly string[];
+}
+
+/** A remote that exists only for one Git command and names exactly the pinned destination. */
+const DESTINATION = "jones-publish-destination";
+
+function destinationEnv(destination: PushDestination, updateTracking: boolean): NodeJS.ProcessEnv {
+  const { url, fetchRefspecs } = destination;
+  const entries: ReadonlyArray<readonly [string, string]> = [
+    [`remote.${DESTINATION}.url`, url],
+    // Git applies the longest matching rewrite rule, so these two keep the address as it is.
+    [`url.${url}.insteadOf`, url],
+    [`url.${url}.pushInsteadOf`, url],
+    ...(updateTracking ? fetchRefspecs : []).map(
+      (refspec) => [`remote.${DESTINATION}.fetch`, refspec] as const,
+    ),
+  ];
+  // Appended to any entries this server was started with.
+  const inherited = Number(process.env.GIT_CONFIG_COUNT || "0");
+  return {
+    ...process.env,
+    GIT_CONFIG_COUNT: String(inherited + entries.length),
+    ...Object.fromEntries(
+      entries.flatMap(([key, value], index) => [
+        [`GIT_CONFIG_KEY_${inherited + index}`, key],
+        [`GIT_CONFIG_VALUE_${inherited + index}`, value],
+      ]),
+    ),
+  };
+}
+
 interface NetworkGitOptions {
+  /** Defines DESTINATION for this command. */
+  readonly destination?: PushDestination;
+  /** Records a pushed branch in the owner's remote-tracking references. */
+  readonly updateTracking?: boolean;
   readonly alternateObjectDir?: string;
   readonly timeoutMs?: number;
   readonly allowMissing?: boolean;
@@ -95,7 +139,9 @@ function runNetworkGit(
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...(options.destination === undefined
+        ? process.env
+        : destinationEnv(options.destination, options.updateTracking === true)),
       LC_ALL: "C",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_TERMINAL_PROMPT: "0",
@@ -131,28 +177,18 @@ function runNetworkGit(
   });
 }
 
-async function resolvePushRemote(
-  git: Git,
-  root: string,
-  branch: string,
-): Promise<{
-  readonly remoteName: string;
-  readonly pushUrl: string;
-  readonly remoteDisplay: string;
-  readonly repositoryFingerprint: string;
-  readonly pushUrlFingerprint: string;
-}> {
-  const readConfig = async (key: string): Promise<string[]> => {
-    const text = await git.text(root, ["config", "--null", "--get-all", key], {
-      allowMissing: true,
-      limit: 16 * 1024,
-    });
-    return nul(text);
-  };
+async function readConfig(git: Git, root: string, key: string): Promise<string[]> {
+  const text = await git.text(root, ["config", "--null", "--get-all", key], {
+    allowMissing: true,
+    limit: 16 * 1024,
+  });
+  return nul(text);
+}
 
-  const branchPushRemote = (await readConfig(`branch.${branch}.pushRemote`)).at(-1);
-  const pushDefault = (await readConfig("remote.pushDefault")).at(-1);
-  const branchRemote = (await readConfig(`branch.${branch}.remote`)).at(-1);
+async function resolvePushRemote(git: Git, root: string, branch: string): Promise<PushDestination> {
+  const branchPushRemote = (await readConfig(git, root, `branch.${branch}.pushRemote`)).at(-1);
+  const pushDefault = (await readConfig(git, root, "remote.pushDefault")).at(-1);
+  const branchRemote = (await readConfig(git, root, `branch.${branch}.remote`)).at(-1);
   const allRemotes = (await git.text(root, ["remote"], { allowMissing: true, limit: 8192 }))
     .trim()
     .split("\n")
@@ -175,9 +211,27 @@ async function resolvePushRemote(
     );
   }
 
-  const pushUrls = await readConfig(`remote.${remoteName}.pushurl`);
-  const urls = pushUrls.length > 0 ? pushUrls : await readConfig(`remote.${remoteName}.url`);
-  const uniqueUrls = [...new Set(urls.map((u) => u.trim()).filter(Boolean))];
+  return resolveDestination(git, root, remoteName);
+}
+
+async function resolveDestination(
+  git: Git,
+  root: string,
+  remoteName: string,
+): Promise<PushDestination> {
+  // Git itself answers, with the owner's own configuration, because rewrite rules can live there.
+  const readUrls = async (...options: string[]) => {
+    const { stdout } = await runNetworkGit(root, [
+      "remote",
+      "get-url",
+      "--all",
+      ...options,
+      "--",
+      remoteName,
+    ]).catch(() => ({ stdout: "" }));
+    return [...new Set(stdout.split("\n").map((url) => url.trim()))].filter(Boolean);
+  };
+  const uniqueUrls = await readUrls("--push");
   if (uniqueUrls.length === 0) {
     throw new WorktreePublishGitError(
       "no_push_remote",
@@ -197,22 +251,105 @@ async function resolvePushRemote(
       `Remote '${remoteName}' uses an unsupported push URL scheme.`,
     );
   }
-  const originUrl = (await readConfig("remote.origin.url")).at(-1) ?? pushUrl;
+  const originUrl = (await readConfig(git, root, "remote.origin.url")).at(-1) ?? pushUrl;
+  const [fetchUrl] = await readUrls();
   return {
     remoteName,
-    pushUrl,
+    url: pushUrl,
     remoteDisplay: sanitizeRemoteDisplay(pushUrl),
+    fingerprint: remoteUrlFingerprint(pushUrl),
     repositoryFingerprint: remoteUrlFingerprint(originUrl),
-    pushUrlFingerprint: remoteUrlFingerprint(pushUrl),
+    fetchRefspecs:
+      fetchUrl === pushUrl ? await readConfig(git, root, `remote.${remoteName}.fetch`) : [],
   };
+}
+
+interface DestinationHeads {
+  readonly heads: ReadonlyMap<string, string>;
+  /** Null when the destination names none, as an empty repository does. */
+  readonly defaultBranch: string | null;
+}
+
+async function readDestinationHeads(
+  root: string,
+  destination: PushDestination,
+): Promise<DestinationHeads> {
+  const { stdout } = await runNetworkGit(
+    root,
+    ["ls-remote", "--symref", "--", DESTINATION, "HEAD", "refs/heads/*"],
+    { destination },
+  );
+  const prefix = "refs/heads/";
+  const heads = new Map<string, string>();
+  let defaultBranch: string | null = null;
+  for (const line of stdout.split("\n")) {
+    const [value = "", ref = ""] = line.split("\t");
+    if (ref === "HEAD" && value.startsWith(`ref: ${prefix}`)) {
+      defaultBranch = value.slice(`ref: ${prefix}`.length);
+    } else if (ref.startsWith(prefix) && oid.test(value)) {
+      heads.set(ref.slice(prefix.length), value);
+    }
+  }
+  return { heads, defaultBranch };
+}
+
+/**
+ * Commits this checkout holds that are branch tips of the destination right now. Remote-tracking
+ * references are no proof: they can describe another repository, such as the one a fork came from.
+ */
+async function confirmedOnDestination(
+  git: Git,
+  root: string,
+  destination: PushDestination,
+  { heads, defaultBranch }: DestinationHeads,
+  branch: string,
+): Promise<string[]> {
+  if (heads.size === 0) return [];
+  const readKnown = async () => {
+    const types = await git.text(root, ["cat-file", "--batch-check"], {
+      input: `${[...new Set(heads.values())].join("\n")}\n`,
+    });
+    return types.split("\n").flatMap((line) => {
+      const [sha, type] = line.split(" ");
+      return sha !== undefined && type === "commit" ? [sha] : [];
+    });
+  };
+  const known = await readKnown();
+  // Someone else can have moved these two on. Fetch them without changing any reference.
+  const missing = [...new Set([branch, defaultBranch])].filter((name) => {
+    const tip = name === null ? undefined : heads.get(name);
+    return tip !== undefined && !known.includes(tip);
+  });
+  if (missing.length === 0) return known;
+  await runNetworkGit(
+    root,
+    [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--no-auto-maintenance",
+      "--no-recurse-submodules",
+      "--",
+      DESTINATION,
+      ...missing.map((name) => `refs/heads/${name}`),
+    ],
+    { destination, timeoutMs: 30_000 },
+    // Without them more commits are scanned, or too many to publish.
+  ).catch(() => undefined);
+  return readKnown();
 }
 
 async function readRemoteRefOid(
   root: string,
-  remoteName: string,
+  destination: PushDestination,
   fullRef: string,
 ): Promise<string | null> {
-  const { stdout } = await runNetworkGit(root, ["ls-remote", "--refs", "--", remoteName, fullRef]);
+  const { stdout } = await runNetworkGit(
+    root,
+    ["ls-remote", "--refs", "--", DESTINATION, fullRef],
+    { destination },
+  );
   const lines = stdout.trim().split("\n").filter(Boolean);
   for (const line of lines) {
     const [sha, ref] = line.split("\t");
@@ -242,22 +379,6 @@ async function detectInProgressGitOperation(git: Git, root: string): Promise<str
       .catch(() => false);
     if (exists) return label;
   }
-  return null;
-}
-
-async function detectDefaultBranchName(
-  git: Git,
-  root: string,
-  remoteName: string,
-): Promise<string | null> {
-  const sym = (
-    await git.text(root, ["symbolic-ref", "--quiet", `refs/remotes/${remoteName}/HEAD`], {
-      allowMissing: true,
-      limit: 512,
-    })
-  ).trim();
-  const prefix = `refs/remotes/${remoteName}/`;
-  if (sym.startsWith(prefix)) return sym.slice(prefix.length);
   return null;
 }
 
@@ -356,17 +477,18 @@ export interface PreflightContext {
 export interface PreflightInspection {
   readonly preflight: WorktreePublishPreflight;
   readonly commonDirDigest: string;
-  readonly repositoryFingerprint: string | null;
-  readonly pushUrlFingerprint: string | null;
+  readonly destination: PushDestination | null;
+  /** Null when the destination could not be read or names no default branch. */
+  readonly defaultBranch: string | null;
   readonly fileStatFingerprints: ReadonlyMap<string, string>;
 }
 
+/** Reads every commit a push would add to the destination. Rejects when one cannot be read. */
 async function scanUnpushedCommits(
   git: Git,
   root: string,
   headSha: string,
-  remoteTipSha: string | null,
-  remoteName: string,
+  confirmed: readonly string[],
   deniedRoots: readonly string[],
 ): Promise<{
   readonly count: number;
@@ -374,19 +496,12 @@ async function scanUnpushedCommits(
   readonly secretWarnings: WorktreePublishSecretWarning[];
   readonly blockers: string[];
 }> {
-  const range = remoteTipSha !== null ? `${remoteTipSha}..${headSha}` : headSha;
-  // When remoteTipSha is null (new branch), limit against existing remote tracking refs if any.
-  const revListArgs =
-    remoteTipSha !== null
-      ? ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, range]
-      : [
-          "rev-list",
-          `--max-count=${MAX_UNPUSHED_COMMITS + 1}`,
-          headSha,
-          "--not",
-          `--remotes=${remoteName}`,
-        ];
-  const commitLines = (await git.text(root, revListArgs, { allowMissing: true, limit: 256 * 1024 }))
+  const commitLines = (
+    await git.text(root, ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, "--stdin"], {
+      input: `${[headSha, ...confirmed.map((sha) => `^${sha}`)].join("\n")}\n`,
+      limit: 256 * 1024,
+    })
+  )
     .trim()
     .split("\n")
     .filter((line) => oid.test(line));
@@ -437,11 +552,12 @@ async function scanUnpushedCommits(
     const touchedPaths = nul(
       await git.text(
         root,
-        ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", commitSha],
-        { allowMissing: true, limit: 256 * 1024 },
+        // -c also names what a merge commit itself changed.
+        ["diff-tree", "--no-commit-id", "--name-only", "-r", "-c", "-z", "--root", commitSha],
+        { limit: 1024 * 1024 },
       ),
     );
-    for (const filePath of touchedPaths.slice(0, 500)) {
+    for (const filePath of touchedPaths) {
       const reason = safePath(root, filePath, deniedRoots);
       if (reason === "protected_path") {
         addWarning({
@@ -452,15 +568,29 @@ async function scanUnpushedCommits(
         });
       }
     }
-    const patch = await git.text(
+    const shown = await git.bytes(
       root,
-      ["show", "--format=%B", "--patch", "--no-color", "--no-ext-diff", "--unified=0", commitSha],
-      { allowMissing: true, limit: 1024 * 1024 },
+      [
+        "show",
+        "--format=%B%x00",
+        "--patch",
+        "--no-color",
+        "--no-ext-diff",
+        "--unified=0",
+        commitSha,
+      ],
+      { limit: 1024 * 1024 },
     );
     // Scan commit message + added diff lines
+    const messageEnd = shown.indexOf(0);
     let currentFile = "(commit-message)";
-    const addedLinesByFile = new Map<string, string[]>();
-    for (const line of patch.split("\n")) {
+    const addedLinesByFile = new Map([
+      [currentFile, [shown.subarray(0, messageEnd).toString("utf8")]],
+    ]);
+    for (const line of shown
+      .subarray(messageEnd + 1)
+      .toString("utf8")
+      .split("\n")) {
       if (line.startsWith("+++ b/")) {
         currentFile = line.slice(6);
       } else if (line.startsWith("+") && !line.startsWith("+++")) {
@@ -539,7 +669,9 @@ export async function inspectCheckoutForPublish(
     blockers.push("Sparse, assume-unchanged, or intent-to-add index entries are unsupported.");
   }
 
-  let remoteInfo: Awaited<ReturnType<typeof resolvePushRemote>> | null = null;
+  let destination: PushDestination | null = null;
+  let confirmed: readonly string[] | null = null;
+  let defaultBranch: string | null = null;
   let remoteTipSha: string | null = null;
   let isFastForward = false;
   let isDefaultBranch = false;
@@ -547,22 +679,15 @@ export async function inspectCheckoutForPublish(
 
   if (branch !== null) {
     try {
-      remoteInfo = await resolvePushRemote(git, ctx.root, branch);
-      remoteVisibility = inferRemoteVisibility(remoteInfo.pushUrl);
-      const defaultRemoteBranch = await detectDefaultBranchName(
-        git,
-        ctx.root,
-        remoteInfo.remoteName,
-      );
-      isDefaultBranch =
-        DEFAULT_BRANCH_NAMES.has(branch) ||
-        (defaultRemoteBranch !== null && branch === defaultRemoteBranch);
+      destination = await resolvePushRemote(git, ctx.root, branch);
+      remoteVisibility = inferRemoteVisibility(destination.url);
+      isDefaultBranch = DEFAULT_BRANCH_NAMES.has(branch);
       try {
-        remoteTipSha = await readRemoteRefOid(
-          ctx.root,
-          remoteInfo.remoteName,
-          `refs/heads/${branch}`,
-        );
+        const remote = await readDestinationHeads(ctx.root, destination);
+        defaultBranch = remote.defaultBranch;
+        isDefaultBranch ||= branch === defaultBranch;
+        remoteTipSha = remote.heads.get(branch) ?? null;
+        confirmed = await confirmedOnDestination(git, ctx.root, destination, remote, branch);
         if (remoteTipSha === null) {
           isFastForward = headSha !== null;
         } else if (headSha !== null) {
@@ -600,8 +725,8 @@ export async function inspectCheckoutForPublish(
       } catch (err) {
         blockers.push(
           err instanceof Error
-            ? `Unable to inspect remote '${remoteInfo.remoteName}': ${err.message}`
-            : `Unable to inspect remote '${remoteInfo.remoteName}'.`,
+            ? `Unable to inspect remote '${destination.remoteName}': ${err.message}`
+            : `Unable to inspect remote '${destination.remoteName}'.`,
         );
       }
     } catch (err) {
@@ -609,22 +734,28 @@ export async function inspectCheckoutForPublish(
     }
   }
 
-  // Scan unpushed commits
+  // Scan unpushed commits. Without the remote's branches it is unknown which those are, and the
+  // blocker above already stops the publication.
   let unpushedCount = 0;
   let unpushedSubjects: string[] = [];
-  if (headSha !== null && remoteInfo !== null) {
-    const commitScan = await scanUnpushedCommits(
-      git,
-      ctx.root,
-      headSha,
-      remoteTipSha,
-      remoteInfo.remoteName,
-      ctx.deniedRoots,
-    );
-    unpushedCount = commitScan.count;
-    unpushedSubjects = commitScan.subjects;
-    secretWarnings.push(...commitScan.secretWarnings);
-    blockers.push(...commitScan.blockers);
+  if (headSha !== null && confirmed !== null) {
+    try {
+      const commitScan = await scanUnpushedCommits(
+        git,
+        ctx.root,
+        headSha,
+        confirmed,
+        ctx.deniedRoots,
+      );
+      unpushedCount = commitScan.count;
+      unpushedSubjects = commitScan.subjects;
+      secretWarnings.push(...commitScan.secretWarnings);
+      blockers.push(...commitScan.blockers);
+    } catch {
+      blockers.push(
+        "The unpushed commits could not be checked for secrets; push manually after inspecting them.",
+      );
+    }
   }
 
   // Inspect working tree status
@@ -849,8 +980,8 @@ export async function inspectCheckoutForPublish(
     commonDirDigest,
     branch,
     headSha,
-    remoteName: remoteInfo?.remoteName ?? null,
-    pushUrlFingerprint: remoteInfo?.pushUrlFingerprint ?? null,
+    remoteName: destination?.remoteName ?? null,
+    pushUrlFingerprint: destination?.fingerprint ?? null,
     remoteTipSha,
     intent: ctx.intent,
     policyRevision: ctx.policyRevision,
@@ -874,8 +1005,8 @@ export async function inspectCheckoutForPublish(
     projectTitle: ctx.projectTitle,
     branch,
     headSha,
-    remoteName: remoteInfo?.remoteName ?? null,
-    remoteDisplay: remoteInfo?.remoteDisplay ?? null,
+    remoteName: destination?.remoteName ?? null,
+    remoteDisplay: destination?.remoteDisplay ?? null,
     remoteVisibility,
     remoteTipSha,
     unpushedCount,
@@ -898,21 +1029,21 @@ export async function inspectCheckoutForPublish(
   return {
     preflight,
     commonDirDigest,
-    repositoryFingerprint: remoteInfo?.repositoryFingerprint ?? null,
-    pushUrlFingerprint: remoteInfo?.pushUrlFingerprint ?? null,
+    destination,
+    defaultBranch,
     fileStatFingerprints,
   };
 }
 
 export async function pushCleanBranch(input: {
   readonly root: string;
-  readonly remoteName: string;
+  readonly destination: PushDestination;
   readonly branch: string;
   readonly pinnedHeadSha: string;
   readonly expectedRemoteTipSha: string | null;
 }): Promise<{ readonly verifiedSha: string; readonly fullRef: string }> {
   const fullRef = `refs/heads/${input.branch}`;
-  const observedBefore = await readRemoteRefOid(input.root, input.remoteName, fullRef);
+  const observedBefore = await readRemoteRefOid(input.root, input.destination, fullRef);
   if (observedBefore !== input.expectedRemoteTipSha) {
     throw new WorktreePublishGitError(
       "remote_tip_changed",
@@ -922,14 +1053,19 @@ export async function pushCleanBranch(input: {
   const pushed = observedBefore !== input.pinnedHeadSha;
   if (pushed) {
     try {
-      await runNetworkGit(input.root, [
-        "push",
-        "--porcelain",
-        "--no-follow-tags",
-        "--",
-        input.remoteName,
-        `${input.pinnedHeadSha}:${fullRef}`,
-      ]);
+      await runNetworkGit(
+        input.root,
+        [
+          "push",
+          "--porcelain",
+          "--no-follow-tags",
+          "--no-recurse-submodules",
+          "--",
+          DESTINATION,
+          `${input.pinnedHeadSha}:${fullRef}`,
+        ],
+        { destination: input.destination, updateTracking: true },
+      );
     } catch (cause) {
       // A push can fail after the remote accepted it, for example when the connection drops
       // or the time limit kills it. Only a fresh read showing the preflight tip settles the
@@ -938,7 +1074,7 @@ export async function pushCleanBranch(input: {
         cause instanceof WorktreePublishGitError
           ? cause
           : new WorktreePublishGitError("git_command_failed", "Git push failed.");
-      const observed = await readRemoteRefOid(input.root, input.remoteName, fullRef).catch(
+      const observed = await readRemoteRefOid(input.root, input.destination, fullRef).catch(
         () => undefined,
       );
       if (observed === input.pinnedHeadSha) return { verifiedSha: observed, fullRef };
@@ -953,7 +1089,7 @@ export async function pushCleanBranch(input: {
   const remoteOutcome: RemoteOutcome = pushed ? "unknown" : "unchanged";
   let observedAfter: string | null;
   try {
-    observedAfter = await readRemoteRefOid(input.root, input.remoteName, fullRef);
+    observedAfter = await readRemoteRefOid(input.root, input.destination, fullRef);
   } catch (cause) {
     throw new WorktreePublishGitError(
       "push_verification_failed",
@@ -1020,7 +1156,7 @@ export async function pushWipSnapshot(input: {
   readonly requestId: string;
   readonly root: string;
   readonly deniedRoots: readonly string[];
-  readonly remoteName: string;
+  readonly destination: PushDestination;
   readonly branch: string;
   readonly pinnedHeadSha: string;
   readonly approvedUntrackedPaths: readonly string[];
@@ -1037,11 +1173,11 @@ export async function pushWipSnapshot(input: {
   const fullRef = sanitizeTransferBranchSlug(input.branch, input.requestId);
 
   // Create-only transfer ref: refuse if occupied
-  const existingRef = await readRemoteRefOid(input.root, input.remoteName, fullRef);
+  const existingRef = await readRemoteRefOid(input.root, input.destination, fullRef);
   if (existingRef !== null) {
     throw new WorktreePublishGitError(
       "transfer_ref_collision",
-      `Transfer ref '${fullRef}' already exists on remote '${input.remoteName}'.`,
+      `Transfer ref '${fullRef}' already exists on remote '${input.destination.remoteName}'.`,
     );
   }
 
@@ -1345,24 +1481,35 @@ export async function pushWipSnapshot(input: {
         `Jones WIP snapshot (working tree) from ${input.branch}`,
       );
 
-      // Push workingCommit from source worktree with GIT_ALTERNATE_OBJECT_DIRECTORIES pointing to scratch bare repo
-      await runNetworkGit(
+      // Push workingCommit from source worktree with GIT_ALTERNATE_OBJECT_DIRECTORIES pointing to scratch bare repo.
+      // The commit disappears with the scratch repository, so no local reference may record it.
+      const pushFailure = await runNetworkGit(
         input.root,
         [
           "push",
           "--porcelain",
           "--no-follow-tags",
+          "--no-recurse-submodules",
           "--",
-          input.remoteName,
+          DESTINATION,
           `${workingCommit}:${fullRef}`,
         ],
         {
+          destination: input.destination,
           alternateObjectDir: NodePath.join(bare, "objects"),
         },
+      ).then(
+        () => null,
+        (failure: unknown) => ({ failure }),
       );
 
-      const verifiedAfter = await readRemoteRefOid(input.root, input.remoteName, fullRef);
-      if (verifiedAfter !== workingCommit) {
+      // One read decides: a lost answer can hide a stored snapshot. If the read fails too, Git's own
+      // answer to the push stands.
+      const stored = await readRemoteRefOid(input.root, input.destination, fullRef).catch(
+        () => undefined,
+      );
+      if (stored !== workingCommit && (stored !== undefined || pushFailure !== null)) {
+        if (pushFailure !== null) throw pushFailure.failure;
         throw new WorktreePublishGitError(
           "push_verification_failed",
           `Transfer ref '${fullRef}' did not match expected snapshot commit after push.`,
@@ -1433,13 +1580,10 @@ export async function reclaimFastForwardLocalBranch(input: {
       warning: "Local worktree has uncommitted tracked edits; skipped fast-forward.",
     };
   }
-  const remoteInfo = await resolvePushRemote(git, input.root, input.branch);
-  await runNetworkGit(input.root, [
-    "fetch",
-    "--",
-    remoteInfo.remoteName,
-    `refs/heads/${input.branch}`,
-  ]);
+  const destination = await resolvePushRemote(git, input.root, input.branch);
+  await runNetworkGit(input.root, ["fetch", "--", DESTINATION, `refs/heads/${input.branch}`], {
+    destination,
+  });
   await runNetworkGit(input.root, ["merge", "--ff-only", input.releaseSha]);
   return {
     fastForwarded: true,
@@ -1462,16 +1606,30 @@ export async function removeExactScratchPath(scratchPath: string): Promise<void>
   await NodeFSP.rm(normalized, { recursive: true, force: true }).catch(() => undefined);
 }
 
-/** Compares a remote ref with a commit; "unknown" when the remote cannot be read. */
-export async function compareRemoteRef(
-  root: string,
-  remoteName: string,
-  fullRef: string,
-  expectedSha: string,
-): Promise<"matches" | "differs" | "unknown"> {
+/**
+ * Compares a ref with a commit on the destination of an earlier push; "unknown" when it cannot be
+ * read, or when the remote now pushes to another repository, whose branches prove nothing.
+ */
+export async function compareRemoteRef(input: {
+  readonly root: string;
+  readonly remoteName: string;
+  /** Null for a push recorded before fingerprints were kept; its display name is compared. */
+  readonly destinationFingerprint: string | null;
+  readonly remoteDisplay: string | null;
+  readonly fullRef: string;
+  readonly expectedSha: string;
+}): Promise<"matches" | "differs" | "unknown"> {
   try {
-    const observed = await readRemoteRefOid(root, remoteName, fullRef);
-    return observed === expectedSha ? "matches" : "differs";
+    const controller = new AbortController();
+    const git = makeBoundedGit(performance.now() + 10_000, controller.signal, 5_000);
+    const destination = await resolveDestination(git, input.root, input.remoteName);
+    const same =
+      input.destinationFingerprint === null
+        ? destination.remoteDisplay === input.remoteDisplay
+        : destination.fingerprint === input.destinationFingerprint;
+    if (!same) return "unknown";
+    const observed = await readRemoteRefOid(input.root, destination, input.fullRef);
+    return observed === input.expectedSha ? "matches" : "differs";
   } catch {
     return "unknown";
   }

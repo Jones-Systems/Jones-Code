@@ -528,13 +528,14 @@ const make = Effect.gen(function* () {
           if (
             preflight.branch === null ||
             preflight.headSha === null ||
-            preflight.remoteName === null
+            inspection.destination === null
           ) {
             return yield* new WorktreePublishError({
               code: "precondition_failed",
               reason: "Checkout requires a named branch, commit, and configured push remote.",
             });
           }
+          const destination = inspection.destination;
           const commitSecrets = preflight.secretWarnings.filter((w) => w.source === "commit");
           if (commitSecrets.length > 0) {
             return yield* new WorktreePublishError({
@@ -616,6 +617,7 @@ const make = Effect.gen(function* () {
               approvedUntrackedPaths:
                 input.decision === "push_wip_snapshot" ? validatedUntracked : [],
               preflight,
+              destinationFingerprint: destination.fingerprint,
               fencedBranch: publishesBranch
                 ? { commonDirDigest: inspection.commonDirDigest, branchRef }
                 : null,
@@ -664,16 +666,16 @@ const make = Effect.gen(function* () {
                     requestId: latest.item.requestId,
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
-                    remoteName: preflight.remoteName!,
+                    destination,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
                     approvedUntrackedPaths: validatedUntracked,
                     expectedFileStats: inspection.fileStatFingerprints,
                   });
                   return {
-                    repository: inspection.repositoryFingerprint!,
-                    remoteName: preflight.remoteName!,
-                    remoteDisplay: preflight.remoteDisplay!,
+                    repository: destination.repositoryFingerprint,
+                    remoteName: destination.remoteName,
+                    remoteDisplay: destination.remoteDisplay,
                     ref: wip.fullRef,
                     branch: preflight.branch!,
                     sha: wip.workingCommit,
@@ -691,15 +693,15 @@ const make = Effect.gen(function* () {
                 }
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
-                  remoteName: preflight.remoteName!,
+                  destination,
                   branch: preflight.branch!,
                   pinnedHeadSha: preflight.headSha!,
                   expectedRemoteTipSha: preflight.remoteTipSha,
                 });
                 return {
-                  repository: inspection.repositoryFingerprint!,
-                  remoteName: preflight.remoteName!,
-                  remoteDisplay: preflight.remoteDisplay!,
+                  repository: destination.repositoryFingerprint,
+                  remoteName: destination.remoteName,
+                  remoteDisplay: destination.remoteDisplay,
                   ref: pushed.fullRef,
                   branch: preflight.branch!,
                   sha: pushed.verifiedSha,
@@ -911,7 +913,7 @@ const make = Effect.gen(function* () {
     if (canAttemptAuto) {
       const preflighted = yield* Effect.result(runPreflightForStored(stored));
       if (preflighted._tag === "Success") {
-        const { preflight } = preflighted.success.inspection;
+        const { preflight, defaultBranch } = preflighted.success.inspection;
         yield* store
           .savePreflight({ requestId: stored.item.requestId, preflight })
           .pipe(Effect.ignore);
@@ -919,6 +921,8 @@ const make = Effect.gen(function* () {
         const safeCommon =
           preflight.blockers.length === 0 &&
           preflight.existingFence === null &&
+          // Only the owner decides for a repository that does not say which branch is its default.
+          defaultBranch !== null &&
           !preflight.isDefaultBranch &&
           preflight.secretWarnings.length === 0 &&
           preflight.untrackedCandidates.length === 0 &&
@@ -1330,15 +1334,19 @@ const make = Effect.gen(function* () {
           stored.item.checkoutId,
         ).pipe(Effect.mapError((error) => remoteUnknown(error.reason)));
         const remote = yield* Effect.promise(() =>
-          compareRemoteRef(
-            resolved.checkout.root,
-            pf.remoteName!,
-            `refs/heads/${pf.branch!}`,
-            pf.headSha!,
-          ),
+          compareRemoteRef({
+            root: resolved.checkout.root,
+            remoteName: pf.remoteName!,
+            destinationFingerprint: stored.destinationFingerprint,
+            remoteDisplay: pf.remoteDisplay,
+            fullRef: `refs/heads/${pf.branch!}`,
+            expectedSha: pf.headSha!,
+          }),
         );
         if (remote === "unknown") {
-          return yield* remoteUnknown("the remote branch could not be read.");
+          return yield* remoteUnknown(
+            "the remote branch could not be read, or the remote now pushes somewhere else.",
+          );
         }
         if (remote === "matches") {
           // A takeover counts as transferred only with its own fence verifiably held at
