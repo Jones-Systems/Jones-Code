@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import { DeviceBootWaitingError } from "./jones/deviceBootWaiting.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 export const DevicePlatform = Schema.Literals(["ios", "android"]);
@@ -353,6 +354,8 @@ export const DeviceOpenInput = Schema.Struct({
   platform: DevicePlatform,
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
+  /** Jones: this client decodes `DeviceBootWaitingError`; older clients reject the unknown error. */
+  acceptsBootWaiting: Schema.optional(Schema.Boolean),
 });
 export type DeviceOpenInput = typeof DeviceOpenInput.Type;
 
@@ -633,6 +636,7 @@ export const DeviceError = Schema.Union([
   DevicePlatformUnavailableError,
   DeviceNotFoundError,
   DeviceBootError,
+  DeviceBootWaitingError,
   DeviceOperationError,
   DeviceActionUnavailableError,
 ]);
@@ -767,6 +771,7 @@ export const DeviceToolError = Schema.Union([
   DevicePlatformUnavailableError,
   DeviceNotFoundError,
   DeviceBootError,
+  DeviceBootWaitingError,
   DeviceOperationError,
   DeviceActionUnavailableError,
 ]);

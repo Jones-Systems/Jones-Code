@@ -238,6 +238,9 @@
       "id": "first-party-dispatcher",
       "tests": [
         "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/contracts/src/jones/dispatcherSettings.test.ts",
+        "packages/shared/src/jones/dispatcherSettings.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherModelSettings.browser.test.tsx",
         "packages/shared/src/agentAwareness.test.ts",
         "packages/shared/src/dispatcherFailoverOrder.test.ts",
         "infra/relay/stories/AgentActivityAndPush.story.ts",
@@ -267,7 +270,7 @@
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
       ],
-      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement with the same project and model selection. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
+      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement in the same project. A new Dispatcher uses the model its caller names, then the environment's Dispatcher default while that provider is ready, then the previous thread's model. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
     },
     {
       "id": "superwhisper-capture",
@@ -777,7 +780,7 @@
         "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
-      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
+      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. A child settled in its live parent's checkout has no script duty: its intent closes as not applicable without marking the checkout removable. Uncertain intents wait with a growing delay, and completed ones wait for complete host evidence. Manual unsettle and next-turn recreation retain their existing owners."
     },
     {
       "id": "workspace-retirement-qualification",
@@ -2161,7 +2164,6 @@
         "apps/server/src/jones/workMode/WorkMode.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/jones/updates/desktopInstall.test.ts",
-        "apps/server/src/jones/cloud/shutdownBudget.test.ts",
         "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
         "apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts",
         "apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
@@ -2524,6 +2526,7 @@
         "apps/mobile/src/jones/settlementNotifications/navigation.test.ts",
         "apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts",
         "apps/server/src/jones/settlementOrigins/http.test.ts",
+        "apps/server/src/jones/mcp/delegationComposition.test.ts",
         "packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.test.ts",
         "packages/contracts/src/jones/settlementOrigins.test.ts",
         "packages/contracts/src/jones/environmentHttpGroups.test.ts",
@@ -3776,6 +3779,14 @@
       "scope": "Prove that the PID in an SSH host's hub, agent daemon or direct gateway record is still the helper that wrote it before reusing or signalling it, using its command line and start time. sshDeviceScript.ts calls the generated checks where it already read those records. No change to local device hosts, record formats or agent-device's own retirement."
     },
     {
+      "id": "simulator-boot-queue",
+      "tests": [
+        "apps/server/src/jones/device/unlistedSimulators.test.ts",
+        "scripts/jones/mobile/boot-simulator.node-test.mjs"
+      ],
+      "scope": "Start iOS simulators through the build-gate queue of the Mac that owns them, for device_open, the Device panel and the showcase runner. A bounded wait ends in a typed DeviceBootWaitingError, and a caller that goes away leaves the queue. DeviceHubOperations.boot, the two host constructors and the device.open RPC hold the hooks; clients opt in to the new error. The gate owns its rules and limits. Android, physical devices and hosts without an enforcing gate keep the hub boot."
+    },
+    {
       "id": "unlisted-simulators",
       "tests": ["apps/server/src/jones/device/unlistedSimulators.test.ts"],
       "scope": "List available iOS simulators that expo-device-hub omits because they have never been booted, on local and SSH hosts, with a bounded simctl read gated on completed Xcode setup. DeviceHubOperations.list holds the only hook; its private listing state cannot be wrapped without repeating the hub request. No simulator creation, erasure or Xcode installation."
@@ -4332,12 +4343,13 @@
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
+        "apps/server/src/jones/cloud/runtimeStagingRetention.test.ts",
         "apps/server/src/jones/updates/installCopies.test.ts",
         "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "packages/contracts/src/settings.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
       ],
-      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles and launcher generations remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks only publish bounded proposals under launcher ownership and the staging lock. No next-install admission relaxation or runtime adoption. R1 adds bounded external bundle retirement only for launched manual receipts strictly older than the intact newest rollback pair and outside every material pin, with a durable per-receipt audit sidecar instead of a receipt rewrite; their database copies retire through the existing exact-plan database route. Automatic post-start GC approves only the helper-published plan by SHA-256 and only under explicit retire; holds and failures are recorded diagnostics. Finished history that names vanished installs no longer blocks, a stopped cleanup resumes only under retire, and databases that later rollbacks set aside join the exact plan while earlier ones and unregistered recovery folders stay uncovered. Cleanup runs in the background after the window opens and holds the helper for one command at a time. An optional capability and one read-only RPC report the last check in Maintenance settings; the small shared hooks only register it. Native disk preflight reports free space, live database, candidate app and clone/copy budgets with a plain-English capacity warning. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
+      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks review installed server builds under launcher ownership and the staging lock: they write a plan, and only under explicit retire move builds with no recorded, configured or running user out of versions, recheck processes, then delete them. Any unreadable user keeps every build. No next-install admission relaxation or runtime adoption. R1 adds bounded external bundle retirement only for launched manual receipts strictly older than the intact newest rollback pair and outside every material pin, with a durable per-receipt audit sidecar instead of a receipt rewrite; their database copies retire through the existing exact-plan database route. Automatic post-start GC approves only the helper-published plan by SHA-256 and only under explicit retire; holds and failures are recorded diagnostics. Finished history that names vanished installs no longer blocks, a stopped cleanup resumes only under retire, and databases that later rollbacks set aside join the exact plan while earlier ones and unregistered recovery folders stay uncovered. Cleanup runs in the background after the window opens and holds the helper for one command at a time. An optional capability and one read-only RPC report the last check in Maintenance settings; the small shared hooks only register it. Native disk preflight reports free space, live database, candidate app and clone/copy budgets with a plain-English capacity warning. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
     },
     {
       "id": "conversation-workspace",
@@ -4718,7 +4730,7 @@
         "apps/web/src/jones/devicePresentation/SidebarDevice.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx"
       ],
-      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens. Color bars can collapse and expand Workstreams. Thread badges can override display and fill independently by environment ID."
+      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens. Color bars can collapse and expand Workstreams. Thread badges can override display and fill independently by environment ID. Sidebar thread status icons default to the earlier outlined glyphs, sizes and amber Woke instead of upstream's filled set and blue Woke (#55647, #56991); a Status icons setting switches to Filled, which follows upstream. SidebarThreadRow selects the style through hooks in TopStatusIcon, the Woke status color and the snooze button's Woke alarm."
     },
     {
       "id": "subagent-thread-links",
@@ -5464,6 +5476,11 @@
       "scope": "After a person releases a server browser tab, or closes or disconnects their viewer, the thread's current agent continues in that tab once it has taken a new snapshot, and a later agent session of the same thread inherits a tab whose session's MCP credential was revoked. TabHandoff owns these rules; ServerBrowser and SessionControl carry the hooks because tab ownership and its queue live there. Blocked actions say who has control and what frees the tab. A status call never picks the tab the next action uses: this ports upstream #64484 and is stricter than it for status. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. Browser shows a tab an agent keeps hidden before it opens a blank one, a parent thread lists the browser tabs of its delegated children, looking at a tab again does not take control while a press on the page does, and a popup shows where its opener is shown. No agent gains another thread's tab, and no stored data, wire schema or installed runtime changes."
     },
     {
+      "id": "routine-trace-spans",
+      "tests": ["apps/server/src/jones/runtime/RuntimeCensus.test.ts"],
+      "scope": "Marks 20 high-frequency spans with the upstream t3.trace.routine attribute, so the local trace file leaves out their healthy, short, event-free runs apart from the usual 1 in 256 sample. Failures, slow runs and the OTLP exporter are unchanged. The shared adapters, outbox and projection store carry one annotation per span and no other behavior change."
+    },
+    {
       "id": "antigravity-mcp-discovery-parity",
       "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
       "scope": "Settings MCP discovery reads the Antigravity user file each T3-managed profile links or copies (~/.gemini/config/mcp_config.json, under USERPROFILE on Windows). Servers named only in the older ~/.gemini/antigravity/mcp_config.json, which no T3 profile loads, stay listed with that file as their source so they can still be added; the loaded file wins for a shared name. Discovery stays read-only. The accepted-shared edit to AgentMcpServers.ts reuses the driver's user-home rule."
@@ -5480,6 +5497,15 @@
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
     },
     {
+      "id": "renderer-profile",
+      "tests": [
+        "apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts",
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/performance/v2Workload.test.ts"
+      ],
+      "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
+    },
+    {
       "id": "preview-durable-downloads",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
@@ -5487,6 +5513,11 @@
         "packages/shared/src/toolOutput.test.ts"
       ],
       "scope": "preview_save_download copies a finished server browser download into its thread's attachments, where it outlives the tab and the server, and preview_status gives each download an id and says which are running or failed. The Jones module owns the file checks, the copy and the unfinished list. ServerBrowser keeps small hooks that report a download's progress and pass the save through its existing ownership, human-control and queue rules. A new tool name, rather than a preview_act action, lets the attachment cleanup of deleted threads and step retention, which select stored files by tool name, treat a saved download like a recording. The status downloads list gains optional fields and makes path, sizeBytes and completedAt optional for unfinished entries. Nothing is saved automatically, and no stored event or table changes. The ServerBrowser cases stay in the upstream test because its fake browser is not exported."
+    },
+    {
+      "id": "native-client-build-limits",
+      "tests": ["scripts/mobile-native-client.test.ts"],
+      "scope": "Local native client builds use a third of the logical CPUs, between one and six jobs, at low priority. T3_NATIVE_CLIENT_JOBS cannot exceed six. xcodebuild also gets single-threaded whole-module Swift compiles, because Xcode sizes those by CPU count and ignores -jobs. The xcodebuild nested in the expo-modules-jsi script phase drops the environment, so a pnpm patch reads its cap (two jobs at most) from a build setting and leaves other builds unchanged. Gradle gets the same worker cap and a low-priority daemon. All heavy build commands start in runBuildTool. The cases stay in the upstream test because they run the upstream command path. Fingerprints, cache keys and output are unchanged."
     }
   ]
 }
