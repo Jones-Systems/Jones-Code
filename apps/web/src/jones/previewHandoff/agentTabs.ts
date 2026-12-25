@@ -21,13 +21,13 @@ const LIST_WAIT_MS = 2_000;
 const newest = (sessions: ReadonlyArray<PreviewSessionSnapshot>) =>
   sessions.toSorted((left, right) => left.updatedAt.localeCompare(right.updatedAt)).at(-1) ?? null;
 
-/** The browser tab an agent used last in this thread, shown or not. */
-export const latestAgentTab = (state: ThreadPreviewState): PreviewSessionSnapshot | null =>
-  newest(
-    Object.values(state.sessions).filter(
-      (session) => session.automationOwner !== undefined && !state.closingTabIds.has(session.tabId),
-    ),
+/** The browser tab an agent used last in this thread, shown or not. One that waits for a person wins. */
+export const latestAgentTab = (state: ThreadPreviewState): PreviewSessionSnapshot | null => {
+  const tabs = Object.values(state.sessions).filter(
+    (session) => session.automationOwner !== undefined && !state.closingTabIds.has(session.tabId),
   );
+  return newest(tabs.filter((session) => session.privateSignIn)) ?? newest(tabs);
+};
 
 /** The latest tab an agent keeps in the background that the thread's panel does not hold yet. */
 function backgroundAgentTabId(
