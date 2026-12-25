@@ -1031,23 +1031,42 @@ export function createReviewController(
       if (feed) return;
       const owner = new AbortController();
       feed = owner;
+      let retryDelayMs = feedRetryBaseMs;
+      /** Says that updates are unavailable and waits longer each time; false once stopped. */
+      const waitForRetry = async () => {
+        publish({ error: FEED_UNAVAILABLE_ERROR });
+        const waited = await waitForAbortOrDelay(retryDelayMs, owner.signal);
+        retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
+        return waited && !owner.signal.aborted;
+      };
+      /** Repeats a failed read, so one failure neither ends the feed nor hides an old list. */
+      const untilRead = async <T>(read: () => Promise<T>): Promise<T | null> => {
+        while (!owner.signal.aborted) {
+          try {
+            return await read();
+          } catch {
+            if (owner.signal.aborted || !(await waitForRetry())) break;
+          }
+        }
+        return null;
+      };
+      const reconcile = () => untilRead(() => reconcileFeed(owner.signal));
       try {
-        const capabilities = await client.capabilities();
-        if (owner.signal.aborted) return;
+        const capabilities = await untilRead(() => client.capabilities());
+        if (capabilities === null || owner.signal.aborted) return;
         observeCapabilities(capabilities);
         if (!capabilities.canDecide || !capabilities.features.has("changeFeed")) return;
         // First admission starts at head. Retained history never creates a toast.
         if (cursor === null) {
-          const head = await client.head();
-          if (owner.signal.aborted) return;
+          const head = await untilRead(() => client.head());
+          if (head === null || owner.signal.aborted) return;
           cursor = head;
         }
         persistAttention();
         // Current holds are actionable on reconnect even when no later change arrives.
         // The head cursor still prevents first-load replay of old creation results.
-        await reconcileFeed(owner.signal);
+        await reconcile();
         let historyReset = false;
-        let retryDelayMs = feedRetryBaseMs;
         while (!owner.signal.aborted) {
           let batch: ChangeBatch;
           try {
@@ -1069,18 +1088,15 @@ export function createReviewController(
               // that a decision or launch had no effect. Preserve attention and
               // uncertainty, restart once at head, and reconcile the current pages.
               historyReset = true;
-              const head = await client.head();
-              if (owner.signal.aborted) break;
+              const head = await untilRead(() => client.head());
+              if (head === null || owner.signal.aborted) break;
               cursor = head;
               persistAttention();
-              await reconcileFeed(owner.signal);
+              await reconcile();
               continue;
             }
-            publish({ error: FEED_UNAVAILABLE_ERROR });
-            const shouldRetry = await waitForAbortOrDelay(retryDelayMs, owner.signal);
-            if (!shouldRetry || owner.signal.aborted) break;
-            retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
-            await reconcileFeed(owner.signal).catch(() => undefined);
+            if (!(await waitForRetry())) break;
+            await reconcile();
             continue;
           }
           if (owner.signal.aborted) break;
@@ -1122,7 +1138,7 @@ export function createReviewController(
             ...(recheckNotices !== state.recheckNotices ? { recheckNotices } : {}),
           });
           persistAttention();
-          await reconcileFeed(owner.signal);
+          await reconcile();
         }
       } catch {
         if (!owner.signal.aborted)
