@@ -40,6 +40,8 @@ export const ServerProviderResetCredits = Schema.Struct({
   nextCreditId: Schema.optional(TrimmedNonEmptyString),
   /** Present when resets differ in what they refill; redeem one by its `creditId`. */
   options: Schema.optional(ForwardCompatibleArray(ServerProviderResetCreditOption)),
+  /** Nobody knows whether a reset started here was used, and only this server can ask about it. */
+  unconfirmed: Schema.optional(Schema.Boolean),
 });
 export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 

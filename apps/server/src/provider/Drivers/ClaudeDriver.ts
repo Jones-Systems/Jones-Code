@@ -275,7 +275,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       ),
       readResetCredits: (version: string) =>
-        withProbeServices(ClaudeResetCredits.readClaudeResetCredits(configDir, version)),
+        withProbeServices(
+          ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+            Effect.flatMap((credits) =>
+              resetCreditCoordinator.claude.show(
+                { configDir, accountConfigPath, stateDir },
+                credits,
+              ),
+            ),
+          ),
+        ),
     };
     const fullProbe = yield* makeClaudeFullCapabilitiesProbe({
       ...probeIdentity,

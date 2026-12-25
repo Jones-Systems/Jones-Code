@@ -1,11 +1,12 @@
 /**
- * Uses a banked Claude reset. A reset can't be undone, so anything uncertain uses none and says so.
- *
- * Each reset is saved before Claude is asked for it, under an ID that Claude counts once. A retry, a
- * second window or a restarted server finds it and asks about the same one. This holds for one
- * server: a second server or computer signed in to the same account has its own record.
+ * Uses a banked Claude reset, which can't be undone. Each one is saved before Claude is asked for it.
+ * While nobody knows whether it was used, later requests ask about that same one, until Claude says
+ * that it was used or the person starts a new one. Refusals and elapsed time don't end it.
  */
-import type { ProviderConsumeResetCreditOutcome } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ProviderConsumeResetCreditOutcome,
+  ServerProviderResetCredits,
+} from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Cause from "effect/Cause";
@@ -27,7 +28,7 @@ import {
   readClaudeResetGrants,
 } from "../../provider/claudeResetCredits.ts";
 
-/** How long an unanswered reset, or one that was just used, holds back another. */
+/** How long an unconfirmed reset, or one that was just used, holds back another. */
 const WINDOW_MS = 10 * 60_000;
 
 /** The latest reset of one kind, as saved on disk. */
@@ -39,17 +40,22 @@ const SavedReset = Schema.Struct({
   /** How many of these Claude had left before it was asked. */
   left: Schema.Number,
   startedAt: Schema.Number,
-  /** When Claude was last asked about it. */
-  askedAt: Schema.Number,
   /** Missing while the reset may or may not have gone through. */
   wentThroughAt: Schema.optional(Schema.Number),
-  /** The server has answered whoever asked. */
+  /** A later request was told that it went through. The first answer may never have arrived. */
   told: Schema.optional(Schema.Boolean),
 });
 type SavedReset = typeof SavedReset.Type;
 const SavedResets = Schema.fromJsonString(Schema.Array(SavedReset));
 const decodeSaved = Schema.decodeEffect(SavedResets);
 const encodeSaved = Schema.encodeEffect(SavedResets);
+
+const isUnconfirmed = (reset: SavedReset) => reset.wentThroughAt === undefined;
+
+/** Picked in place of a reset, this gives up on one unconfirmed request and no other. */
+const START_NEW = "after:";
+const startNewId = ({ requestId }: SavedReset) => `${START_NEW}${requestId}`;
+const START_NEW_LABEL = "I checked, start a new one";
 
 export class ClaudeResetRefused extends Schema.TaggedError<ClaudeResetRefused>()(
   "ClaudeResetRefused",
@@ -62,10 +68,13 @@ export class ClaudeResetRefused extends Schema.TaggedError<ClaudeResetRefused>()
 const refuse = (detail: string, cause?: unknown) =>
   new ClaudeResetRefused({ detail, ...(cause === undefined ? {} : { cause }) });
 
-export interface ClaudeResetRequest {
+interface ResetOwner {
   readonly configDir: string;
   readonly accountConfigPath: string;
   readonly stateDir: string;
+}
+
+export interface ClaudeResetRequest extends ResetOwner {
   readonly usageAccess: Effect.Effect<boolean>;
   /** The reset the person picked. Without one, the next reset their screen shows. */
   readonly requested: string | undefined;
@@ -75,6 +84,7 @@ export interface ClaudeResetRequest {
 }
 
 interface Answer {
+  readonly requested: string | undefined;
   readonly grantId: string | undefined;
   readonly outcome: ProviderConsumeResetCreditOutcome;
 }
@@ -92,6 +102,15 @@ export interface ClaudeResetClaims {
   readonly use: (
     request: ClaudeResetRequest,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, Failure, Services>;
+  /** The resets to show. The person can ask about an unconfirmed one again, or give up on it. */
+  readonly show: (
+    owner: ResetOwner,
+    credits: ServerProviderResetCredits | undefined,
+  ) => Effect.Effect<
+    ServerProviderResetCredits | undefined,
+    never,
+    FileSystem.FileSystem | Path.Path
+  >;
 }
 
 const currentTime = Effect.map(DateTime.now, DateTime.toEpochMillis);
@@ -99,6 +118,14 @@ const currentTime = Effect.map(DateTime.now, DateTime.toEpochMillis);
 const requireUsageAccess = Effect.fnUntraced(function* (request: ClaudeResetRequest) {
   if (!(yield* request.usageAccess))
     return yield* refuse("Usage access is off for this Claude account, so nothing was used now.");
+});
+
+const recordsFile = Effect.fnUntraced(function* (stateDir: string, account: Account) {
+  const path = yield* Path.Path;
+  const key = [account.organization, account.member]
+    .map((id) => encodeURIComponent(id.toLowerCase()))
+    .join("_");
+  return path.join(stateDir, "claude-resets", `${key}.json`);
 });
 
 /** An account's saved resets: the latest of each kind. */
@@ -130,10 +157,45 @@ const openRecords = Effect.fnUntraced(function* (file: string) {
   return {
     all: () => resets,
     save: (reset: SavedReset) => write([...others(reset), reset]),
-    // A record left behind only makes the next request ask about the same reset again.
-    forget: (reset: SavedReset) => write(others(reset)).pipe(Effect.ignore({ log: true })),
+    forget: (reset: SavedReset) => write(others(reset)),
   };
 });
+
+const showUnconfirmed = (
+  credits: ServerProviderResetCredits | undefined,
+  saved: ReadonlyArray<SavedReset>,
+): ServerProviderResetCredits | undefined => {
+  const unconfirmed = saved.filter(isUnconfirmed);
+  if (unconfirmed.length === 0) return credits;
+  const offered = credits?.options ?? [];
+  return {
+    availableCount: 0,
+    ...credits,
+    unconfirmed: true,
+    options: [
+      ...unconfirmed.flatMap((reset) => {
+        const option = offered.find(({ label }) => label === reset.label);
+        const askAgain = {
+          availableCount: 0,
+          ...option,
+          creditId: reset.grantId,
+          label: `${reset.label} (not confirmed)`,
+          description: "Asks Claude about the one you already started. It doesn't start another.",
+        };
+        if (!option) return [askAgain];
+        const startNew = {
+          ...option,
+          creditId: startNewId(reset),
+          label: `${reset.label}: ${START_NEW_LABEL}`,
+          description:
+            "Only if your limits show that the last one was not used. Otherwise this uses a second one.",
+        };
+        return [askAgain, startNew];
+      }),
+      ...offered.filter(({ label }) => !unconfirmed.some((reset) => reset.label === label)),
+    ],
+  };
+};
 
 export const makeClaudeResetClaims = (
   newRequestId: Effect.Effect<string, PlatformError.PlatformError>,
@@ -147,6 +209,7 @@ export const makeClaudeResetClaims = (
     account: Account,
     records: Records,
   ) {
+    const { requested } = request;
     const { auth, usageLimits, version } = yield* request.getSnapshot;
     // The resets on screen belong to this person. Someone who signed in since then has their own.
     if (
@@ -159,85 +222,120 @@ export const makeClaudeResetClaims = (
       );
     }
     const saved = records.all();
-    // It went through, but the server stopped or the window closed before anyone heard.
-    const untold = saved.find((reset) => reset.wentThroughAt !== undefined && !reset.told);
-    if (untold) {
-      return { grantId: untold.grantId, used: untold, outcome: "reset" as const, late: true };
-    }
-
-    const offered = yield* readClaudeResetGrants(account.token, version);
     const now = yield* currentTime;
-    const isRecent = (at: number) => now - at <= WINDOW_MS;
-    const leftOf = ({ grantId }: SavedReset) => offered.find(({ id }) => id === grantId)?.left ?? 0;
-    const unanswered = saved.filter(({ wentThroughAt }) => wentThroughAt === undefined);
-    const letGo = (reset: SavedReset, cause?: unknown) =>
+    // A clock that was ahead can leave a time in the future, which must not hold anything back.
+    const isRecent = (at: number) => Math.abs(now - at) <= WINDOW_MS;
+
+    const ask = ({ grantId, requestId }: SavedReset) =>
       Effect.andThen(
-        records.forget(reset),
+        requireUsageAccess(request),
+        consumeClaudeResetCredit({ account, version, grantId, requestId }),
+      );
+    const wentThrough = Effect.fnUntraced(function* (
+      reset: SavedReset,
+      outcome: ProviderConsumeResetCreditOutcome,
+    ) {
+      // Without this, the next request asks Claude about the same reset again.
+      yield* records
+        .save({ ...reset, wentThroughAt: yield* currentTime })
+        .pipe(Effect.ignore({ log: true }));
+      return { reset, outcome, late: !isRecent(reset.startedAt) };
+    });
+    /** An earlier request may have used it, so a refusal of this one settles nothing. */
+    const askAgain = Effect.fnUntraced(function* (reset: SavedReset) {
+      const stillUnknown = (reason: string, cause?: unknown) =>
         refuse(
-          `${reset.label}: Claude never confirmed the one you used first, and it is gone now: used or expired. Check your limits before using another.`,
+          `${reset.label}: Claude still has not confirmed the one you used first, so it may or may not have been used. No other was used now. ${reason}If your limits show that it was not used, pick "${START_NEW_LABEL}".`,
           cause,
+        );
+      const outcome = yield* ask(reset).pipe(
+        Effect.mapError((error) =>
+          stillUnknown(
+            error._tag === "ClaudeResetRefused" || isSettledClaudeResetCreditFailure(error)
+              ? `${error.message} `
+              : "",
+            error,
+          ),
         ),
       );
+      if (outcome === "nothingToReset") {
+        return yield* stillUnknown("Claude says there is nothing to reset now. ");
+      }
+      if (outcome === "noCredit") {
+        return yield* stillUnknown("Claude no longer offers it: used or expired. ");
+      }
+      return yield* wentThrough(reset, outcome);
+    });
 
-    // A retry that names no reset means the latest one without an answer, but only for a while.
+    const givenUp = saved.find((reset) => isUnconfirmed(reset) && startNewId(reset) === requested);
+    if (!givenUp && requested?.startsWith(START_NEW)) {
+      return yield* refuse(
+        "That choice is out of date, so nothing was used now. Refresh your limits and check them again.",
+      );
+    }
+    // A request that names no reset means the latest one whose answer may not have arrived.
     const unnamed =
-      request.requested === undefined
-        ? unanswered.toSorted((a, b) => b.startedAt - a.startedAt)[0]
+      requested === undefined
+        ? saved.filter(({ told }) => !told).toSorted((a, b) => b.startedAt - a.startedAt)[0]
         : undefined;
-    if (unnamed && !isRecent(unnamed.startedAt)) {
-      if (!offered.some(({ kind }) => kind === unnamed.kind)) return yield* letGo(unnamed);
+    if (unnamed && isUnconfirmed(unnamed) && !isRecent(unnamed.startedAt)) {
       return yield* refuse(
         `${unnamed.label}: Claude never confirmed the one you used first, so nothing was used now. Pick that kind to ask about the same one, or pick another kind.`,
       );
     }
 
-    const wanted = request.requested ?? usageLimits?.resetCredits?.nextCreditId;
-    const grant = offered.find(({ id }) => id === wanted);
+    // Asking about a saved reset doesn't need the list, so it is only read when something else does.
+    const offered = yield* Effect.cached(readClaudeResetGrants(account.token, version));
+    const wanted = givenUp?.grantId ?? requested ?? usageLimits?.resetCredits?.nextCreditId;
+    const grant = Effect.map(
+      offered,
+      (grants) =>
+        grants.find(({ id }) => id === wanted) ?? grants.find(({ kind }) => kind === givenUp?.kind),
+    );
     // The screen has one button for each kind, whichever reset of that kind it names.
     const kind =
-      unnamed?.kind ??
-      saved.find(({ grantId }) => grantId === request.requested)?.kind ??
-      grant?.kind;
+      (givenUp ?? unnamed ?? saved.find(({ grantId }) => grantId === requested))?.kind ??
+      (yield* grant)?.kind;
     const last = saved.find((reset) => reset.kind === kind);
-    if (last?.wentThroughAt !== undefined && isRecent(last.wentThroughAt)) {
-      return yield* refuse(
-        `${last.label}: the one you just used went through, so no other was used. Check your limits. You can use another after 10 minutes.`,
-      );
-    }
-
-    // Two requests got no answer, and long after the second one Claude still has as many left.
-    const open = last?.wentThroughAt === undefined ? last : undefined;
-    const wasNeverUsed =
-      open !== undefined &&
-      open.askedAt > open.startedAt &&
-      !isRecent(open.askedAt) &&
-      leftOf(open) === open.left;
-    const isRetry = open !== undefined && !wasNeverUsed;
-    let reset: SavedReset;
-    if (isRetry) {
-      reset = { ...open, askedAt: now };
-    } else {
-      const other = unanswered.find(
-        (one) => one.kind !== kind && isRecent(one.askedAt) && leftOf(one) >= one.left,
-      );
-      if (other) {
+    if (last && last !== givenUp) {
+      if (last.wentThroughAt === undefined) return yield* askAgain(last);
+      if (isRecent(last.wentThroughAt)) {
         return yield* refuse(
-          `${other.label}: Claude has not confirmed the one you used first. Try it again before using another.`,
+          `${last.label}: the one you just used went through, so no other was used. Check your limits. You can use another after 10 minutes.`,
         );
       }
-      // That count could be out of date, so the new request is for the same reset.
-      const chosen = wasNeverUsed ? offered.find(({ id }) => id === open.grantId) : grant;
-      if (!chosen) return undefined;
-      reset = {
-        kind: chosen.kind,
-        requestId: yield* newRequestId,
-        grantId: chosen.id,
-        label: chosen.label,
-        left: chosen.left,
-        startedAt: now,
-        askedAt: now,
-      };
+      if (!last.told) {
+        yield* records.save({ ...last, told: true }).pipe(Effect.ignore({ log: true }));
+        return yield* refuse(
+          `${last.label}: the last one you used went through, so no other was used now. Check your limits, then try again to use another.`,
+        );
+      }
     }
+
+    const chosen = yield* grant;
+    if (!chosen) return undefined;
+    const grants = yield* offered;
+    const leftOf = ({ grantId }: SavedReset) => grants.find(({ id }) => id === grantId)?.left ?? 0;
+    const other = saved.find(
+      (reset) =>
+        reset.kind !== chosen.kind &&
+        isUnconfirmed(reset) &&
+        isRecent(reset.startedAt) &&
+        leftOf(reset) >= reset.left,
+    );
+    if (other) {
+      return yield* refuse(
+        `${other.label}: Claude has not confirmed the one you used first. Try it again before using another.`,
+      );
+    }
+    const reset: SavedReset = {
+      kind: chosen.kind,
+      requestId: yield* newRequestId,
+      grantId: chosen.id,
+      label: chosen.label,
+      left: chosen.left,
+      startedAt: now,
+    };
     yield* records
       .save(reset)
       .pipe(
@@ -245,46 +343,24 @@ export const makeClaudeResetClaims = (
           refuse("This reset could not be saved first, so nothing was used now.", cause),
         ),
       );
-
-    const late = !isRecent(reset.startedAt);
-    const outcome = yield* requireUsageAccess(request).pipe(
-      Effect.andThen(
-        consumeClaudeResetCredit({
-          account,
-          version,
-          grantId: reset.grantId,
-          requestId: reset.requestId,
-        }),
-      ),
-      Effect.catch(
-        Effect.fnUntraced(function* (error) {
-          if (late && leftOf(reset) < reset.left) return yield* letGo(reset, error);
-          if (error._tag === "ClaudeResetRefused" || isSettledClaudeResetCreditFailure(error)) {
-            // A refusal is only about this attempt; an earlier one may still have gone through.
-            if (!isRetry) yield* records.forget(reset);
-            return yield* error;
-          }
-          const next = isRetry
-            ? " If that keeps failing, wait 10 minutes before the next try."
-            : "";
-          return yield* refuse(
-            `${reset.label}: Claude did not confirm it, so it may or may not have been used. Try the same one again; it can't be used twice.${next}`,
-            error,
-          );
-        }),
+    // It used nothing, so what was saved before still holds, even one the person gave up on. If this
+    // fails, the next request only asks about the same reset again.
+    const undo = (last ? records.save(last) : records.forget(reset)).pipe(
+      Effect.ignore({ log: true }),
+    );
+    const outcome = yield* ask(reset).pipe(
+      Effect.catch((error) =>
+        error._tag === "ClaudeResetRefused" || isSettledClaudeResetCreditFailure(error)
+          ? Effect.andThen(undo, Effect.fail(error))
+          : refuse(
+              `${reset.label}: Claude did not confirm it, so it may or may not have been used. Try the same one again on this computer to ask about it. Another computer could use a second one.`,
+              error,
+            ),
       ),
     );
-    // Nobody can tell whether the first request used it, so the person decides about another.
-    if (isRetry && outcome === "noCredit") return yield* letGo(reset);
-    const { grantId } = reset;
-    if (outcome !== "reset" && !(isRetry && outcome === "alreadyRedeemed")) {
-      yield* records.forget(reset);
-      return { grantId, outcome, late: false };
-    }
-    const used: SavedReset = { ...reset, wentThroughAt: yield* currentTime };
-    // Without this, the next request asks Claude about the same reset again.
-    yield* records.save(used).pipe(Effect.ignore({ log: true }));
-    return { grantId, used, outcome, late };
+    if (outcome === "reset") return yield* wentThrough(reset, outcome);
+    yield* undo;
+    return { reset, outcome, late: false };
   });
 
   const answer = Effect.fnUntraced(function* (
@@ -293,23 +369,26 @@ export const makeClaudeResetClaims = (
     file: string,
   ) {
     const records = yield* openRecords(file);
-    const claimed = yield* claim(request, account, records);
+    const claimed = yield* claim(request, account, records).pipe(
+      // The screen then offers what can be done about a reset that is unconfirmed.
+      Effect.tapError(() =>
+        records.all().some(isUnconfirmed) ? request.refresh("nothingToReset") : Effect.void,
+      ),
+    );
     const outcome = claimed?.outcome ?? "noCredit";
     const refreshed = yield* request.refresh(outcome);
-    if (claimed?.used) {
-      yield* records.save({ ...claimed.used, told: true }).pipe(Effect.ignore({ log: true }));
-      if (claimed.late) {
-        return yield* refuse(
-          `${claimed.used.label}: the one you started earlier went through, and only that one was used. Check your limits before using another.`,
-        );
-      }
+    if (claimed?.late) {
+      return yield* refuse(
+        `${claimed.reset.label}: the one you started earlier went through, and only that one was used. Check your limits before using another.`,
+      );
     }
     if (!refreshed) {
       return yield* refuse(
         "The reset was applied, but Claude could not confirm the new limits. Refresh to check.",
       );
     }
-    return { grantId: claimed?.grantId, outcome } satisfies Answer;
+    const { requested } = request;
+    return { requested, grantId: claimed?.reset.grantId, outcome } satisfies Answer;
   });
 
   const use: ClaudeResetClaims["use"] = Effect.fn("ClaudeResetClaims.use")(
@@ -318,11 +397,7 @@ export const makeClaudeResetClaims = (
       const endedBefore = ended;
       yield* requireUsageAccess(request);
       const account = yield* readClaudeResetAccount(request);
-      const path = yield* Path.Path;
-      const key = [account.organization, account.member]
-        .map((id) => encodeURIComponent(id.toLowerCase()))
-        .join("_");
-      const file = path.join(request.stateDir, "claude-resets", `${key}.json`);
+      const file = yield* recordsFile(request.stateDir, account);
       const mine: Use = {
         answer: yield* Deferred.make<Exit.Exit<Answer, Failure>>(),
         endedAt: Infinity,
@@ -330,9 +405,9 @@ export const makeClaudeResetClaims = (
 
       const { exit, joined } = yield* Effect.acquireUseRelease(
         Effect.sync(() => {
-          const other = latest.get(key);
+          const other = latest.get(file);
           if (other !== undefined && other.endedAt > endedBefore) return other;
-          latest.set(key, mine);
+          latest.set(file, mine);
           return undefined;
         }),
         (other) =>
@@ -356,8 +431,8 @@ export const makeClaudeResetClaims = (
       if (joined) {
         // The window that started it closed before Claude answered, so ask about the same reset.
         if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)) return yield* use(request);
-        const { grantId, outcome } = yield* exit;
-        if (request.requested !== undefined && request.requested !== grantId) {
+        const { requested, grantId, outcome } = yield* exit;
+        if (request.requested !== undefined && ![requested, grantId].includes(request.requested)) {
           return yield* refuse(
             "Another reset was being used on this account, so this one was not. Check your limits before trying again.",
           );
@@ -368,5 +443,15 @@ export const makeClaudeResetClaims = (
     },
   );
 
-  return { use };
+  const show: ClaudeResetClaims["show"] = Effect.fn("ClaudeResetClaims.show")(
+    function* (owner, credits) {
+      const account = yield* readClaudeResetAccount(owner);
+      const records = yield* openRecords(yield* recordsFile(owner.stateDir, account));
+      return showUnconfirmed(credits, records.all());
+    },
+    // Without a record that can be read, `use` refuses and says why.
+    (effect, _, credits) => Effect.orElseSucceed(effect, () => credits),
+  );
+
+  return { use, show };
 };
