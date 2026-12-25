@@ -18,7 +18,7 @@ const confirmed = new Set([
   "claude_silence_stop_confirmed",
   "acp_silence_stop_confirmed",
 ]);
-export const isConfirmedSilence = (code: string | null | undefined) =>
+const isConfirmedSilence = (code: string | null | undefined) =>
   code != null && confirmed.has(code);
 
 export function isSilenceFailure(
@@ -35,7 +35,7 @@ export function isSilenceFailure(
 }
 
 /** Waits before each automatic continuation after an outage; their number is the limit. */
-export const OUTAGE_CONTINUATION_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
+const OUTAGE_CONTINUATION_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 
 const LOST_CONNECTION = "api_connection_lost";
 const outageCodes = new Set([
