@@ -73,7 +73,7 @@ const make = Effect.gen(function* () {
       const excludeThreadIds = Array.from(
         new Set(
           [callingThreadId, slot.binding?.threadId, slot.previousThreadId].filter(
-            (id): id is ThreadId => id !== undefined,
+            (id): id is ThreadId => id !== undefined && id !== null,
           ),
         ),
       );

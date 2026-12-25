@@ -120,6 +120,10 @@ class Faults extends Context.Service<
   {
     /** The next N project reads fail. */
     readonly failingReads: Ref.Ref<number>;
+    /** The next N project reads die with a defect. */
+    readonly defectReads: Ref.Ref<number>;
+    /** Optional one-shot hook run when the next directory stat executes after SQLite read completes. */
+    readonly onNextStat: Ref.Ref<Effect.Effect<void> | null>;
     /** Counts project reads that passed the fault injector. */
     readonly allowedReads: Ref.Ref<number>;
     /** Completing this overflows the first thread event feed. */
@@ -138,6 +142,8 @@ const faults = Layer.effect(
   Faults,
   Effect.all({
     failingReads: Ref.make(0),
+    defectReads: Ref.make(0),
+    onNextStat: Ref.make<Effect.Effect<void> | null>(null),
     allowedReads: Ref.make(0),
     overflow: Deferred.make<void>(),
     firstFeedClosed: Deferred.make<void>(),
@@ -151,21 +157,45 @@ const faultyReads = Layer.effect(
   ProjectStore.ProjectStoreV2,
   Effect.gen(function* () {
     const real = yield* ProjectStore.ProjectStoreV2;
-    const { failingReads, allowedReads } = yield* Faults;
+    const { failingReads, defectReads, allowedReads } = yield* Faults;
     return {
       ...real,
       get: (id, options) =>
-        Effect.flatMap(
-          Ref.modify(failingReads, (left) => [left > 0, Math.max(0, left - 1)] as const),
-          (fail) =>
-            fail
-              ? Effect.fail(
-                  new ProjectStore.ProjectStoreV2Error({ operation: "get", cause: "injected" }),
-                )
-              : Ref.update(allowedReads, (count) => count + 1).pipe(
-                  Effect.andThen(real.get(id, options)),
-                ),
-        ),
+        Effect.gen(function* () {
+          const die = yield* Ref.modify(
+            defectReads,
+            (left) => [left > 0, Math.max(0, left - 1)] as const,
+          );
+          if (die) return yield* Effect.die("injected project store defect");
+          const fail = yield* Ref.modify(
+            failingReads,
+            (left) => [left > 0, Math.max(0, left - 1)] as const,
+          );
+          if (fail) {
+            return yield* new ProjectStore.ProjectStoreV2Error({
+              operation: "get",
+              cause: "injected",
+            });
+          }
+          yield* Ref.update(allowedReads, (count) => count + 1);
+          return yield* real.get(id, options);
+        }),
+    };
+  }),
+);
+const hookedFileSystem = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.gen(function* () {
+    const real = yield* FileSystem.FileSystem;
+    const { onNextStat } = yield* Faults;
+    return {
+      ...real,
+      stat: (path) =>
+        Effect.gen(function* () {
+          const hook = yield* Ref.getAndSet(onNextStat, null);
+          if (hook !== null) yield* hook;
+          return yield* real.stat(path);
+        }),
     };
   }),
 );
@@ -219,7 +249,7 @@ const projectEventFeed = Layer.effect(
   ),
 );
 const layer = Dispatcher.layer.pipe(
-  Layer.provide(Layer.mergeAll(faultyReads, faultyFeeds, projectEventFeed)),
+  Layer.provide(Layer.mergeAll(faultyReads, faultyFeeds, hookedFileSystem, projectEventFeed)),
   Layer.provideMerge(Layer.mergeAll(dependencies, faults)),
 );
 
@@ -785,6 +815,131 @@ it.effect(
       // Only the shared watcher's single 30s checkout check runs; observeDegradation does not add a second get.
       assert.strictEqual(yield* Ref.get(injected.allowedReads), readsAfterInitial + 1);
       yield* Fiber.interrupt(observer);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "does not publish a stale degradation retry when the checkout is restored before the 30s check",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const checkout = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "jones-dispatcher-degrade-",
+      });
+      yield* fileSystem.remove(checkout);
+      const dispatcher = yield* bindDispatcher(checkout);
+      const injected = yield* Faults;
+      const attempts = yield* Queue.unbounded<number>();
+      const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+      let count = 0;
+      const observer = yield* dispatcher
+        .observeDegradation(EnvironmentId.make("restored-host"), () =>
+          Queue.offer(attempts, ++count).pipe(Effect.as(false)),
+        )
+        .pipe(Effect.forkScoped);
+      assert.strictEqual(yield* Queue.take(attempts), 1);
+      assert.strictEqual(yield* Queue.take(injected.openedFeeds), 1);
+      const sub = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates, state)),
+        Effect.forkScoped,
+      );
+      assert.deepInclude(yield* Queue.take(updates), {
+        status: "needs_reset",
+        issueReason: "checkout_unavailable",
+      });
+      const readsAfterInitial = yield* Ref.get(injected.allowedReads);
+
+      // Restore the checkout directory before the 30s check fires.
+      yield* fileSystem.makeDirectory(checkout);
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* Queue.take(updates)).status, "ready");
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(count, 1);
+      assert.isTrue(Option.isNone(yield* Queue.poll(attempts)));
+      assert.strictEqual(yield* Ref.get(injected.allowedReads), readsAfterInitial + 1);
+      yield* Fiber.interrupt(sub);
+      yield* Fiber.interrupt(observer);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "clears the shared watcher on a defect so subscribers fail cleanly and later subscribers recover",
+  () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* bindDispatcher(null);
+      const orchestrator = yield* OrchestratorV2;
+      const injected = yield* Faults;
+
+      // Defect during the watcher's initial read must fail waiting subscribers and clear activeWatcher.
+      yield* Ref.set(injected.defectReads, 1);
+      const initialFailure = yield* dispatcher.subscribe.pipe(Stream.runCollect, Effect.flip);
+      assert.strictEqual(initialFailure.code, "storage_unavailable");
+
+      // A new subscriber opens a fresh watcher cleanly.
+      const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+      const sub2 = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates, state)),
+        Effect.forkScoped,
+      );
+      assert.strictEqual((yield* Queue.take(updates)).status, "ready");
+      assert.strictEqual(yield* Queue.take(injected.openedFeeds), 1);
+
+      // Defect during a live update must fail active subscribers and clear activeWatcher.
+      yield* Ref.set(injected.defectReads, 1);
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("defect-live-edit"),
+        threadId,
+        modelSelection: { ...selection, model: "gpt-after-defect" },
+      });
+      const liveFailure = yield* Fiber.join(sub2).pipe(Effect.flip);
+      assert.strictEqual(liveFailure.code, "storage_unavailable");
+
+      // Another subscriber recovers on a fresh watcher and observes both latest state and new edits.
+      const sub3 = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates, state)),
+        Effect.forkScoped,
+      );
+      assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-after-defect");
+      assert.strictEqual(yield* Queue.take(injected.openedFeeds), 2);
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("post-defect-edit"),
+        threadId,
+        modelSelection: { ...selection, model: "gpt-recovered" },
+      });
+      assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-recovered");
+      yield* Fiber.interrupt(sub3);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "captures thread events committed during the watcher's initial read without waiting for a tick",
+  () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* bindDispatcher(null);
+      const orchestrator = yield* OrchestratorV2;
+      const injected = yield* Faults;
+      yield* Ref.set(
+        injected.onNextStat,
+        orchestrator
+          .dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("startup-window-edit"),
+            threadId,
+            modelSelection: { ...selection, model: "gpt-during-startup" },
+          })
+          .pipe(Effect.asVoid, Effect.orDie),
+      );
+      const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+      const sub = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates, state)),
+        Effect.forkScoped,
+      );
+      assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, selection.model);
+      assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-during-startup");
+      assert.strictEqual(yield* Clock.currentTimeMillis, 0);
+      yield* Fiber.interrupt(sub);
     }).pipe(Effect.provide(layer)),
 );
 

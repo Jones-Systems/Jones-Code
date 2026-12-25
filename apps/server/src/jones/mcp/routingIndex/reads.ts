@@ -37,16 +37,20 @@ export interface RoutingIndexThreadsQueryInput {
 export const routingIndexThreadsQuery = (
   sql: SqlClient.SqlClient,
   input: RoutingIndexThreadsQueryInput,
-) => sql<{
-  readonly threadId: ThreadId;
-  readonly projectId: ProjectId;
-  readonly title: string;
-  readonly updatedAt: string;
-  readonly branch: string | null;
-  readonly projectTitle: string | null;
-  readonly workstreamId: string | null;
-  readonly settled: number;
-}>`
+) => {
+  const excludeThreadIds = input.excludeThreadIds.filter(
+    (id: ThreadId | null | undefined): id is ThreadId => id !== undefined && id !== null,
+  );
+  return sql<{
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly updatedAt: string;
+    readonly branch: string | null;
+    readonly projectTitle: string | null;
+    readonly workstreamId: string | null;
+    readonly settled: number;
+  }>`
   SELECT
     t.thread_id AS threadId,
     t.project_id AS projectId,
@@ -65,7 +69,7 @@ export const routingIndexThreadsQuery = (
     AND t.archived_at IS NULL
     ${input.projectId === undefined ? sql`` : sql`AND t.project_id = ${input.projectId}`}
     AND substr(t.thread_id, 1, 11) <> 'dispatcher:'
-    ${input.excludeThreadIds.length === 0 ? sql`` : sql`AND t.thread_id NOT IN ${sql.in(input.excludeThreadIds)}`}
+    ${excludeThreadIds.length === 0 ? sql`` : sql`AND t.thread_id NOT IN ${sql.in(excludeThreadIds)}`}
     AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.relationshipToParent') END IS NOT 'subagent'
     AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.sideChat') END IS NOT 1
     AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.workflowStep') END IS NOT 1
@@ -80,6 +84,7 @@ export const routingIndexThreadsQuery = (
     }
   ORDER BY t.updated_at DESC, t.thread_id ASC
 `;
+};
 
 export const readRoutingIndexThreads = Effect.fn("RoutingIndex.readRoutingIndexThreads")(
   (sql: SqlClient.SqlClient, input: RoutingIndexThreadsQueryInput) =>

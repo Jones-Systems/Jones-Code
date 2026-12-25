@@ -359,6 +359,103 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
   }).pipe(Effect.provide(layer));
 });
 
+it.effect(
+  "lists active threads when the Dispatcher slot is unbound or has no previous thread",
+  () => {
+    const replay = ProviderReplay.layerWithRegistryAndServices(
+      { name: "routing-index-null-slot" },
+      ProviderRegistry.layerFromAdapters([]),
+      {
+        useProductionThreadManagement: true,
+        runEffectWorker: false,
+        runContinuationWorker: false,
+      },
+    );
+    const workstreams = Workstreams.layer.pipe(
+      Layer.provide(
+        ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "routing-index-null-slot-" }),
+      ),
+      Layer.provide(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("local")),
+        }),
+      ),
+      Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const layer = RoutingIndex.layer.pipe(
+      Layer.provideMerge(workstreams),
+      Layer.provideMerge(replay),
+    );
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* Projection.ProjectionStoreV2;
+      const slotBound = ThreadId.make("slot-bound-only");
+      for (const id of [target, caller, slotBound]) {
+        yield* store.apply({
+          id: EventId.make(`event:null-slot:${id}:created`),
+          type: "thread.created",
+          threadId: id,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id,
+            projectId: project,
+            title: id,
+            providerInstanceId: model,
+            modelSelection: { instanceId: model, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            forkedFrom: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            deletedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+          },
+        });
+      }
+
+      const index = yield* RoutingIndex.RoutingIndexMcpService;
+
+      // Unbound slot (no jones_dispatcher_slots row): previousThreadId is null.
+      const unboundWithCaller = yield* index.read({}, caller);
+      expect(unboundWithCaller.threads.map((row) => row.threadId)).toEqual([slotBound, target]);
+      const unboundWithoutCaller = yield* index.read({});
+      expect(unboundWithoutCaller.threads.map((row) => row.threadId)).toEqual([
+        caller,
+        slotBound,
+        target,
+      ]);
+
+      // Bound slot with previous_thread_id = NULL: excludes bound thread and caller, keeps others.
+      yield* sql`INSERT INTO jones_dispatcher_slots
+      (slot_id, thread_id, thread_created_at, project_id, previous_thread_id, revision, updated_at)
+      VALUES ('primary', ${slotBound}, ${stamp}, ${project}, NULL, 1, ${stamp})`;
+      const boundNullPreviousWithCaller = yield* index.read({}, caller);
+      expect(boundNullPreviousWithCaller.threads.map((row) => row.threadId)).toEqual([target]);
+      const boundNullPreviousWithoutCaller = yield* index.read({});
+      expect(boundNullPreviousWithoutCaller.threads.map((row) => row.threadId)).toEqual([
+        caller,
+        target,
+      ]);
+
+      // Defensive SQL query guard: nullish values in excludeThreadIds must never collapse NOT IN.
+      const defensiveRows = yield* routingIndexThreadsQuery(sql, {
+        includeSettled: false,
+        excludeThreadIds: [caller, null as unknown as ThreadId, undefined as unknown as ThreadId],
+      });
+      expect(defensiveRows.map((row) => row.threadId)).toEqual([slotBound, target]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect("requires orchestration capability before exposing owner text", () =>
   Effect.gen(function* () {
     let calls = 0;

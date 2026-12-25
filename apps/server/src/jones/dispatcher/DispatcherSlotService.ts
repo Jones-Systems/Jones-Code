@@ -11,6 +11,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -738,17 +739,24 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  interface VersionedSlotState {
+    readonly version: number;
+    readonly state: DispatcherSlotState;
+  }
+
   type SlotWatcherEvent =
-    | { readonly _tag: "state"; readonly state: DispatcherSlotState }
+    | { readonly _tag: "state"; readonly version: number; readonly state: DispatcherSlotState }
+    | { readonly _tag: "checked"; readonly version: number; readonly state: DispatcherSlotState }
     | { readonly _tag: "failed"; readonly error: DispatcherSlotError };
 
   interface SlotWatcher {
     readonly scope: Scope.Closeable;
-    readonly initial: Deferred.Deferred<DispatcherSlotState, DispatcherSlotError>;
-    readonly latest: Ref.Ref<DispatcherSlotState | null>;
+    readonly initial: Deferred.Deferred<VersionedSlotState, DispatcherSlotError>;
+    readonly latest: Ref.Ref<VersionedSlotState | null>;
     readonly failed: Ref.Ref<DispatcherSlotError | null>;
     readonly updates: PubSub.PubSub<SlotWatcherEvent>;
     subscribers: number;
+    closed: boolean;
   }
 
   const watcherLock = yield* Semaphore.make(1);
@@ -757,12 +765,14 @@ const make = Effect.gen(function* () {
   const failWatcher = (watcher: SlotWatcher, error: DispatcherSlotError) =>
     Effect.uninterruptible(
       Effect.gen(function* () {
-        yield* Ref.set(watcher.failed, error);
+        yield* watcherLock.withPermits(1)(
+          Effect.gen(function* () {
+            yield* Ref.set(watcher.failed, error);
+            if (activeWatcher === watcher) activeWatcher = null;
+          }),
+        );
         yield* Deferred.fail(watcher.initial, error);
         yield* PubSub.publish(watcher.updates, { _tag: "failed", error });
-        yield* Effect.sync(() => {
-          if (activeWatcher === watcher) activeWatcher = null;
-        });
       }),
     );
 
@@ -771,16 +781,36 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const bound = yield* PubSub.subscribe(bindings);
         const resynced = yield* Queue.sliding<void>(1);
+        // Capture feed cursors before the initial read so events committed during startup are not lost.
+        const initialThreadSequence = yield* events.latestSequence().pipe(Effect.option);
+        const initialApplicationSequence = yield* applicationEvents.latestApplicationSequence.pipe(
+          Effect.option,
+        );
         const first = yield* read;
-        yield* Ref.set(watcher.latest, first);
-        yield* Deferred.succeed(watcher.initial, first);
+        const initial: VersionedSlotState = { version: 1, state: first };
+        yield* Ref.set(watcher.latest, initial);
+        yield* Deferred.succeed(watcher.initial, initial);
         // The feed filters read the latest binding while reads replace it.
-        const boundTo = Effect.map(Ref.get(watcher.latest), (state) => state?.binding ?? null);
+        const boundTo = Effect.map(
+          Ref.get(watcher.latest),
+          (entry) => entry?.state.binding ?? null,
+        );
+        const periodicCheckPending = yield* Ref.make(false);
+        let firstThreadOpen = true;
         const threadEvents = yield* reconnecting(
           "thread event",
           resynced,
-          Effect.map(events.latestSequence(), (afterSequence) =>
-            events
+          Effect.gen(function* () {
+            const isFirst = firstThreadOpen;
+            firstThreadOpen = false;
+            const afterSequence =
+              isFirst && Option.isSome(initialThreadSequence)
+                ? initialThreadSequence.value
+                : yield* events.latestSequence();
+            if (isFirst && Option.isNone(initialThreadSequence)) {
+              yield* Queue.offer(resynced, undefined);
+            }
+            return events
               .stream({ afterSequence, bounded: true })
               .pipe(
                 Stream.filterEffect(({ event, commandId }) =>
@@ -796,15 +826,25 @@ const make = Effect.gen(function* () {
                           event.type === "provider-thread.updated")),
                   ),
                 ),
-              ),
-          ),
+              );
+          }),
         );
         // Deleting the bound project, or moving its root, changes checkout availability.
+        let firstProjectOpen = true;
         const projectEvents = yield* reconnecting(
           "project event",
           resynced,
-          Effect.map(applicationEvents.latestApplicationSequence, (afterSequence) =>
-            applicationEvents
+          Effect.gen(function* () {
+            const isFirst = firstProjectOpen;
+            firstProjectOpen = false;
+            const afterSequence =
+              isFirst && Option.isSome(initialApplicationSequence)
+                ? initialApplicationSequence.value
+                : yield* applicationEvents.latestApplicationSequence;
+            if (isFirst && Option.isNone(initialApplicationSequence)) {
+              yield* Queue.offer(resynced, undefined);
+            }
+            return applicationEvents
               .streamProjectedApplicationEvents({
                 afterSequence,
                 project: (event) => ({
@@ -817,8 +857,8 @@ const make = Effect.gen(function* () {
                 Stream.filterEffect(({ projectId }) =>
                   Effect.map(boundTo, (binding) => projectId === binding?.projectId),
                 ),
-              ),
-          ),
+              );
+          }),
         );
         const wakes = Stream.mergeAll(
           [
@@ -826,44 +866,80 @@ const make = Effect.gen(function* () {
             Stream.fromQueue(resynced),
             threadEvents,
             projectEvents,
-            Stream.tick(CHECK_INTERVAL).pipe(Stream.drop(1)),
+            Stream.tick(CHECK_INTERVAL).pipe(
+              Stream.drop(1),
+              Stream.tap(() => Ref.set(periodicCheckPending, true)),
+            ),
           ],
           { concurrency: "unbounded" },
         );
         yield* wakes.pipe(
           // Wakes during a read collapse into one more read.
           Stream.buffer({ capacity: 1, strategy: "sliding" }),
-          Stream.mapEffect(() => read),
-          Stream.runForEach((next) =>
-            Effect.flatMap(
-              Ref.modify(watcher.latest, (current) =>
-                current !== null && sameState(next, current) ? [false, current] : [true, next],
-              ),
-              (changed) =>
-                changed
-                  ? PubSub.publish(watcher.updates, { _tag: "state", state: next })
-                  : Effect.void,
-            ),
+          Stream.mapEffect(() =>
+            Effect.gen(function* () {
+              const periodic = yield* Ref.getAndSet(periodicCheckPending, false);
+              const state = yield* read;
+              return { periodic, state };
+            }),
+          ),
+          Stream.runForEach(({ periodic, state: next }) =>
+            Effect.gen(function* () {
+              const update = yield* Ref.modify(watcher.latest, (current) => {
+                const unchanged = current !== null && sameState(next, current.state);
+                if (unchanged && !periodic) return [null, current] as const;
+                const version = (current?.version ?? 0) + 1;
+                const nextEntry: VersionedSlotState = {
+                  version,
+                  state: unchanged ? current.state : next,
+                };
+                const event: SlotWatcherEvent = unchanged
+                  ? { _tag: "checked", version, state: current.state }
+                  : { _tag: "state", version, state: next };
+                return [event, nextEntry] as const;
+              });
+              if (update !== null) yield* PubSub.publish(watcher.updates, update);
+            }),
           ),
         );
       }),
-    ).pipe(Effect.catch((error) => failWatcher(watcher, storageError(error))));
+    ).pipe(
+      Effect.andThen(
+        failWatcher(watcher, new DispatcherSlotError({ code: "storage_unavailable" })),
+      ),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.suspend(() =>
+            watcher.closed
+              ? Effect.void
+              : failWatcher(watcher, new DispatcherSlotError({ code: "storage_unavailable" })),
+          );
+        }
+        return (
+          Cause.hasDies(cause)
+            ? Effect.logWarning("Dispatcher slot watcher failed unexpectedly", { cause })
+            : Effect.void
+        ).pipe(Effect.andThen(failWatcher(watcher, storageError(Cause.squash(cause)))));
+      }),
+    );
 
   const acquireWatcher = Effect.acquireRelease(
     watcherLock.withPermits(1)(
       Effect.gen(function* () {
-        if (activeWatcher !== null && (yield* Ref.get(activeWatcher.failed)) === null) {
-          activeWatcher.subscribers++;
-          return activeWatcher;
+        const existing = activeWatcher;
+        if (existing !== null && (yield* Ref.get(existing.failed)) === null) {
+          existing.subscribers++;
+          return existing;
         }
         const scope = yield* Scope.make();
         const watcher: SlotWatcher = {
           scope,
-          initial: yield* Deferred.make<DispatcherSlotState, DispatcherSlotError>(),
-          latest: yield* Ref.make<DispatcherSlotState | null>(null),
+          initial: yield* Deferred.make<VersionedSlotState, DispatcherSlotError>(),
+          latest: yield* Ref.make<VersionedSlotState | null>(null),
           failed: yield* Ref.make<DispatcherSlotError | null>(null),
           updates: yield* PubSub.sliding<SlotWatcherEvent>(64),
           subscribers: 1,
+          closed: false,
         };
         activeWatcher = watcher;
         yield* Effect.forkIn(runWatcher(watcher), scope);
@@ -876,6 +952,7 @@ const make = Effect.gen(function* () {
           Effect.sync(() => {
             watcher.subscribers--;
             if (watcher.subscribers > 0) return false;
+            watcher.closed = true;
             if (activeWatcher === watcher) activeWatcher = null;
             return true;
           }),
@@ -887,52 +964,51 @@ const make = Effect.gen(function* () {
         ),
   );
 
-  const subscribe = Stream.unwrap(
-    Effect.gen(function* () {
-      const watcher = yield* acquireWatcher;
-      // Subscribe before reading initial/latest so no transition is missed.
-      const subscription = yield* PubSub.subscribe(watcher.updates);
-      const first = (yield* Ref.get(watcher.latest)) ?? (yield* Deferred.await(watcher.initial));
-      const failed = yield* Ref.get(watcher.failed);
-      if (failed !== null) return yield* failed;
-      const lastEmitted = yield* Ref.make(first);
-      return Stream.concat(
-        Stream.succeed(first),
-        Stream.fromSubscription(subscription).pipe(
-          Stream.mapEffect((event) =>
-            event._tag === "failed" ? Effect.fail(event.error) : Effect.succeed(event.state),
-          ),
-          Stream.filterEffect((next) =>
-            Ref.modify(lastEmitted, (current) =>
-              sameState(next, current) ? [false, current] : [true, next],
+  const watchSlot = (includePeriodicChecks: boolean) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const watcher = yield* acquireWatcher;
+        // Subscribe before reading initial/latest so no transition is missed.
+        const subscription = yield* PubSub.subscribe(watcher.updates);
+        const first = (yield* Ref.get(watcher.latest)) ?? (yield* Deferred.await(watcher.initial));
+        const failed = yield* Ref.get(watcher.failed);
+        if (failed !== null) return yield* failed;
+        const lastVersion = yield* Ref.make(first.version);
+        const lastEmitted = yield* Ref.make(first.state);
+        return Stream.concat(
+          Stream.succeed(first.state),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.filter((event) => includePeriodicChecks || event._tag !== "checked"),
+            Stream.mapEffect((event) =>
+              event._tag === "failed" ? Effect.fail(event.error) : Effect.succeed(event),
             ),
+            Stream.filterEffect((event) =>
+              Ref.modify(lastVersion, (seen) =>
+                event.version <= seen ? [false, seen] : [true, event.version],
+              ),
+            ),
+            Stream.filterEffect((event) =>
+              event._tag === "checked"
+                ? Ref.set(lastEmitted, event.state).pipe(Effect.as(true))
+                : Ref.modify(lastEmitted, (current) =>
+                    sameState(event.state, current) ? [false, current] : [true, event.state],
+                  ),
+            ),
+            Stream.map((event) => event.state),
           ),
-        ),
-      );
-    }),
-  ).pipe(Stream.mapError(storageError));
+        );
+      }),
+    ).pipe(Stream.mapError(storageError));
+
+  const subscribe = watchSlot(false);
 
   const observeDegradation = Effect.fn("DispatcherSlotService.observeDegradation")(function (
     environmentId: EnvironmentId,
     publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
   ) {
-    // The subscription reports each change, including checkout loss. The timer retries
-    // publication using the latest observed state only while a degradation is current.
-    return Stream.unwrap(
-      Effect.map(Ref.make<DispatcherSlotState | null>(null), (latest) =>
-        Stream.merge(
-          subscribe.pipe(Stream.tap((state) => Ref.set(latest, state))),
-          Stream.tick(CHECK_INTERVAL).pipe(
-            Stream.drop(1),
-            Stream.mapEffect(() => Ref.get(latest)),
-            Stream.filter(
-              (state): state is DispatcherSlotState =>
-                state !== null && dispatcherDegradationsFromSlot(state).length > 0,
-            ),
-          ),
-        ),
-      ),
-    ).pipe(
+    // The shared watcher reports each change and re-emits after each 30s check read so
+    // pending degradations retry against fresh checkout state without extra slot reads.
+    return watchSlot(true).pipe(
       Stream.runForEach((state) =>
         Effect.gen(function* () {
           for (const event of dispatcherDegradationsFromSlot(state)) {
