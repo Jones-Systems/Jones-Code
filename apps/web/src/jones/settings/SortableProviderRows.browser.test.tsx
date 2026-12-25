@@ -8,6 +8,8 @@ import {
   defaultInstanceIdForDriver,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
@@ -15,6 +17,7 @@ import { expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 import { SortableProviderRows } from "./SortableProviderRows";
 import { AppRouteModal } from "~/components/AppRouteModal";
+import { AddCodexAccountDialog } from "~/components/settings/AddCodexAccountDialog";
 import { ScrollArea } from "~/components/ui/scroll-area";
 
 const state = vi.hoisted(() => ({
@@ -30,6 +33,7 @@ vi.mock("~/hooks/useSettings", async (original) => ({
 vi.mock("~/state/session", async (original) => ({
   ...(await original<typeof import("~/state/session")>()),
   useEnvironmentScope: () => state.canManage,
+  readEnvironmentScope: () => state.canManage,
 }));
 vi.mock("~/state/use-atom-command", async (original) => ({
   ...(await original<typeof import("~/state/use-atom-command")>()),
@@ -288,4 +292,51 @@ it("clears an interrupted save without a toast and permits retry", async () => {
   expect(container.firstElementChild?.getAttribute("aria-busy")).toBe("false");
   await moveMalcolm();
   expect(state.persist).toHaveBeenCalledTimes(2);
+});
+
+it("adds a ChatGPT account without dropping one another device added meanwhile", async () => {
+  state.canManage = true;
+  // This page has not heard of the other device's account yet.
+  let stored: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: {
+      [ProviderInstanceId.make("claude_phone")]: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Added on the phone",
+      },
+    },
+  };
+  state.persist.mockReset().mockImplementation(async ({ input }) => {
+    stored = applyServerSettingsPatch(stored, input.patch);
+    const mutation = input.providerInstanceMutation;
+    if (mutation?.operation === "create") {
+      stored = {
+        ...stored,
+        providerInstances: {
+          ...stored.providerInstances,
+          [mutation.instanceId]: mutation.instance,
+        },
+      };
+    }
+    return AsyncResult.success(stored);
+  });
+  await using _screen = await renderTest(
+    <AddCodexAccountDialog
+      environmentId={EnvironmentId.make("add-chatgpt-account")}
+      onClose={() => undefined}
+      renderSetup={() => null}
+    />,
+    { router: false },
+  );
+
+  const proceed = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "Continue",
+  );
+  await act(async () => proceed!.click());
+
+  await vi.waitFor(() => expect(state.persist).toHaveBeenCalledOnce());
+  expect(Object.values(stored.providerInstances).map((account) => account.displayName)).toEqual([
+    "Added on the phone",
+    "ChatGPT - Personal",
+  ]);
 });
