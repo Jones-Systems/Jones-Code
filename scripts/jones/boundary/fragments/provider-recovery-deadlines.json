@@ -11,7 +11,10 @@
     "packages/provider-opencode/src/server/jones/serverRetirementFence.ts",
     "packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts"
   ],
-  "hookPaths": ["packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts"],
+  "hookPaths": [
+    "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts",
+    "packages/provider-cursor/src/server/CursorAgentSdkWorker.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
