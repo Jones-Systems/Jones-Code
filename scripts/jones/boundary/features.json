@@ -3777,7 +3777,7 @@
     {
       "id": "simulator-boot-queue",
       "tests": [
-        "apps/server/src/jones/device/simulatorBootQueue.test.ts",
+        "apps/server/src/jones/device/unlistedSimulators.test.ts",
         "scripts/jones/mobile/boot-simulator.node-test.mjs"
       ],
       "scope": "Start iOS simulators through the build-gate queue of the Mac that owns them, for device_open, the Device panel and the showcase runner. A bounded wait ends in a typed DeviceBootWaitingError, and a caller that goes away leaves the queue. DeviceHubOperations.boot, the two host constructors and the device.open RPC hold the hooks; clients opt in to the new error. The gate owns its rules and limits. Android, physical devices and hosts without an enforcing gate keep the hub boot."

@@ -3,7 +3,6 @@
   "feature": "simulator-boot-queue",
   "jonesOwnedPaths": [
     "apps/server/src/jones/device/simulatorBootQueue.raw.cjs",
-    "apps/server/src/jones/device/simulatorBootQueue.test.ts",
     "apps/server/src/jones/device/simulatorBootQueue.ts"
   ],
   "hookPaths": ["apps/web/src/components/device/DevicePanel.tsx"],

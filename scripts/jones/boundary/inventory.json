@@ -856,7 +856,6 @@
     "apps/server/src/jones/device/recordedProcess.test.ts": "jones-owned",
     "apps/server/src/jones/device/recordedProcess.ts": "jones-owned",
     "apps/server/src/jones/device/simulatorBootQueue.raw.cjs": "jones-owned",
-    "apps/server/src/jones/device/simulatorBootQueue.test.ts": "jones-owned",
     "apps/server/src/jones/device/simulatorBootQueue.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.test.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.ts": "jones-owned",
