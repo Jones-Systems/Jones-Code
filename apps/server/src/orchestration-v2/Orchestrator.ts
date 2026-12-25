@@ -26890,8 +26890,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* usageRecovery.recover();
     for (const row of yield* usageRecovery.store.listAdmitted()) {
       if (row.successorRunId === null) continue;
-      const run = yield* projectionStore.getRun(row.threadId, row.successorRunId);
-      if (run !== undefined) yield* reconcileUsageLimitSuccessor(run);
+      yield* projectionStore.getRun(row.threadId, row.successorRunId).pipe(
+        Effect.flatMap((run) =>
+          run === undefined ? Effect.void : reconcileUsageLimitSuccessor(run),
+        ),
+        usageRecovery.keepStarting(row.threadId, "A usage-limit resume was not reconciled"),
+      );
     }
     yield* usageRecovery.recoverOvertaken();
   }).pipe(Effect.mapError((cause) => new UsageLimitRecoveryStartupError({ cause })));
