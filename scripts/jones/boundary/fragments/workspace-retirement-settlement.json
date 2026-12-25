@@ -64,7 +64,8 @@
     "apps/server/src/jones/workspaceRetirement/TargetPresence.ts",
     "apps/server/src/jones/workspaceRetirement/TerminalCwdObservation.ts",
     "apps/server/src/jones/workspaceRetirement/UnregisteredCheckout.ts",
-    "apps/server/src/jones/workspaceRetirement/CheckoutOwed.ts"
+    "apps/server/src/jones/workspaceRetirement/CheckoutOwed.ts",
+    "apps/server/src/jones/workspaceRetirement/CheckoutNeed.ts"
   ],
   "hookPaths": [],
   "tombstones": [],

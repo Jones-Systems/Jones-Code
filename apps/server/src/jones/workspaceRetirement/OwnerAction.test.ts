@@ -175,6 +175,7 @@ const retireFixture = (
                 branch: "synthetic",
                 updatedAt: DateTime.nowUnsafe(),
               } as never),
+            getThreadShell: () => Effect.succeed(null),
           }),
           Layer.succeed(TargetObservation, async () => ({ status: presence })),
         ),
