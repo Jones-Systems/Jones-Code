@@ -2521,6 +2521,49 @@ it.layer(
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("saves a terminal's last output when the manager shuts down", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const testScope = yield* Effect.scope;
+      const fs = yield* FileSystem.FileSystem;
+      const saves = yield* Queue.unbounded<void>();
+      const printed = yield* Queue.unbounded<void>();
+      let logPath: string;
+      const { manager, ptyAdapter, logsDir } = yield* createManager(5, {
+        processKillGraceMs: 10_000,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          // The history outlives the manager.
+          makeTempDirectoryScoped: (options) =>
+            fs.makeTempDirectoryScoped(options).pipe(Effect.provideService(Scope.Scope, testScope)),
+          writeFileString: (path, data, options) =>
+            fs
+              .writeFileString(path, data, options)
+              .pipe(
+                Effect.tap(() => (path === logPath ? Queue.offer(saves, undefined) : Effect.void)),
+              ),
+        }),
+        Effect.provideService(Scope.Scope, scope),
+      );
+      logPath = yield* historyLogPath(logsDir);
+      yield* manager.subscribe((event) =>
+        event.type === "output" ? Queue.offer(printed, undefined) : Effect.void,
+      );
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      process.onKill = () => process.emitExit({ exitCode: 0, signal: 1 });
+      process.emitData("$ make\n");
+      yield* Queue.take(saves);
+      yield* Queue.take(printed);
+      process.emitData("build failed: missing file\n");
+      yield* Queue.take(printed);
+      yield* Scope.close(scope, Exit.void);
+
+      expect(yield* readFileString(logPath)).toBe("$ make\nbuild failed: missing file\n");
+    }),
+  );
+
   it.effect("starts bash as a login shell on macOS and Windows", () =>
     Effect.gen(function* () {
       for (const [platform, shell, args] of [

@@ -4759,9 +4759,18 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session: TerminalSessionState,
       ) {
         cleanupProcessHandles(session);
-        if (!session.process) return;
+        // Jones: the reopened terminal shows this history, so its last lines cannot stay queued.
+        // Ending the output skips the save's debounce; a full rewrite here could be cut short.
+        finishOutput(session.history);
+        const saved = flushPersist(session.threadId, session.terminalId).pipe(
+          Effect.timeoutOption(processKillGraceMs),
+        );
+        if (!session.process) return yield* saved;
         yield* clearKillFiber(session.process);
-        yield* runKillEscalation(session.process, session.threadId, session.terminalId);
+        yield* Effect.all(
+          [saved, runKillEscalation(session.process, session.threadId, session.terminalId)],
+          { concurrency: "unbounded", discard: true },
+        );
       });
 
       // Closing workerScope next would interrupt escalations of already stopped terminals.
