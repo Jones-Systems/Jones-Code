@@ -1232,7 +1232,11 @@ async function discoverCleanup(
       const attempt = NodePath.join(attempts, name);
       if (attempt === pinned?.target) continue;
       await ownedDirectory(attempt, rootInfo.dev);
-      const record = await boundedRecord(NodePath.join(attempt, "completion.json"), rootInfo.dev);
+      const evidence = NodePath.join(attempt, "completion.json");
+      // A download that was cut off never completes. It holds only the stage it was for.
+      if (!(await optionalInfo(evidence)) && !(await optionalInfo(NodePath.join(attempt, handle))))
+        continue;
+      const record = await boundedRecord(evidence, rootInfo.dev);
       const candidate = completionRecord(record.raw, root);
       if (targetOf(root, candidate) !== attempt)
         throw new Error("Completion evidence does not describe its own attempt.");

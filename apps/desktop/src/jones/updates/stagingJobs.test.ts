@@ -1607,6 +1607,17 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(old.appAttempt)).toBe(true);
   });
 
+  it("removes a finished download beside one that was cut off, and keeps the cut one", async () => {
+    const root = await updatesRoot();
+    const old = await completedStage(root, replaced);
+    const cut = await createJonesStageAttempt(NodePath.join(root, "artifacts"), current);
+    await NodeFSP.writeFile(NodePath.join(cut.directory, "github-artifact.zip"), "part");
+    expect(await reclaimJonesStagePayload(root, replaced)).toMatchObject({ status: "reclaimed" });
+    await expectStageState(root, replaced, old, false);
+    await expect(reclaimJonesStagePayload(root, current)).rejects.toThrow("completion.json");
+    expect(await NodeFSP.readdir(cut.directory)).toEqual(["github-artifact.zip"]);
+  });
+
   it("unblocks the real Mac staging gate after replay of index-unlink EIO", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);
