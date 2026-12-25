@@ -1,0 +1,64 @@
+p='/home/user/wt/wakeups/apps/server/src/mcp/toolkits/project/handlers.ts'
+s=open(p).read()
+a='''    if (!launched.replayed) yield* groupLaunchedThread(keyedCaller, launched.threadId);
+    return launched;
+'''
+assert a in s
+s=s.replace(a,'''    if (!launched.replayed) yield* groupLaunchedThread(keyedCaller, launched.threadId);
+    const link = McpInvocationContext.threadLinkFor(keyedCaller.scope, launched.threadId, input.title);
+    if (
+      input.notifyOnCompletion === true &&
+      keyedCaller.caller !== undefined &&
+      launched.runId !== null
+    )
+      yield* notifyWhenLaunchEnds({
+        callerId: keyedCaller.caller.id,
+        threadId: launched.threadId,
+        projectId: launched.projectId,
+        runId: launched.runId,
+        link,
+      });
+    return { ...launched, link };
+''')
+a='''  t3_thread_launch: McpToolAccess.startsOrContinuesThreads(
+    (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,'''
+assert a in s
+s=s.replace(a,'''  t3_thread_launch: McpToolAccess.afterForwarding(McpToolAccess.startsOrContinuesThreads(
+    (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,''')
+a='''        : Effect.fail(localAccountRoutingRequired()),
+  ),
+  // Jones hook: capability checks precede every launch-state read or fence write.
+'''
+assert a in s
+s=s.replace(a,'''        : Effect.fail(localAccountRoutingRequired()),
+  ), (input, environmentId, launched) => Effect.gen(function* () {
+      const { caller } = yield* loadCaller();
+      if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+        yield* notifyWhenLaunchEnds({ callerId: caller.id, threadId: launched.threadId, projectId: launched.projectId, runId: launched.runId, link: launched.link }, environmentId);
+      return launched;
+  }).pipe(Effect.orElseSucceed(() => launched))),
+  // Jones hook: capability checks precede every launch-state read or fence write.
+''')
+open(p,'w').write(s)
+# test: call the tool twice, collect every notice id
+p='/home/user/wt/wakeups/apps/server/src/mcp/toolkits/project/handlers.test.ts'
+s=open(p).read()
+a='''            ? Deferred.succeed(woken, command.text).pipe(Effect.as({ sequence: 1 } as never))'''
+assert a in s
+s=s.replace(a,'''            ? Effect.sync(() => notices.push(command.commandId)).pipe(Effect.andThen(Deferred.succeed(woken, command.text)),Effect.as({ sequence: 1 } as never))''')
+s=s.replace('''    const woken = yield* Deferred.make<string>();
+    const layerPeers''','''    const woken = yield* Deferred.make<string>();
+    const notices: string[] = [];
+    const layerPeers''')
+a='''    expect(Option.getOrElse(text, () => "no notice")).toContain("ended: completed");
+'''
+assert a in s
+s=s.replace(a,a+'''    if ("clientRequestId" in input || "environmentId" in input) {
+      const again = yield* toolkit
+        .handle("t3_thread_launch", { projectId, title: "Worker", message: "Do the work", modelSelection, notifyOnCompletion: true, ...input })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(observed));
+      yield* Effect.sleep("200 millis").pipe(TestClock.withLive);
+      expect({ n: notices.length, ids: new Set(notices).size, replayed: (again.at(-1)?.result as any).replayed }).toEqual("clientRequestId" in input ? { n: 2, ids: 1, replayed: true } : { n: 2, ids: 1, replayed: undefined });
+    }
+''')
+open(p,'w').write(s)

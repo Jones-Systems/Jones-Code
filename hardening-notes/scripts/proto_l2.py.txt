@@ -1,0 +1,13 @@
+p='/home/user/wt/wakeups/apps/server/src/jones/orchestration/OrphanedRunRecords.ts'
+s=open(p).read()
+a="""          'command_execution', 'dynamic_tool', 'subagent', 'todo_list', 'proposed_plan')"""
+assert a in s
+s=s.replace(a,"""          'command_execution', 'dynamic_tool', 'subagent', 'todo_list', 'proposed_plan',
+          'link_request', 'feedback_request', 'handoff_request')""")
+a="""      if (closure !== undefined) closuresFor(row.thread_id).turnItems.push(closure);"""
+assert a in s
+s=s.replace(a,"""      if (closure !== undefined && !isUnreadSteer(closure.record))
+        closuresFor(row.thread_id).turnItems.push(closure);""")
+i=s.index('import * as EventSink')
+s=s[:i]+'import { isUnreadSteer } from "../../orchestration-v2/NotificationMailbox.ts";\n'+s[i:]
+open(p,'w').write(s)

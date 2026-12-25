@@ -1,0 +1,17 @@
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync("/tmp/claude-0/s/750297899680/scratchpad/core/db/long.sqlite", { readOnly: true });
+const t = db.prepare("SELECT stream_id, COUNT(*) n, SUM(length(payload_json)) b FROM orchestration_events WHERE aggregate_kind='thread' GROUP BY stream_id ORDER BY n DESC LIMIT 1").get();
+console.log(t);
+const S = t.stream_id;
+const born = "SELECT sequence, command_id, CASE WHEN json_type(payload_json, '$.queuedToolBoundaryEligible') = 'true' THEN 1 ELSE 0 END AS eligible FROM orchestration_events WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ? AND event_type = 'run.created' AND json_extract(payload_json, '$.id') = ? ORDER BY sequence DESC LIMIT 1";
+const settings = "SELECT json_extract(payload_json, '$.runtimeMode') AS runtime_mode FROM orchestration_events WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ? AND event_type LIKE 'thread.%' AND sequence < ? AND json_type(payload_json, '$.runtimeMode') = 'text' ORDER BY sequence DESC LIMIT 1";
+const item = "SELECT sequence FROM orchestration_events WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ? AND sequence > ? AND event_type = 'node.updated' AND json_extract(payload_json, '$.id') = ? AND json_extract(payload_json, '$.providerTurnId') = ? AND json_extract(payload_json, '$.status') = 'completed' ORDER BY sequence ASC LIMIT 1";
+const ms = (f) => { const a = []; let r; for (let i = 0; i < 5; i++) { const s = performance.now(); r = f(); a.push(performance.now() - s); } return [a.sort((x, y) => x - y)[2].toFixed(1), r]; };
+for (const q of [born, settings]) console.log(db.prepare("EXPLAIN QUERY PLAN " + q).all(S, 1).map((r) => r.detail));
+const runs = db.prepare("SELECT sequence, json_extract(payload_json,'$.id') id FROM orchestration_events WHERE stream_id=? AND event_type='run.created' ORDER BY sequence DESC").all(S);
+const head = db.prepare("SELECT MAX(sequence) m FROM orchestration_events WHERE stream_id=?").get(S).m;
+for (const back of [0, 10, 50, 200, runs.length - 1]) {
+  const r = runs[back]; if (!r) continue;
+  const since = db.prepare("SELECT COUNT(*) n FROM orchestration_events WHERE stream_id=? AND sequence>?").get(S, r.sequence).n;
+  console.log({ back, eventsSinceBirth: since, born: ms(() => db.prepare(born).get(S, r.id)?.sequence), settings: ms(() => db.prepare(settings).get(S, r.sequence)), completion: ms(() => db.prepare(item).get(S, r.sequence, "none", "none")) });
+}

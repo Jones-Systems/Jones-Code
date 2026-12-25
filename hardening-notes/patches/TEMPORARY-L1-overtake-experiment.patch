@@ -1,0 +1,121 @@
+diff --git a/apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts b/apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts
+index 6e7a27f71..fca07cae2 100644
+--- a/apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts
++++ b/apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts
+@@ -2398,3 +2398,101 @@ it.effect.each(["codex", "cursor"] as const)(
+       }),
+     ),
+ );
++
++it.effect.each(
++  (["batch", "single"] as const).flatMap((kind) =>
++    (["held", "pending"] as const).map((state) => ({ kind, state })),
++  ),
++)("TEMP stop overtakes %o", ({ kind, state }) =>
++  Effect.scoped(
++    Effect.gen(function* () {
++      const driver = ProviderDriverKind.make("codex");
++      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
++      const fixture = yield* makeQueuedProviderFixture({ driver, modelSelection });
++      const reached = yield* Deferred.make<void>();
++      const adapter: typeof fixture.adapter = {
++        ...fixture.adapter,
++        openSession: (input) =>
++          fixture.adapter.openSession(input).pipe(
++            Effect.map((session) => ({
++              ...session,
++              steerTurn: (turn: any) =>
++                state === "held"
++                  ? Effect.sync(() => fixture.steered.push(turn.message)).pipe(
++                      Effect.andThen(Deferred.succeed(reached, undefined)),
++                      Effect.andThen(Effect.never),
++                    )
++                  : session.steerTurn(turn),
++            })),
++          ) as any,
++      };
++      yield* Effect.gen(function* () {
++        const orchestrator = yield* Orchestrator.OrchestratorV2;
++        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
++        const outbox = yield* EffectOutbox.EffectOutboxV2;
++        const threadId = ThreadId.make("thread:temp-overtake");
++        yield* orchestrator.dispatch({
++          type: "thread.create", commandId: CommandId.make("t:create"), threadId,
++          projectId: ProjectId.make("project:batch"), title: "T", modelSelection,
++          runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
++          createdBy: "user", creationSource: "web",
++        });
++        const running = yield* orchestrator.streamStoredEvents.pipe(
++          Stream.map((stored) => stored.event),
++          Stream.filter((event: OrchestrationV2DomainEvent) => event.type === "provider-turn.updated" && event.payload.status === "running"),
++          Stream.take(1), Stream.runDrain, Effect.forkScoped,
++        );
++        const send = (id: string, type: "start_immediately" | "queue_after_active") =>
++          orchestrator.dispatch({
++            type: "message.dispatch", commandId: CommandId.make(`t:${id}`), threadId,
++            messageId: MessageId.make(`m:${id}`), text: id, attachments: [],
++            dispatchMode: { type }, createdBy: "user", creationSource: "web",
++          });
++        yield* send("first", "start_immediately");
++        yield* worker.drain();
++        yield* Fiber.join(running);
++        for (const id of ["a", "b", "c"]) yield* send(id, "queue_after_active");
++        const before = yield* orchestrator.getThreadProjection(threadId);
++        const target = before.runs[0]!;
++        const items = before.runs.filter((run) => run.status === "queued").map((run) => {
++          const message = before.messages.find((row) => row.id === run.userMessageId)!;
++          return { queuedRunId: run.id, messageId: message.id, messageUpdatedAt: DateTime.formatIso(message.updatedAt) };
++        });
++        if (kind === "batch")
++          yield* orchestrator.dispatch({ type: "queued-message.promote-batch-to-steer", commandId: CommandId.make("t:promote"), threadId, targetRunId: target.id, items } as never);
++        else
++          yield* orchestrator.dispatch({ type: "queued-message.promote-to-steer", commandId: CommandId.make("t:promote"), threadId, targetRunId: target.id, queuedRunId: items[0]!.queuedRunId });
++        if (state === "held") {
++          yield* worker.runOnce().pipe(Effect.forkScoped);
++          yield* Deferred.await(reached);
++        }
++        yield* orchestrator.dispatch({ type: "run.interrupt", commandId: CommandId.make("t:stop"), threadId, runId: target.id, holdQueue: true });
++        yield* worker.runOnce({ lane: "control" } as never);
++        const interruptedFirst = fixture.interrupted.length;
++        const steeredAtStop = fixture.steered.length;
++        for (let i = 0; i < 12; i++) { yield* worker.drain(); yield* TestClock.adjust("31 seconds"); }
++        const after = yield* orchestrator.getThreadProjection(threadId);
++        yield* Effect.exit(send("next", "start_immediately"));
++        for (let i = 0; i < 3; i++) { yield* worker.drain(); yield* TestClock.adjust("31 seconds"); }
++        const rows = yield* outbox.listByThreadId(threadId);
++        const line = {
++          fix: process.env.TEMP_FIX ?? "off", kind, state, interruptedFirst, steeredAtStop,
++          steeredTotal: fixture.steered.length, startedTotal: fixture.started.map((turn) => turn.message.text),
++          run: after.runs.find((run) => run.id === target.id)?.status,
++          queued: after.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
++          items: after.turnItems.flatMap((item) => item.type === "user_message" && item.messageId !== "m:first" ? [[item.messageId, item.status]] : []),
++          notices: after.turnItems.flatMap((item) => item.type === "system_notice" ? [item.message] : []),
++          outbox: rows.map((row) => [row.request.type, row.status, row.attemptCount, row.lastError?.slice(0, 90)]),
++        };
++        (yield* Effect.promise(() => import("node:fs"))).appendFileSync("/tmp/claude-0/s/750297899680/scratchpad/core/disprove/l1.jsonl", JSON.stringify(line) + "\n");
++      }).pipe(
++        Effect.provide(
++          Layer.merge(database, ProviderReplayHarness.layerWithRegistryAndServices(
++            { name: "temp-overtake" }, ProviderAdapterRegistry.layerFromAdapters([adapter]),
++            { databaseLayer: database, runEffectWorker: false },
++          )),
++        ),
++      );
++    }),
++  ),
++);
+diff --git a/apps/server/src/orchestration-v2/EffectOutbox.ts b/apps/server/src/orchestration-v2/EffectOutbox.ts
+index 7e54e2e21..e967e88dd 100644
+--- a/apps/server/src/orchestration-v2/EffectOutbox.ts
++++ b/apps/server/src/orchestration-v2/EffectOutbox.ts
+@@ -634,8 +634,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+             -- A provider can hold a steer for minutes (Cursor while subagents run); Stop must
+             -- not wait for it. A steer the interrupt overtakes is requeued as unread.
+             AND NOT (
+-              candidate.effect_type = 'provider-turn.interrupt'
+-              AND active.effect_type = 'provider-turn.steer'
++              candidate.effect_type IN ('provider-turn.interrupt', 'provider-turn.interrupt-owned')
++              AND active.effect_type IN ${process.env.TEMP_FIX === "on" ? sql`('provider-turn.steer', 'provider-turn.steer-batch')` : sql`('provider-turn.steer')`}
+             )
+         )
+       `;

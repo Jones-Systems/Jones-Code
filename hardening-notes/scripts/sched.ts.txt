@@ -1,0 +1,44 @@
+import { nextScheduledRunAt, rezonedFixedTimeSlot, currentFixedTimeSlot, isMissedFixedTimeRun } from "/home/user/wt/wakeups/apps/server/src/scheduledTasks/Schedule.ts";
+import * as DateTime from "/home/user/wt/wakeups/apps/server/node_modules/effect/dist/DateTime.js";
+const zones = ["UTC","America/New_York","Europe/London","Australia/Lord_Howe","Asia/Kolkata","America/St_Johns","Africa/Cairo","Asia/Beirut","America/Havana","America/Santiago","Pacific/Chatham","Pacific/Auckland","America/Asuncion","Africa/Casablanca","America/Nuuk","America/Scoresbysund","Asia/Gaza"];
+const fmt = new Map<string, Intl.DateTimeFormat>();
+function parts(z: string, ms: number) {
+  let f = fmt.get(z); if (!f) { f = new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }); fmt.set(z, f); }
+  const p: any = {}; for (const x of f.formatToParts(ms)) p[x.type] = Number(x.value);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+}
+const off = (z: string, ms: number) => parts(z, ms) - Math.floor(ms / 1000) * 1000;
+function wallToInstant(z: string, wall: number) {
+  const cands = new Set<number>();
+  for (let h = -30; h <= 30; h += 1) cands.add(off(z, wall + h * 3600e3));
+  const hits = [...cands].map((o) => wall - o).filter((i) => parts(z, i) === wall).sort((a, b) => a - b);
+  if (hits.length) return hits[0];
+  // gap: shift forward by using offset before the gap
+  return wall - off(z, wall - 30 * 3600e3 > 0 ? wall - 24 * 3600e3 : wall);
+}
+function ref(z: string, from: number, h: number, m: number, wd: Set<number> | null) {
+  const w = parts(z, from); const day0 = Math.floor(w / 86400e3) * 86400e3; let best = Infinity;
+  for (let d = -2; d <= 9; d++) { const day = day0 + d * 86400e3; if (wd && !wd.has(new Date(day).getUTCDay())) continue;
+    const i = wallToInstant(z, day + h * 3600e3 + m * 60e3); if (i > from && i < best) best = i; }
+  return best;
+}
+let n = 0, bad = 0; let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const t0 = Date.now();
+while (Date.now() - t0 < 40000) {
+  const z = zones[Math.floor(rnd() * zones.length)];
+  // bias to transitions
+  let from = Date.UTC(2026, 0, 1) + Math.floor(rnd() * 3 * 365 * 86400) * 1000 + Math.floor(rnd() * 1000);
+  if (rnd() < 0.7) { // find a transition near
+    let a = from; for (let i = 0; i < 400; i++) { if (off(z, a) !== off(z, a + 86400e3)) break; a += 86400e3; } from = a + Math.floor((rnd() * 4 - 1) * 86400e3); }
+  const h = rnd() < 0.7 ? Math.floor(rnd() * 5) : Math.floor(rnd() * 24), m = Math.floor(rnd() * 60);
+  const wd = rnd() < 0.4 ? null : new Set(Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => Math.floor(rnd() * 7)));
+  const sch: any = { type: "fixed_time", timeOfDay: `${h}:${String(m).padStart(2, "0")}`, ...(wd ? { weekdays: [...wd] } : {}) };
+  const got = nextScheduledRunAt(sch, DateTime.setZone(DateTime.makeUnsafe(from), DateTime.zoneMakeNamedUnsafe(z)) as any);
+  const g = got === null ? null : DateTime.toEpochMillis(got as any); const r = ref(z, from, h, m, wd);
+  n++; if (g !== r) { bad++; if (bad < 15) console.log(z, new Date(from).toISOString(), sch, g && new Date(g).toISOString(), new Date(r).toISOString()); }
+  // interval
+  const every = 60000 * (1 + Math.floor(rnd() * 5000)); const due = from - Math.floor(rnd() * 10 * every);
+  const gi = DateTime.toEpochMillis(nextScheduledRunAt({ type: "interval", everyMs: every }, DateTime.makeUnsafe(from), DateTime.makeUnsafe(due)) as any);
+  if (!(gi > from && gi <= from + every && (gi - due) % every === 0)) { bad++; console.log("interval", from, due, every, gi); }
+}
+console.log({ n, bad });

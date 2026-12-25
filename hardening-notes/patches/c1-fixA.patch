@@ -1,0 +1,36 @@
+diff --git a/apps/server/src/orchestration-v2/ProjectionMaintenance.ts b/apps/server/src/orchestration-v2/ProjectionMaintenance.ts
+index 9e922c008..118b7aac6 100644
+--- a/apps/server/src/orchestration-v2/ProjectionMaintenance.ts
++++ b/apps/server/src/orchestration-v2/ProjectionMaintenance.ts
+@@ -678,6 +678,17 @@ export const layer: Layer.Layer<
+                 WHERE newer.aggregate_kind = event.aggregate_kind
+                   AND newer.stream_id = event.stream_id
+               ) THEN 0
++              -- The tool-boundary check reads the modes a thread had when a run was created.
++              WHEN event.event_type LIKE 'thread.%'
++                AND json_type(event.payload_json, '$.runtimeMode') = 'text'
++                AND event.sequence = (
++                  SELECT MAX(mode.sequence) FROM orchestration_events AS mode
++                  WHERE mode.aggregate_kind = event.aggregate_kind
++                    AND mode.stream_id = event.stream_id
++                    AND mode.sequence <= ${throughSequence}
++                    AND mode.event_type LIKE 'thread.%'
++                    AND json_type(mode.payload_json, '$.runtimeMode') = 'text'
++                ) THEN 0
+               ELSE 1
+             END AS prunable
+           FROM orchestration_events AS event
+@@ -751,6 +762,13 @@ export const layer: Layer.Layer<
+               INSERT OR IGNORE INTO _prune_keep_sequences (sequence)
+               SELECT sequence FROM _prune_stream_heads
+             `;
++            yield* sql`
++              INSERT OR IGNORE INTO _prune_keep_sequences (sequence)
++              SELECT MAX(sequence) FROM orchestration_events
++              WHERE sequence <= ${throughSequence} AND aggregate_kind = 'thread'
++                AND event_type LIKE 'thread.%' AND json_type(payload_json, '$.runtimeMode') = 'text'
++              GROUP BY stream_id
++            `;
+             yield* sql`
+               INSERT OR IGNORE INTO _prune_keep_sequences (sequence)
+               SELECT json_extract(event.payload_json, '$.promptSequence')

@@ -1,0 +1,66 @@
+import { appendFileSync } from "node:fs";
+const await_write = (line: string) => appendFileSync("/tmp/claude-0/s/750297899680/scratchpad/wakeups/w3.out", line + "\n");
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
+import * as Projection from "../../orchestration-v2/ProjectionStore.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as Watch from "./RequestWatch.ts";
+import * as Fixture from "./testkit.ts";
+
+let reads = 0;
+let readMs = 0;
+const ports = Layer.unwrap(
+  Effect.gen(function* () {
+    const projection = yield* Projection.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    return Layer.mock(Orchestrator.OrchestratorV2)({
+      ...unusedCorePorts(),
+      getThreadRecords: (threadId, fields, filter) =>
+        Effect.suspend(() => {
+          const at = performance.now();
+          reads++;
+          return projection.getThreadRecords(threadId, fields, filter).pipe(
+            Effect.orDie,
+            Effect.ensuring(Effect.sync(() => { readMs += performance.now() - at; })),
+          );
+        }) as never,
+      getThreadEventSequence: (threadId) => sink.latestSequence({ threadId }).pipe(Effect.orDie),
+      streamStoredEventsFrom: (input) => sink.stream(input).pipe(Stream.orDie),
+      restartContinuationPending: () => Effect.succeed(false),
+      delegatedTaskResultPending: () => Effect.succeed(false),
+      recoveredQuestionPending: () => Effect.succeed(false),
+    });
+  }),
+);
+const layer = Watch.layer.pipe(Layer.provideMerge(ports), Layer.provideMerge(Fixture.layer));
+const pause = (ms: number) => Effect.promise(() => new Promise<void>((r) => setTimeout(r, ms)));
+
+it.live.each([[50], [500]])("bench runs=%s", ([runs]) =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const watch = yield* Watch.RequestWatch;
+    const input = yield* f.send("bench");
+    for (let i = 0; i < runs!; i++) {
+      const run = f.run(`old-${i}`, f.receiver.id, "completed", i + 10);
+      yield* f.sink.write({ events: [f.event({ type: "run.created", threadId: f.receiver.id, runId: run.id, payload: run })] });
+    }
+    const initial = yield* watch.observe({ originEnvironmentId: "local", operationId: input.operationId, timeoutMs: 0 });
+    for (let w = 0; w < 3; w++)
+      yield* watch.observe({ originEnvironmentId: "local", operationId: input.operationId, afterToken: initial.token, timeoutMs: Infinity }).pipe(Effect.forkScoped);
+    yield* pause(300);
+    reads = 0; readMs = 0;
+    const cpu = process.cpuUsage();
+    const at = performance.now();
+    const message = f.message("streaming-reply", f.receiverRun, "assistant");
+    for (let i = 0; i < 400; i++)
+      yield* f.sink.write({ events: [f.event({ type: "message.updated", threadId: f.receiver.id, runId: f.receiverRun.id, payload: { ...message, text: "x".repeat(i), streaming: true } })] });
+    const written = performance.now() - at;
+    let last = -1;
+    while (last !== reads) { last = reads; yield* pause(500); }
+    const used = process.cpuUsage(cpu);
+    (await_write(`BENCH runs=${runs} waiters=3 events=400 reads=${reads} readMs=${readMs.toFixed(0)} perRead=${(readMs / Math.max(1, reads)).toFixed(2)} writeWall=${written.toFixed(0)} cpuMs=${((used.user + used.system) / 1000).toFixed(0)}`));
+  }).pipe(Effect.scoped, Effect.provide(layer)), 120_000);

@@ -1,0 +1,54 @@
+p='/home/user/wt/wakeups/apps/server/src/jones/orchestration-sync-597f909c/CodexAdapterV2.test.ts'
+s=open(p).read()
+i=s.index('it.effect("reports a thread another Codex client is writing to as in use"')
+j=s.index('it.effect("resolves retryable app-server errors on resumed provider activity"',i)
+b=s[i:j]
+a='''                  message: `thread ${nativeThreadId} already has an active writer`,
+                },
+              },
+            },
+'''
+assert a in b
+b=b.replace(a,a+'''            {
+              type: "expect_outbound",
+              label: "thread/resume again",
+              frame: {
+                id: 4,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+                  model: CODEX_TEST_MODEL_SELECTION.model,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "resumed",
+              frame: { id: 4, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 }, model: CODEX_TEST_MODEL_SELECTION.model, modelProvider: "openai", serviceTier: null } },
+            },
+''',1)
+a='''        `thread ${nativeThreadId} already has an active writer`,
+      );
+'''
+assert a in b
+b=b.replace(a,a+'''      const again = yield* harness.runtime.resumeThread({
+        providerThread: harness.providerThread,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      assert.equal(again.nativeThreadRef?.nativeId, nativeThreadId);
+''',1)
+s=s[:i]+b+s[j:]
+open(p,'w').write(s)
+p='/home/user/wt/wakeups/apps/server/src/orchestration-v2/ProviderSessionManager.ts'
+s=open(p).read()
+a='''                    cause.cause.threadId === threadId)
+                )'''
+assert a in s
+s=s.replace(a,'''                    cause.cause.threadId === threadId) ||
+                  cause._tag === "ProviderAdapterThreadInUseError"
+                )''')
+open(p,'w').write(s)

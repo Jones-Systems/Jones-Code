@@ -1,0 +1,29 @@
+import * as DateTime from "effect/DateTime"; import * as Effect from "effect/Effect"; import * as Layer from "effect/Layer"; import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient"; import * as NodeServices from "@effect/platform-node/NodeServices";
+const R = "/home/user/wt/core/apps/server"; const S = `${R}/src`;
+const Sqlite = await import(`${S}/persistence/Sqlite.ts`); const PS = await import(`${S}/orchestration-v2/ProjectionStore.ts`);
+const db = process.argv[2]!; const T: any = process.argv[3]!; const only = process.argv[4];
+const base = Layer.mergeAll(Sqlite.layerFromPath(db), NodeServices.layer).pipe(Layer.provideMerge(NodeServices.layer));
+const layer = PS.layer.pipe(Layer.provideMerge(base));
+await Effect.runPromise(Effect.gen(function* () {
+  const p: any = yield* PS.ProjectionStoreV2; const now = yield* DateTime.now;
+  const runs = (yield* p.getThreadRecords(T, ["runs"])).runs; const lastRun = runs.at(-1).id;
+  const cases: Record<string, () => Effect.Effect<any, any, any>> = {
+    getThread: () => p.getThread(T), getThreadShell: () => p.getThreadShell(T), getShellSnapshot: () => p.getShellSnapshot({ location: "active" }),
+    listActiveShellIndex: () => p.listActiveShellIndex?.() ?? p.listActiveShellIndex, settlementCandidates: () => p.getSettlementCandidates(),
+    settlementOne: () => p.getSettlementCandidates(T), awareness: () => p.getAgentAwarenessSnapshot(), awarenessOne: () => p.getAgentAwarenessSnapshot(T),
+    operatingCounts: () => p.getOperatingCountsCandidates(), limitCandidates: () => p.getLimitRecoveryCandidates({ now, autoResume: true, snooze: true }),
+    ...Object.fromEntries(["self-settlement", "planned-update-queued-runs", "queued-runs", "runtime", "restart-continuations", "subagent-results", "delegated-completions", "unread-steers"].map((k) => [`recovery:${k}`, () => p.getRecoveryThreadIds(k)])),
+    toolBoundaryWork: () => p.hasQueuedToolBoundaryWork(T, lastRun), heldQueued: () => p.getHeldQueuedRuns(T), canStart: () => p.canStartQueuedRun(T),
+    timelineTail: () => p.getTimelinePages(T, [{ tail: true, limit: 20, view: "messages" }]), timelineTwoTails: () => p.getTimelinePages(T, [{ tail: true, limit: 20, view: "messages" }, { tail: true, limit: 20, view: "activity" }]),
+    timelineAttachment: () => p.getTimelinePages(T, [{ limit: 20, view: "messages", attachmentId: "x" }]),
+    snapshotWindow: () => p.getThreadSnapshotWindow(T), fullProjection: () => p.getThreadProjection(T), runsOnly: () => p.getThreadRecords(T, ["runs"]),
+    remoteOpen: () => p.getOpenRemoteDelegatedTasks, liveCwds: () => p.getLiveSessionCwds(), prSnapshot: () => p.getPullRequestSnapshot(),
+  };
+  for (const [name, run] of Object.entries(cases)) {
+    if (only && !new RegExp(only).test(name)) continue;
+    const ms: number[] = []; let err: any; let gap = 0;
+    for (let i = 0; i < 4; i++) { let last = performance.now(); const t = setInterval(() => { const n = performance.now(); gap = Math.max(gap, n - last - 1); last = n; }, 1); const a = performance.now(); const x = yield* Effect.result(run() as any); ms.push(performance.now() - a); yield* Effect.sleep(2); clearInterval(t); if ((x as any)._tag === "Failure") err = String((x as any).failure).slice(0, 160); }
+    console.log(name.padEnd(36), "first", ms[0]!.toFixed(1).padStart(8), "median", ms.slice(1).sort((a, b) => a - b)[1]!.toFixed(1).padStart(8), "loopGap", gap.toFixed(0).padStart(6), err ?? "");
+  }
+}).pipe(Effect.provide(layer), Effect.scoped) as any);

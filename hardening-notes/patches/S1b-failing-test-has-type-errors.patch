@@ -1,0 +1,49 @@
+diff --git a/apps/server/src/jones/goals/continuity/readerAdmissionStart.testkit.ts b/apps/server/src/jones/goals/continuity/readerAdmissionStart.testkit.ts
+index 4dc08505b..7e21c6d67 100644
+--- a/apps/server/src/jones/goals/continuity/readerAdmissionStart.testkit.ts
++++ b/apps/server/src/jones/goals/continuity/readerAdmissionStart.testkit.ts
+@@ -19,6 +19,7 @@ import type * as GoalContinuity from "./GoalContinuity.ts";
+ export interface ReaderAdmissionHarnessInput {
+   readonly text: string;
+   readonly nativeResume?: "same" | "changed" | "missing";
++  readonly driver?: "claudeAgent";
+   readonly continuityRead?: GoalContinuity.GoalContinuity["Service"]["requirementFor"];
+   readonly turnStartRead?: () => Effect.Effect<void, ProjectionStoreReadError>;
+   readonly retireBeforeRevalidation?: boolean;
+@@ -116,6 +117,36 @@ export function registerReaderAdmissionStartTests<E extends Error>(
+       }),
+   );
+ 
++  it.effect("a goal checkpoint on a provider without recovery does not block its messages", () =>
++    Effect.gen(function* () {
++      let requirement: ContinuityRequirement = absent;
++      const harness = makeHarness({
++        text: "Continue",
++        nativeResume: "same",
++        driver: "claudeAgent",
++        continuityRead: () => Effect.suspend(() => Effect.succeed(requirement)),
++      });
++      const { thread, providerThreads } = harness.projection();
++      const provider = providerThreads[0]!;
++      requirement = {
++        outcome: "required",
++        owner: {
++          environmentId: "environment:mcp-test",
++          threadId: thread.id,
++          providerInstanceId: provider.providerInstanceId,
++          providerThreadId: provider.id,
++          driver: provider.driver,
++          nativeThreadId: provider.nativeThreadRef!.nativeId!,
++        } as import("@t3tools/contracts/jones/goalContinuity").ContinuityOwner,
++        target: { goalId: "goal", revision: "1", generation: "1", snapshotDigest: "a".repeat(64) },
++        gate: absent.gate,
++      };
++      yield* harness.start;
++      expect(harness.projection().turnItems.filter((item) => item.type === "error")).toEqual([]);
++      expect(harness.startRootRun).toHaveBeenCalledOnce();
++    }),
++  );
++
+   it.effect("exhausted continuity admission reports availability and never opens a provider", () =>
+     Effect.gen(function* () {
+       const harness = makeHarness({

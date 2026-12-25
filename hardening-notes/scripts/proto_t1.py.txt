@@ -1,0 +1,103 @@
+p='/home/user/wt/wakeups/apps/server/src/jones/conversationWorkspace/ConversationPolicy.ts'
+s=open(p).read()
+a='''      members?: readonly string[];
+    }) {
+      const rows = yield* sql<{
+        record: string;
+      }>`SELECT record FROM jones_conversation_handoffs WHERE thread_id=${input.threadId}`;
+      if (rows[0]) {
+        const record = yield* decodeHandoff(rows[0].record);
+        if (record.requestId !== input.requestId || record.request !== input.request)
+          return yield* new ConversationWorkspaceError({
+            threadId: input.threadId,
+            reason: "handoff_conflict",
+          });
+        return record;
+      }
+      const record: HandoffRecord = {
+        ...input,
+        members: input.members ?? [input.threadId],
+        revision: 0,
+'''
+assert a in s
+b='''      members?: readonly string[];
+      supersedes?: number | undefined;
+    }) {
+      const { supersedes, ...request } = input;
+      const rows = yield* sql<{
+        record: string;
+      }>`SELECT record FROM jones_conversation_handoffs WHERE thread_id=${input.threadId}`;
+      let revision = 0;
+      if (rows[0]) {
+        const record = yield* decodeHandoff(rows[0].record);
+        if (record.requestId === input.requestId && record.request === input.request) return record;
+        if (record.phase !== "reserved" || record.revision !== supersedes)
+          return yield* new ConversationWorkspaceError({
+            threadId: input.threadId,
+            reason: "handoff_conflict",
+          });
+        revision = record.revision + 1;
+        yield* sql`DELETE FROM jones_conversation_handoffs WHERE thread_id=${input.threadId}`;
+      }
+      const record: HandoffRecord = {
+        ...request,
+        members: input.members ?? [input.threadId],
+        revision,
+'''
+s=s.replace(a,b)
+open(p,'w').write(s)
+p='/home/user/wt/wakeups/apps/server/src/mcp/WorktreeMcpService.ts'
+s=open(p).read()
+a='''    const previous = yield* policy
+      .readHandoff(journalOwner)
+      .pipe(asOperationFailed("Unable to read handoff journal"));
+    if (previous !== null && (previous.requestId !== requestId || previous.request !== request))
+      return yield* failure('''
+assert a in s
+b='''    const recorded = yield* policy
+      .readHandoff(journalOwner)
+      .pipe(asOperationFailed("Unable to read handoff journal"));
+    const sameRequest =
+      recorded !== null && recorded.requestId === requestId && recorded.request === request;
+    const previous = sameRequest ? recorded : null;
+    if (recorded !== null && !sameRequest && recorded.phase !== "reserved")
+      return yield* failure('''
+s=s.replace(a,b)
+s=s.replace('''        const recorded = yield* policy
+          .snapshot(threadId)''','''        const snapshot = yield* policy
+          .snapshot(threadId)''').replace('''        commit = recorded.commit;
+        baseRef = recorded.baseRef;''','''        commit = snapshot.commit;
+        baseRef = snapshot.baseRef;''')
+a='''          startedFromOrigin,
+          members: yield* policy
+'''
+assert a in s
+s=s.replace(a,'''          startedFromOrigin,
+          supersedes: recorded?.revision,
+          members: yield* policy
+''')
+a='''          path: record.path,
+        })
+        .pipe(asOperationFailed("Checkout outcome must be reconciled before retry"));
+'''
+assert a in s
+s=s.replace(a,'''          path: record.path,
+        })
+        .pipe(
+          Effect.tapError(() =>
+            Effect.gen(function* () {
+              const left = yield* gitWorkflow.listRefs({
+                cwd: project.workspaceRoot,
+                query: input.branch,
+                refKind: "local",
+              });
+              if (left.refs.some((ref) => ref.name === input.branch && ref.isRemote !== true)) return;
+              if (NodeFSProto.existsSync(record.path)) return;
+              yield* step({ phase: "reserved" });
+            }).pipe(Effect.ignore),
+          ),
+          asOperationFailed("Checkout outcome must be reconciled before retry"),
+        );
+''')
+s='import * as NodeFSProto from "node:fs";\n'+s
+open(p,'w').write(s)

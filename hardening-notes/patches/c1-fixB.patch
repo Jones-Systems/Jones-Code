@@ -1,0 +1,32 @@
+diff --git a/apps/server/src/orchestration-v2/EventSink.ts b/apps/server/src/orchestration-v2/EventSink.ts
+index 4e628860b..17013cdb1 100644
+--- a/apps/server/src/orchestration-v2/EventSink.ts
++++ b/apps/server/src/orchestration-v2/EventSink.ts
+@@ -4278,15 +4278,24 @@ const layerBase: Layer.Layer<
+             FROM orchestration_events WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${input.threadId}
+               AND event_type LIKE 'thread.%' AND sequence < ${rows[0].sequence} AND json_type(payload_json, '$.runtimeMode') = 'text'
+             ORDER BY sequence DESC LIMIT 1`;
++              // Pruning can drop the mode change that preceded the birth. While the birth itself is
++              // kept, so is every later event: with no mode-bearing one, the modes never changed.
++              const later = yield* sql`SELECT 1 FROM orchestration_events
++            WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${input.threadId}
++              AND event_type LIKE 'thread.%' AND sequence > ${rows[0].sequence} AND json_type(payload_json, '$.runtimeMode') = 'text' LIMIT 1`;
++              const modes =
++                later.length === 0
++                  ? { runtime_mode: input.runtimeMode, interaction_mode: input.interactionMode }
++                  : settings[0];
+               births.set(
+                 runId,
+-                settings[0] === undefined
++                modes === undefined
+                   ? null
+                   : {
+                       sequence: rows[0].sequence,
+                       queuedToolBoundaryEligible: rows[0].eligible === 1,
+-                      runtimeMode: settings[0].runtime_mode,
+-                      interactionMode: settings[0].interaction_mode,
++                      runtimeMode: modes.runtime_mode,
++                      interactionMode: modes.interaction_mode,
+                     },
+               );
+             }

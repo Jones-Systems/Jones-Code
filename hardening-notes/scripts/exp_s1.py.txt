@@ -1,0 +1,23 @@
+p='/home/user/wt/wakeups/apps/server/src/jones/goals/continuity/GoalContinuity.test.ts'
+s=open(p).read()
+k=s.index('it.effect("authenticated owner repairs an idle source with no provider session or live run"')
+s=s[:k]+'''it.effect.each(["unresolved", "detached", "active-unresolved", "active-detached"] as const)(
+  "PROBE %s goal still holds the thread",
+  (state) =>
+    Effect.gen(function* () {
+      const { service, caller, snapshot } = yield* start;
+      const changed = applied(
+        yield* service.execute(caller, state.endsWith("unresolved")
+          ? { action: "checkpoint", clientRequestId: "x", expected: target(snapshot), patch: { unresolvedEffect: { operation: "set", effect: { id: "deploy", description: "Unknown deploy result" } } } }
+          : { action: "detach", clientRequestId: "x", expected: target(snapshot), reason: "Moved" }),
+      );
+      if (!state.startsWith("active"))
+        applied(yield* service.execute(caller, { action: "abandon", clientRequestId: "end", expected: target(changed), reason: "Stop", evidenceIds: ["start"] }));
+      const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId).pipe(Effect.result);
+      const refusal = requirement._tag === "Failure" ? `error:${requirement.failure.reason}` : continuityAdmissionRefusal(requirement.success, owner);
+      expect({ state, refusal }).toEqual({ state, refusal: expect.any(String) });
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
+);
+
+'''+s[k:]
+open(p,'w').write(s)

@@ -1,0 +1,56 @@
+p='/home/user/wt/wakeups/apps/server/src/jones/orchestration/OrphanedRunRecords.test.ts'
+s=open(p).read()
+k=s.index('it.layer(TestLayer)("startup recovery of records left open under ended runs", (it) => {')
+k2=s.index('\n',k)+1
+s=s[:k2]+'''    it.effect("PROBE unread steer and launch notice", () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const orchestrator = yield* ProbeOrchestrator.OrchestratorV2;
+        const alloc = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const out: any = {};
+        for (const leftover of [false, true]) {
+          const name = leftover ? "probe-leftover" : "probe-clean";
+          const f = singleRunThread(name, "completed", now);
+          const events: any[] = f.events.map((event: any) =>
+            leftover || event.payload.status !== "running"
+              ? event
+              : { ...event, payload: { ...event.payload, status: "completed", completedAt: now } },
+          );
+          const add = (id: string, text: string, notice: boolean, ordinal: number) => {
+            const messageId = MessageId.make(`${name}:${id}`);
+            const notification = { source: { kind: "system", launchedThreadId: ThreadId.make("child") }, threads: [], outcome: "completed", summary: "Launched thread completed" };
+            events.push({
+              id: EventId.make(`${name}:${id}:m`), type: "message.updated", threadId: f.threadId, runId: f.runId, nodeId: f.rootNodeId, occurredAt: now,
+              payload: { id: messageId, threadId: f.threadId, runId: f.runId, nodeId: f.rootNodeId, role: "user", text, attachments: [], streaming: false,
+                createdBy: notice ? "agent" : "user", creationSource: notice ? "server" : "web", createdAt: now, updatedAt: now, ...(notice ? { notification } : {}) },
+            });
+            events.push(Fixture.turnItemUpdated({
+              id: alloc.derive.userTurnItem({ messageId }), threadId: f.threadId, runId: f.runId, nodeId: f.rootNodeId, providerThreadId: f.providerThreadId,
+              providerTurnId: f.providerTurnId, nativeItemRef: null, parentItemId: null, title: null, startedAt: now, completedAt: null, updatedAt: now, ordinal, status: "pending",
+              ...(notice ? { type: "notification", ...notification } : { type: "user_message", messageId, createdBy: "user", creationSource: "web", inputIntent: "steer", text, attachments: [] }),
+            } as any));
+          };
+          add("steer", "Also check the docs", false, 5);
+          add("notice", "The thread you launched ended: completed.", true, 6);
+          yield* sink.write({ events });
+        }
+        yield* recovery.reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverDelegatedTasks;
+        for (const name of ["probe-clean", "probe-leftover"]) {
+          const { projection } = yield* statusesOf(ThreadId.make(`${name}:thread`));
+          out[name] = {
+            runs: projection.runs.map((run: any) => [run.status, run.queueHeld ?? null, projection.messages.find((m: any) => m.id === run.userMessageId)?.text ?? null]),
+            items: projection.turnItems.map((item: any) => [item.type, item.status, item.message ?? item.text ?? item.summary ?? null]),
+          };
+        }
+        const fs = yield* Effect.promise(() => import("node:fs"));
+        fs.writeFileSync(process.env.PROBE_OUT ?? "/tmp/claude-0/s/750297899680/scratchpad/wakeups/l2-probe.json", JSON.stringify(out, null, 1));
+      }),
+    );
+
+'''+s[k2:]
+s=s.replace('import * as VcsProcess from "../../vcs/VcsProcess.ts";','import * as VcsProcess from "../../vcs/VcsProcess.ts";\nimport * as ProbeOrchestrator from "../../orchestration-v2/Orchestrator.ts";',1)
+open(p,'w').write(s)

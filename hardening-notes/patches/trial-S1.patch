@@ -1,0 +1,67 @@
+diff --git a/apps/server/src/jones/goals/continuity/GoalContinuity.ts b/apps/server/src/jones/goals/continuity/GoalContinuity.ts
+index 4d20141c1..6109ce855 100644
+--- a/apps/server/src/jones/goals/continuity/GoalContinuity.ts
++++ b/apps/server/src/jones/goals/continuity/GoalContinuity.ts
+@@ -177,6 +177,10 @@ const compiledIs2 = Schema.is(GoalContinuityContract.ContinuityRequest);
+ const compiledIs3 = Schema.is(GoalContinuityContract.ContinuityRecoveryTransition);
+ const compiledIs4 = Schema.is(GoalContinuityContract.ContinuityDeliveryEvidence);
+ 
++/** An ended goal keeps its record but no longer governs its thread. */
++const isEnded = (record: Store.ContinuityRecord | null): record is null =>
++  record === null || ["complete", "abandoned"].includes(record.snapshot.status);
++
+ const make = Effect.gen(function* () {
+   const store = yield* Store.GoalContinuityStore;
+   const callers = new WeakSet<ContinuityCaller>();
+@@ -534,12 +538,10 @@ const make = Effect.gen(function* () {
+         // History wins even when the current pointer is detached, replaced or absent.
+         if (gate.outcome === "hold")
+           return { outcome: "hold", reason: gate.reason, gate, current } as const;
+-        if (record === null) return { outcome: "absent", gate } as const;
++        if (isEnded(record)) return { outcome: "absent", gate } as const;
+         yield* store.validateBinding(record.snapshot.owner);
+         if (record.snapshot.attachment.state === "detached")
+           return { outcome: "hold", reason: "detached", gate, current } as const;
+-        if (["complete", "abandoned"].includes(record.snapshot.status))
+-          return { outcome: "hold", reason: "terminal", gate, current } as const;
+         if (record.snapshot.unresolvedEffect !== null) return yield* fail("unresolved_effect");
+         return {
+           outcome: "required",
+@@ -961,7 +963,7 @@ const make = Effect.gen(function* () {
+         Effect.gen(function* () {
+           const owner = ownerOf(boundary.witness);
+           const record = yield* store.current(owner.environmentId, owner.threadId);
+-          if (record === null) {
++          if (isEnded(record)) {
+             const gate = yield* gateFor(owner);
+             return gate.outcome === "hold"
+               ? refused(gate.reason)
+@@ -1105,7 +1107,7 @@ const make = Effect.gen(function* () {
+         const owner = ownerOf(boundary.witness);
+         const record = yield* store.current(owner.environmentId, owner.threadId);
+         const gate = yield* gateFor(owner);
+-        if (record === null)
++        if (isEnded(record))
+           return gate.outcome === "hold"
+             ? ({ outcome: "hold", reason: gate.reason } as const)
+             : ({ outcome: "absent" } as const);
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+index 7285f83bc..acd38958a 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+@@ -1915,14 +1915,7 @@ export const layer: Layer.Layer<
+                     driver: admittedProvider.nativeThreadRef.driver,
+                     nativeThreadId: admittedProvider.nativeThreadRef.nativeId,
+                   };
+-            if (
+-              continuityAdmissionRefusal(requirement, owner) !== undefined ||
+-              (requirement.outcome === "required" &&
+-                continuityRecoveryCapability(
+-                  admittedProvider.driver,
+-                  admittedProvider.nativeThreadRef?.strength === "strong",
+-                ).turnStart === "unsupported")
+-            ) {
++            if (continuityAdmissionRefusal(requirement, owner) !== undefined) {
+               admissionRefusal = "continuity_held";
+               return yield* admissionError("Goal continuity delivery or native ownership is held.");
+             }

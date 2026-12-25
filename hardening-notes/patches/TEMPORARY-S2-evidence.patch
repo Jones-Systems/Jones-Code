@@ -1,0 +1,104 @@
+diff --git a/apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts b/apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts
+index acdf8efb4..27773b899 100644
+--- a/apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts
++++ b/apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts
+@@ -64,6 +64,7 @@ import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
+ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
++import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
+ import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+ import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+@@ -303,6 +304,64 @@ it.effect.each(["unclaimed start", "claimed start", "manual restart"] as const)(
+     }).pipe(Effect.provide(layerTest)),
+ );
+ 
++it.effect(
++  "a linked task Stop is confirmed for a run that a server restart ended",
++  () =>
++    Effect.gen(function* () {
++      const orchestrator = yield* Orchestrator.OrchestratorV2;
++      const sink = yield* EventSink.EventSinkV2;
++      const threadId = ThreadId.make("thread:owned-stop:restart");
++      yield* createWatchingThread(threadId, 31);
++      yield* send(threadId, "original", "start_immediately");
++      const projection = yield* orchestrator.getThreadProjection(threadId);
++      const run = projection.runs[0]!;
++      const attempt = projection.attempts[0]!;
++      const now = yield* DateTime.now;
++      const providerTurnId = ProviderTurnId.make("turn:owned-stop:restart");
++      const running = { status: "running" as const, startedAt: now };
++      const base = { threadId, runId: run.id, occurredAt: now };
++      yield* sink.write({
++        events: [
++          { type: "run.updated", payload: { ...run, ...running } },
++          { type: "run-attempt.updated", payload: { ...attempt, ...running, providerTurnId } },
++          {
++            type: "provider-turn.updated",
++            payload: {
++              ...running,
++              id: providerTurnId,
++              providerThreadId: attempt.providerThreadId,
++              runAttemptId: attempt.id,
++              nodeId: attempt.rootNodeId,
++              nativeTurnRef: null,
++              ordinal: 1,
++              completedAt: null,
++            },
++          },
++        ].map(
++          (event, index) =>
++            ({
++              ...base,
++              ...event,
++              id: EventId.make(`event:${threadId}:${index}`),
++            }) as OrchestrationV2DomainEvent,
++        ),
++      });
++      const commandId = CommandId.make(`command:${threadId}:stop`);
++      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
++      yield* orchestrator.dispatch({ type: "thread.stop", threadId, commandId }).pipe(
++        Effect.provideService(ScopedTaskStop, {
++          kind: "linked",
++          originalRunId: run.id,
++          verify: () => Effect.succeed(true),
++        }),
++      );
++      const ended = yield* orchestrator.getThreadProjection(threadId);
++      assert.notInclude(["running", "starting"], ended.runs[0]!.status);
++      const store = makeTaskStopStore(yield* SqlClient.SqlClient);
++      assert.isTrue(yield* store.confirmed(threadId, commandId));
++    }).pipe(Effect.provide(layerTest)),
++);
++
+ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
+   "task Stop requires a closed Cursor shell roster and handles %s",
+   (outcome) =>
+diff --git a/apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts b/apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts
+index 686d39846..813986fca 100644
+--- a/apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts
++++ b/apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts
+@@ -94,6 +94,22 @@ it.effect("closing the owning scope during backoff never re-arms the operation",
+   }),
+ );
+ 
++it.effect("a new Stop is not held back by another task's Stop that never confirms", () =>
++  Effect.gen(function* () {
++    const gate = yield* makeStopContactGate;
++    yield* gate
++      .guard("environment-box", Effect.fail("still owed"), () => true)
++      .pipe(Effect.retry({ while: () => true }), Effect.forkChild);
++    yield* TestClock.adjust("20 minutes");
++    const requested = yield* Clock.currentTimeMillis;
++    const sent = yield* gate
++      .guard("environment-box", Clock.currentTimeMillis, () => true)
++      .pipe(Effect.forkChild);
++    yield* TestClock.adjust("10 minutes");
++    expect((yield* Fiber.join(sent)) - requested).toBe(0);
++  }),
++);
++
+ it.effect("owed Stops to one environment back off across tasks and re-activations", () =>
+   Effect.gen(function* () {
+     const gate = yield* makeStopContactGate;

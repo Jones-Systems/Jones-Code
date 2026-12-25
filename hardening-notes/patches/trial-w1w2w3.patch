@@ -1,0 +1,78 @@
+diff --git a/apps/server/src/jones/threadResultDependencies/DependencyReactor.ts b/apps/server/src/jones/threadResultDependencies/DependencyReactor.ts
+index 0e606f8cb..9cb5a584e 100644
+--- a/apps/server/src/jones/threadResultDependencies/DependencyReactor.ts
++++ b/apps/server/src/jones/threadResultDependencies/DependencyReactor.ts
+@@ -335,7 +335,15 @@ const make = Effect.gen(function* () {
+       const reconcileAll = untilReconciled(
+         "all",
+         "Dependency recovery failed; retrying",
+-        reconcile(),
++        Effect.gen(function* () {
++          for (const hold of yield* store.wakes.armed()) {
++            const open = Option.isSome(probe)
++              ? yield* probe.value.open(hold.waiter_thread_id)
++              : false;
++            yield* mutate(store.wakes.finishArming(hold, open));
++          }
++          yield* reconcile();
++        }),
+       );
+       // Run a subscriber for the life of the startup scope. If it ends or fails, back off and
+       // resubscribe, then reconcile everything once so changes made while it was down are seen.
+diff --git a/apps/server/src/jones/threadResultDependencies/RequestWatch.ts b/apps/server/src/jones/threadResultDependencies/RequestWatch.ts
+index b3e166be3..0b0663361 100644
+--- a/apps/server/src/jones/threadResultDependencies/RequestWatch.ts
++++ b/apps/server/src/jones/threadResultDependencies/RequestWatch.ts
+@@ -58,7 +58,7 @@ const make = Effect.gen(function* () {
+             });
+           // The Jones subscription precedes all reads; event replay starts at a captured cursor.
+           const subscription = yield* changes.subscribe;
+-          const triggers = yield* Queue.unbounded<void>();
++          const triggers = yield* Queue.sliding<void, Orchestrator.OrchestratorV2Error>(1);
+           yield* Stream.fromSubscription(subscription).pipe(
+             Stream.runForEach(() => Queue.offer(triggers, undefined)),
+             Effect.forkScoped,
+@@ -86,7 +86,14 @@ const make = Effect.gen(function* () {
+               yield* orchestrator
+                 .streamStoredEventsFrom({ threadId: target, afterSequence: cursor })
+                 .pipe(
++                  Stream.filter(
++                    ({ event }) =>
++                      event.type !== "node.updated" &&
++                      event.type !== "turn-item.updated" &&
++                      (event.type !== "message.updated" || event.payload.role === "user"),
++                  ),
+                   Stream.runForEach(() => Queue.offer(triggers, undefined)),
++                  Effect.catch((error) => Queue.fail(triggers, error)),
+                   Effect.forkScoped,
+                 );
+               // The first request read may have preceded subscription; repeat it below.
+diff --git a/apps/server/src/jones/threadResultDependencies/WakeObligations.ts b/apps/server/src/jones/threadResultDependencies/WakeObligations.ts
+index ffaef8143..4396d882b 100644
+--- a/apps/server/src/jones/threadResultDependencies/WakeObligations.ts
++++ b/apps/server/src/jones/threadResultDependencies/WakeObligations.ts
+@@ -154,6 +154,17 @@ export function makeWakeObligations(sql: SqlClient.SqlClient, tables: JonesTable
+     }>`SELECT dependency_id,generation,release_sequence
+       FROM jones_peer_wake_holds WHERE release_event_id = ${eventId} AND state = 'armed'`;
+   });
++  const armed = Effect.fn("WakeObligations.armed")(function* () {
++    if (!(yield* available)) return [];
++    return yield* sql<{
++      dependency_id: string;
++      generation: number;
++      release_sequence: number;
++      waiter_thread_id: ThreadId;
++    }>`SELECT h.dependency_id,h.generation,h.release_sequence,d.waiter_thread_id
++      FROM jones_peer_wake_holds h JOIN jones_thread_result_dependencies d ON d.dependency_id = h.dependency_id
++      WHERE h.state = 'armed'`;
++  });
+   const finishArming = Effect.fn("WakeObligations.finishArming")(function* (
+     hold: { dependency_id: string; generation: number; release_sequence: number },
+     open: boolean,
+@@ -176,5 +187,5 @@ export function makeWakeObligations(sql: SqlClient.SqlClient, tables: JonesTable
+     yield* sql`UPDATE jones_peer_wake_holds SET state = 'void' WHERE dependency_id IN
+       (SELECT dependency_id FROM jones_thread_result_dependencies WHERE waiter_thread_id = ${threadId} AND state = 'released')`;
+   });
+-  return { available, holdState, bind, certified, events, armedBy, finishArming, voidReleased };
++  return { available, holdState, bind, certified, events, armedBy, armed, finishArming, voidReleased };
+ }

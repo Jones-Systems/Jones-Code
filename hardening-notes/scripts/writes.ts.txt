@@ -1,0 +1,23 @@
+import * as DateTime from "effect/DateTime"; import * as Effect from "effect/Effect"; import * as Layer from "effect/Layer"; import * as SqlClient from "effect/sql/SqlClient"; import * as NodeServices from "@effect/platform-node/NodeServices"; import * as NodeSqlite from "node:sqlite"; 
+const R = "/home/user/wt/core/apps/server"; const S = `${R}/src`;
+const counts = new Map<string, { n: number; ms: number }>(); const norm = (s: string) => s.replace(/\s+/g, " ").slice(0, 170);
+const track = (sqlText: string, f: () => any) => { const a = performance.now(); try { return f(); } finally { const c = counts.get(norm(sqlText)) ?? { n: 0, ms: 0 }; c.n++; c.ms += performance.now() - a; counts.set(norm(sqlText), c); } };
+const P = NodeSqlite.StatementSync.prototype as any; for (const m of ["all", "run", "get"]) { const o = P[m]; P[m] = function (...a: any[]) { return track(this.sourceSQL, () => o.apply(this, a)); }; }
+const Sqlite = await import(`${S}/persistence/Sqlite.ts`); const F = await import(`${R}/testkit/PersistenceFixtures.ts`);
+const EventStore = await import(`${S}/orchestration-v2/EventStore.ts`); const PS = await import(`${S}/orchestration-v2/ProjectionStore.ts`); const Sink = await import(`${S}/orchestration-v2/EventSink.ts`);
+const base = Layer.mergeAll(Sqlite.layerFromPath(process.argv[2]!), NodeServices.layer).pipe(Layer.provideMerge(NodeServices.layer));
+const stores = Layer.mergeAll(EventStore.layer, PS.layer).pipe(Layer.provideMerge(base)); const layer = Sink.layer.pipe(Layer.provideMerge(stores));
+const T: any = process.argv[3]!; const N = 200; const tag = Date.now();
+await Effect.runPromise(Effect.gen(function* () {
+  const sink: any = yield* Sink.EventSinkV2; const p: any = yield* PS.ProjectionStoreV2; const now = yield* DateTime.now;
+  const run = (yield* p.getThreadRecords(T, ["runs"])).runs.at(-1); const thread = yield* p.getThread(T); const pt = (yield* p.getThreadRecords(T, ["providerThreads"])).providerThreads[0];
+  const node = F.makeNode(T, `${run.id}:n:0`, now, { runId: run.id, rootNodeId: run.rootNodeId, parentNodeId: run.rootNodeId, kind: "tool_call", status: "completed" });
+  const itemPayload = { id: `${run.id}:i:0`, threadId: T, runId: run.id, nodeId: node.id, providerThreadId: pt?.id ?? null, providerTurnId: null, nativeItemRef: null, parentItemId: null, status: "completed", title: null, startedAt: now, completedAt: now, updatedAt: now, ordinal: 900001, type: "command_execution", input: "rg foo src", output: "line\n".repeat(200), exitCode: 0 };
+  const kinds: Record<string, (i: number) => any> = {
+    "turn-item.updated": (i) => F.turnItemUpdatedEvent(`${tag}:ti:${i}`, itemPayload), "node.updated": (i) => F.nodeUpdatedEvent(`${tag}:n:${i}`, node), "run.updated": (i) => F.runEvent(`${tag}:r:${i}`, "run.updated", run),
+    ...(pt ? { "provider-thread.updated": (i: number) => F.providerThreadUpdatedEvent(`${tag}:p:${i}`, { ...pt, updatedAt: now }) } : {}), "thread.metadata-updated": (i) => ({ id: `${tag}:t:${i}`, type: "thread.metadata-updated", threadId: T, occurredAt: now, payload: thread }),
+  };
+  for (const [k, f] of Object.entries(kinds)) { yield* sink.write({ events: [f(-1)] }); counts.clear(); const a = performance.now(); for (let i = 0; i < N; i++) yield* sink.write({ events: [f(i)] }); const ms = performance.now() - a;
+    const total = [...counts.values()].reduce((x, c) => x + c.n, 0); console.log(`== ${k}: ${(ms / N).toFixed(2)} ms/write, ${(total / N).toFixed(1)} main-thread statements`);
+    for (const [s, c] of [...counts].sort((x, y) => y[1].ms - x[1].ms).slice(0, 5)) console.log(`   ${(c.ms / N).toFixed(3)} ms x${(c.n / N).toFixed(1)}  ${s}`); }
+}).pipe(Effect.provide(layer), Effect.scoped) as any);

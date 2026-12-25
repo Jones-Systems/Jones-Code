@@ -1,0 +1,33 @@
+
+it.live.each([[50], [500]])("bench messages=%s", ([count]) => {
+  const fixture = fixtureLayer();
+  return Effect.gen(function* () {
+    const f = yield* setup;
+    const message = (id: string, text: string, streaming: boolean) => ({
+      id: EventId.make(`ev:${id}:${text.length}`),
+      type: "message.updated" as const,
+      threadId,
+      runId: f.owner.id,
+      occurredAt: f.now,
+      payload: {
+        id: MessageId.make(id), threadId, runId: f.owner.id, nodeId: null, role: "assistant" as const, text,
+        attachments: [], streaming, createdBy: "agent" as const, creationSource: "provider" as const,
+        createdAt: f.now, updatedAt: f.now,
+      },
+    });
+    for (let i = 0; i < count!; i++)
+      yield* f.sink.write({ events: [message(`old-${i}`, "word ".repeat(200), false)] as never });
+    const run = (label: string, armed: boolean) => Effect.gen(function* () {
+      const cpu = process.cpuUsage(); const at = performance.now();
+      for (let i = 0; i < 200; i++)
+        yield* f.sink.write({ events: [message(`reply-${label}`, "x".repeat(i + 1), true)] as never });
+      const wall = performance.now() - at;
+      if (armed) for (let i = 0; i < 200; i++) yield* fixture.waitCapture;
+      const used = process.cpuUsage(cpu);
+      appendFileSync("/tmp/claude-0/s/750297899680/scratchpad/wakeups/w6.out", `messages=${count} ${label} events=200 writeWall=${wall.toFixed(0)} totalWall=${(performance.now() - at).toFixed(0)} cpuMs=${((used.user + used.system) / 1000).toFixed(0)}\n`);
+    });
+    yield* run("idle", false);
+    expect((yield* f.service.execute(scope, f.input)).reason).toBe("resume_armed_session_local_until_idle");
+    yield* run("armed", true);
+  }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+}, 120_000);

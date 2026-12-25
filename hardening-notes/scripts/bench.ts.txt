@@ -1,0 +1,54 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EventId, NodeId, RunId, ThreadId, TurnItemId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+const root = "/home/user/wt/tools/apps/server/";
+const Sqlite = await import(root + "src/persistence/Sqlite.ts");
+const ProjectionStore = await import(root + "src/orchestration-v2/ProjectionStore.ts");
+const EventStore = await import(root + "src/orchestration-v2/EventStore.ts");
+const F = await import(root + "testkit/PersistenceFixtures.ts");
+const db = Sqlite.layerMemory.pipe(Layer.provide(NodeServices.layer));
+const store = ProjectionStore.layer.pipe(Layer.provide(db), Layer.provide(NodeCrypto.layer));
+const layer = Layer.mergeAll(db, store, NodeServices.layer);
+const instanceId = ProviderInstanceId.make("codex");
+const driver = ProviderDriverKind.make("codex");
+const text = (n: number) => "lorem ipsum dolor sit amet ".repeat(Math.ceil(n / 27)).slice(0, n);
+const program = Effect.gen(function* () {
+  const p = yield* ProjectionStore.ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const now = yield* DateTime.now;
+  let seq = 0;
+  const apply = (event: any) => p.apply({ ...event, sequence: ++seq });
+  const time = (label: string, effect: any) => Effect.gen(function* () {
+    const runs: number[] = [];
+    let size = 0;
+    for (let i = 0; i < 7; i++) {
+      const t = performance.now();
+      const r = yield* effect;
+      runs.push(performance.now() - t);
+      size = JSON.stringify(r)?.length ?? 0;
+    }
+    runs.sort((a, b) => a - b);
+    console.log(label.padEnd(58), "median", runs[3]!.toFixed(1), "ms  max", runs[6]!.toFixed(1), "ms  bytes", size);
+  });
+  for (const count of [200, 1000, 3000]) {
+    const threadId = ThreadId.make(`thread:parent-${count}`);
+    yield* apply(F.threadCreatedEvent(`t-${count}`, F.makeThread(threadId, now), now));
+    yield* sql.withTransaction(Effect.gen(function* () {
+      for (let i = 0; i < count; i++) {
+        const id = NodeId.make(`node:delegated-task:${encodeURIComponent(`command:mcp:thread%3A${count}:delegate-task:lane-${i}`)}`);
+        yield* apply({ id: EventId.make(`sub-${count}-${i}`), type: "subagent.updated", threadId, nodeId: id, occurredAt: now, payload: {
+          id, threadId, runId: RunId.make(`run:${count}`), parentNodeId: NodeId.make("node:root"), origin: "app_owned", createdBy: "agent",
+          driver, providerInstanceId: instanceId, providerThreadId: null, childThreadId: ThreadId.make(`child-${count}-${i}`), nativeTaskRef: null,
+          prompt: text(3000), title: "Lane", model: "gpt", status: "completed", result: text(2000), startedAt: now, completedAt: now, updatedAt: now } });
+      }
+    }));
+    yield* time(`subagents of a parent with ${count} tasks (today)`, p.getThreadRecords(threadId, ["subagents"]));
+    yield* time(`  ids only`, sql`SELECT subagent_id FROM orchestration_v2_projection_subagents WHERE thread_id = ${threadId} AND subagent_id LIKE ${"%delegate-task%3Alane-x"}`);
+  }
+});
+await Effect.runPromise(program.pipe(Effect.provide(layer), Effect.scoped) as any).catch((e) => { console.error(e); process.exit(1); });

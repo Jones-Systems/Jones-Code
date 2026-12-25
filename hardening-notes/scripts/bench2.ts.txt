@@ -1,0 +1,53 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EventId, NodeId, RunId, ThreadId, TurnItemId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+const root = "/home/user/wt/tools/apps/server/";
+const Sqlite = await import(root + "src/persistence/Sqlite.ts");
+const ProjectionStore = await import(root + "src/orchestration-v2/ProjectionStore.ts");
+const EventStore = await import(root + "src/orchestration-v2/EventStore.ts");
+const F = await import(root + "testkit/PersistenceFixtures.ts");
+const db = Sqlite.layerMemory.pipe(Layer.provide(NodeServices.layer));
+const store = ProjectionStore.layer.pipe(Layer.provide(db), Layer.provide(NodeCrypto.layer));
+const layer = Layer.mergeAll(db, store, NodeServices.layer);
+const instanceId = ProviderInstanceId.make("codex");
+const driver = ProviderDriverKind.make("codex");
+const text = (n: number) => "lorem ipsum dolor sit amet ".repeat(Math.ceil(n / 27)).slice(0, n);
+const program = Effect.gen(function* () {
+  const p = yield* ProjectionStore.ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const now = yield* DateTime.now;
+  let seq = 0;
+  const apply = (event: any) => p.apply({ ...event, sequence: ++seq });
+  const time = (label: string, effect: any) => Effect.gen(function* () {
+    const runs: number[] = [];
+    let size = 0;
+    for (let i = 0; i < 7; i++) {
+      const t = performance.now();
+      const r = yield* effect;
+      runs.push(performance.now() - t);
+      size = JSON.stringify(r)?.length ?? 0;
+    }
+    runs.sort((a, b) => a - b);
+    console.log(label.padEnd(58), "median", runs[3]!.toFixed(1), "ms  max", runs[6]!.toFixed(1), "ms  bytes", size);
+  });
+  for (const count of [500, 3000, 10000]) {
+    const threadId = ThreadId.make(`thread:child-${count}`);
+    const runId = RunId.make(`run:child-${count}`);
+    yield* apply(F.threadCreatedEvent(`t-${count}`, F.makeThread(threadId, now), now));
+    yield* apply(F.runEvent(`r-${count}`, "run.created", F.makeRun(threadId, runId, now, {}), now));
+    yield* sql.withTransaction(Effect.gen(function* () {
+      for (let i = 1; i <= count; i++) {
+        const id = `item:${count}:${i}`;
+        yield* apply(F.turnItemUpdatedEvent(id, F.makeDynamicToolItem(threadId, TurnItemId.make(id), now, { ordinal: i, runId, toolName: "Bash", input: { command: text(300) }, output: text(1500) }), now));
+      }
+    }));
+    yield* time(`whole projection, ${count} tool calls (today)`, p.getThreadProjection(threadId));
+    yield* time(`  runs only`, p.getThreadRecords(threadId, ["runs"]));
+  }
+});
+await Effect.runPromise(program.pipe(Effect.provide(layer), Effect.scoped) as any).catch((e) => { console.error(e); process.exit(1); });
