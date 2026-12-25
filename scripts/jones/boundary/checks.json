@@ -3435,7 +3435,6 @@
         "apps/server/src/jones/workMode/WorkMode.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/jones/updates/desktopInstall.test.ts",
-        "apps/server/src/jones/cloud/shutdownBudget.test.ts",
         "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
         "apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts",
         "apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
@@ -3447,7 +3446,7 @@
       ],
       "commands": [
         "vp test run apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts -t \"resumes the original conversation with restart input\" --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/jones/updates/PlannedUpdateContinuity.test.ts apps/server/src/jones/updates/continuationPrompt.test.ts apps/server/src/jones/updates/launcherOperation.test.ts apps/server/src/jones/updates/operationHandoff.test.ts apps/server/src/jones/updates/plannedContinuityPolicy.test.ts apps/server/src/jones/updates/serverCapability.test.ts apps/server/src/jones/workMode/WorkMode.test.ts apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts apps/server/src/jones/updates/desktopInstall.test.ts apps/server/src/jones/cloud/shutdownBudget.test.ts apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
+        "vp test run apps/server/src/jones/updates/PlannedUpdateContinuity.test.ts apps/server/src/jones/updates/continuationPrompt.test.ts apps/server/src/jones/updates/launcherOperation.test.ts apps/server/src/jones/updates/operationHandoff.test.ts apps/server/src/jones/updates/plannedContinuityPolicy.test.ts apps/server/src/jones/updates/serverCapability.test.ts apps/server/src/jones/workMode/WorkMode.test.ts apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts apps/server/src/jones/updates/desktopInstall.test.ts apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
         "vp test run apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts apps/desktop/src/jones/updates/jonesNativePreparation.test.ts apps/desktop/src/backend/DesktopBackendManager.test.ts apps/desktop/src/updates/DesktopUpdates.test.ts apps/server/src/jones/updates/http.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/jones/orchestration-sync-8f712c20/FoundationPersistence.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -6616,6 +6615,7 @@
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
+        "apps/server/src/jones/cloud/runtimeStagingRetention.test.ts",
         "apps/server/src/jones/updates/installCopies.test.ts",
         "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "packages/contracts/src/settings.test.ts",
@@ -6623,7 +6623,7 @@
       ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/updates/install-retention.node-test.mjs",
-        "vp test run apps/desktop/src/jones/updates/installRetention.test.ts apps/desktop/src/jones/updates/installRetentionGc.test.ts apps/desktop/src/jones/updates/stagingJobs.test.ts apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts apps/server/src/jones/updates/installCopies.test.ts apps/server/src/jones/updates/installDoctorFindings.test.ts packages/contracts/src/settings.test.ts apps/server/src/serviceLauncher.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/desktop/src/jones/updates/installRetention.test.ts apps/desktop/src/jones/updates/installRetentionGc.test.ts apps/desktop/src/jones/updates/stagingJobs.test.ts apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts apps/server/src/jones/updates/installCopies.test.ts apps/server/src/jones/cloud/runtimeStagingRetention.test.ts apps/server/src/jones/updates/installDoctorFindings.test.ts packages/contracts/src/settings.test.ts apps/server/src/serviceLauncher.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/components/settings/StorageSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/contracts typecheck",
         "vp run --filter t3 typecheck",
