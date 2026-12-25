@@ -4137,6 +4137,7 @@
     "apps/server-swap-cli/files.cjs": "jones-owned",
     "apps/server-swap-cli/fleet.cjs": "jones-owned",
     "apps/server-swap-cli/fleet.test.cjs": "jones-owned",
+    "apps/server-swap-cli/moves.cjs": "jones-owned",
     "apps/server-swap-cli/native.cjs": "jones-owned",
     "apps/server-swap-cli/native.test.cjs": "jones-owned",
     "apps/server-swap-cli/package.json": "jones-owned",
