@@ -20,6 +20,7 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import type { PrivateSignInControl } from "~/jones/previewPrivacy/usePrivateSignIn";
 
 const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
   value: DesktopPreviewColorScheme;
@@ -54,6 +55,8 @@ interface Props {
   profileLabel: ReactNode;
   findShortcutLabel?: string | null;
   move?: { readonly label: string; readonly onMove: () => void };
+  /** Jones: null where a tab cannot be private. */
+  privateSignIn?: PrivateSignInControl | null;
 }
 
 const MenuTriggerButton = () => {
@@ -89,6 +92,7 @@ export function PreviewMoreMenu({
   profileLabel,
   findShortcutLabel,
   move,
+  privateSignIn,
 }: Props) {
   const gt = useGT();
   const m = useMessages();
@@ -102,6 +106,14 @@ export function PreviewMoreMenu({
           <MenuItem onClick={actions.find} disabled={disabled}>
             <T>Find on page</T>
             {findShortcutLabel ? <MenuShortcut>{findShortcutLabel}</MenuShortcut> : null}
+          </MenuItem>
+        ) : null}
+        {privateSignIn ? (
+          <MenuItem
+            onClick={() => privateSignIn.set(!privateSignIn.active)}
+            disabled={disabled || privateSignIn.busy}
+          >
+            {privateSignIn.active ? gt`End private sign-in` : gt`Sign in privately`}
           </MenuItem>
         ) : null}
         <MenuItem onClick={actions.hardReload} disabled={disabled}>
