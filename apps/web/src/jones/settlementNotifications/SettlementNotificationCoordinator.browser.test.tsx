@@ -52,6 +52,7 @@ const state = vi.hoisted(() => ({
   lookupMetadata: vi.fn(),
   environmentIds: [] as EnvironmentId[],
   shellAtom: null as Atom.Atom<EnvironmentShellState> | null,
+  shellAtoms: new Map<EnvironmentId, Atom.Atom<EnvironmentShellState>>(),
   familyAtom: null as Atom.Atom<FamilyResult> | null,
   resolveOrigins:
     vi.fn<
@@ -69,7 +70,11 @@ vi.mock(import("../../state/shell"), async (original) => {
   const actual = await original();
   return {
     ...actual,
-    environmentShell: { ...actual.environmentShell, stateValueAtom: () => state.shellAtom! },
+    environmentShell: {
+      ...actual.environmentShell,
+      stateValueAtom: (environmentId: EnvironmentId) =>
+        state.shellAtoms.get(environmentId) ?? state.shellAtom!,
+    },
   };
 });
 vi.mock(import("../../state/threads"), async (original) => {
@@ -330,6 +335,7 @@ async function setupTest(): Promise<AsyncDisposable> {
     state.threadMetadata = {};
     state.environmentIds = [];
     state.shellAtom = null;
+    state.shellAtoms.clear();
     state.familyAtom = Atom.make(AsyncResult.initial());
     state.resolveOrigins.mockReset();
     const store = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
@@ -370,6 +376,59 @@ describe("persistent settlement notification", () => {
     });
     expect(state.controller!.getSnapshot().visible[0]?.threadGone).toBe(true);
     expect(state.controller!.getSnapshot().visible).toHaveLength(1);
+  });
+
+  it("drains cross-environment shell updates triggered synchronously during controller.observe", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const store = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+    await store.saveInbox(inbox([entry("thread-a", envA), entry("thread-b", envB)]));
+    state.controller = createSettlementNotificationController({ store });
+    state.environmentIds = [envA, envB];
+    const shellAtomA = Atom.make(shell(1, [thread("thread-a", 100, { title: "Thread thread-a" })]));
+    const shellAtomB = Atom.make(shell(1, [thread("thread-b", 100, { title: "Thread thread-b" })]));
+    state.shellAtoms.set(envA, shellAtomA);
+    state.shellAtoms.set(envB, shellAtomB);
+
+    let triggered = false;
+    const unsubscribe = state.controller.subscribe(() => {
+      if (triggered) return;
+      if (
+        state
+          .controller!.getSnapshot()
+          .visible.some((row) => row.threadId === "thread-a" && row.title === "Updated A")
+      ) {
+        triggered = true;
+        registry.set(shellAtomB, shell(2, [thread("thread-b", 100, { title: "Updated B" })]));
+      }
+    });
+
+    try {
+      await render();
+      await act(async () => {
+        await state.controller!.flush();
+      });
+      await act(async () => {
+        registry.set(shellAtomA, shell(2, [thread("thread-a", 100, { title: "Updated A" })]));
+      });
+      await act(async () => {
+        await state.controller!.flush();
+      });
+      expect(triggered).toBe(true);
+      expect(
+        state.controller
+          .getSnapshot()
+          .visible.map((row) => [row.threadId, row.title])
+          .sort(([left], [right]) => left!.localeCompare(right!)),
+      ).toEqual([
+        ["thread-a", "Updated A"],
+        ["thread-b", "Updated B"],
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("hides and dismisses omitted subagent notices from familyAtom without re-entrancy errors in live and cached shells", async () => {

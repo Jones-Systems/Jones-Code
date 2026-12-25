@@ -13,6 +13,7 @@ import { environmentShell } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { getSettlementNotificationController } from "./controller";
 import { isRenderedToastLimited } from "./renderedToastLimit";
 import {
@@ -68,6 +69,142 @@ const notificationFamiliesAtom = Atom.family((key: string) => {
   );
 });
 
+type SettlementEnvironmentObserver = {
+  observe: () => void;
+  syncFamiliesSubscription: () => void;
+  dispose: () => void;
+};
+
+function observeSettlementEnvironments({
+  controller,
+  registry,
+  ids,
+}: {
+  controller: ReturnType<typeof getSettlementNotificationController>;
+  registry: AtomRegistry.AtomRegistry;
+  ids: readonly EnvironmentId[];
+}): (() => void) | undefined {
+  controller.noteCatalog(ids);
+  if (ids.length === 0) return;
+
+  let disposed = false;
+  let observing = false;
+  let draining = false;
+  let syncQueued = false;
+  const pendingObservers = new Set<SettlementEnvironmentObserver>();
+
+  const drainPendingObservers = () => {
+    if (draining) return;
+    draining = true;
+    try {
+      while (!disposed && !observing && pendingObservers.size > 0) {
+        const next = pendingObservers.values().next().value;
+        if (next === undefined) break;
+        pendingObservers.delete(next);
+        next.observe();
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  const observers: SettlementEnvironmentObserver[] = ids.map((environmentId) => {
+    const stateAtom = environmentShell.stateValueAtom(environmentId);
+    const resolveOrigins: SettlementOriginResolver = (arrivals) =>
+      resolveSettlementOrigins(environmentId, arrivals);
+    let familyKey = "";
+    let familiesAtom: Atom.Atom<ReadonlyArray<SettlementThreadFamilyEvidence>> =
+      EMPTY_FAMILIES_ATOM;
+    let stopFamilies: (() => void) | null = null;
+    let stopState: () => void = () => {};
+    let lastState: Atom.Type<typeof stateAtom> | undefined;
+    let lastFamilies: ReadonlyArray<SettlementThreadFamilyEvidence> | undefined;
+
+    const observe = () => {
+      if (disposed) return;
+      if (observing) {
+        pendingObservers.add(observer);
+        return;
+      }
+      pendingObservers.delete(observer);
+      const state = registry.get(stateAtom);
+      const families =
+        familiesAtom === EMPTY_FAMILIES_ATOM ? EMPTY_FAMILIES : registry.get(familiesAtom);
+      if (state === lastState && families === lastFamilies) return;
+      lastState = state;
+      lastFamilies = families;
+      observing = true;
+      try {
+        controller.observe(environmentId, state, { resolveOrigins, families });
+      } finally {
+        observing = false;
+      }
+      syncFamiliesSubscription();
+      drainPendingObservers();
+    };
+
+    const syncFamiliesSubscription = () => {
+      if (disposed) return;
+      const threadIds = controller.getTrackedThreadIds(environmentId);
+      const nextKey = threadIds.length === 0 ? "" : JSON.stringify([environmentId, threadIds]);
+      if (nextKey === familyKey) return;
+      stopFamilies?.();
+      stopFamilies = null;
+      familyKey = nextKey;
+      familiesAtom = nextKey === "" ? EMPTY_FAMILIES_ATOM : notificationFamiliesAtom(nextKey);
+      if (familiesAtom !== EMPTY_FAMILIES_ATOM) {
+        stopFamilies = registry.subscribe(familiesAtom, observe);
+      }
+      observe();
+    };
+
+    const observer: SettlementEnvironmentObserver = {
+      observe,
+      syncFamiliesSubscription,
+      dispose() {
+        stopFamilies?.();
+        stopFamilies = null;
+        stopState();
+      },
+    };
+
+    stopState = registry.subscribe(stateAtom, observe);
+
+    return observer;
+  });
+
+  const scheduleSync = () => {
+    if (disposed || syncQueued) return;
+    syncQueued = true;
+    queueMicrotask(() => {
+      syncQueued = false;
+      if (disposed) return;
+      for (const observer of observers) observer.syncFamiliesSubscription();
+    });
+  };
+
+  const stopController = controller.subscribe(() => {
+    if (disposed) return;
+    if (observing) {
+      scheduleSync();
+      return;
+    }
+    for (const observer of observers) observer.syncFamiliesSubscription();
+  });
+
+  for (const observer of observers) {
+    observer.syncFamiliesSubscription();
+    observer.observe();
+  }
+
+  return () => {
+    disposed = true;
+    pendingObservers.clear();
+    stopController();
+    for (const observer of observers) observer.dispose();
+  };
+}
+
 export function SettlementNotificationCoordinator() {
   const controller = getSettlementNotificationController();
   const registry = useContext(RegistryContext);
@@ -91,107 +228,7 @@ export function SettlementNotificationCoordinator() {
   useEffect(() => {
     const ids =
       environmentIdsKey.length === 0 ? [] : (environmentIdsKey.split("\0") as EnvironmentId[]);
-    controller.noteCatalog(ids);
-    if (ids.length === 0) return;
-
-    let disposed = false;
-    let observing = false;
-    let syncQueued = false;
-
-    const observers = ids.map((environmentId) => {
-      const stateAtom = environmentShell.stateValueAtom(environmentId);
-      const resolveOrigins: SettlementOriginResolver = (arrivals) =>
-        resolveSettlementOrigins(environmentId, arrivals);
-      let familyKey = "";
-      let familiesAtom: Atom.Atom<ReadonlyArray<SettlementThreadFamilyEvidence>> =
-        EMPTY_FAMILIES_ATOM;
-      let stopFamilies: (() => void) | null = null;
-      let lastState: Atom.Type<typeof stateAtom> | undefined;
-      let lastFamilies: ReadonlyArray<SettlementThreadFamilyEvidence> | undefined;
-      let pendingObserve = false;
-
-      const observe = () => {
-        if (disposed) return;
-        if (observing) {
-          pendingObserve = true;
-          return;
-        }
-        const state = registry.get(stateAtom);
-        const families =
-          familiesAtom === EMPTY_FAMILIES_ATOM ? EMPTY_FAMILIES : registry.get(familiesAtom);
-        if (state === lastState && families === lastFamilies) return;
-        lastState = state;
-        lastFamilies = families;
-        observing = true;
-        try {
-          controller.observe(environmentId, state, { resolveOrigins, families });
-        } finally {
-          observing = false;
-        }
-        syncFamiliesSubscription();
-        if (pendingObserve && !disposed) {
-          pendingObserve = false;
-          observe();
-        }
-      };
-
-      const syncFamiliesSubscription = () => {
-        if (disposed) return;
-        const threadIds = controller.getTrackedThreadIds(environmentId);
-        const nextKey = threadIds.length === 0 ? "" : JSON.stringify([environmentId, threadIds]);
-        if (nextKey === familyKey) return;
-        stopFamilies?.();
-        stopFamilies = null;
-        familyKey = nextKey;
-        familiesAtom = nextKey === "" ? EMPTY_FAMILIES_ATOM : notificationFamiliesAtom(nextKey);
-        if (familiesAtom !== EMPTY_FAMILIES_ATOM) {
-          stopFamilies = registry.subscribe(familiesAtom, observe);
-        }
-        observe();
-      };
-
-      const stopState = registry.subscribe(stateAtom, observe);
-
-      return {
-        observe,
-        syncFamiliesSubscription,
-        dispose() {
-          stopFamilies?.();
-          stopFamilies = null;
-          stopState();
-        },
-      };
-    });
-
-    const scheduleSync = () => {
-      if (disposed || syncQueued) return;
-      syncQueued = true;
-      queueMicrotask(() => {
-        syncQueued = false;
-        if (disposed) return;
-        for (const observer of observers) observer.syncFamiliesSubscription();
-      });
-    };
-
-    const stopController = controller.subscribe(() => {
-      if (disposed) return;
-      if (observing) {
-        scheduleSync();
-        return;
-      }
-      for (const observer of observers) observer.syncFamiliesSubscription();
-    });
-
-    for (const observer of observers) {
-      observer.syncFamiliesSubscription();
-      observer.observe();
-    }
-
-    return () => {
-      disposed = true;
-      stopController();
-      for (const observer of observers) observer.dispose();
-    };
+    return observeSettlementEnvironments({ controller, registry, ids });
   }, [controller, registry, environmentIdsKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the settlement controller subscription and close its toast when the mounted coordinator retires.
