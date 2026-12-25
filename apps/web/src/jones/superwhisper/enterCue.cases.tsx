@@ -17,7 +17,8 @@ import { bridgeFixture } from "./superwhisperTestFixtures";
 
 const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
 const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, sent, visible } = enter;
-const clickedButton = /^Enter was still on a button you clicked\./;
+const clickedButton = /^A button had focus, so Enter did nothing\./;
+const alreadyRecording = /^This thread already has a recording\. Once its transcript arrives/;
 const failing = () => vi.fn<enter.Detect>(async () => Promise.reject(new Error("Unreadable")));
 const stalling = () => vi.fn<enter.Detect>(() => new Promise(() => {}));
 
@@ -122,7 +123,7 @@ it.each<[string, string | RegExp, FakeThread, enter.Go, string?]>([
   ],
   [
     "in the message box while a question records",
-    /^This thread already has a recording\./,
+    alreadyRecording,
     newThread(single(1)),
     async (app) => {
       await inAnswer();
@@ -137,6 +138,45 @@ it.each<[string, string | RegExp, FakeThread, enter.Go, string?]>([
   await using app = await openRecording([thread]);
   await go(app);
   await enter.expectEnter(app, arms ? [arms] : [], { notice });
+});
+
+/** Moves the open thread's capture on, as the desktop reports it. */
+const advance = (state: "bound" | "stabilizing" | "delivering") =>
+  act(() => {
+    const [arm] = Object.values(useSuperwhisperStore.getState().armsById);
+    useSuperwhisperStore.getState().upsertArm({ ...arm!, state });
+  });
+
+it.each([
+  ["in the message box", inComposer, "bound"],
+  ["in the message box", inComposer, "stabilizing"],
+  ["on the messages", onMessages, "delivering"],
+] as const)(
+  "Enter %s for a second recording says the first is still there (%s, %s)",
+  async (_place, go, state) => {
+    await using app = await openRecording([newThread()]);
+    await inComposer();
+    await pressEnter();
+    await visible(enter.waiting());
+    await advance(state);
+    await go(app);
+    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording });
+  },
+);
+
+it("once the recording has ended, Enter presses a clicked button and never resumes", async () => {
+  const detect = enter.recording();
+  await using app = await openRecording([enter.interruptedThread()], detect);
+  await enter.atResume();
+  await pressEnter();
+  await visible(enter.waiting());
+  await advance("stabilizing");
+  detect.mockImplementation(enter.noRecording());
+  await enter.expectEnter(app, ["thread"]);
+  await app.clickBeside();
+  await pressEnter();
+  await visible(button("Clicked 2"));
+  expect(enter.state()).toMatchObject({ sent: [], notices: 0 });
 });
 
 const toSend = () =>

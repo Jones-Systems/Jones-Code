@@ -271,8 +271,10 @@ The mic and waveform use the same idle styling, and Send uses the theme color. I
 [synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
 click **Consume Superwhisper recording** with setup pending. Expect a red
 **Starting…** button, then **Waiting…** when the desktop announces the capture.
-Click again during either state, recording or post-processing. Cancellation
-should restore the waveform without sending, even after a delayed setup reply.
+Click again during either state or while recording. Cancellation should restore
+the waveform without sending, even after a delayed setup reply. At
+**Post-processing…** a click stops the transcript from being sent, and a notice
+says that the recording is still in Superwhisper.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
 A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
 transcribe it again; the second transcript is sent, or the first if none comes.
@@ -284,6 +286,17 @@ an earlier recording is still being transcribed.
 After a cancelled or expired capture, starting another one takes the same recording
 again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
+
+If Jones Code closes before a transcript arrives, the next start shows a notice
+that links to the thread and stays until it is dismissed. It also says when the
+text was left in the draft or may not have been sent. The
+[capture records](../../apps/web/src/jones/superwhisper/captureRecords.ts) behind it hold
+no transcript text, and they stop a window reload from adding a transcript twice.
+A reload during a send repeats only the transcript and leaves newer text in the draft.
+If you had sent or deleted the transcript yourself, nothing is sent and a notice says so.
+A transcript for an archived thread stays in that thread's draft. One for a deleted
+thread stays in Superwhisper only. A notice says so in both cases.
+
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
@@ -303,13 +316,15 @@ a capture, and a thread takes one at a time.
 
 If Enter cannot attach a running recording, it does nothing else and one
 [notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
-an approval is pending, the thread already has a recording, the mouse left focus
-on a button, a menu or dialog is open, the question is minimized, or the message
-box is not empty. If the check fails or takes over a second, the notice says so
-and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
+an approval is pending, the thread already has a recording, focus is on a button
+that no key moved it to, a menu or dialog is open, the question is minimized, or
+the message box is not empty. If the check fails or takes over a second, the
+notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
 including **Resume thread**, and shows nothing. Typed text, dictation and controls
 that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts
-as one press. A Mac without a Superwhisper recordings folder skips all of this.
+as one press. While a thread's recording is recorded or transcribed, which the
+desktop reports as one state, another Enter there shows the notice too. A Mac
+without a Superwhisper recordings folder skips all of this.
 
 After you pick an answer with the mouse, focus stays on an option. While a
 recording runs, Enter there records for the open question instead of picking.
