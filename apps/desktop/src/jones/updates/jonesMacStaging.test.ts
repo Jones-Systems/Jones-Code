@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Synthetic bundle integrity fixtures, never launches an app.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -97,6 +98,27 @@ describe("candidate startup gate qualification", () => {
       }
     }));
 });
+
+it("removes only its own partial file when the disk takes no more", () =>
+  withBundle(async (root) => {
+    const module = new URL("./jonesMacStagingChecks.ts", import.meta.url).href;
+    const write = (name: string) => {
+      const file = JSON.stringify(NodePath.join(root, name));
+      const script = `import(${JSON.stringify(module)})
+        .then((m) => m.writeJonesNativeFile(${file}, "x".repeat(20000), 0o600))
+        .catch((error) => console.log(error.code))`;
+      // The file size limit fails a real write part way, as a full disk does.
+      return NodeChildProcess.execFileSync(
+        "/bin/sh",
+        ["-c", 'ulimit -f 8; exec "$0" -e "$1"', process.execPath, script],
+        { encoding: "utf8" },
+      ).trim();
+    };
+    await NodeFSP.writeFile(NodePath.join(root, "earlier"), "earlier");
+    expect([write("new"), write("earlier")]).toEqual(["EFBIG", "EEXIST"]);
+    expect(await NodeFSP.readdir(root)).toEqual(["earlier"]);
+    expect(await NodeFSP.readFile(NodePath.join(root, "earlier"), "utf8")).toBe("earlier");
+  }));
 
 describe("native bundle integrity filesystem", () => {
   it("uses Node's filesystem without loading an Electron-only module outside Electron", () => {

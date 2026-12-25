@@ -26,6 +26,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { useClientSettings } from "../../hooks/useSettings";
 import { admissionCategory, admissionPresentation } from "./presentation";
+import { screeningFinding } from "./approvalCard";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
   hasRecoveryDetails,
@@ -209,6 +210,7 @@ export function ReviewPage({
     (unavailableItem.digest === undefined || unavailableItem.digest === selectedDigest);
   const item = canDecide && !selectionUnavailable ? (listedItem ?? lookedUpItem) : null;
   const itemView = item ? admissionPresentation(item.record) : null;
+  const finding = item ? screeningFinding(item) : null;
   // A row that left the active view (for example Recheck moved Unresolved to Done) is no longer
   // refreshed by the page, so its exact record is read again and its new home is named.
   const needsExactRefresh =
@@ -709,12 +711,20 @@ export function ReviewPage({
               </section>
               {item.record.status === "held" ? (
                 requestOutcomeReasonText(item) ||
+                finding ||
                 admissionCategory(item.record) === "Evaluator service failure" ? (
                   <div className="mt-3 space-y-1 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground wrap-anywhere">
                     {requestOutcomeReasonText(item) ? (
                       <p>
                         <T>
                           Reason: <Var>{requestOutcomeReasonText(item)}</Var>
+                        </T>
+                      </p>
+                    ) : null}
+                    {finding && finding !== requestOutcomeReasonText(item) ? (
+                      <p>
+                        <T>
+                          Screening: <Var>{finding}</Var>
                         </T>
                       </p>
                     ) : null}
@@ -919,7 +929,7 @@ export function ReviewPage({
           }
           canGrant={
             (capabilities?.features.has("grants") ?? false) &&
-            contextMenu.targets.some((entry) => entry.grantEligible)
+            contextMenu.targets.every((entry) => entry.grantEligible)
           }
           canDeny={!busy && !state.loading && !state.loadFailed}
           onApprove={(duration) => {

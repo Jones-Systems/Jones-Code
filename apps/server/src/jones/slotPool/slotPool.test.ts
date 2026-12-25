@@ -11,7 +11,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { type SlotPoolId, slotPoolClientRequestId } from "@t3tools/contracts/jones/slotPool";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -24,8 +28,15 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as HostStartAdmissionBroker from "../hostAdmission/HostStartAdmissionBroker.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import { allowsServerSlotPoolRefill, slotPoolLaunchCommandId } from "./refillAuthorization.ts";
@@ -37,6 +48,7 @@ import {
   SlotPoolNotifier,
   type SlotPoolWakeEvent,
 } from "./SlotPoolPorts.ts";
+import * as SlotPoolLivePorts from "./SlotPoolLivePorts.ts";
 import * as SlotPoolReconciler from "./SlotPoolReconciler.ts";
 import * as SlotPoolService from "./SlotPoolService.ts";
 import * as SlotPoolStore from "./SlotPoolStore.ts";
@@ -355,6 +367,110 @@ const runReconcilerStartup = (options: {
       return { status, launches, wakes };
     }).pipe(Effect.provide(layer));
   });
+
+// Recovers one durable LIVE slot through the production launcher, whose inspection reads the given
+// task row and child runs. The slot was launched with the child's first run, `run-leaf-1`.
+const recoverLeaf = (input: {
+  readonly taskStatus: OrchestrationV2Subagent["status"];
+  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status">>;
+}) => {
+  const poolId = "recovering" as SlotPoolId;
+  const taskId = NodeId.make("task-leaf");
+  const childThreadId = ThreadId.make("child-leaf");
+  const at = DateTime.makeUnsafe(FIXED_EPOCH_MS);
+  const records = {
+    [PARENT_THREAD_ID]: {
+      thread: { id: PARENT_THREAD_ID },
+      subagents: [
+        {
+          id: taskId,
+          origin: "app_owned",
+          childThreadId,
+          status: input.taskStatus,
+          result: null,
+          startedAt: at,
+          completedAt: null,
+          updatedAt: at,
+        },
+      ],
+    },
+    [childThreadId]: {
+      thread: { id: childThreadId, updatedAt: at },
+      runs: input.runs.map(({ status }, index) => ({
+        id: RunId.make(`run-leaf-${index + 1}`),
+        threadId: childThreadId,
+        ordinal: index + 1,
+        status,
+        activeAttemptId: null,
+        providerThreadId: null,
+        requestedAt: at,
+        startedAt: at,
+        completedAt: null,
+      })),
+      providerThreads: [],
+      providerTurns: [],
+      runtimeRequests: [],
+    },
+  };
+  const layer = SlotPoolService.layer.pipe(
+    Layer.provide(
+      SlotPoolLivePorts.layerLauncher.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadRecords: (threadId) => Effect.succeed(records[threadId] as never),
+            }),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            ServerSettings.layerTest(),
+          ),
+        ),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(SlotPoolNotifier, SlotPoolNotifier.of({ wakeParent: () => Effect.void })),
+    ),
+    Layer.provideMerge(SlotPoolStore.layer),
+    Layer.provide(Sqlite.layerMemory),
+  );
+  return Effect.gen(function* () {
+    const store = yield* SlotPoolStore.SlotPoolStore;
+    yield* store.createPool({
+      poolId,
+      parentThreadId: PARENT_THREAD_ID,
+      parentRunId: PARENT_RUN_ID,
+      parentNodeId: PARENT_NODE_ID,
+      parentProviderInstanceId: PROVIDER_INSTANCE_ID,
+      parentProviderSessionId: "session-1",
+      parentEnvironmentId: ENVIRONMENT_ID,
+      createClientRequestId: "recovering-1",
+      targetN: 1,
+      ceilingC: 1,
+      maxUnknown: 1,
+      circuitBreakerThreshold: 3,
+      storedTemplate: { template: { task: "Continue after restart" } },
+      now: FIXED_ISO,
+    });
+    const claimed = yield* store.claimEmptySlot({ poolId, slotIndex: 0, now: FIXED_ISO });
+    yield* store.applySlotTransition({
+      poolId,
+      slotIndex: 0,
+      expectedGeneration: claimed!.generation,
+      nextSlotState: "LIVE",
+      taskId,
+      childThreadId,
+      childRunId: RunId.make("run-leaf-1"),
+      lastEvidenceAt: FIXED_ISO,
+      now: FIXED_ISO,
+    });
+    const pools = yield* SlotPoolService.SlotPoolService;
+    yield* pools.recoverPools();
+    return yield* pools.getPoolStatus(makeCallerScope(), { poolId });
+  }).pipe(Effect.provide(layer));
+};
 
 describe("Server-Side Slot Pool", () => {
   it.effect(
@@ -911,6 +1027,42 @@ describe("Server-Side Slot Pool", () => {
         expect(recoveredLaunches[0]?.clientRequestId).toBe("pool:durable:slot:0:gen:2");
       }).pipe(Effect.provide(combined));
     },
+  );
+
+  it.effect.each([
+    {
+      leaf: "carried on in a new run after the restart",
+      runs: [{ status: "interrupted" }, { status: "running" }],
+    },
+    {
+      leaf: "moved to another account at a usage limit",
+      runs: [{ status: "failed" }, { status: "running" }],
+    },
+    {
+      leaf: "ended its run but still waits on its own work",
+      runs: [{ status: "completed" }],
+    },
+  ] as const)("keeps the slot of a leaf that $leaf", ({ runs }) =>
+    Effect.gen(function* () {
+      const status = yield* recoverLeaf({ taskStatus: "running", runs });
+      expect(status.slots[0]).toMatchObject({
+        state: "LIVE",
+        generation: 1,
+        childThreadId: "child-leaf",
+      });
+      expect(status.counts).toMatchObject({ completed: 0, failed: 0 });
+    }),
+  );
+
+  it.effect("empties the slot of a leaf whose task ended while the server was down", () =>
+    Effect.gen(function* () {
+      const status = yield* recoverLeaf({
+        taskStatus: "completed",
+        runs: [{ status: "completed" }],
+      });
+      expect(status.counts.completed).toBe(1);
+      expect(status.slots[0]?.generation).toBe(2);
+    }),
   );
 
   // Recovery saw the leaf live; it completed before the reconciler's event stream was consumed.

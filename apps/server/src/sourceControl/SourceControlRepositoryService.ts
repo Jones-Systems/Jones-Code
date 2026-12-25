@@ -3,8 +3,8 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import { GitCommandError, type GitCommandFailureReason } from "@t3tools/contracts/git";
@@ -35,7 +35,9 @@ import {
 } from "../project/gitCloneProgress.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { partialCloneRefusal } from "../jones/git/fullClone.ts";
+import { cloneThroughPrivateFolder } from "../jones/git/privateClone.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import { UpdateAdmissionFence } from "../jones/updates/UpdateAdmissionFence.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -57,9 +59,6 @@ export class SourceControlRepositoryService extends Context.Service<
       input: SourceControlCloneRepositoryInput,
       options?: SourceControlCloneOptions,
     ) => Effect.Effect<SourceControlCloneRepositoryResult, SourceControlRepositoryError>;
-    readonly discardClone: (
-      destinationPath: string,
-    ) => Effect.Effect<void, SourceControlRepositoryError>;
     readonly publishRepository: (
       input: SourceControlPublishRepositoryInput,
     ) => Effect.Effect<SourceControlPublishRepositoryResult, SourceControlRepositoryError>;
@@ -80,6 +79,8 @@ export interface SourceControlCloneOptions {
   readonly onProgress?: (line: GitCloneProgressLine) => Effect.Effect<void>;
   /** Overrides the default clone budget; `null` disables the deadline. */
   readonly timeoutMs?: number | null;
+  /** Runs once the clone is in its destination, even if the caller is interrupted then. */
+  readonly onPlaced?: Effect.Effect<void>;
 }
 
 // Older/mobile synchronous RPCs need deadlines; tracked clones use progress and Cancel instead.
@@ -267,6 +268,21 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
   const providers = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
+  const updateAdmission = yield* Effect.serviceOption(UpdateAdmissionFence);
+  // Jones: an automatic update restarts this server, so it waits until the clone has ended.
+  const holdUpdates = Option.isNone(updateAdmission)
+    ? Effect.void
+    : updateAdmission.value.cloneUse.pipe(
+        Effect.mapError(
+          (cause) =>
+            new SourceControlRepositoryError({
+              operation: "cloneRepository",
+              provider: SourceControlProviderKind.make("unknown"),
+              detail: cause.message,
+              cause,
+            }),
+        ),
+      );
 
   const ensureConcreteProvider = (input: {
     readonly operation: string;
@@ -525,20 +541,25 @@ export const make = Effect.gen(function* () {
   ) {
     const prepared = yield* prepareClone(input);
     const fallback = fallbackClone(input, prepared);
-    const primary = runClone(input, prepared.destinationPath, prepared.cloneUrl, options).pipe(
-      Effect.as(prepared.remoteUrl),
-    );
+    // Jones: each attempt clones into a folder of its own, so a failed one has nothing to delete here.
+    const runClonePrivately = (cloneUrl: string, env?: NodeJS.ProcessEnv) =>
+      cloneThroughPrivateFolder(
+        prepared.destinationPath,
+        (path) => runClone(input, path, cloneUrl, options, env),
+        options?.onPlaced,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+    const primary = runClonePrivately(prepared.cloneUrl).pipe(Effect.as(prepared.remoteUrl));
     const remoteUrl = yield* fallback === null
       ? primary
       : primary.pipe(
           Effect.catchIf(
             (error) => isRetryableFallbackError(fallback, error),
             (primaryError) =>
-              runClone(
-                input,
-                prepared.destinationPath,
+              runClonePrivately(
                 fallback.url,
-                options,
                 fallback.protocol === "ssh" ? SSH_FALLBACK_ENV : CLONE_ENV,
               ).pipe(
                 Effect.as(redactRemoteUrl(fallback.url)),
@@ -562,50 +583,6 @@ export const make = Effect.gen(function* () {
       remoteUrl,
       repository: prepared.repository,
     };
-  });
-
-  const discardClone = Effect.fn("SourceControlRepositoryService.discardClone")(function* (
-    destinationPath: string,
-  ) {
-    const normalized = yield* normalizeDestinationPath(destinationPath);
-    // Only .git-bearing partial clones may be deleted; other files arrived after the empty-directory check.
-    // Missing destinations are already discarded; other read failures must refuse removal.
-    const entries = yield* fileSystem.readDirectory(normalized).pipe(
-      Effect.catchIf(
-        (cause) => cause.reason._tag === "NotFound",
-        () => Effect.succeed<ReadonlyArray<string>>([]),
-      ),
-      Effect.mapError(
-        (cause) =>
-          new SourceControlRepositoryError({
-            operation: "discardClone",
-            provider: SourceControlProviderKind.make("unknown"),
-            detail: "The clone destination could not be inspected.",
-            cause,
-          }),
-      ),
-    );
-    if (entries.length > 0 && !entries.includes(".git")) {
-      return yield* new SourceControlRepositoryError({
-        operation: "discardClone",
-        provider: SourceControlProviderKind.make("unknown"),
-        detail: "Destination path contains files that are not from the clone.",
-      });
-    }
-    // Preserve the workspace directory after removing partial contents; retry while interrupted git closes files.
-    yield* fileSystem.remove(normalized, { recursive: true, force: true }).pipe(
-      Effect.andThen(fileSystem.makeDirectory(normalized, { recursive: true })),
-      Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 5 }),
-      Effect.mapError(
-        (cause) =>
-          new SourceControlRepositoryError({
-            operation: "discardClone",
-            provider: SourceControlProviderKind.make("unknown"),
-            detail: "The partial clone could not be removed.",
-            cause,
-          }),
-      ),
-    );
   });
 
   const publishRepository = Effect.fn("SourceControlRepositoryService.publishRepository")(
@@ -722,16 +699,13 @@ export const make = Effect.gen(function* () {
       );
     }),
     cloneRepository: Effect.fnUntraced(function* (input, options) {
-      return yield* cloneRepository(input, options).pipe(
+      return yield* holdUpdates.pipe(
+        Effect.andThen(cloneRepository(input, options)),
+        Effect.scoped,
         mapRepositoryError(
           "cloneRepository",
           input.provider ?? SourceControlProviderKind.make("unknown"),
         ),
-      );
-    }),
-    discardClone: Effect.fnUntraced(function* (destinationPath) {
-      return yield* discardClone(destinationPath).pipe(
-        mapRepositoryError("discardClone", SourceControlProviderKind.make("unknown")),
       );
     }),
     publishRepository: Effect.fnUntraced(function* (input) {

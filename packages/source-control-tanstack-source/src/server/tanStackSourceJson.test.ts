@@ -68,6 +68,31 @@ describe("toChecks", () => {
   });
 });
 
+describe("toChecks for a re-run", () => {
+  it.each(["success", "failure"])(
+    "shows a check that waits to run again as pending, not as its earlier %s",
+    (conclusion) => {
+      const checks = Json.toChecks({
+        runs: [
+          run({ jobId: "first", name: "test", conclusion }),
+          run({
+            jobId: "again",
+            name: "test",
+            status: "queued",
+            conclusion: null,
+            startedAt: null,
+            completedAt: null,
+          }),
+        ],
+        jobs: new Map(),
+        required: new Set(),
+      });
+      expect(checks.map(({ name, status }) => [name, status])).toEqual([["test", "pending"]]);
+      expect(Json.checksStateOf(checks)).toBe("pending");
+    },
+  );
+});
+
 describe("toReviewComment", () => {
   it("anchors added and right-side lines on new, deleted and left-side lines on old", () => {
     const draft = (position: Parameters<typeof Json.toReviewComment>[0]["position"]) =>
@@ -100,6 +125,18 @@ describe("patchSections", () => {
     const sections = Json.patchSections(patch);
     expect([...sections.keys()]).toEqual(["a.ts", "new.ts"]);
     expect(sections.get("new.ts")).toBe("diff --git a/old.ts b/new.ts\nsimilarity index 100%\n");
+  });
+
+  it("finds files whose names Git writes in quotes", () => {
+    const quoted =
+      'diff --git "a/caf\\303\\251 \\"b\\".md" "b/caf\\303\\251 \\"b\\".md"\n@@ -1 +1 @@\n-a\n+b\n';
+    const renamed = 'diff --git a/plain.md "b/\\303\\274ber.md"\nsimilarity index 100%\n';
+    const plain = "diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-a\n+b\n";
+    expect([...Json.patchSections(plain + quoted + renamed)]).toEqual([
+      ["a.ts", plain],
+      ['café "b".md', quoted],
+      ["über.md", renamed],
+    ]);
   });
 });
 

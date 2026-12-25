@@ -555,6 +555,17 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** When a task was bound to its run there; absent for a task launched before intents were kept. */
+  const readMatchedAt = Effect.fn("RemoteDelegation.readMatchedAt")(
+    function* (taskId: NodeId) {
+      const intent = (yield* lifecycle.byTask(taskId)) ?? (yield* durableFollowUps.byTask(taskId));
+      if (intent === undefined) return undefined;
+      const receipt = yield* threads.getCommandReceipt(CommandId.make(`${intent.commandId}:bind`));
+      return Option.getOrUndefined(receipt)?.acceptedAt;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
   /**
    * Each completion attempt uses its own command so one failed attempt cannot block its successor.
    * A refusal because cancel, Stop or an earlier report already supplied the result is terminal.
@@ -573,6 +584,7 @@ export const make = Effect.gen(function* () {
     remoteResultRunId?: RunId,
   ) {
     const attempt = yield* random.uuidV4().pipe(Effect.orDie);
+    const matchedAt = yield* readMatchedAt(taskId);
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
@@ -585,6 +597,7 @@ export const make = Effect.gen(function* () {
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
         ...(remoteResultRunId === undefined ? {} : { remoteResultRunId }),
+        ...(matchedAt === undefined ? {} : { matchedAt }),
       })
       .pipe(
         Effect.catch((error) =>

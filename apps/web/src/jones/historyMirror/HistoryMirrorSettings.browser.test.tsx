@@ -9,17 +9,23 @@ import {
   type HistoryMirrorRoute,
   type HistoryMirrorSubscription,
 } from "@t3tools/contracts/jones/historyMirror";
+import {
+  WORKTREE_PUBLISH_VERSION,
+  type WorktreePublishPolicySnapshot,
+} from "@t3tools/contracts/jones/worktreePublish";
 import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { worktreePublishApi } from "../worktreePublish/api";
+import { WorktreePublishSettings } from "../worktreePublish/WorktreePublishSettings";
 import { HistoryMirrorSettings } from "./HistoryMirrorSettings";
 
 const NOW = Date.parse("2026-12-07T12:00:00.000Z");
@@ -53,6 +59,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
       environment: {
         capabilities: {
           threadHistoryMirrorVersion: fixture.supported ? THREAD_HISTORY_MIRROR_VERSION : undefined,
+          worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
         },
       },
     },
@@ -803,4 +810,36 @@ it("hides the mirror list when this environment has linked to nothing", async ()
   await expect.element(screen.getByText("Inbound history mirror access")).toBeVisible();
   expect(screen.getByText("History mirrors on this server").query()).toBeNull();
   expect(screen.getByText("Offline mirror routes").query()).toBeNull();
+});
+
+it("says why a publish policy change was not saved", async () => {
+  const policy: WorktreePublishPolicySnapshot = {
+    autoPublishEnabled: true,
+    settingsRevision: 3,
+    policies: [],
+    activeFences: [],
+  };
+  const getPolicy = vi.spyOn(worktreePublishApi, "getPolicy").mockResolvedValue(policy);
+  const updatePolicy = vi
+    .spyOn(worktreePublishApi, "updatePolicy")
+    .mockRejectedValueOnce(new Error("The policy changed on another device."))
+    .mockResolvedValueOnce({ ...policy, autoPublishEnabled: false });
+  onTestFinished(() => {
+    getPolicy.mockRestore();
+    updatePolicy.mockRestore();
+  });
+  await using screen = await render(<WorktreePublishSettings environmentId={laptop} />);
+  const automatic = screen.getByRole("switch", { name: "Allow automatic worktree publishing" });
+  await userEvent.click(automatic);
+  // The current policy is read again, and the reason stays next to it.
+  await vi.waitFor(() => expect(getPolicy).toHaveBeenCalledTimes(2));
+  await expect.element(automatic).toBeEnabled();
+  await expect.element(automatic).toBeChecked();
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("The policy changed on another device.");
+
+  await userEvent.click(automatic);
+  await expect.element(automatic).not.toBeChecked();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
 });

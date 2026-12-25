@@ -51,6 +51,7 @@ import {
   dispatcherPushAllowed,
   type DispatcherAlert,
 } from "./dispatcherDegradation.ts";
+import { waitAlertJob } from "./waitAlertJob.ts";
 
 import {
   alertForAttentionTransition,
@@ -1134,6 +1135,7 @@ const make = Effect.gen(function* () {
       }
       if (delivery.kind === "push_notification") {
         const result = yield* deliveryQueue.enqueuePushNotification({
+          ...waitAlertJob(input.target, delivery.notification),
           userId: input.target.user_id,
           deviceId: input.target.device_id,
           token: delivery.token,
@@ -1167,6 +1169,7 @@ const make = Effect.gen(function* () {
       });
       if (delivery.kind === "live_activity_end" && notification && input.target.push_token) {
         yield* deliveryQueue.enqueuePushNotification({
+          ...waitAlertJob(input.target, notification),
           userId: input.target.user_id,
           deviceId: input.target.device_id,
           token: input.target.push_token,

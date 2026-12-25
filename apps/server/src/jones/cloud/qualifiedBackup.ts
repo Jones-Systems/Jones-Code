@@ -465,14 +465,24 @@ async function syncDirectory(directory: string): Promise<void> {
   }
 }
 
+const pendingJournal = (file: string) => `${file}.pending`;
+
+/**
+ * Publishes a new journal only once it is complete. Recovery refuses a journal it cannot read, so
+ * a torn one would hold every later start. Callers own the state and have checked it is absent.
+ */
 async function writeJournal(file: string, value: unknown): Promise<void> {
-  const handle = await NodeFSP.open(file, "wx", 0o600);
+  const pending = pendingJournal(file);
+  // Left by an earlier write that was cut off; nothing ever reads it.
+  await NodeFSP.rm(pending, { force: true });
+  const handle = await NodeFSP.open(pending, "wx", 0o600);
   try {
     await handle.writeFile(`${JSON.stringify(value)}\n`);
     await handle.sync();
   } finally {
     await handle.close();
   }
+  await NodeFSP.rename(pending, file);
   await syncDirectory(NodePath.dirname(file));
 }
 
@@ -597,7 +607,8 @@ export async function retainQualifiedAdvancedState(
       for (const name of settings) await fileSize(NodePath.join(directory, name));
       return;
     }
-    if ((await NodeFSP.readdir(directory)).length !== 0)
+    const pending = NodePath.basename(pendingJournal(journalPath));
+    if ((await NodeFSP.readdir(directory)).some((name) => name !== pending))
       throw new Error("Advanced state has unknown prior effects; recovery held.", { cause });
     entries = [];
     for (const name of names) {

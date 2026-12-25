@@ -984,6 +984,94 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("saves what a pull request's summary says while its stack lookup keeps failing", () =>
+    Effect.gen(function* () {
+      const stack = {
+        kind: "native" as const,
+        id: "stack-1",
+        number: 42,
+        url: "https://github.com/owner/repository/stack/1",
+        base: "main",
+        layers: [{ number: 42, headBranch: "feature", state: "open" as const }],
+      };
+      const state = yield* Ref.make<PullRequestSummary["state"]>("open");
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("stacked", { pullRequests: [makeLink(42, { state: "open" }, { stack })] }),
+        ],
+        summary: (input) =>
+          Ref.get(state).pipe(
+            Effect.map((current) =>
+              makeSummary(input, {
+                title: "Renamed",
+                state: current,
+                ...(current === "merged" && { mergedAt: NOW }),
+              }),
+            ),
+          ),
+        stack: () =>
+          Effect.fail(new PullRequestOperationError({ operation: "stack", detail: "host down" })),
+      });
+      const saved = Ref.get(fixture.syncCommands).pipe(
+        Effect.map((commands) =>
+          commands.map(({ snapshot, stack: savedStack }) => [
+            snapshot.title,
+            snapshot.state,
+            savedStack,
+          ]),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.deepStrictEqual(yield* saved, [["Renamed", "open", stack]]);
+
+        yield* Ref.set(state, "merged");
+        yield* sweepAgain(fixture, reactor);
+        assert.deepStrictEqual((yield* saved).at(-1), ["Renamed", "merged", stack]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("retries a failed stack lookup once before saving a merge that may settle", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make(0);
+      const fixture = yield* makeHarness({
+        threads: [makeSyncThread("stacked", { pullRequests: [makeLink(42, { state: "open" })] })],
+        summary: (input) => Effect.succeed(makeSummary(input, { state: "merged", mergedAt: NOW })),
+        stack: () =>
+          Ref.updateAndGet(reads, (count) => count + 1).pipe(
+            Effect.filterOrFail(
+              (count) => count > 1,
+              () => new PullRequestOperationError({ operation: "stack", detail: "host down" }),
+            ),
+            Effect.as({
+              id: "stack-1",
+              number: 42,
+              url: "https://github.com/owner/repository/stack/1",
+              base: "main",
+              layers: [
+                { number: 42, headBranch: "feature", state: "merged" as const },
+                { number: 43, headBranch: "next", state: "open" as const },
+              ],
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+        yield* sweepAgain(fixture, reactor);
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.linkCommands)).map((command) => command.number),
+          [43],
+        );
+        assert.strictEqual((yield* Ref.get(fixture.syncCommands))[0]?.snapshot.state, "merged");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("syncs the other pull requests when one host read is interrupted", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));

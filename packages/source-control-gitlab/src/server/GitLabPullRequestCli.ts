@@ -1,3 +1,7 @@
+import {
+  ReviewPartlyPostedError,
+  replayReview,
+} from "@t3tools/source-control-core/jones/reviewReplay";
 import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import { isCommitSha } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
@@ -343,7 +347,8 @@ export type GitLabPullRequestCliError =
   | GitLabDiffRefsUnavailableError
   | GitLabRevertUnavailableError
   | GitLabViewerUnavailableError
-  | GitLabMutationRefusedError;
+  | GitLabMutationRefusedError
+  | ReviewPartlyPostedError;
 
 /** GitLab's `per_page` limit. */
 const MAX_PAGE_SIZE = 100;
@@ -363,6 +368,15 @@ const WITHHELD_FILE_DIFF_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 // Withheld files are often generated or minified, where one line can be megabytes.
 const WITHHELD_FILE_MAX_LINE_LENGTH = 1_000;
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
+/** A posted note, or the discussion that a line comment starts. */
+const decodePostedNote = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Struct({ notes: Schema.NonEmptyArray(Schema.Struct({ id: Schema.Int })) }),
+      Schema.Struct({ id: Schema.Int }),
+    ]),
+  ),
+);
 const encodeApprovalHead = Schema.encodeSync(
   Schema.fromJsonString(Schema.Struct({ sha: Schema.String })),
 );
@@ -3122,10 +3136,9 @@ export const make = Effect.gen(function* () {
     submitReview: Effect.fn("GitLabPullRequestCli.submitReview")(function* (input) {
       const project = projectPath(input.repository);
       const mergeRequest = `projects/${project}/merge_requests/${input.number}`;
-      // GitLab has no pending review, so a review is replayed as separate requests and a failure
-      // leaves earlier ones posted. Requesting changes (GitLab 18.9+) goes first so an older
-      // server fails before any comment lands; approval goes last so a half-sent review never
-      // approves.
+      // GitLab has no pending review, so a review is replayed as separate requests, and a failure
+      // takes the comments back. Requesting changes (GitLab 18.9+) goes first so an older server
+      // fails before any comment lands; approval goes last so a half-sent review never approves.
       if (input.verdict === "request-changes") {
         // GitLab keeps the verdict on the reviewer, so the viewer joins the reviewers first.
         const viewer = yield* viewerUsername(input);
@@ -3145,83 +3158,107 @@ export const make = Effect.gen(function* () {
           variables: target,
         });
       }
-      if (input.comments.length > 0) {
-        const refs = yield* getDiffRefs(input);
-        // Line comments are placed on the head read here, so it must be the one reviewed.
-        if (input.expectedHeadSha !== undefined && refs.headSha !== input.expectedHeadSha) {
-          return yield* new GitLabMutationRefusedError({
-            command: "glab",
-            cwd: input.cwd,
-            operation: "submitReview",
-            reasons: [`the head is now ${refs.headSha}, not ${input.expectedHeadSha}`],
-          });
-        }
-        const rangedFileHeaders = input.comments.flatMap((comment) =>
-          comment.startPosition !== undefined &&
-          (comment.startPosition.kind !== "context" || comment.position.kind !== "context")
-            ? [gitLabDiffHeader(comment.oldPath ?? comment.path, comment.path)]
-            : [],
-        );
-        // Line codes only steer GitLab's highlight of a range, so an unreadable diff falls back
-        // to codes without the other side's counter rather than blocking the review.
-        const patch = yield* patchCovering(input, rangedFileHeaders, 1, "").pipe(
-          Effect.orElseSucceed(() => ""),
-        );
-        yield* Effect.forEach(
-          input.comments,
-          (comment) =>
-            gitLabLineRange(patch, comment).pipe(
-              Effect.provideService(Digest.Digest, digest),
-              Effect.flatMap((lineRange) =>
-                api({
-                  cwd: input.cwd,
-                  host: input.host,
-                  path: `${mergeRequest}/discussions`,
-                  method: "POST",
-                  stdin: JSON.stringify({
-                    body: comment.body,
-                    position: {
-                      base_sha: refs.baseSha,
-                      head_sha: refs.headSha,
-                      start_sha: refs.startSha,
-                      position_type: "text",
-                      // Both paths are sent because GitLab resolves a position against both
-                      // sides of the diff. They differ only for a renamed file, which is why the
-                      // draft carries the name the file had before the change.
-                      old_path: comment.oldPath ?? comment.path,
-                      new_path: comment.path,
-                      ...gitLabReviewPositionLines(comment.position),
-                      ...lineRange,
-                    },
-                  }),
+      const postReview = Effect.fnUntraced(function* (posted: (id: number | null) => void) {
+        const postNote = (request: Parameters<typeof api>[0]) =>
+          api(request).pipe(
+            Effect.map(({ stdout }) =>
+              posted(
+                Option.match(decodePostedNote(stdout), {
+                  onNone: () => null,
+                  onSome: (note) => ("notes" in note ? note.notes[0].id : note.id),
                 }),
               ),
             ),
-          { discard: true },
-        );
-      }
-      if (input.body.trim().length > 0) {
-        yield* api({
-          cwd: input.cwd,
-          host: input.host,
-          path: `${mergeRequest}/notes`,
-          method: "POST",
-          // oxlint-disable-next-line effecttsgo/global-json-in-effect -- serializes a fixed literal body from an already typed string for the CLI's stdin
-          stdin: JSON.stringify({ body: input.body }),
-        });
-      }
-      if (input.verdict === "approve") {
-        yield* api({
-          cwd: input.cwd,
-          host: input.host,
-          path: `${mergeRequest}/approve`,
-          method: "POST",
-          // GitLab answers 409 when `sha` is no longer the merge request's head.
-          ...(input.expectedHeadSha === undefined
-            ? {}
-            : { stdin: encodeApprovalHead({ sha: input.expectedHeadSha }) }),
-        });
-      }
+          );
+        if (input.comments.length > 0) {
+          const refs = yield* getDiffRefs(input);
+          // Line comments are placed on the head read here, so it must be the one reviewed.
+          if (input.expectedHeadSha !== undefined && refs.headSha !== input.expectedHeadSha) {
+            return yield* new GitLabMutationRefusedError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "submitReview",
+              reasons: [`the head is now ${refs.headSha}, not ${input.expectedHeadSha}`],
+            });
+          }
+          const rangedFileHeaders = input.comments.flatMap((comment) =>
+            comment.startPosition !== undefined &&
+            (comment.startPosition.kind !== "context" || comment.position.kind !== "context")
+              ? [gitLabDiffHeader(comment.oldPath ?? comment.path, comment.path)]
+              : [],
+          );
+          // Line codes only steer GitLab's highlight of a range, so an unreadable diff falls back
+          // to codes without the other side's counter rather than blocking the review.
+          const patch = yield* patchCovering(input, rangedFileHeaders, 1, "").pipe(
+            Effect.orElseSucceed(() => ""),
+          );
+          yield* Effect.forEach(
+            input.comments,
+            (comment) =>
+              gitLabLineRange(patch, comment).pipe(
+                Effect.provideService(Digest.Digest, digest),
+                Effect.flatMap((lineRange) =>
+                  postNote({
+                    cwd: input.cwd,
+                    host: input.host,
+                    path: `${mergeRequest}/discussions`,
+                    method: "POST",
+                    stdin: JSON.stringify({
+                      body: comment.body,
+                      position: {
+                        base_sha: refs.baseSha,
+                        head_sha: refs.headSha,
+                        start_sha: refs.startSha,
+                        position_type: "text",
+                        // Both paths are sent because GitLab resolves a position against both
+                        // sides of the diff. They differ only for a renamed file, which is why the
+                        // draft carries the name the file had before the change.
+                        old_path: comment.oldPath ?? comment.path,
+                        new_path: comment.path,
+                        ...gitLabReviewPositionLines(comment.position),
+                        ...lineRange,
+                      },
+                    }),
+                  }),
+                ),
+              ),
+            { discard: true },
+          );
+        }
+        if (input.body.trim().length > 0) {
+          yield* postNote({
+            cwd: input.cwd,
+            host: input.host,
+            path: `${mergeRequest}/notes`,
+            method: "POST",
+            // oxlint-disable-next-line effecttsgo/global-json-in-effect -- serializes a fixed literal body from an already typed string for the CLI's stdin
+            stdin: JSON.stringify({ body: input.body }),
+          });
+        }
+        if (input.verdict === "approve") {
+          yield* api({
+            cwd: input.cwd,
+            host: input.host,
+            path: `${mergeRequest}/approve`,
+            method: "POST",
+            // GitLab answers 409 when `sha` is no longer the merge request's head.
+            ...(input.expectedHeadSha === undefined
+              ? {}
+              : { stdin: encodeApprovalHead({ sha: input.expectedHeadSha }) }),
+          });
+        }
+      });
+      yield* replayReview({
+        host: "GitLab",
+        post: postReview,
+        remove: (noteId) =>
+          api({
+            cwd: input.cwd,
+            host: input.host,
+            path: `${mergeRequest}/notes/${noteId}`,
+            method: "DELETE",
+          }),
+      });
     }),
 
     replyToDiscussion: Effect.fn("GitLabPullRequestCli.replyToDiscussion")(function (input) {

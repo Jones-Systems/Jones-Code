@@ -1,6 +1,9 @@
 // oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
 import { mSource, msg } from "gt-i18n";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type {
+  RemoteAdmissionEvaluation,
+  RemoteAdmissionRecord,
+} from "@t3tools/contracts/jones/remoteAdmission";
 import type { RemoteAdmissionDecision } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import type {
   RemoteAdmissionDispatchResult,
@@ -62,6 +65,8 @@ export interface Item {
   dispatchResult?: RemoteAdmissionDispatchResult | null;
   /** Why current evidence still cannot classify a dispatched launch; absent when none applies. */
   launchDiagnosis?: RemoteAdmissionLaunchDiagnosis | null;
+  /** The receiver's stored screening verdict; absent when screening gave none. */
+  evaluator?: RemoteAdmissionEvaluation | null;
 }
 /** A launch's own creation evidence, as opposed to another operation's dispatch result. */
 export const isLaunchResultItem = (item: Item) =>
@@ -597,7 +602,22 @@ export function createReviewController(
       currentHeldCount: attention.counts.currentHeldAdmissions,
     });
   };
+  /**
+   * The receiver refused this decision, so nothing is in doubt. Read back what changed; while the
+   * request still waits, it stays open to another answer.
+   */
+  const readRefusedDecision = async (id: string, bindingDigest: string) => {
+    const current = await client.lookup(id, bindingDigest).catch(() => null);
+    if (!current || bindingKey(current.record) !== bindingKey({ id, bindingDigest })) return true;
+    acceptItem(current);
+    return current.record.status === "held";
+  };
+  // A successful load clears the error, which would leave the refused press unexplained.
+  const explainRefusal = () => {
+    if (state.error === null) publish({ error: CONFLICT_ERROR });
+  };
   const mutate = async (input: Mutation) => {
+    let refused = false;
     const key =
       input.action === "decide"
         ? bindingKey(input.input)
@@ -690,8 +710,8 @@ export function createReviewController(
         error.code === "conflict"
       ) {
         publish({
-          uncertain: new Set([...state.uncertain, key]),
-          error: "State changed elsewhere. Review the exact current binding before deciding.",
+          ...(input.action === "decide" ? {} : { uncertain: new Set([...state.uncertain, key]) }),
+          error: CONFLICT_ERROR,
         });
         if (input.action === "update" || input.action === "revoke" || input.action === "restore") {
           unknownAccess.delete(input.id);
@@ -712,12 +732,8 @@ export function createReviewController(
             await lookupAccess(input.id).catch(() => undefined);
           }
         }
-        if (input.action === "decide") {
-          const current = await client
-            .lookup(input.input.id, input.input.bindingDigest)
-            .catch(() => null);
-          if (current && bindingKey(current.record) === key) acceptItem(current);
-        }
+        if (input.action === "decide")
+          refused = await readRefusedDecision(input.input.id, input.input.bindingDigest);
       } else {
         if (input.action === "update" || input.action === "revoke" || input.action === "restore")
           unknownAccess.set(input.id, {
@@ -738,6 +754,7 @@ export function createReviewController(
       publish({ pending });
     }
     await load();
+    if (refused) explainRefusal();
   };
   const decideMany = async (
     items: readonly Item[],
@@ -781,6 +798,7 @@ export function createReviewController(
     publish({ pending: new Set([...state.pending, ...keys]), error: null });
     let succeeded = 0;
     let failed = 0;
+    let refused = false;
     let nextIndex = 0;
     const concurrency = Math.min(4, eligible.length);
     const worker = async () => {
@@ -823,14 +841,9 @@ export function createReviewController(
             "code" in error &&
             error.code === "conflict"
           ) {
-            publish({
-              uncertain: new Set([...state.uncertain, key]),
-              error: CONFLICT_ERROR,
-            });
-            const current = await client
-              .lookup(item.record.id, item.record.bindingDigest)
-              .catch(() => null);
-            if (current && bindingKey(current.record) === key) acceptItem(current);
+            publish({ error: CONFLICT_ERROR });
+            if (await readRefusedDecision(item.record.id, item.record.bindingDigest))
+              refused = true;
           } else {
             publish({
               uncertain: new Set([...state.uncertain, key]),
@@ -846,6 +859,7 @@ export function createReviewController(
     };
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
     await load();
+    if (refused) explainRefusal();
     return { succeeded, skipped, failed };
   };
   const denyOlderThan = async (
