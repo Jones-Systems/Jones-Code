@@ -10,6 +10,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -565,7 +566,7 @@ const promotedMessage = Effect.gen(function* () {
   const wait = Effect.fnUntraced(function* (
     options: Pick<
       Parameters<typeof threads.waitForThread>[0],
-      "questionCursor" | "untilDelegatedWorkSettled" | "untilStarted"
+      "delegatedResultForRunId" | "questionCursor" | "untilDelegatedWorkSettled" | "untilStarted"
     > = {},
   ) {
     const waiter = yield* threads
@@ -623,6 +624,8 @@ const promotedMessage = Effect.gen(function* () {
     sink,
     now,
     active,
+    original,
+    message,
     steer,
     wait,
     retry,
@@ -693,6 +696,101 @@ it.effect(
       expect(waited.run?.id).toBe(retry.id);
       expect(waited.resultRun?.id).toBe(retry.id);
     }).pipe(Effect.provide(makeLayer())),
+);
+
+// Jones: a linked parent names the run its message first queued.
+it.effect.each([
+  { moved: "went back to the queue", answeredBy: "retry" },
+  { moved: "was read by the running turn", answeredBy: "active" },
+  { moved: "restarted the running turn", answeredBy: "active" },
+  { moved: "restarted a turn that restarted again without it", answeredBy: "original" },
+] as const)("a linked task gets the answer of the run its message $moved", (scenario) =>
+  Effect.gen(function* () {
+    const { sink, now, active, original, message, steer, wait, requeue, endHost, endRetry } =
+      yield* promotedMessage;
+    const waiter = yield* wait({
+      untilDelegatedWorkSettled: true,
+      delegatedResultForRunId: original.id,
+    });
+    const restart = (key: string, attemptOrdinal: number) => {
+      const own = key === "own";
+      const rootNodeId = NodeId.make(`node:restart:${key}`);
+      const activeAttemptId = RunAttemptId.make(`attempt:restart:${key}`);
+      return [
+        ...(own
+          ? [
+              messageUpdatedEvent("moved", {
+                ...message,
+                nodeId: rootNodeId,
+                createdBy: "agent",
+                linkedSender: {
+                  environmentId: EnvironmentId.make("environment:parent"),
+                  threadId: ThreadId.make("thread:parent"),
+                  title: "Parent",
+                },
+              }),
+            ]
+          : []),
+        {
+          id: EventId.make(`restart:${key}`),
+          type: "run-attempt.created" as const,
+          threadId: active.threadId,
+          runId: active.id,
+          occurredAt: now,
+          payload: {
+            id: activeAttemptId,
+            runId: active.id,
+            attemptOrdinal,
+            rootNodeId,
+            providerInstanceId: active.providerInstanceId,
+            providerThreadId: ProviderThreadId.make("provider-thread:restart"),
+            providerTurnId: null,
+            providerSettlement: null,
+            reason: "steering_restart" as const,
+            status: "completed" as const,
+            startedAt: now,
+            completedAt: now,
+          },
+        },
+        runEvent(`restarted:${key}`, "run.updated", {
+          ...active,
+          userMessageId: own ? message.id : MessageId.make("message:later"),
+          rootNodeId,
+          activeAttemptId,
+          status: "completed",
+          completedAt: now,
+        }),
+      ];
+    };
+    if (scenario.moved === "went back to the queue") {
+      yield* requeue;
+      yield* endHost;
+      yield* endRetry;
+    } else {
+      yield* sink.write({
+        events: [
+          turnItemUpdatedEvent("steer-read", { ...steer, status: "completed", completedAt: now }),
+        ],
+      });
+      if (scenario.moved === "was read by the running turn") yield* endHost;
+      else
+        yield* sink.write({
+          events: [
+            ...restart("own", 2),
+            ...(scenario.answeredBy === "original" ? restart("later", 3) : []),
+          ],
+        });
+    }
+    yield* TestClock.adjust(15_000);
+    expect(yield* Fiber.join(waiter)).toMatchObject({
+      timedOut: false,
+      resultForRunId: original.id,
+      resultRun: {
+        id: scenario.answeredBy,
+        status: scenario.answeredBy === "original" ? "cancelled" : "completed",
+      },
+    });
+  }).pipe(Effect.provide(makeLayer())),
 );
 
 it.effect("waitForThread settles once Stop discards the promoted message's unread steer", () =>
