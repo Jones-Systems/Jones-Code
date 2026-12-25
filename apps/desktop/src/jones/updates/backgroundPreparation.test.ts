@@ -680,3 +680,22 @@ it("keeps a stopped target suppressed after check and scheduler recreation, whil
   expect(suppressed).toHaveBeenCalledWith(build(1).source);
   background.close();
 });
+
+it("runs the interrupted-download sweep only after acquiring the idle controller", async () => {
+  const controller = new FakeController();
+  const sweep = vi.fn(async () => 1);
+  const background = new JonesBackgroundPreparation({
+    controller,
+    store: memoryStore({ enabled: false, unreclaimed: [] }).store,
+    reclaim: async () => ({ status: "absent" }),
+    sweepPartialDownloads: sweep,
+  });
+  controller.busy = "download";
+  await background.start();
+  await background.idle();
+  expect(sweep).not.toHaveBeenCalled();
+  controller.busy = null;
+  await background.check();
+  await background.idle();
+  expect(sweep).toHaveBeenCalledOnce();
+});

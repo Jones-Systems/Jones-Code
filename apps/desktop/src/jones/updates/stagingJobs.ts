@@ -5,11 +5,13 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
   JonesActionsClient,
+  JONES_ACTIONS_DOWNLOAD_WORKER_FILE,
   JONES_ACTIONS_RECEIPT_FILE,
   validateJonesStagedArtifact,
   type JonesActionsCandidate,
   type JonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
+import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
 import * as Schema from "effect/Schema";
 
 import {
@@ -19,6 +21,7 @@ import {
   requireWarmJonesInstallIntent,
 } from "./jonesActivation.ts";
 import { bundleFileSystem, stageJonesMacApp } from "./jonesMacStaging.ts";
+import { runNativeCommand } from "./jonesMacStagingChecks.ts";
 
 const HANDLE = /^[a-f0-9]{64}$/;
 const MAC_APP_RECEIPT_FILE = "mac-app-receipt.json";
@@ -40,6 +43,7 @@ export type JonesStagingJob = { readonly token?: string } & (
     }
   | { readonly kind: "validate-artifact"; readonly directory: string }
   | { readonly kind: "reclaim"; readonly updatesRoot: string; readonly handle: string }
+  | { readonly kind: "sweep-partial-downloads"; readonly updatesRoot: string }
 );
 
 export interface JonesPreparedStage {
@@ -56,6 +60,7 @@ export interface JonesStagingJobResults {
   readonly prepare: JonesPreparedStage;
   readonly "validate-artifact": JonesStagedArtifact;
   readonly reclaim: JonesReclaimResult;
+  readonly "sweep-partial-downloads": number;
 }
 
 export interface JonesStagingHooks {
@@ -72,9 +77,11 @@ export async function prepareJonesStage(
   hooks: JonesStagingHooks = {},
 ): Promise<JonesPreparedStage> {
   await NodeFSP.mkdir(roots.apps, { recursive: true, mode: 0o700 });
+  const boot = hooks.actions === undefined && platform === "darwin" ? await macBoot() : undefined;
   const artifact = await (hooks.actions ?? new JonesActionsClient()).stage(
     candidate,
     roots.artifacts,
+    boot === undefined ? undefined : { pid: process.pid, bootSession: boot.session },
   );
   const app = await (hooks.stageApp ?? stageJonesMacApp)(
     artifact,
@@ -99,6 +106,8 @@ export async function runJonesStagingJob(
       return validateJonesStagedArtifact(job.directory);
     case "reclaim":
       return reclaimJonesStagePayload(job.updatesRoot, job.handle);
+    case "sweep-partial-downloads":
+      return sweepPartialDownloads(job.updatesRoot);
   }
 }
 
@@ -806,6 +815,7 @@ async function recordMentions(
   updatesRoot: string,
   device?: number,
   nativeContext?: NativeReferenceContext,
+  source?: string,
 ): Promise<boolean> {
   const requireRecord = (info: NodeFS.Stats) => {
     if (
@@ -825,7 +835,9 @@ async function recordMentions(
       throw new Error("A staging record is not a bounded regular file.");
     const value: unknown = JSON.parse(raw);
     // Normalize before matching so escaped keys and values still retain their handles.
-    if (JSON.stringify(value).includes(handle)) return true;
+    const recordText = JSON.stringify(value);
+    if (recordText.includes(handle) || (source !== undefined && recordText.includes(source)))
+      return true;
     if (format === "stage") decodeStageReference(value);
     else if (format === "attempt") decodeAttemptReference(value);
     else if (format === "server") validateServerReference(value, file, updatesRoot);
@@ -843,7 +855,11 @@ async function recordMentions(
  * True when any selection, attempt, transaction or retired preparation names the handle. A
  * mention, however indirect, keeps the payload: those records are activation evidence.
  */
-async function handleReferenced(updatesRoot: string, handle: string): Promise<boolean> {
+async function handleReferenced(
+  updatesRoot: string,
+  handle: string,
+  source?: string,
+): Promise<boolean> {
   const device = (await ownedDirectory(updatesRoot)).dev;
   // `selections` belongs to the bundled server's qualified runtime; a mention there still counts.
   for (const [name, format] of [
@@ -853,7 +869,17 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
   ] as const) {
     const root = NodePath.join(updatesRoot, name);
     for (const entry of await boundedEntries(root, device))
-      if (await recordMentions(NodePath.join(root, entry), handle, format, updatesRoot, device))
+      if (
+        await recordMentions(
+          NodePath.join(root, entry),
+          handle,
+          format,
+          updatesRoot,
+          device,
+          undefined,
+          source,
+        )
+      )
         return true;
   }
   for (const name of ["transactions", "retired-preparations"]) {
@@ -890,6 +916,7 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
             updatesRoot,
             device,
             context,
+            source,
           )
         )
           return true;
@@ -921,7 +948,9 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
       if (Buffer.byteLength(raw) > MAX_RECORD_BYTES)
         throw new Error("Manual receipt exceeds its bound.");
       const receipt = nativeReferenceObject(JSON.parse(raw));
-      const mentioned = JSON.stringify(receipt).includes(handle);
+      const rawReceipt = JSON.stringify(receipt);
+      const mentioned =
+        rawReceipt.includes(handle) || (source !== undefined && rawReceipt.includes(source));
       if (
         !HANDLE.test(entry) ||
         receipt.protocol !== 1 ||
@@ -938,7 +967,7 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
         receipt.recoveryReserveCleanup !== "held" &&
         activeGeneration !== undefined &&
         activeGeneration !== entry;
-      if (mentioned && !superseded) return true;
+      if (mentioned && (!superseded || source !== undefined)) return true;
       if (receipt.phase !== "launched")
         throw new Error("Unfinished manual installation; staging cleanup held.");
     } finally {
@@ -988,6 +1017,29 @@ type CleanupMarker = {
 };
 const ATTEMPT = /^stage-[a-zA-Z0-9]+$/;
 const CLEANUP = "stage-cleanup";
+const MAC_BOOT_SESSION = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const DownloadWorker = Schema.Struct({
+  protocol: Schema.Literal(1),
+  handle: Schema.String.check(Schema.isPattern(HANDLE)),
+  source: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  pid: Schema.Int.check(Schema.isGreaterThan(1), Schema.isLessThanOrEqualTo(2147483647)),
+  bytes: Schema.Int.check(Schema.isGreaterThan(0)),
+  bootSession: Schema.String.check(Schema.isPattern(MAC_BOOT_SESSION)),
+});
+const decodeDownloadWorker = Schema.decodeUnknownSync(DownloadWorker);
+
+async function macBoot() {
+  const raw = await runNativeCommand(
+    "/usr/sbin/sysctl",
+    ["-n", "kern.boottime", "kern.bootsessionuuid"],
+    5_000,
+  ).catch(() => "");
+  const [time, session] = raw.trim().split("\n");
+  const seconds = Number(time?.match(/^\{\s*sec = ([1-9]\d*),\s*usec = \d+\s*\}/)?.[1]);
+  if (!Number.isSafeInteger(seconds) || session === undefined || !MAC_BOOT_SESSION.test(session))
+    return undefined;
+  return { before: seconds * 1000, session: session.toLowerCase() };
+}
 
 const missing = (cause: unknown) => (cause as NodeJS.ErrnoException).code === "ENOENT";
 const identity = (info: Identity): Identity => ({ dev: info.dev, ino: info.ino, uid: info.uid });
@@ -1025,6 +1077,123 @@ async function boundedRecord(path: string, device: number, maxBytes = 4096) {
   )
     throw new Error("Cleanup requires a bounded owned ordinary record.");
   return { info, raw: await NodeFSP.readFile(path, "utf8") };
+}
+
+async function partialDownloadReferenced(
+  root: string,
+  worker: typeof DownloadWorker.Type,
+  device: number,
+) {
+  const { handle, source } = worker;
+  const mentioned = (record: unknown) => {
+    const text = JSON.stringify(record);
+    return text.includes(handle) || text.includes(source);
+  };
+  if (await handleReferenced(root, handle, source)) return true;
+  const runtime = NodePath.dirname(root);
+  const active = NodePath.join(runtime, "jones-active-install.json");
+  const activeInfo = await optionalInfo(active);
+  if (activeInfo !== undefined) {
+    if (activeInfo.dev !== device) return true;
+    if (mentioned(await readPrivateJson(active, MAX_RECORD_BYTES))) return true;
+  }
+  const plans = NodePath.join(runtime, "jones-install-plan");
+  for (const journal of await boundedEntries(plans, device)) {
+    const directory = NodePath.join(plans, journal);
+    for (const record of await boundedEntries(directory, device)) {
+      if (!record.endsWith(".json")) continue;
+      const file = NodePath.join(directory, record);
+      if ((await NodeFSP.lstat(file)).dev !== device) return true;
+      if (mentioned(await readPrivateJson(file, 32 * MAX_RECORD_BYTES))) return true;
+    }
+  }
+  // An unconfirmed app copy has no selection yet, but may still have read this handle.
+  const apps = NodePath.join(root, "apps");
+  if (await optionalInfo(apps)) {
+    await ownedDirectory(apps, device);
+    if (await optionalInfo(NodePath.join(apps, handle))) return true;
+    const attempts = NodePath.join(apps, "attempts");
+    for (const name of await boundedEntries(attempts, device)) {
+      const attempt = NodePath.join(attempts, name);
+      await ownedDirectory(attempt, device);
+      if (await optionalInfo(NodePath.join(attempt, handle))) return true;
+    }
+  }
+  return false;
+}
+
+/** Runs only through the exclusive staging-worker sweep. Unknown attempts are left in place. */
+async function sweepPartialDownloads(root: string): Promise<number> {
+  const boot = await macBoot();
+  if (boot === undefined) return 0;
+  root = NodePath.resolve(root);
+  const { dev } = await ownedDirectory(root);
+  const artifacts = NodePath.join(root, "artifacts");
+  const attempts = NodePath.join(artifacts, "attempts");
+  if (!(await optionalInfo(attempts))) return 0;
+  for (const directory of [artifacts, attempts])
+    if (((await ownedDirectory(directory, dev)).mode & 0o077) !== 0) return 0;
+  const privateFile = (info: NodeFS.Stats) =>
+    info.isFile() &&
+    info.uid === process.getuid?.() &&
+    info.dev === dev &&
+    info.nlink === 1 &&
+    (info.mode & 0o077) === 0 &&
+    Math.max(info.birthtimeMs, info.mtimeMs) < boot.before;
+  let removed = 0;
+  for (const name of await boundedEntries(attempts, dev)) {
+    if (removed >= 4) break;
+    if (!/^stage-[a-zA-Z0-9]{6}$/.test(name)) continue;
+    const attempt = NodePath.join(attempts, name);
+    const receipt = NodePath.join(attempt, JONES_ACTIONS_DOWNLOAD_WORKER_FILE);
+    const proved = await (async () => {
+      const info = await ownedDirectory(attempt, dev);
+      if ((info.mode & 0o077) !== 0 || info.birthtimeMs >= boot.before) return;
+      const marker = await NodeFSP.lstat(receipt);
+      if (!privateFile(marker)) return;
+      const worker = decodeDownloadWorker(await readPrivateJson(receipt, 4096));
+      if (worker.bootSession.toLowerCase() === boot.session) return;
+      try {
+        process.kill(worker.pid, 0);
+        return;
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "ESRCH") return;
+      }
+      const entries = await boundedEntries(attempt, dev);
+      if (entries.length !== 2 || !entries.includes(worker.handle)) return;
+      const payload = NodePath.join(attempt, worker.handle);
+      if (((await ownedDirectory(payload, dev)).mode & 0o077) !== 0) return;
+      const archive = NodePath.join(payload, "github-artifact.zip");
+      const payloadNames = await boundedEntries(payload, dev);
+      if (
+        payloadNames.length > 1 ||
+        (payloadNames.length === 1 && payloadNames[0] !== NodePath.basename(archive))
+      )
+        return;
+      const partial = await optionalInfo(archive);
+      if (partial !== undefined && (!privateFile(partial) || partial.size >= worker.bytes)) return;
+      if (await partialDownloadReferenced(root, worker, dev)) return;
+      return { payload, archive, partial, info, marker };
+    })().catch(() => undefined);
+    if (proved === undefined) continue;
+    if (
+      !sameIdentity(await ownedDirectory(attempt, dev), proved.info) ||
+      !sameIdentity(await NodeFSP.lstat(receipt), proved.marker) ||
+      (await optionalInfo(NodePath.join(attempt, "completion.json")))
+    )
+      continue;
+    if (proved.partial !== undefined) {
+      const current = await NodeFSP.lstat(proved.archive);
+      if (!privateFile(current) || !sameIdentity(current, proved.partial)) continue;
+      await NodeFSP.unlink(proved.archive);
+    }
+    await NodeFSP.rmdir(proved.payload);
+    await NodeFSP.unlink(receipt);
+    await NodeFSP.rmdir(attempt);
+    await syncDirectory(attempts);
+    removed += 1;
+  }
+  return removed;
 }
 
 function completionRecord(raw: string, root: string, handle?: string): Completion {

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
 import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
+import { publishPrivateFile } from "./privateJournal.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -24,6 +25,7 @@ export {
 
 const JONES_ACTIONS_REPOSITORY = "Jones-Systems/Jones-Code";
 export const JONES_ACTIONS_RECEIPT_FILE = "jones-actions-stage.json";
+export const JONES_ACTIONS_DOWNLOAD_WORKER_FILE = "download-worker.json";
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -1079,7 +1081,11 @@ export class JonesActionsClient {
   }
 
   /** Download changes only the staging cache; it never extracts or launches the candidate app/runtime. */
-  async stage(candidate: JonesActionsCandidate, cacheRoot: string): Promise<JonesStagedArtifact> {
+  async stage(
+    candidate: JonesActionsCandidate,
+    cacheRoot: string,
+    worker?: { readonly pid: number; readonly bootSession: string },
+  ): Promise<JonesStagedArtifact> {
     validateJonesActionsCandidate(candidate);
     if (Date.parse(candidate.expiresAt) <= this.now()) throw new JonesActionsError("unavailable");
     const run = record(await this.transport.api(`${API_ROOT}/actions/runs/${candidate.runId}`));
@@ -1145,6 +1151,18 @@ export class JonesActionsClient {
     let retainAttempt = false;
     let failure: unknown;
     try {
+      const workerPath = NodePath.join(attempt.attemptRoot, JONES_ACTIONS_DOWNLOAD_WORKER_FILE);
+      if (worker !== undefined)
+        await publishPrivateFile(
+          workerPath,
+          JSON.stringify({
+            protocol: 1,
+            handle: stagedHandle,
+            source: candidate.source,
+            bytes: candidate.artifactBytes,
+            ...worker,
+          }) + "\n",
+        );
       const archive = NodePath.join(working, "github-artifact.zip");
       await this.transport.download(candidate.artifactId, archive);
       const archiveStat = await NodeFSP.lstat(archive);
@@ -1154,6 +1172,8 @@ export class JonesActionsClient {
         (await hashFile(archive)) !== candidate.artifactDigest
       )
         throw new JonesActionsError("integrity");
+      // This proof is only for an interrupted transfer. Extraction uses the qualified archive.
+      if (worker !== undefined) await NodeFSP.unlink(workerPath);
       const entries = await readArtifactZip(archive);
       const receiptEntry = entries.find((entry) => entry.name === "ARTIFACT.json");
       if (!receiptEntry || receiptEntry.bytes > 65536) throw new JonesActionsError("integrity");
