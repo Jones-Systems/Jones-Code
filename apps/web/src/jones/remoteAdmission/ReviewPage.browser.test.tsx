@@ -907,6 +907,51 @@ it("shows received timestamp on request cards, supports shift-click range select
   }
 });
 
+it("offers no approval period for a selection that includes a request needing its own approval", async () => {
+  const f = setup("review-browser-bulk-once-only");
+  const standard = { ...f.item, record: admissionFixture({ id: "standard" }) };
+  const risky: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "risky",
+      bindingDigest: "d".repeat(64),
+      category: "out_of_scope",
+      reason: "Managed access was revoked.",
+    }),
+    grantEligible: false,
+    evaluator: { verdict: "hold", category: "risky", reason: "It restarts a service." },
+  };
+  f.page.records = [risky, standard];
+  // Access records are listed as cards too; only the two requests belong in this selection.
+  f.page.access = [];
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  await vi.waitFor(() => expect(screen.container.querySelectorAll("article")).toHaveLength(2));
+  const cards = [...screen.container.querySelectorAll<HTMLButtonElement>("article button")];
+  await act(() => cards[0]!.click());
+  expect(screen.container.textContent).toContain("Screening: It restarts a service.");
+  expect(screen.container.querySelector('[aria-label="Duration"]')).toBeNull();
+  await act(() => {
+    cards[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+  });
+  await act(() => {
+    cards[1]!
+      .closest("article")!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  const menu = document.body.querySelector('[role="menu"][aria-label="Request actions"]')!;
+  const approveAll = [...menu.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("Approve all (2)"),
+  )!;
+  await act(() => approveAll.click());
+  await vi.waitFor(() => expect(f.client.mutate).toHaveBeenCalledTimes(2));
+  for (const [input] of vi.mocked(f.client.mutate).mock.calls)
+    expect(input).not.toHaveProperty("input.grant");
+});
+
 it("clears and denies requests older than a chosen age via the Clear older popover", async () => {
   const f = setup("review-browser-clear-older");
   const recent: Item = {

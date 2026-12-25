@@ -336,7 +336,7 @@ export function planEvidence(document: PlanDocument): PlanEvidence {
         fixable: false,
         hint: row.current
           ? "The open plan still has an operation without a final receipt; let it finish or recover it from the desktop plan before installing."
-          : "A closed plan kept an operation without a final receipt; recover it with `t3 jones install recovery` on its host before installing.",
+          : "A closed plan kept an operation without a final receipt; recover it with `t3 jones updates` on its host before installing.",
       },
     })),
   ];
@@ -427,7 +427,7 @@ function localFindings(evidence: LocalEvidence): {
         subject: "attached DMG",
         reason: `${image.path} (${image.devices.join(", ")})`,
         fixable: false,
-        hint: "A Jones-owned DMG is still attached; run recover-cleanup for its held operation (`t3 jones install recovery`).",
+        hint: "A Jones-owned DMG is still attached; run `t3 jones updates recover-cleanup` for its held operation.",
       });
   }
   let storage: FleetStorage | undefined;
@@ -523,10 +523,24 @@ function statusFindings(subject: string, status: FleetHostStatus): ReadonlyArray
       hint,
     });
   const update = status.update;
+  if (update === null)
+    findings.push({
+      severity: "could-not-inspect",
+      source: "follower",
+      subject,
+      reason: "update-state-unavailable",
+      fixable: false,
+      hint: "The host answered but reported no update state, so it is unknown whether it can install. Check it on that host with `t3 jones updates status`, then rerun.",
+    });
+  else if (!update.capability.download || !update.capability.install)
+    block(
+      update.capability.reason ?? "bootstrap-required",
+      "This host cannot download and install builds itself, so it would refuse this one. Check why on that host with `t3 jones updates status` before installing.",
+    );
   if (update?.phase === "blocked")
     block(
       update.outcome?.reason ?? "update-blocked",
-      "The host's last update is blocked. Inspect it on that host (`t3 jones install recovery status`) and settle it before installing.",
+      "The host's last update is blocked. Inspect it on that host (`t3 jones updates status`) and settle it before installing.",
     );
   if (update?.phase === "preparing" || update?.phase === "installing")
     block(

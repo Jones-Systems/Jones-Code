@@ -75,6 +75,29 @@ one by itself. The current Dispatcher keeps its model.
 A model named for one new Dispatcher, for example by an agent, still wins. If the chosen provider is
 turned off, signed out or missing, the new Dispatcher uses the previous model or another ready one.
 
+### When Jones Code replaces a Dispatcher
+
+A Dispatcher stays with you through a conversation. Jones Code replaces a healthy one only after 30
+quiet minutes, once its context is large or it has finished at least three turns and is a day old.
+
+A Dispatcher whose turn fails is replaced within moments on an account that can run it, with the same
+model. After an account problem, such as an expired sign-in, Jones Code tries another enabled account
+of the same provider before it returns to the one that failed. It waits longer after each repeated
+failure and stops after five replacements in a row. You are alerted when a replacement takes more
+than a couple of minutes, and again if it stops; **Rotate** the Dispatcher to start over.
+
+Your failed request moves to the new Dispatcher by itself only when the failed turn had not done
+anything. If it may have done some of the work, is more than a day old, or belongs to its
+conversation, it stays where it failed and the new Dispatcher links to it, so you can decide whether
+to send it again.
+
+A replaced Dispatcher stops taking messages from other threads. You can still write to it, and it
+still receives results it asked for.
+
+Jones Code saves one record of each finished Dispatcher run for up to 90 days: how the request
+arrived, the account and model, the outcome, and how much it looked up and sent. Records never
+contain message text. Ask an agent for a Dispatcher's recent runs to see them.
+
 ## Worktree location
 
 Your project folder is the persistent checkout Jones Code uses to create new

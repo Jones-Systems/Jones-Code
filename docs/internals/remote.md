@@ -169,6 +169,11 @@ failure budget. Startup, identical-key replay and cancellation can reopen a
 quick window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
+An accepted launch whose run is still unknown shows clients that it waits to be
+matched, and the slow attempts keep asking for its exact receipt. Time alone
+never ends it. Once its parent is settled, it sends no notice, and a result
+matched after that point is recorded without waking the parent.
+
 A cancelled reservation never submits its launch again. The sender checks its
 task and accepted parent Stop in the writer transaction that records the launch
 claim. After a claim, the sender asks a capable receiver to reconcile the
@@ -189,7 +194,8 @@ restart replaces the task's execution, even when it reuses the run ID. A linked
 follow-up accepted as an in-place restart can identify its own execution by its
 SEND receipt. Both peers need the named SEND settlement capability to report
 that result. The receiver selects the reply item for the accepted attempt, and
-a later owner restart cannot supply its answer. Cancelling an unstarted linked
+a later restart cannot supply its answer: the task it replaced ends as
+interrupted, without one, when the run ends. Cancelling an unstarted linked
 restart preserves the predecessor's provider turn and run-level result waits.
 The receiver records the exact stopped runs alongside the command receipt so later result-wait
 admission and planned restart recovery honor the scope after event pruning.
@@ -212,10 +218,14 @@ Upgrading only the receiver preserves that operation's whole-thread behavior.
 A held follow-up that arrives after cancellation is withdrawn by its exact
 admission ID and binding digest. Receipt lookup can prove a refusal from a
 matching admission that ended before dispatch. An unknown outcome keeps the
-original reservation open.
+original reservation open while the link that sent it remains. Removing or
+replacing that link takes the receipt with it, so the reservation then ends as
+unconfirmed and is not sent again. One that never left is cancelled.
 
 The receiving wait selects a linked result from the original run, its restart
 continuations, and wakes tied to those runs by delegated completion records.
+Settling the thread there ends a task that still waited on its work, from the
+last of those runs that nobody restarted.
 The selected run and its settlement checks share a projection snapshot. The
 reply names the original run so the sender can verify the selection.
 The sender requests named settlement when the receiver advertises

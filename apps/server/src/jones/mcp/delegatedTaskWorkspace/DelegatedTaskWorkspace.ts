@@ -98,6 +98,27 @@ export const resolveDelegatedTaskProject = Effect.fn("jones.delegatedTaskWorkspa
   },
 );
 
+/** Names the field to correct. The other refusals already say what is wrong with the project. */
+const worktreeRefusalHint = (
+  error: Effect.Error<ReturnType<DelegatedTaskWorkspaceInput["launches"]["checkWorktreeBase"]>>,
+  strategy: { readonly startFromOrigin?: boolean | undefined },
+) => {
+  switch (error._tag) {
+    case "ThreadLaunchBaseRefError":
+      return ` Pass a branch, tag, or commit that exists there${
+        strategy.startFromOrigin === true
+          ? "; the project has no origin remote to fetch it from."
+          : ", or set startFromOrigin:true if it exists only on origin."
+      }`;
+    case "ThreadLaunchBranchExistsError":
+      return " Pass a branch name that does not exist yet, or omit branch to get a generated name.";
+    case "ThreadLaunchBranchConflictError":
+      return ` Pass a branch name that does not nest under or contain "${error.conflictingBranch}", or omit branch to get a generated name.`;
+    default:
+      return "";
+  }
+};
+
 /**
  * Explicit workspaceStrategy defers launch until checkout preparation; delegated_task.request still owns
  * the subagent, lineage, completion wake, task_status and task_cancel.
@@ -129,13 +150,7 @@ export const resolveExplicitDelegatedTaskWorkspace = Effect.fn(
     .checkWorktreeBase({ projectId: project.id, workspaceStrategy: strategy })
     .pipe(
       Effect.mapError((error) =>
-        invalid(
-          `${error.message} No task was created. Pass a branch, tag, or commit that exists there${
-            strategy.startFromOrigin === true
-              ? "; the project has no origin remote to fetch it from."
-              : ", or set startFromOrigin:true if it exists only on origin."
-          }`,
-        ),
+        invalid(`${error.message} No task was created.${worktreeRefusalHint(error, strategy)}`),
       ),
     );
   return strategy;

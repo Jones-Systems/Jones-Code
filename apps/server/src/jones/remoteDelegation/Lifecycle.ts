@@ -196,6 +196,11 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         progress,
       })
       .pipe(Effect.mapError(unavailable));
+    // The status line already says why the task waits. A notice would only reopen a settled parent.
+    const { thread } = yield* threads
+      .getThreadRecords(intent.envelope.request.parentThreadId, [])
+      .pipe(Effect.mapError(unavailable));
+    if (thread.settledAt !== null) return;
     // Both receipts are stable across activations, including after restart.
     // Cancellation still owes remote withdrawal/stop; it must not erase intent.
     yield* threads
@@ -504,6 +509,24 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         );
       }),
     );
+  /**
+   * The peer accepted the launch but its run is still unknown, so its exact receipt can come later.
+   * A missing or replaced link can never return that receipt.
+   */
+  const awaitsReceipt = Effect.fn("RemoteDelegationLifecycle.awaitsReceipt")(
+    function* (id: CommandId) {
+      const intent = yield* store.get(id);
+      if (
+        intent?.status !== "pending" ||
+        intent.launched === null ||
+        intent.launched.runId !== null
+      )
+        return false;
+      const generation = yield* links.currentGeneration(intent.envelope.environmentId);
+      return Option.isSome(generation) && generation.value === intent.envelope.linkGeneration;
+    },
+    Effect.orElseSucceed(() => false),
+  );
   const activate = (id: CommandId, synchronous = false, wake = false) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -551,14 +574,15 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
                       ).pipe(Effect.as(false)),
                   }),
                 );
-              if (result._tag === "Success") {
+              const waiting = result._tag === "Success" && (yield* awaitsReceipt(id));
+              if (result._tag === "Success" && !waiting) {
                 if (yield* releaseUnlessWoken) return;
                 failures = 0;
                 retries = 0;
                 own.budgetSpent = false;
                 continue;
               }
-              own.budgetSpent = failures >= recoveryFailureBudget;
+              own.budgetSpent = waiting || failures >= recoveryFailureBudget;
               const delay = backoffDelayMillis(++retries, yield* Random.nextBetween(0.8, 1.2));
               const woken = yield* Queue.take(signal).pipe(Effect.timeoutOption(delay));
               if (own.budgetSpent && Option.isSome(woken)) {
@@ -571,7 +595,11 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         ).pipe(Effect.ensuring(Effect.sync(release)), Effect.forkIn(scope), Effect.asVoid);
         if (!synchronous) return yield* recovery;
         let background = false;
-        yield* restore(attempt(id)).pipe(
+        yield* restore(attempt(id).pipe(Effect.andThen(awaitsReceipt(id)))).pipe(
+          Effect.flatMap((waiting) => {
+            background = waiting;
+            return waiting ? recovery : Effect.void;
+          }),
           Effect.catchTags({
             OrchestratorMcpFailure: () => {
               background = true;

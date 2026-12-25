@@ -1480,6 +1480,8 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
       /** The owning provider thread's instance, populated in derived pending work. */
       providerInstanceId: Schema.optional(ProviderInstanceId),
       childThreadId: Schema.optional(ThreadId),
+      /** Sent to a linked environment, but not matched to a thread there. */
+      awaitingRemoteMatch: Schema.optional(Schema.Literal(true)),
     }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("command") }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("monitor") }),
@@ -4645,6 +4647,8 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped", "unconfirmed"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /** When the task was matched to its run there. A parent settled before that is not woken. */
+    matchedAt: Schema.optional(Schema.DateTimeUtc),
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on

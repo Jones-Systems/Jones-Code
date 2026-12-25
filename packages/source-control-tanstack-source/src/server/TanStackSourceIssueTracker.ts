@@ -344,20 +344,32 @@ export const make = Effect.gen(function* () {
         Created,
       );
       const key = String(created.number);
-      // Source takes labels and assignees on their own routes.
-      if (input.labels.length > 0)
-        yield* send("create", input, {
-          method: "PUT",
-          path: `${path}/issues/${key}/labels`,
-          body: { labels: input.labels },
-        });
-      if (input.assignees.length > 0)
-        yield* send("create", input, {
-          method: "PUT",
-          path: `${path}/issues/${key}/assignees`,
-          body: { assignees: input.assignees },
-        });
-      return { key, displayKey: `#${key}`, url: issueUrl(input.host, input.scope, key) };
+      const url = issueUrl(input.host, input.scope, key);
+      // Source takes labels and assignees on their own routes. The issue exists by then, so a
+      // refusal must say so: a retry would file it twice.
+      yield* Effect.gen(function* () {
+        if (input.labels.length > 0)
+          yield* send("create", input, {
+            method: "PUT",
+            path: `${path}/issues/${key}/labels`,
+            body: { labels: input.labels },
+          });
+        if (input.assignees.length > 0)
+          yield* send("create", input, {
+            method: "PUT",
+            path: `${path}/issues/${key}/assignees`,
+            body: { assignees: input.assignees },
+          });
+      }).pipe(
+        Effect.mapError((error) =>
+          failure(
+            "create",
+            `Issue #${key} was created, but not all of its labels and assignees were saved. Add them at ${url} instead of creating it again. ${error.detail}`,
+            error,
+          ),
+        ),
+      );
+      return { key, displayKey: `#${key}`, url };
     }),
 
     comment: Effect.fn("TanStackSourceIssueTracker.comment")(function* (input) {

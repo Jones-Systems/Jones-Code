@@ -9,7 +9,6 @@ import { T, useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { randomUUID } from "../../lib/utils";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -38,8 +37,7 @@ export function AddCodexAccountDialog({
 }) {
   const gt = useGT();
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
-  const settings = useEnvironmentSettings(environmentId);
-  const update = useAtomCommand(serverEnvironment.updateSettings, "Add ChatGPT account");
+  const update = useAtomCommand(serverEnvironment.mutateProviderInstance, "Add ChatGPT account");
   const [name, setName] = useState(
     () => gt({ context: "default name for a ChatGPT account" })`Personal`,
   );
@@ -62,12 +60,9 @@ export function AddCodexAccountDialog({
     const result = await update({
       environmentId,
       input: {
-        patch: {
-          providerInstances: {
-            ...settings.providerInstances,
-            [id]: account,
-          },
-        },
+        patch: {},
+        // Only this account: a copy of the whole list would undo a change made elsewhere.
+        providerInstanceMutation: { operation: "create", instanceId: id, instance: account },
       },
     });
     if (result._tag === "Success") {

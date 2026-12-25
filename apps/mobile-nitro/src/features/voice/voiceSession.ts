@@ -25,7 +25,12 @@ import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { onFirstThreadRowsLoaded } from "../../platform/startupTrace.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { dictationEnabledAtom, getNativeVoice, voiceRouteAtom } from "../../state/voice.ts";
+import {
+  dictationEnabledAtom,
+  getNativeVoice,
+  voiceGrantAtom,
+  voiceRouteAtom,
+} from "../../state/voice.ts";
 import {
   type MicrophoneEntry,
   microphoneOrder,
@@ -179,7 +184,8 @@ class GlobalVoiceSession {
   private readonly listeners = new Set<() => void>();
   private meteringTimer: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private unsubscribeRoute: (() => void) | null = null;
+  private unmountRoute: (() => void) | null = null;
+  private unsubscribeGrant: (() => void) | null = null;
   private unsubscribeRawAudio: (() => void) | null = null;
   private unsubscribeDictation: (() => void) | null = null;
   private unsubscribeAppState: (() => void) | null = null;
@@ -281,7 +287,9 @@ class GlobalVoiceSession {
 
   private ensureController(): VoiceInputController {
     if (this.controller !== null) return this.controller;
-    this.unsubscribeRoute = appAtomRegistry.subscribe(voiceRouteAtom, () => {
+    this.unmountRoute = appAtomRegistry.mount(voiceRouteAtom);
+    // The route also changes with the connection, and a dropped one must not lose the recording.
+    this.unsubscribeGrant = appAtomRegistry.subscribe(voiceGrantAtom, () => {
       if (!this.snapshot.rawAudio) this.controller?.cancel();
     });
     this.unsubscribeRawAudio = appAtomRegistry.subscribe(rawAudioEnabledAtom, (enabled) => {
@@ -436,8 +444,10 @@ class GlobalVoiceSession {
   dispose(): void {
     if (this.silenceTimer !== null) clearTimeout(this.silenceTimer);
     this.silenceTimer = null;
-    this.unsubscribeRoute?.();
-    this.unsubscribeRoute = null;
+    this.unmountRoute?.();
+    this.unmountRoute = null;
+    this.unsubscribeGrant?.();
+    this.unsubscribeGrant = null;
     this.unsubscribeRawAudio?.();
     this.unsubscribeRawAudio = null;
     this.unsubscribeDictation?.();

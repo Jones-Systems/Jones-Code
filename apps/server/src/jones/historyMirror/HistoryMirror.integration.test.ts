@@ -1138,6 +1138,212 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  /** Holds the source's next answer on `path` until released, after it was computed there. */
+  const holdAnswer = (network: Network, node: Node, path: string) => {
+    const handler = network.handlers.get(node.origin)!;
+    const gate = Promise.withResolvers<void>();
+    const state = { held: false, release: () => gate.resolve() };
+    network.handlers.set(node.origin, async (request, clock) => {
+      const response = await handler(request, clock);
+      if (!state.held && new URL(request.url).pathname === path) {
+        state.held = true;
+        await gate.promise;
+      }
+      return response;
+    });
+    return state;
+  };
+
+  it.effect.each([
+    { phase: "a page", path: HISTORY_MIRROR_SYNC_ROUTE },
+    { phase: "the inventory", path: HISTORY_MIRROR_INVENTORY_ROUTE },
+  ])("leaves nothing behind when it is turned off while $phase is on its way", ({ path }) =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      const held = holdAnswer(network, laptop, path);
+      const syncing = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => held.held, "held answer");
+      yield* mirror.mirror.setSubscription({ sourceEnvironmentId: laptop.id, enabled: false });
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      held.release();
+      expect(yield* Fiber.join(syncing)).toBe("disabled");
+
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      expect(mirror.secrets.has(mirrorKeyName(laptop.id))).toBe(false);
+      expect(yield* subscription(mirror, laptop)).toMatchObject({
+        enabled: false,
+        syncState: "idle",
+        lastSyncedAt: null,
+        leaseExpiresAt: null,
+        threadCount: 0,
+      });
+
+      // Turned on again, it copies everything rather than carrying on from the stale cursor.
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([
+        "t-alpha",
+        "t-beta",
+        "t-private",
+      ]);
+    }),
+  );
+
+  it.effect("recopies from the start when it is cleared while a page is on its way", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // The next page carries only what changed since then.
+      yield* touchThread(laptop, "t-beta", START + 60_000, "touch");
+      const held = holdAnswer(network, laptop, HISTORY_MIRROR_SYNC_ROUTE);
+      const syncing = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => held.held, "held answer");
+      expect(yield* mirror.mirror.purge(laptop.id, "purged")).toBe(true);
+      held.release();
+      expect(yield* Fiber.join(syncing)).toBe("purged");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([
+        "t-alpha",
+        "t-beta",
+        "t-private",
+      ]);
+    }),
+  );
+
+  it.effect("deletes a copy that was turned off but left on disk", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // Only the switch was saved: the server stopped before it deleted the copy.
+      yield* sourceSql(mirror, (sql) =>
+        makeHistoryMirrorControl(sql).setSubscription({
+          sourceEnvironmentId: laptop.id,
+          enabled: false,
+        }),
+      );
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(true);
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      yield* eventually(
+        () => !NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id)),
+        "left-over copy deleted",
+      );
+      yield* eventually(() => !mirror.secrets.has(mirrorKeyName(laptop.id)), "key deleted");
+      yield* Fiber.interrupt(worker);
+    }),
+  );
+
+  it.effect("copies every thread again when its file is gone, not only the newest changes", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // A restored backup holds the subscription and its cursor, never the copy itself.
+      const path = replicaPath(mirror.stateDir, laptop.id);
+      for (const suffix of ["", "-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+      yield* TestClock.adjust("1 hour");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const restored = yield* HistoryMirror.make.pipe(Effect.provideContext(mirror.context));
+          expect(yield* restored.syncOnce(laptop.id)).toBe("fresh");
+          const listed = yield* listLocal({ ...mirror, mirror: restored }, laptop);
+          expect(threadIds(listed)).toEqual(["t-alpha", "t-beta", "t-private"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("reports no copy, not an empty one, when a corrupt file was just replaced", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      network.offline.add(laptop.origin);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fresh = yield* HistoryMirror.make.pipe(Effect.provideContext(mirror.context));
+          const path = replicaPath(mirror.stateDir, laptop.id);
+          NodeFS.writeFileSync(path, Buffer.alloc(16_384, 0x5a));
+          for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const refusal = yield* Effect.flip(listLocal({ ...mirror, mirror: fresh }, laptop));
+            expect(refusal.code).toBe("orchestration_error");
+          }
+          expect(yield* fresh.syncOnce(laptop.id)).toBe("offline_source");
+          expect((yield* fresh.listSubscriptions)[0]?.lastSyncedAt).toBe(null);
+        }),
+      );
+    }),
+  );
+
+  it.effect("lets the source's retention end a copy whose first round never finished", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, offlineRetentionDays: 2 });
+      for (let index = 0; index < 60; index++)
+        yield* insertThread(laptop, {
+          id: `t-more-${index}`,
+          projectId: P1,
+          title: `More ${index}`,
+          at: START + 6000 + index,
+        });
+      yield* subscribe();
+      // The source answers one page, then goes away.
+      const handler = network.handlers.get(laptop.origin)!;
+      network.handlers.set(laptop.origin, async (request, clock) => {
+        const response = await handler(request, clock);
+        network.offline.add(laptop.origin);
+        return response;
+      });
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("offline_source");
+      expect((yield* subscription(mirror, laptop))?.threadCount).toBeGreaterThan(0);
+      yield* TestClock.adjust("1 day");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("offline_source");
+      yield* TestClock.adjust("2 days");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("purged");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+    }),
+  );
+
+  it.effect("counts each evicted thread once, however often the inventory brings it back", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      for (let index = 0; index < 3; index++)
+        yield* insertThread(laptop, {
+          id: `t-archived-${index}`,
+          projectId: P1,
+          title: `Archived ${index}`,
+          at: START,
+          archivedAt: iso(START),
+        });
+      // Nothing fits, so every archived thread goes.
+      yield* subscribe(1);
+      const evicted = Effect.gen(function* () {
+        yield* mirror.mirror.syncOnce(laptop.id);
+        return (yield* subscription(mirror, laptop))?.evictedThreadCount;
+      });
+      expect(yield* evicted).toBe(3);
+      yield* TestClock.adjust("1 hour");
+      expect(yield* evicted).toBe(3);
+      yield* TestClock.adjust("1 day");
+      expect(yield* evicted).toBe(3);
+      // With room again, the next inventory brings them back for good.
+      yield* subscribe(64 * 1024 * 1024);
+      yield* TestClock.adjust("1 day");
+      expect(yield* evicted).toBe(0);
+      expect(threadIds(yield* listLocal(mirror, laptop))).toContain("t-archived-0");
+    }),
+  );
+
   it.effect("keeps the replica when the source is busy authenticating, then syncs again", () =>
     Effect.gen(function* () {
       const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
