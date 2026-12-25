@@ -5467,6 +5467,11 @@
         "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
       ],
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
+    },
+    {
+      "id": "pull-request-sweep-lookup",
+      "tests": ["apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts"],
+      "scope": "A pull request sweep asked for by number reads only the threads linked to those numbers, and only the exact pull requests asked for. The number filter is one optional clause on the existing linked-thread query, over the existing index. Requests that arrive while the lookup runs stay pending, and a comparison with stack members the sweep did not load waits for the next full sweep, which already owned that refresh."
     }
   ]
 }

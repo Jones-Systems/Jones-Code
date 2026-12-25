@@ -12,6 +12,7 @@ import type {
   ThreadPullRequestStack,
 } from "@t3tools/contracts/threadPullRequest";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import { requestedLookup, sweepGroupKey } from "../jones/pullRequestSweep/requestedLookup.ts";
 import { bounded } from "../jones/pullRequestWatch/bounded.ts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -460,6 +461,14 @@ function stacksEqual(
   );
 }
 
+/** A stack the host returned for group `key`, to compare with the layers its siblings hold. */
+interface ReadStack {
+  readonly key: string;
+  readonly projectId: string;
+  readonly stackKey: string;
+  readonly stack: ThreadPullRequestStack;
+}
+
 /** Stack ids are unique only within a repository, e.g. GitHub's fallback to the stack number. */
 function nativeStackKeyOf(link: ThreadPullRequestLink, stack: ThreadPullRequestStack): string {
   const key = normalizeThreadPullRequestKey(link);
@@ -530,6 +539,9 @@ export const make = Effect.gen(function* () {
   // linking dozens of pull requests) is read together and shares the summary batches.
   let requestedSweepQueued = false;
   const retryStacks = new Set<string>();
+  // Stacks a requested sweep read. It loads only the requested pull requests, so the next full
+  // sweep looks for other members that still hold an older layer list.
+  const stacksToCompare = new Map<string, ReadStack>();
   const failedReads = new Map<string, { readonly retryAtMs: number; readonly backoffMs: number }>();
   // Groups being read now. The ones left when a sweep is given up on are what it hung on.
   const reading = new Set<string>();
@@ -577,9 +589,38 @@ export const make = Effect.gen(function* () {
   const logSkipped = (message: string, fields: Record<string, unknown>) => () =>
     Effect.logWarning(message, fields);
 
+  // New upper layers leave older members' fields unchanged; differing layer lists need a stack read.
+  // Only flag siblings in the same project: different credentials can yield lists that never agree.
+  const flagStaleSiblings = (
+    { key, projectId, stackKey, stack: fetched }: ReadStack,
+    groups: ReadonlyMap<string, ReadonlyArray<LinkEntry>>,
+    stacksReadThisSweep?: ReadonlyMap<string, ThreadPullRequestStack | null>,
+  ) => {
+    for (const [siblingKey, siblingEntries] of groups) {
+      if (siblingKey === key) continue;
+      if (siblingEntries[0]!.thread.projectId !== projectId) continue;
+      const readThisSweep = stacksReadThisSweep?.get(siblingKey);
+      const stale = siblingEntries.some(({ link }) => {
+        const stack = readThisSweep === undefined ? link.stack : readThisSweep;
+        return (
+          stack !== null &&
+          nativeStackKeyOf(link, stack) === stackKey &&
+          !sameLayerNumbers(stack, fetched)
+        );
+      });
+      if (stale) retryStacks.add(siblingKey);
+    }
+  };
+
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
+    const lookup = scope === "all" ? undefined : requestedLookup(pendingRequests, requested);
+    // A full sweep that ran first already took these requests.
+    if (lookup?.keys.size === 0) return;
     const threads = yield* projections
-      .getThreadsWithPullRequests()
+      .getThreadsWithPullRequests(
+        undefined,
+        lookup === undefined ? undefined : { pullRequestNumbers: lookup.numbers },
+      )
       .pipe(scope === "all" ? backgroundRead : interactiveRead);
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -588,8 +629,11 @@ export const make = Effect.gen(function* () {
     const groups = new Map<string, Array<LinkEntry>>();
     for (const thread of threads) {
       for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+        const pullRequestKey = threadPullRequestKeyOf(link);
+        // Threads bring their other links along; those groups would be missing other threads.
+        if (lookup !== undefined && !lookup.keys.has(pullRequestKey)) continue;
         // Reads depend on the project's checkout and credentials, including their failures.
-        const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
+        const key = sweepGroupKey(thread.projectId, pullRequestKey);
         const entries = groups.get(key) ?? [];
         entries.push({ thread, link });
         groups.set(key, entries);
@@ -604,13 +648,20 @@ export const make = Effect.gen(function* () {
       const failed = failedReads.get(key);
       if (failed !== undefined) failedReads.set(key, { ...failed, retryAtMs: nowMs });
     }
-    pendingRequests.clear();
+    // A request that arrived during a lookup was not part of it, and waits for its own sweep.
+    if (lookup === undefined) pendingRequests.clear();
+    else for (const key of lookup.keys) pendingRequests.delete(key);
 
-    for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
-    for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
-    for (const key of failedReads.keys()) if (!groups.has(key)) failedReads.delete(key);
-    for (const key of missing) if (!groups.has(key)) missing.delete(key);
-    for (const key of requested.keys()) if (!groups.has(key)) requested.delete(key);
+    const isGone = (key: string) => !groups.has(key) && (lookup?.covers(key) ?? true);
+    for (const key of lastSyncedAt.keys()) if (isGone(key)) lastSyncedAt.delete(key);
+    for (const key of retryStacks) if (isGone(key)) retryStacks.delete(key);
+    for (const key of failedReads.keys()) if (isGone(key)) failedReads.delete(key);
+    for (const key of missing) if (isGone(key)) missing.delete(key);
+    for (const key of requested.keys()) if (isGone(key)) requested.delete(key);
+    if (lookup === undefined) {
+      for (const read of stacksToCompare.values()) flagStaleSiblings(read, groups);
+      stacksToCompare.clear();
+    }
 
     const linkedThisSweep = new Set<string>();
     // Fresh stack reads by group, so a member flagged by a sibling is compared against what the
@@ -758,24 +809,16 @@ export const make = Effect.gen(function* () {
         }
         const fetched = fetchedStack.stack;
         stacksReadThisSweep.set(key, fetched);
-        // New upper layers leave older members' fields unchanged; differing layer lists need a stack read.
-        // Only flag siblings in the same project: different credentials can yield lists that never agree.
         if (fetched !== null) {
-          const fetchedKey = nativeStackKeyOf(first.link, fetched);
-          for (const [siblingKey, siblingEntries] of groups) {
-            if (siblingKey === key) continue;
-            if (siblingEntries[0]!.thread.projectId !== first.thread.projectId) continue;
-            const readThisSweep = stacksReadThisSweep.get(siblingKey);
-            const stale = siblingEntries.some(({ link }) => {
-              const stack = readThisSweep === undefined ? link.stack : readThisSweep;
-              return (
-                stack !== null &&
-                nativeStackKeyOf(link, stack) === fetchedKey &&
-                !sameLayerNumbers(stack, fetched)
-              );
-            });
-            if (stale) retryStacks.add(siblingKey);
-          }
+          const read: ReadStack = {
+            key,
+            projectId: first.thread.projectId,
+            stackKey: nativeStackKeyOf(first.link, fetched),
+            stack: fetched,
+          };
+          flagStaleSiblings(read, groups, stacksReadThisSweep);
+          if (lookup !== undefined)
+            stacksToCompare.set(`${read.projectId}\0${read.stackKey}`, read);
         }
       }
       // The host answered, so the cadence clock ticks even if a dispatch below is rejected.
@@ -935,7 +978,7 @@ export const make = Effect.gen(function* () {
       for (const link of unsynced) {
         if (
           thread !== undefined &&
-          missing.has(`${thread.projectId}\0${threadPullRequestKeyOf(link)}`)
+          missing.has(sweepGroupKey(thread.projectId, threadPullRequestKeyOf(link)))
         ) {
           continue;
         }
