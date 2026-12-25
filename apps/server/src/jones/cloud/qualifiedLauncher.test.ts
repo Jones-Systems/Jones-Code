@@ -8,6 +8,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -84,6 +85,8 @@ const readMarker = (file: string) => {
 const it = serialIt.concurrent;
 const fixture = new NodeAsyncHooks.AsyncLocalStorage<{
   stderr?: (line: string) => void;
+  /** Runtimes answer after a minute, so a shorter limit on one has already run out. */
+  coldStart?: boolean;
   handoff?: {
     onMessage: (message: unknown) => void;
     arm: (callback: () => void) => NodeJS.Timeout | undefined;
@@ -131,11 +134,29 @@ aroundAll(async (runSuite) => {
     fixture.getStore()?.handoff?.cancel(timer);
     cancel(timer);
   });
+  // The launcher's named import follows this object once the exports are synced.
+  const childProcess = process.getBuiltinModule("node:child_process");
+  const { execFile } = childProcess;
+  const execFileSpy = vi.spyOn(childProcess, "execFile").mockImplementation(((
+    file: string,
+    args: string[],
+    options: object,
+    done: () => void,
+  ) => {
+    const expired =
+      fixture.getStore()?.coldStart === true &&
+      "timeout" in options &&
+      Number(options.timeout) <= 60_000;
+    return execFile(file, args, expired ? { ...options, timeout: 1 } : options, done);
+  }) as typeof execFile);
+  NodeModule.syncBuiltinESMExports();
   children.subscribe(observeChild);
   try {
     await runSuite();
   } finally {
     children.unsubscribe(observeChild);
+    execFileSpy.mockRestore();
+    NodeModule.syncBuiltinESMExports();
   }
 });
 
@@ -2806,6 +2827,8 @@ async function assertRecoveryHoldsForAnotherWriter(
     startupGateProtocol: 1,
     ...(ownerConflict ? { stateDirOwnerPollMs: 10 } : {}),
   });
+  // After a reboot, the readback below is the runtime's cold start on a busy host.
+  fixture.getStore()!.coldStart = true;
   const childContext = NodePath.join(base, "runtime", "restart-context.json");
   const logStart = output.length;
   let anotherOwner: NodeSqlite.DatabaseSync | undefined;

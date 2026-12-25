@@ -214,6 +214,7 @@ const runRuntimeServicePreflight = (
   entryPath: string,
   databasePath: string,
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
+  limits: { readonly timeout?: number; readonly signal?: AbortSignal } = {},
 ): Promise<{ readonly code: number; readonly stdout: string }> => {
   const env = { ...environment };
   delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
@@ -227,7 +228,7 @@ const runRuntimeServicePreflight = (
         "--launcher-protocol",
         String(SERVICE_LAUNCHER_PROTOCOL),
       ],
-      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8", ...limits },
       (error, stdout) => {
         if (
           error !== null &&
@@ -4217,6 +4218,9 @@ export class Launcher {
           executable,
           configuredDatabasePathForBaseDir(this.#baseDir),
           { ...this.#environment, T3CODE_HOME: this.#baseDir },
+          // A cold start can take over a minute on a loaded host, and nothing checks again after
+          // this one. Service managers allow a stop 90 seconds, so a stop ends it.
+          { timeout: 3 * 60_000, signal: this.#stopSignal.signal },
         );
         const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
         if (result?.version === version) {
@@ -4230,7 +4234,7 @@ export class Launcher {
     } catch (cause) {
       if (cause instanceof StateDirOwnedError) return { kind: "owned" };
       return blocked(
-        `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`,
+        `Could not verify t3@${version} against the live database. Restart the service to check again.`,
       );
     }
   }
