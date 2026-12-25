@@ -2275,11 +2275,11 @@ it.effect("restores the layout and screen size when built-in browser zoom return
       yield* viewer.input({ type: "resize", width: 800, height: 600 });
       const page = context.pages()[0]!;
       const metrics = () =>
-        page.evaluate(() => ({
+        page.evaluate(`({
           layout: [innerWidth, innerHeight],
           screen: [screen.width, screen.height],
           scale: devicePixelRatio,
-        }));
+        })`);
       const adjust = (zoomFactor: 1 | 2) => manager.adjust({ threadId, tabId, zoomFactor });
       yield* adjust(2);
       yield* Effect.promise(() =>
@@ -2333,7 +2333,7 @@ it.effect("opens and closes tabs while another tab of the same profile applies a
         yield* Effect.promise(() =>
           vi.waitFor(async () => {
             expect(
-              await second.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches),
+              await second.evaluate('matchMedia("(prefers-color-scheme: dark)").matches'),
             ).toBe(true);
           }),
         );
