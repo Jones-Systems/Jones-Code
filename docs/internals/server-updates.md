@@ -619,7 +619,8 @@ are not eligible. The fence recognizes fewer of these than the helper, for examp
 not an update that used Clone, so startup also asks the helper once about an
 unsettled or unknown transaction that has an ID. If the helper refuses, the
 fence's own refusal stands. A claimed preparation without an activation intent is
-withdrawn and retired instead, unless another desktop holds the owner lease. A valid candidate trial or later paired rollback still follows
+withdrawn and retired instead, under the owner lease, so not while another desktop
+holds it. A valid candidate trial or later paired rollback still follows
 its existing path. No automatic broad repair or artifact deletion is implied.
 
 If the fence still refuses, startup reports **Jones Code could not start safely**
