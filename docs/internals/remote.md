@@ -169,6 +169,11 @@ failure budget. Startup, identical-key replay and cancellation can reopen a
 quick window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
+An accepted launch whose run is still unknown shows clients that it waits to be
+matched, and the slow attempts keep asking for its exact receipt. Time alone
+never ends it. Once its parent is settled, it sends no notice, and a result
+matched after that point is recorded without waking the parent.
+
 A cancelled reservation never submits its launch again. The sender checks its
 task and accepted parent Stop in the writer transaction that records the launch
 claim. After a claim, the sender asks a capable receiver to reconcile the
