@@ -258,13 +258,13 @@ they work from any folder. Read that first; this table is the overview:
 | Server stopped, data untouched                      | `rollback`; to continue instead, `reconcile`, then `resume`     |
 | Previous server running again, also after a restart | `rollback` closes the swap and keeps it                         |
 | New server running, also after a restart or by hand | `reconcile` keeps it and installs its configuration             |
-| New server has updated itself since                 | `reconcile` keeps it                                            |
+| The server has updated itself since                 | `keep` leaves it running and closes the swap                    |
 | New server keeps failing to start                   | Stop it with the printed command, then `rollback`               |
 | Previous server came back, wrote data and went down | Start it with the printed command, then `rollback`              |
 | New server wrote data and went down                 | Start it again, then `reconcile`; or `restore`, then `rollback` |
 | New server made a database the plan does not list   | `restore`, or `set-aside` without a backup; then `rollback`     |
 | `restore` stopped partway                           | `restore` again, then `rollback`                                |
-| A server used the data after `restore` began        | `keep`; or `set-aside`, then `restore`; then `rollback`         |
+| A server used the data after `restore` began        | `restore` refuses and names `keep` and `set-aside`              |
 | Journal or owner file missing or damaged            | `rollback`, or `reconcile` if the new server runs               |
 | Swap finished, but its server is down               | Start it with the printed command, then repeat the command      |
 | Worker launched, but `status` stays `not-started`   | Read the printed `worker.log`, then `apply` on that host        |
@@ -275,6 +275,12 @@ the service is stopped, no process can write the state, the release matches its
 inventory, and every state file is exactly as that release left it. Merely
 reading the database does not count as a change. If any of these cannot be
 proved, it starts nothing and says why.
+
+A server that updates itself during an unfinished swap runs a version that is
+neither release of the plan. Its files do not show which release it came from, so
+`rollback` and `reconcile` refuse and name that version. `keep` checks that it is
+what runs, changes nothing and closes the swap as `kept`. A fleet run stops at
+that host.
 
 The tool can tell which release is installed, but not which one wrote the data.
 Where it asks, for example "If only the previous release has used the data",
@@ -293,14 +299,16 @@ After target startup may have written data, the CLI never puts back an old
 database or starts an old binary against advanced state on its own. When a
 complete backup exists, the refusal offers `restore`, which:
 
-1. Refuses unless the server is stopped and no process can write the state.
+1. Refuses unless the server is stopped and no process can write the state, and
+   records which files are there now. Only those may be moved.
 2. Copies what it needs from the backup to a new
    `.server-swap-<id>-restore-<time>` folder in `home`. Without room for that,
    it says how much is missing.
 3. Lists every state file again, including any `-wal`, `-shm` or `-journal` and
-   any database the plan does not list. It moves each database that differs into
-   `replaced` in that folder, with everything beside it, and links the copies into
-   place. Before every move it checks again that the server is stopped.
+   any database the plan does not list. It moves each database that differs, or
+   whose `-wal` is gone or empty, into `replaced` in that folder with everything
+   beside it, and links the copies into place. Around every move it checks that
+   the server is stopped and that the files are still the recorded ones.
 4. Runs SQLite's integrity check, compares every file with the backup, and only
    then answers `restored`, naming the folder that holds the replaced files.
 
@@ -311,13 +319,16 @@ up to `rollback`. If it is cut short, `rollback` and `reconcile` refuse until
 the integrity check fails, the database was already damaged when the previous
 server stopped; `restore` says so and exits with code 2.
 
-`restore` moves only what was there when it first began. If a server has used the
-data since, that may be the only copy of someone's work, so `restore` moves
-nothing, names those files, the replaced ones and the backup, and leaves the
-choice to a person:
+`restore` moves only what was there when it first began, however early it was cut
+short. If a server has used the data since then, or since a `rollback` began to
+bring the previous server back, that may be the only copy of someone's work. So
+`restore` moves nothing, names those files, the replaced ones and the backup, and
+leaves the choice to a person:
 
 - `keep` leaves what is there now in place. It moves nothing and ends the
-  interrupted restore, so `rollback` or `reconcile` can close the swap.
+  interrupted restore, so `rollback` or `reconcile` can close the swap. It refuses
+  while a file from the backup is missing, or while a process still writes to a
+  file that was set aside, and prints how to bring that file back.
 - `set-aside` moves everything that differs from the backup to `replaced` in a new
   folder of the same kind. `restore` can then put the backup back.
 

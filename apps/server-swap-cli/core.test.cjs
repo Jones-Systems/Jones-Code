@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const F = require("./files.cjs");
 const { createEngine, acquireLocks, verifyBackup } = require("./core.cjs");
+const Moves = require("./moves.cjs");
 const Native = require("./native.cjs");
 const { readHostProcess } = require("./host-process.mjs");
 const { exitCode } = require("./cli.cjs");
@@ -19,11 +20,13 @@ const { platform, arch } = readHostProcess();
 
 // A server that crashes leaves its -wal behind. SQLite does the same when the last connection to
 // close is one that only read.
-function insert(file, value, crash = false) {
+function insert(file, value, crash = false, wal) {
   const reader = crash && new DatabaseSync(file, { readOnly: true });
   if (reader) reader.prepare("SELECT value FROM history").get();
   const db = new DatabaseSync(file);
   db.exec(`INSERT INTO history(value) VALUES ('${value}')`);
+  // Everything in this -wal is in the database already, so losing it changes nothing there.
+  if (wal === "folded") db.exec("PRAGMA wal_checkpoint(FULL)");
   db.close();
   if (reader) reader.close();
 }
@@ -40,7 +43,8 @@ function fixture(t, options = {}) {
     `PRAGMA journal_mode=${options.journalMode ?? "WAL"}; CREATE TABLE history(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO history(value) VALUES ('retained-history');`,
   );
   database.close();
-  if (options.wal) insert(path.join(userdata, "statev2.sqlite"), "retained-in-the-wal", true);
+  if (options.wal)
+    insert(path.join(userdata, "statev2.sqlite"), "retained-in-the-wal", true, options.wal);
   function artifact(file, value, mode = 0o600) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, value, { mode });
@@ -163,7 +167,16 @@ function fixture(t, options = {}) {
     if (!found) begunEmpty.add(ino);
     if (begunEmpty.has(ino)) strays.push(writes.at(-1));
     insert(databasePath, writes.at(-1), crash);
+    // This server is up and down within one tick of the file system's clock, which no real one is.
+    const { atime, mtime } = fs.statSync(databasePath);
+    fs.utimesSync(databasePath, atime, new Date(mtime.getTime() + 1000 * writes.length));
   }
+  // The made-up versions sort by age.
+  const usedByLater = (version) =>
+    writes.some((each) => {
+      const [, writer] = /^written-by-(.*)-\d+$/.exec(each);
+      return version < writer && wrote(writer);
+    });
   const forbidden = [];
   t.after(() => assert.deepEqual(forbidden, []));
   const starts = (config) =>
@@ -175,8 +188,8 @@ function fixture(t, options = {}) {
     // A server that finds no identity makes itself a new one.
     if (!fs.existsSync(path.join(home, F.IDENTITY)))
       fs.writeFileSync(path.join(home, F.IDENTITY), "another-environment");
-    if (version === SOURCE && wrote(TARGET))
-      forbidden.push("the previous release was started on data the new one wrote");
+    if (usedByLater(version))
+      forbidden.push(`${version} was started on data a later release wrote`);
     const crashes = broken?.version === version;
     if (crashes && broken.writes) write(version, broken.leavesWal);
     running = crashes ? null : version;
@@ -213,6 +226,7 @@ function fixture(t, options = {}) {
       if (startError) throw new Error("lost start response");
     },
   };
+  let onHold;
   const hidden = async () => {
     throw new Error("leases do not work here");
   };
@@ -243,7 +257,10 @@ function fixture(t, options = {}) {
       ? { writerProofReady: (plan) => (proofReadyError ? hidden() : Native.writerProofReady(plan)) }
       : {
           writerProofReady: async () => (proofReadyError ? hidden() : undefined),
-          holdState: async () => ({ async release() {}, drop() {} }),
+          async holdState() {
+            onHold?.();
+            return { async release() {}, drop() {} };
+          },
           async quiescence(plan, _service, list = Native.inventory) {
             F.insist((await service.observe()).stopped, "Service is not proved stopped");
             return list(plan);
@@ -293,7 +310,23 @@ function fixture(t, options = {}) {
     write,
     // Would a host restart now start the previous release on data the new one wrote?
     get hazard() {
-      return starts(installed()) === SOURCE && wrote(TARGET);
+      return usedByLater(starts(installed()));
+    },
+    // What a launcher does when its server updates itself: its version file keeps only the last
+    // update, and the service config names the new executable.
+    updateItself(version) {
+      const file = path.join(home, "runtime/service-state.json");
+      const { activeVersion: fromVersion } = F.readJson(file);
+      artifact(path.join(home, "runtime/versions", version, "t3"), version, 0o700);
+      const update = { status: "committed", fromVersion, targetVersion: version };
+      fs.writeFileSync(file, JSON.stringify({ protocol: 4, activeVersion: version, update }));
+      const config = fs.readFileSync(p.service.configPath, "utf8");
+      const rewritten = config.replace(/(ExecStart=.*\/versions\/)[^/]+/, `$1${version}`);
+      assert.notEqual(rewritten, config);
+      fs.writeFileSync(p.service.configPath, rewritten);
+      loaded = installed();
+      running = version;
+      write();
     },
     goDown() {
       running = null;
@@ -321,6 +354,9 @@ function fixture(t, options = {}) {
     },
     get broken() {
       return broken;
+    },
+    set onHold(value) {
+      onHold = value;
     },
     set proofReadyError(value) {
       proofReadyError = value;
@@ -802,6 +838,7 @@ for (const interruption of ROLLBACK_INTERRUPTIONS)
 
 // What a person can tell without the tool: which server runs and which one used the data.
 const canKeepNew = (f) => f.wrote(TARGET) && !f.broken;
+const updatedItself = (f) => ![SOURCE, TARGET, null].includes(f.running);
 const isComplete = (f) =>
   Boolean(live(f)?.includes("retained-history")) && (canKeepNew(f) || !f.wrote(TARGET));
 const FACTS = [
@@ -818,6 +855,12 @@ const FACTS = [
   [/^If the previous server is what runs/, (f) => f.running === SOURCE],
   [/^If the new server (is what runs|comes up)/, (f) => f.running === TARGET],
   [/^If it is stopped/, (f) => f.running === null],
+  [/^To keep what version/, () => true],
+  // Work that nobody has chosen to go back from has to come back.
+  [
+    /^To have back what was set aside/,
+    (f) => !f.broken || f.writes.some((each) => !f.wentBackFrom.has(each)),
+  ],
   [/^(Or try the swap again|To continue the swap)/, () => false],
 ];
 const STOP = "systemctl --user stop fixture.service";
@@ -827,15 +870,18 @@ async function type(f, command, again = false) {
   const swap = /cli\.cjs' ([\w-]+) '([^']+)'$/.exec(command);
   if (swap?.[1] === "set-aside") f.goBack();
   if (swap) return await f.engine[swap[1]](swap[2]);
+  // It only looks, and no test may use sudo.
+  if (command.startsWith("sudo lsof ")) return undefined;
   if (command === STOP) f.goDown();
   else if (command === START) {
     if (!f.running) f.restartHost();
   } else {
     // Only the tool may move state, except to repair what keeps the tool from reading it.
-    const repair = /^(chmod u\+rw|printf '%s\\n' 'fixture-environment' >|mv -f '[^']*else where)/;
+    const repair =
+      /^(chmod u\+rw|printf '%s\\n' 'fixture-environment' >|mv -f '[^']*else where|ln '[^']*\/replaced\/)/;
     assert.ok(!command.includes(f.userdata) || repair.test(command), command);
     const { status, stderr } = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" });
-    if (!again) assert.equal(status, 0, stderr);
+    if (!again) assert.equal(status, 0, `${command}: ${stderr}`);
   }
   return undefined;
 }
@@ -879,8 +925,12 @@ async function followAdvice(f, advice, { twice = false, before = () => {} } = {}
     advice = answer.next;
   }
   const { phase, status } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
-  assert.ok(["committed", "rolled-back"].includes(status), `${status} after:\n${typed.join("\n")}`);
-  assert.equal(f.running, phase === "committed" ? TARGET : SOURCE);
+  assert.ok(
+    ["committed", "rolled-back", "kept"].includes(status),
+    `${status} after:\n${typed.join("\n")}`,
+  );
+  if (phase === "kept") assert.ok(updatedItself(f), `${f.running} was kept`);
+  else assert.equal(f.running, phase === "committed" ? TARGET : SOURCE);
   return typed;
 }
 const messageOf = (promise) =>
@@ -960,7 +1010,20 @@ const EVENTS = {
     f.restartHost();
   },
 };
-for (const [event, happen] of Object.entries(EVENTS))
+// Only a launcher does this. "1.2.4" can come only from the previous release, and "9.9.9" from either.
+const UPDATES = {
+  "a host restart whose server updated itself": (f) => {
+    f.restartHost();
+    f.updateItself(f.running === SOURCE ? "1.2.4" : "9.9.9");
+  },
+  "a host restart whose server updated itself twice and went down": (f) => {
+    f.restartHost();
+    if (f.running === SOURCE) f.updateItself("1.2.4");
+    f.updateItself("9.9.9");
+    f.goDown();
+  },
+};
+for (const [event, happen] of Object.entries({ ...EVENTS, ...UPDATES }))
   test(`after ${event}, the printed advice always ends with one server running`, async (t) => {
     // Resolves with the number of commands typed.
     async function run(name, interruption, arrange, launcher, options) {
@@ -981,7 +1044,7 @@ for (const [event, happen] of Object.entries(EVENTS))
       });
       return typed.length;
     }
-    for (const launcher of [true, false])
+    for (const launcher of event in UPDATES ? [true] : [true, false])
       for (const [interruption, arrange] of [
         ...INTERRUPTIONS.map((each) => [each, interrupted]),
         ...ROLLBACK_INTERRUPTIONS.map((each) => [each, interruptedRollback]),
@@ -1166,9 +1229,12 @@ for (const [layout, options] of Object.entries(LAYOUTS)) {
         await t.test(`before step ${step} of ${steps}`, async (t) => {
           const { f } = await restorable(t, options);
           const identity = identityOf(f);
-          let started;
+          let started, begun;
           const stop = atStep(t, f, step, () => {
+            begun = fs.globSync(path.join(f.home, ".*-restore-*")).length > 0;
+            const before = f.writes.length;
             event(f);
+            begun &&= f.writes.length > before;
             if (f.running) started = liveFiles(f);
           });
           const answer = await f.engine
@@ -1178,6 +1244,8 @@ for (const [layout, options] of Object.entries(LAYOUTS)) {
           // The last step is a look at the service for the advice, after everything was compared.
           if (answer.status === "restored" && step < steps)
             assert.ok(!String(live(f)).includes("written-by"), "restored, but written since");
+          if (begun && step < steps)
+            assert.notEqual(answer.status, "restored", "work that came after the choice was moved");
           // Only the move that was under way may still finish under a server that is up.
           if (started) {
             const moved = movedSince(f, started);
@@ -1208,6 +1276,51 @@ test("a new release that ran between the advice and the restore is set aside wit
     assertWhole(f, identity);
     await assert.rejects(f.engine.restore(f.planPath), /closed as rolled-back.*nothing was moved/);
   }
+});
+
+test("a restore typed again never moves what people wrote after it began", async (t) => {
+  for (const options of Object.values(LAYOUTS)) {
+    const steps = await stepsOf(t, options, "restore");
+    let begun = 0;
+    for (let step = 1; step <= steps; step++) {
+      const { f } = await restorable(t, options);
+      const recover = atStep(t, f, step, "killed");
+      await assert.rejects(f.engine.restore(f.planPath), /killed/);
+      recover();
+      if (fs.globSync(path.join(f.home, ".*-restore-*")).length === 0) continue;
+      begun += 1;
+      STARTS["stays up"](f);
+      if (!f.running) break;
+      f.goDown();
+      const work = f.writes.at(-1);
+      const values = live(f);
+      assert.ok(values.includes(work));
+      const refusal = await messageOf(f.engine.restore(f.planPath));
+      assert.match(refusal, /Nothing was moved, because .*these files have been used since/);
+      assert.deepEqual(live(f), values);
+      await followAdvice(f, refusal);
+      assertNothingLost(f);
+    }
+    assert.ok(options.previousBack || begun > 20, `${begun} begun`);
+  }
+});
+
+test("what the previous server wrote after an interrupted rollback stays where it is", async (t) => {
+  for (const journal of ["kept", "lost"])
+    for (const launcher of [true, false])
+      for (const interruption of ROLLBACK_INTERRUPTIONS.slice(1, 3)) {
+        const f = await interruptedRollback(t, interruption, { launcher, leases: false });
+        EVENTS["a host restart whose server wrote and went down"](f);
+        assert.ok(f.wrote(SOURCE));
+        const before = live(f);
+        if (journal === "lost") fs.rmSync(path.join(f.plan.transactionDir, "journal.json"));
+        const refusal = await messageOf(f.engine.restore(f.planPath));
+        assert.match(refusal, /Nothing was moved, because .*these files have been used since/);
+        assert.deepEqual(live(f), before);
+        await followAdvice(f, refusal);
+        assert.equal(f.running, SOURCE);
+        assertNothingLost(f);
+      }
 });
 
 test("a server that starts while an interrupted restore is finished keeps all it writes", async (t) => {
@@ -1292,6 +1405,116 @@ test("a restore whose journal is lost partway still has to be finished", async (
   assert.ok(unfinished > 5, `${unfinished} unfinished`);
 });
 
+test("keep refuses while a database is missing, and names both ways to have one", async (t) => {
+  for (const options of Object.values(LAYOUTS))
+    for (const way of ["set aside", "backup"]) {
+      const { f, refusal } = await restorable(t, options);
+      const { replaced } = await f.engine["set-aside"](f.planPath);
+      if (way === "set aside") f.broken = null;
+      const missing = await messageOf(f.engine.keep(f.planPath));
+      assert.ok(missing.includes(path.join(f.userdata, "statev2.sqlite")), missing);
+      assert.ok(missing.includes(replaced[0]), missing);
+      assert.match(missing, / restore '[^`]*`\. Then: `[^`]* rollback '/);
+      const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
+      assert.equal(pending, "restore");
+      if (way === "set aside") f.wentBackFrom.clear();
+      await followAdvice(f, missing);
+      assertNothingLost(f);
+      if (way === "backup") assert.equal(f.running, SOURCE);
+      // A second name would let someone change the running database through a file that looks spare.
+      assert.equal(fs.statSync(path.join(f.userdata, "statev2.sqlite")).nlink, 1);
+      assert.ok(refusal);
+    }
+});
+
+test("a set-aside database never comes back beside a -wal that is not its own", async (t) => {
+  const steps = await stepsOf(t, { wal: true }, "restore");
+  let tried = 0;
+  for (let step = 1; step <= steps; step++) {
+    const { f } = await restorable(t, { wal: true });
+    const recover = atStep(t, f, step, "killed");
+    await assert.rejects(f.engine.restore(f.planPath), /killed/);
+    recover();
+    const file = path.join(f.userdata, "statev2.sqlite");
+    if (fs.existsSync(file) || !fs.existsSync(`${file}-wal`)) continue;
+    tried += 1;
+    f.broken = null;
+    const refusal = await messageOf(f.engine.keep(f.planPath));
+    assert.doesNotMatch(refusal, /`ln /);
+    f.broken = { version: TARGET };
+    await followAdvice(f, refusal);
+    assert.equal(f.running, SOURCE);
+    assertNothingLost(f);
+  }
+  assert.ok(tried > 0);
+});
+
+test(
+  "a server that opened the database just before it was moved is not kept",
+  {
+    skip: platform !== "linux" && "needs file leases",
+  },
+  async (t) => {
+    for (const options of [LAYOUTS.launcher, LAYOUTS["direct, with a -wal in the backup"]])
+      for (const operation of ["restore", "set-aside"]) {
+        const steps = await stepsOf(t, options, operation);
+        let caught = 0;
+        for (let step = 1; step <= steps; step++) {
+          const { f } = await restorable(t, { ...options, leases: true });
+          const file = path.join(f.userdata, "statev2.sqlite");
+          let server;
+          const stop = atStep(t, f, step, () => {
+            if (!fs.existsSync(file)) return;
+            f.broken = null;
+            f.restartHost();
+            server = new DatabaseSync(file);
+            server.prepare("SELECT value FROM history").all();
+          });
+          await f.engine[operation](f.planPath).catch(() => {});
+          stop();
+          const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
+          if (server && pending === "restore" && !fs.existsSync(file)) {
+            caught += 1;
+            const refusal = await messageOf(f.engine.keep(f.planPath));
+            assert.match(refusal, /`systemctl --user stop fixture\.service`\. Then: `[^`]* keep '/);
+            const work = "written while the file was aside";
+            server.exec(`INSERT INTO history(value) VALUES ('${work}')`);
+            server.close();
+            server = undefined;
+            f.wentBackFrom.clear();
+            await followAdvice(f, refusal);
+            assert.equal(f.running, TARGET);
+            assert.ok(live(f).includes(work), `step ${step}`);
+          }
+          server?.close();
+        }
+        assert.ok(caught > 0, `${operation}: ${caught} caught`);
+      }
+  },
+);
+
+test(
+  "a file that is still open where it was set aside is not kept",
+  {
+    skip: platform !== "linux" && "needs file leases",
+  },
+  async (t) => {
+    const { f } = await restorable(t, { leases: true });
+    const { replaced } = await f.engine["set-aside"](f.planPath);
+    const server = new DatabaseSync(path.join(replaced[0], "userdata/statev2.sqlite"));
+    server.exec("CREATE TABLE IF NOT EXISTS still_open(id INTEGER)");
+    f.broken = null;
+    f.restartHost();
+    f.write();
+    const refusal = await messageOf(f.engine.keep(f.planPath));
+    assert.ok(refusal.includes(`${replaced[0]}/userdata/statev2.sqlite open for writing`), refusal);
+    assert.match(refusal, /stop fixture\.service`\. Then: `[^`]* keep '/);
+    server.close();
+    f.goDown();
+    assert.equal((await f.engine.keep(f.planPath)).status, "kept");
+  },
+);
+
 const diskFull = () =>
   Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
 async function restoreWithFullDisk(t, f, failing) {
@@ -1373,6 +1596,35 @@ test("copies an interrupted restore finished are used, so going on needs no seco
   assert.equal((await f.engine.restore(f.planPath)).status, "restored");
 });
 
+test("a -wal that is gone or empty has its whole database replaced", async (t) => {
+  for (const launcher of [true, false])
+    for (const loss of ["gone", "empty"])
+      for (const first of ["restore", "set-aside", "rollback"]) {
+        const f = await interrupted(t, at("before start ran"), {
+          launcher,
+          wal: "folded",
+          leases: false,
+        });
+        const file = path.join(f.userdata, "statev2.sqlite");
+        assert.ok(fs.statSync(`${file}-wal`).size > 0);
+        const before = F.hashFile(file);
+        // Opened and closed, SQLite does this without touching the database.
+        if (loss === "gone") new DatabaseSync(file).exec("SELECT * FROM history");
+        fs.rmSync(`${file}-wal`, { force: true });
+        fs.rmSync(`${file}-shm`, { force: true });
+        if (loss === "empty") fs.writeFileSync(`${file}-wal`, "");
+        assert.equal(F.hashFile(file), before);
+        const result = await f.engine[first](f.planPath).catch((error) => ({
+          next: error.message,
+        }));
+        if (first === "restore") assert.equal(result.status, "restored");
+        if (first === "set-aside") assert.ok(!fs.existsSync(file) && result.replaced.length === 1);
+        await followAdvice(f, result.next);
+        assert.equal(f.running, SOURCE);
+        assert.deepEqual(live(f), ["retained-history", "retained-in-the-wal"]);
+      }
+});
+
 test("nothing is moved while the server runs or is about to be restarted", async (t) => {
   const { f } = await restorable(t);
   const files = () => fs.readdirSync(f.home, { recursive: true }).toSorted();
@@ -1388,6 +1640,55 @@ test("nothing is moved while the server runs or is about to be restarted", async
     f.service.observe = observe;
     assert.deepEqual(files(), before);
   }
+});
+
+// What can still happen between a check and the first move. `happen` runs once the writer check holds.
+async function whileHeld(t, operation, happen) {
+  const { f } = await restorable(t);
+  f.broken = null;
+  f.onHold = () => happen(f);
+  const refusal = await messageOf(f.engine[operation](f.planPath));
+  f.onHold = undefined;
+  return { f, refusal, moved: fs.globSync(path.join(f.home, ".*-restore-*/replaced/**")) };
+}
+test("a server that starts after the last comparison keeps its database where it is", async (t) => {
+  for (const operation of ["restore", "set-aside"]) {
+    const { f, refusal, moved } = await whileHeld(t, operation, (each) => each.restartHost());
+    assert.deepEqual(moved, []);
+    assert.match(refusal, /started meanwhile/);
+    assert.equal(f.running, TARGET);
+  }
+});
+
+test("a file that changed after the last look is not moved", async (t) => {
+  for (const operation of ["restore", "set-aside"]) {
+    const { f, refusal, moved } = await whileHeld(t, operation, (each) => each.write(TARGET));
+    assert.deepEqual(moved, []);
+    assert.match(refusal, /Used since it was compared: userdata\/statev2\.sqlite/);
+    assert.ok(live(f).includes(f.writes.at(-1)));
+  }
+});
+
+test("a server that starts during the final checks has a finished restore behind it", async (t) => {
+  const { f } = await restorable(t);
+  const { damageOf } = Moves;
+  t.after(() => {
+    Moves.damageOf = damageOf;
+  });
+  Moves.damageOf = (file) => {
+    const damage = damageOf(file);
+    // The previous version was put back by hand, so that is what comes up.
+    f.installByHand("source");
+    f.restartHost();
+    f.write();
+    return damage;
+  };
+  await assert.rejects(f.engine.restore(f.planPath), /not proved stopped/);
+  Moves.damageOf = damageOf;
+  // Nothing is left to finish, so nothing asks a person to judge the files.
+  assert.equal((await f.engine.rollback(f.planPath)).status, "rolled-back");
+  assert.equal(f.running, SOURCE);
+  assertNothingLost(f);
 });
 
 test("files that cannot be linked are found out before the first move", async (t) => {
@@ -1784,29 +2085,102 @@ for (const contents of ["", "null", "{}"])
     assert.equal((await f.engine.apply(f.planPath)).status, "committed");
   });
 
-test("a new release that updated itself before the swap was closed is kept", async (t) => {
-  for (const name of ["before start ran", "after start ran"]) {
-    const f = await interrupted(t, at(name), { launcher: true, leases: false });
-    f.restartHost();
-    f.write();
-    const version = path.join(f.home, "runtime/service-state.json");
-    fs.writeFileSync(version, JSON.stringify({ protocol: 4, activeVersion: "9.9.9" }));
-    f.goDown();
-    // Its own clean-up may have removed the version the plan names.
-    fs.rmSync(f.plan.target.payload.root, { recursive: true });
-    const refusal = await messageOf(f.engine.rollback(f.planPath));
-    assert.match(refusal, /To keep what the new release wrote, start it: .* reconcile '/);
-    f.restartHost();
-    assert.equal(f.running, "9.9.9");
-    await assert.rejects(f.engine.rollback(f.planPath), /never stops a server.* reconcile '/);
-    for (const attempt of [1, 2]) {
-      const result = await f.engine.reconcile(f.planPath);
-      assert.equal(result.status, "committed", `attempt ${attempt}`);
-      assert.equal(result.identity.version, "9.9.9");
+test("an owner file with an unknown format is named, and nothing moves it by itself", async (t) => {
+  const written = { schema: "server-swap-owner/9", id: "x", transactionDir: "/x", status: "x" };
+  for (const operation of ["apply", "rollback", "restore"]) {
+    const f =
+      operation === "apply"
+        ? fixture(t, { leases: false })
+        : await interrupted(t, at("after backup ran"), { launcher: true, leases: false });
+    for (const file of ownerFiles(f)) {
+      fs.writeFileSync(file, JSON.stringify(written));
+      const refusal = await messageOf(f.engine[operation](f.planPath));
+      assert.ok(refusal.includes(file) && refusal.includes("server-swap-owner/9"), refusal);
+      assert.equal(F.readJson(file).schema, "server-swap-owner/9");
+      await type(f, commandsIn(refusal)[0]);
     }
-    assert.equal(F.readJson(version).activeVersion, "9.9.9");
-    assert.ok(live(f).includes(f.writes[0]));
+    const result = await f.engine[operation](f.planPath);
+    assert.ok(["committed", "rolled-back", "restored"].includes(result.status));
   }
+});
+
+test("a server that updated itself is kept, and never taken for one of the two releases", async (t) => {
+  for (const name of ["before stop ran", "after backup ran", "before start ran", "after start ran"])
+    for (const versions of [["1.2.4"], ["1.2.4", "1.2.5"], ["9.9.9"]]) {
+      const f = await interrupted(t, at(name), { launcher: true, leases: false });
+      const previous = versions[0] === "1.2.4";
+      if (previous) f.installByHand("source");
+      f.restartHost();
+      for (const version of versions) f.updateItself(version);
+      const version = versions.at(-1);
+      // Its own clean-up may have removed the version it came from.
+      fs.rmSync(f.plan[previous ? "source" : "target"].payload.root, { recursive: true });
+      const files = [f.plan.service.configPath, path.join(f.home, "runtime/service-state.json")];
+      const before = files.map(F.hashFile);
+      for (const down of [false, true]) {
+        if (down) f.goDown();
+        for (const operation of ["reconcile", "rollback", "resume"]) {
+          const refusal = await messageOf(f.engine[operation](f.planPath));
+          if (!down) assert.match(refusal, /neither release.*nothing shows what it came from/);
+          assert.ok(refusal.includes(version), refusal);
+        }
+        if (down) await assert.rejects(f.engine.keep(f.planPath), /not proved.* start fixture/s);
+      }
+      await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
+      assert.equal(f.running, version);
+      assert.deepEqual(files.map(F.hashFile), before);
+      assertNothingLost(f);
+      for (const operation of ["keep", "rollback", "reconcile"])
+        assert.equal((await f.engine[operation](f.planPath)).status, "kept");
+      assert.equal((await f.engine.status(f.planPath)).status, "kept");
+      f.goDown();
+      const down = await f.engine.reconcile(f.planPath);
+      assert.equal(down.status, "unknown");
+      assert.match(down.next, /stays closed.* start fixture/);
+      // The service is free for another plan, which then finds its own source missing.
+      f.raw.id = "next-swap";
+      f.writePlan();
+      await assert.rejects(f.engine.apply(f.planPath), (error) => {
+        assert.doesNotMatch(error.message, /unresolved prior transaction/);
+        return true;
+      });
+    }
+});
+
+test("a server that updated itself can still be left for the backup", async (t) => {
+  const f = await interrupted(t, at("before start ran"), { launcher: true, leases: false });
+  f.installByHand("source");
+  f.restartHost();
+  f.updateItself("1.2.4");
+  await type(f, STOP);
+  const refusal = await messageOf(f.engine.rollback(f.planPath));
+  assert.match(refusal, /To keep what version 1\.2\.4 wrote, start it.* keep '/);
+  f.wentBackFrom.add(f.writes[0]);
+  const restore = commandsIn(refusal).find((command) => command.includes(" restore '"));
+  await type(f, restore);
+  await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
+  assert.equal(f.running, SOURCE);
+  assertNothingLost(f);
+});
+
+test("a committed server that updated itself since is not blamed for it", async (t) => {
+  const f = fixture(t, { launcher: true, leases: false });
+  await f.engine.apply(f.planPath);
+  f.updateItself("9.9.9");
+  const result = await f.engine.reconcile(f.planPath);
+  assert.equal(result.status, "unknown");
+  assert.match(result.error, /9\.9\.9.*neither release/);
+  assert.equal(result.next, undefined);
+  assert.equal(f.running, "9.9.9");
+});
+
+test("a launcher without its version file gets the new release installed to keep its data", async (t) => {
+  const { f } = await restorable(t);
+  f.broken = null;
+  fs.rmSync(path.join(f.home, "runtime/service-state.json"));
+  await followAdvice(f, await messageOf(f.engine.rollback(f.planPath)));
+  assert.equal(f.running, TARGET);
+  assertNothingLost(f);
 });
 
 test("a damaged journal that no owner file knows needs only a new plan", async (t) => {

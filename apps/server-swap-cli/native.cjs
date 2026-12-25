@@ -755,6 +755,7 @@ module.exports = {
   COMPANIONS,
   isDatabase,
   databaseOf,
+  stateFile,
   inventory,
   everyFile,
   holdState,
