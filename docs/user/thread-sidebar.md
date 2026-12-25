@@ -247,13 +247,6 @@ browser or mobile app keeps its own notifications. The first time you use this
 feature, existing settled threads are left in the settled shelf without notifying
 you about all of them.
 
-When you ask a question and want the thread closed once it is answered, tell the agent
-so. It can settle the thread and leave its answer in a separate **Thread answer**
-notification. Several answers share one notification that you expand; each shows the
-thread's title, the answer and its own **X**. An answer stays until you dismiss it, even
-if you clear your settled threads or that thread settles again. This needs an updated
-app and server; an older app shows the ordinary settled notification.
-
 On web and desktop, a settled thread's menu has **Undo settle**, which still works
 after the notification is gone, the page reloads or the server restarts. An agent can
 do the same with the `t3_thread_settlement_restore` tool. Undo returns the
@@ -263,6 +256,13 @@ queued work or agent sessions that the settlement stopped. Undo is refused once 
 thread has changed since it settled, for example after it is pinned, archived,
 snoozed or settled again. Threads settled before your server supported this have
 nothing to undo; use **Un-settle thread** instead.
+
+When you ask a question and want the thread closed once it is answered, tell the agent
+so. It can settle the thread and leave its answer in a separate **Thread answer**
+notification. Several answers share one notification that you expand; each shows the
+thread's title, the answer and its own **X**. An answer stays until you dismiss it, even
+if you clear your settled threads or that thread settles again. This needs an updated
+app and server; an older app shows the ordinary settled notification.
 
 To reclaim disk space from settled work, turn on **Run in the thread's worktree when the
 thread settles** for one of the project's actions, or set `"runOnSettle": true` on a
