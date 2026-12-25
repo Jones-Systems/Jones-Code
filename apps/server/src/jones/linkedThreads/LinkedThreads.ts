@@ -78,6 +78,13 @@ export class LinkedThreads extends Context.Service<
       from: ThreadEndpointRef,
       to: ThreadEndpointRef,
     ) => Effect.Effect<LinkedThreadMutationResult["link"] | null, LinkedThreadsError>;
+    /** Saves a handoff before it is sent; null when its key already named another one. */
+    readonly offer: (
+      input: Repository.HandoffOffer,
+    ) => Effect.Effect<
+      Pick<Repository.HandoffOffer, "handoff" | "message"> | null,
+      LinkedThreadsError
+    >;
     readonly link: (
       actor: LinkActor,
       input: LinkInput,
@@ -344,7 +351,9 @@ const make = Effect.gen(function* () {
           const [changed] =
             yield* sql<Repository.LinkRow>`UPDATE jones_thread_links SET removed_at = NULL,
         mutation_revision = mutation_revision + 1, reverse_state = ${reverse},
-        handoff_json = COALESCE(${encoded}, handoff_json),
+        handoff_json = CASE
+          WHEN json_extract(handoff_json, '$.offeredAt') > ${input.handoff?.offeredAt ?? null}
+          THEN handoff_json ELSE COALESCE(${encoded}, handoff_json) END,
         remote_environment_label = COALESCE(${snapshot?.environmentLabel ?? null}, remote_environment_label),
         from_title = COALESCE(${row.from_environment_id !== here ? (snapshot?.title ?? null) : null}, from_title),
         to_title = COALESCE(${row.to_environment_id !== here ? (snapshot?.title ?? null) : null}, to_title), updated_at = ${yield* now}
@@ -569,6 +578,9 @@ const make = Effect.gen(function* () {
     ),
     findContinuation: Effect.fn("LinkedThreads.findContinuation")((actor, from, to) =>
       provide(findContinuation(actor, from, to)),
+    ),
+    offer: Effect.fn("LinkedThreads.offer")((input: Repository.HandoffOffer) =>
+      provide(Repository.offer(input)),
     ),
     link: Effect.fn("LinkedThreads.link")((actor: LinkActor, input: LinkInput) =>
       provide(link(actor, input)),

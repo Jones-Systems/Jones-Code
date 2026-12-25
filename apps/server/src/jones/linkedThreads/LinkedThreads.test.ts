@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { LinkedThreadHandoff } from "@t3tools/contracts/jones/linkedThreads";
 import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadProjection,
@@ -23,6 +24,7 @@ import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
+import handoffOffers from "../persistence/Migrations/211_JonesThreadHandoffOffers.ts";
 import * as LinkedThreads from "./LinkedThreads.ts";
 import {
   idleThreadProjection,
@@ -65,6 +67,7 @@ const setup = Effect.gen(function* () {
   yield* sql`PRAGMA journal_mode = WAL`;
   yield* migration;
   yield* mirrorRevision;
+  yield* handoffOffers;
   yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
   for (const id of ["a", "b", "c"]) yield* insertThread(id);
 });
@@ -121,6 +124,54 @@ const run = <A, E>(
       }),
     ),
   );
+
+it.effect("a key keeps its first handoff, and an older one never replaces a newer one", () =>
+  run(
+    Effect.gen(function* () {
+      const service = yield* LinkedThreads.LinkedThreads;
+      const handoff = (goal: string, offeredAt: string): LinkedThreadHandoff => ({
+        schemaVersion: "t3.thread-handoff/v1",
+        origin: { ...a, environmentLabel: "Here", title: "A" },
+        destination: { ...b, environmentLabel: "Here", title: "B" },
+        returnRoute: { kind: "same_environment", ...a },
+        goal,
+        scope: "One lane",
+        status: "Ready",
+        sourceRefs: [],
+        offeredAt,
+      });
+      const older = handoff("Older", "2026-12-25T01:00:00.000Z");
+      const newer = handoff("Newer", "2026-12-25T02:00:00.000Z");
+      const offer = {
+        owner: "thread:a",
+        environmentId: here,
+        requestKey: "key",
+        input: "older",
+        message: "Older text",
+      };
+      const first = { handoff: older, message: "Older text" };
+      expect(yield* service.offer({ ...offer, handoff: older })).toEqual(first);
+      const renamed = { ...offer, handoff: newer, message: "Renamed text" };
+      expect(yield* service.offer(renamed)).toEqual(first);
+      expect(yield* service.offer({ ...renamed, input: "newer" })).toBeNull();
+      expect((yield* service.offer({ ...renamed, owner: "thread:c" }))?.handoff).toEqual(newer);
+      const elsewhere = { ...renamed, environmentId: away };
+      expect((yield* service.offer(elsewhere))?.handoff).toEqual(newer);
+
+      const link = (value: LinkedThreadHandoff) =>
+        service.link(user, {
+          kind: "continuation",
+          from: a,
+          to: b,
+          basis: "handoff",
+          handoff: value,
+        });
+      yield* link(older);
+      expect((yield* link(newer)).link.handoff).toEqual(newer);
+      expect((yield* link(older)).link.handoff).toEqual(newer);
+    }),
+  ),
+);
 
 it.effect(
   "lists only the caller's own undeleted side chats without creating navigation links",

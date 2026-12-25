@@ -34,6 +34,7 @@ import { actorFromCaller } from "./authorization.ts";
 import { mirrorLink, mirrorFailureState } from "./mirror.ts";
 import { isOriginLaunchReplay } from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { isDefiniteLaunchRefusal } from "../remoteAdmissionOrigin/OriginStore.ts";
+import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
 import { canonicalJson } from "../remoteDelegation/shared.ts";
 
 const SendTool = Tool.make("t3_thread_send", {
@@ -160,7 +161,7 @@ const make = Effect.gen(function* () {
       sourceRefs: input.sourceRefs ?? [],
       offeredAt: DateTime.formatIso(yield* DateTime.now),
     };
-    const initialText = renderThreadHandoff({ handoff, linkId: null, message: input.message });
+    let initialText = renderThreadHandoff({ handoff, linkId: null, message: input.message });
     if (input.to.type === "portable")
       return {
         handoff,
@@ -170,13 +171,52 @@ const make = Effect.gen(function* () {
         mirror: { state: "local", environmentId: null },
         delivery: "not_sent",
       };
+    // A retry repeats what this key first sent, although a thread was renamed since.
+    const offer = yield* links
+      .offer({
+        owner: callerKeyNamespace(scope),
+        environmentId: destinationEnvironmentId,
+        requestKey: handoffRequestKey(input.clientRequestId, input.to.type === "existing"),
+        input: canonicalJson({
+          ...input,
+          to: { ...input.to, environmentId: destinationEnvironmentId },
+          sourceRefs: handoff.sourceRefs,
+        }),
+        handoff,
+        message: initialText,
+      })
+      .pipe(
+        Effect.mapError(
+          () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The handoff could not be saved, so nothing was sent.",
+            }),
+        ),
+      );
+    if (offer === null)
+      return {
+        handoff,
+        handoffText: initialText,
+        destination,
+        link: null,
+        mirror: {
+          state: remote ? "unavailable" : "local",
+          environmentId: remote ? destinationEnvironmentId : null,
+        },
+        delivery: "rejected",
+        detail: "This key belongs to a different request, so nothing was sent. Use a new key.",
+      };
+    handoff = offer.handoff;
+    initialText = offer.message;
     let admission: ThreadHandoffToolResult["remoteAdmission"];
     let delivery: ThreadHandoffToolResult["delivery"] = "unknown";
     let launch: ThreadHandoffToolResult["launch"];
     let detail: string | undefined;
     if (input.to.type === "new") {
       const request = {
-        title: input.to.title ?? `Continuation: ${caller.caller.title}`.slice(0, 512),
+        title: input.to.title ?? `Continuation: ${handoff.origin.title}`.slice(0, 512),
         projectId: input.to.projectId,
         modelSelection: input.to.modelSelection,
         runtimeMode: input.to.modes?.runtimeMode,

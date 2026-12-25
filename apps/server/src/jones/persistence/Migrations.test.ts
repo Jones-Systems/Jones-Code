@@ -417,6 +417,46 @@ it.effect("a released 130 database refuses late 125 and applies appended 131 exa
   }).pipe(Effect.provide(memory)),
 );
 
+it.effect("a database that already ran 205 gains saved handoffs once and keeps its links", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const released = jonesMigrationEntries.filter(([id]) => id <= 205);
+    const added = jonesMigrationEntries
+      .filter(([id]) => id > 205)
+      .map(([id, name]) => [id, name] as const);
+    assert.strictEqual(released.at(-1)?.[1], "RemoteDelegationKeyIndexes");
+    assert.deepInclude(added, [211, "ThreadHandoffOffers"]);
+    yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+    yield* runJonesMigrations(released);
+    const at = "2026-12-25T00:00:00.000Z";
+    yield* sql`INSERT INTO jones_thread_links ${sql.insert({
+      link_id: `tl1:${"a".repeat(64)}`,
+      kind: "continuation",
+      from_environment_id: "here",
+      from_thread_id: "origin",
+      to_environment_id: "here",
+      to_thread_id: "target",
+      basis: "handoff",
+      asserted_by: "thread:origin",
+      reverse_state: "local",
+      acceptance: "offered",
+      handoff_json: JSON.stringify({ goal: "Retained", offeredAt: at }),
+      created_at: at,
+      updated_at: at,
+    })}`;
+    const ledger = yield* readLedger;
+    const links = yield* sql`SELECT * FROM jones_thread_links`;
+
+    assert.deepStrictEqual(yield* runJonesMigrations(jonesMigrationEntries), added);
+    const after = yield* readLedger;
+    assert.deepStrictEqual(after.slice(0, ledger.length), ledger);
+    assert.deepStrictEqual(yield* sql`SELECT * FROM jones_thread_links`, links);
+    assert.deepStrictEqual(yield* sql`SELECT * FROM jones_thread_handoff_offers`, []);
+    assert.deepStrictEqual(yield* runJonesMigrations(jonesMigrationEntries), []);
+    assert.deepStrictEqual(yield* readLedger, after);
+  }).pipe(Effect.provide(memory)),
+);
+
 const released135Identities = [
   ...released130Identities,
   [132, "OwnerSelections"],
@@ -536,6 +576,7 @@ it.effect(
           [201, "ReactiveAccountLimits"],
           [202, "SidebarProfiles"],
           [205, "RemoteDelegationKeyIndexes"],
+          [211, "ThreadHandoffOffers"],
         ],
       );
       assert.deepStrictEqual(
@@ -821,6 +862,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [201, "ReactiveAccountLimits"],
       [202, "SidebarProfiles"],
       [205, "RemoteDelegationKeyIndexes"],
+      [211, "ThreadHandoffOffers"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
