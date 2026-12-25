@@ -589,7 +589,12 @@ def initialize_native_lease(path, scope):
         scratch.unlink()
         sync_parent(path)
         info = path.lstat()
-        durable(str(path) + '.identity.json', {'protocol': 1, 'scope': scope, 'device': str(info.st_dev), 'inode': str(info.st_ino)}, True)
+        witness = pathlib.Path(str(path) + '.identity.json')
+        try: durable(witness, {'protocol': 1, 'scope': scope, 'device': str(info.st_dev), 'inode': str(info.st_ino)}, True)
+        except Exception:
+            # Nobody can hold a lease without its witness, and every later attempt would refuse it.
+            if not witness.exists(): path.unlink()
+            raise
     finally:
         if scratch.exists(): scratch.unlink()
 
