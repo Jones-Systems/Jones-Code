@@ -218,7 +218,6 @@
   "src/jones/codexFailover/CodexFailoverEligibility.test.ts": 0.551,
   "src/jones/codexFailover/CodexFailoverEvidence.adapter.test.ts": 5.086,
   "src/jones/codexFailover/CodexFailoverEvidence.test.ts": 2.202,
-  "src/jones/codexFailover/CodexFailoverNativeEvidence.test.ts": 0.213,
   "src/jones/codexFailover/CodexFailoverStore.test.ts": 1.351,
   "src/jones/compactThreadVisits/compatibility.test.ts": 1.605,
   "src/jones/composition/BootWorkers.test.ts": 1.618,

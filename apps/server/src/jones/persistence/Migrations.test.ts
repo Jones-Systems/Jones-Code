@@ -536,6 +536,7 @@ it.effect(
           [201, "ReactiveAccountLimits"],
           [202, "SidebarProfiles"],
           [205, "RemoteDelegationKeyIndexes"],
+          [207, "CodexGoalRestarts"],
         ],
       );
       assert.deepStrictEqual(
@@ -573,6 +574,30 @@ it.effect("rejects a future ledger gap instead of skipping a pending lower regis
       yield* sql`SELECT name FROM sqlite_master WHERE name = 'jones_future_probe'`,
       [],
     );
+  }).pipe(Effect.provide(memory)),
+);
+
+it.effect("a database that already ran 205 starts and adds each later migration in order", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const added = new Map<string, string>([
+      ["CodexGoalRestarts", "jones_codex_goal_restarts"],
+      ["MessageAccountChoices", "jones_message_account_choices"],
+    ]);
+    yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+    // Whatever their numbers, these two were not there when 205 was released.
+    const released = jonesMigrationEntries.filter(([id, name]) => id <= 205 && !added.has(name));
+    yield* runJonesMigrations(released);
+    const later = jonesMigrationEntries.filter((entry) => !released.includes(entry));
+    assert.isNotEmpty(later);
+    for (const [id, name] of later) {
+      const known = jonesMigrationEntries.filter(([candidate]) => candidate <= id);
+      assert.deepStrictEqual(yield* runJonesMigrations(known), [[id, name]]);
+      const table = added.get(name);
+      if (table !== undefined)
+        assert.lengthOf(yield* sql`SELECT name FROM sqlite_master WHERE name = ${table}`, 1);
+    }
+    assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(memory)),
 );
 
@@ -821,6 +846,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [201, "ReactiveAccountLimits"],
       [202, "SidebarProfiles"],
       [205, "RemoteDelegationKeyIndexes"],
+      [207, "CodexGoalRestarts"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

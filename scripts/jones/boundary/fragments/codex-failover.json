@@ -62,6 +62,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+      "to": "apps/server/src/jones/codexFailover/CodexGoalRestart.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/codexFailover/CodexFailoverNativeEvidence.ts"
     },
     {

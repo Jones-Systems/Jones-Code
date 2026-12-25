@@ -44,6 +44,10 @@ import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import * as UsageLimitRecoveryWorker from "../../orchestration-v2/UsageLimitRecoveryWorker.ts";
+import * as Scheduler from "../../scheduling/Scheduler.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as Failover from "../codexFailover/CodexFailover.testkit.ts";
 import * as GoalStart from "./GoalStartDispatch.ts";
 import * as GoalControl from "./GoalControl.ts";
 import { ProviderAdapterSteerRunError } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1816,5 +1820,485 @@ describe("goal start dispatch", () => {
       ).toMatchObject({ reason: "dispatch_rejected" });
       expect((yield* orchestrator.getThreadProjection(threadId)).runs).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layer())),
+  );
+});
+
+describe("a Codex goal whose account hits its usage limit", () => {
+  type Server = Effect.Success<ReturnType<typeof Failover.makeServer>>;
+  type Projection = Effect.Success<ReturnType<typeof Failover.awaitThread>>;
+  const goalOf = (projection: Projection) =>
+    projection.providerThreads.find((row) => row.id === projection.thread.activeProviderThreadId)
+      ?.goal?.status;
+  /** Jones's continuity guard stopping the goal's own turn. */
+  const continuityHolds = (projection: Projection) =>
+    projection.turnItems.filter((item) =>
+      JSON.stringify(item).includes("Goal continuity requires recovery"),
+    );
+  /** Turns Codex started by itself for the goal, by account. */
+  const goalTurns = (server: Server) =>
+    server.traces.pipe(
+      Effect.map((rows) =>
+        rows.flatMap((row) => (row.method === "synthetic/goal-turn" ? [row.instance] : [])),
+      ),
+    );
+  /** The owner's pause, through the live Codex session. */
+  const pauseGoal = (projection: Projection) =>
+    Effect.gen(function* () {
+      const sessions = yield* Sessions.ProviderSessionManagerV2;
+      const providerThread = projection.providerThreads.find(
+        (row) => row.id === projection.thread.activeProviderThreadId,
+      )!;
+      const runtime = Option.getOrThrow(yield* sessions.get(providerThread.providerSessionId!));
+      return yield* runtime.controlGoal!({
+        providerThread,
+        action: "pause",
+        revalidate: Effect.succeed(true),
+      });
+    });
+  const saysStopped = (projection: Projection) =>
+    projection.turnItems.filter(
+      (item) => item.type === "system_notice" && item.title === "Goal still stopped",
+    ).length;
+  const movesToB = { A: "--hold --goal", B: "--outcome success" };
+
+  it.live.each([
+    ["before", ""],
+    ["right after", " --goal-limit late"],
+  ] as const)("goes on by itself when Codex reports the limit %s the turn ends", ([when, late]) =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer(`goal-moves-${when.slice(0, 5)}`, {
+        ...movesToB,
+        A: `${movesToB.A}${late}`,
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* Failover.awaitHeldOn("A");
+          yield* server.release(nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      // A restart has nothing left to continue.
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(goalOf(after)).toBe("complete");
+      expect(after.thread.modelSelection).toEqual(Failover.selectionOn("B"));
+      expect(Failover.describeRuns(after)).toEqual(["ORIGINAL@A failed", "CONTINUE@B completed"]);
+      expect(continuityHolds(after)).toEqual([]);
+      expect(yield* goalTurns(server)).toEqual(["B"]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("stays paused, and the thread stays put, when the owner paused it first", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-paused", movesToB);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId, projection } = yield* Failover.awaitHeldOn("A");
+          expect(yield* pauseGoal(projection)).toMatchObject({ outcome: "applied" });
+          yield* server.release(nativeTurnId);
+          expect(goalOf(yield* Failover.awaitThread(Failover.isIdle))).toBe("paused");
+        }),
+      );
+      expect(goalOf(yield* server.run(Failover.awaitThread(Failover.isIdle)))).toBe("paused");
+      expect(yield* goalTurns(server)).toEqual([]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live.each(["Stop", "Pause"] as const)(
+    "stays paused after the owner's %s during the continued turn, across a restart",
+    (action) =>
+      Effect.gen(function* () {
+        const server = yield* Failover.makeServer(`goal-${action}`, {
+          ...movesToB,
+          B: "--outcome success --hold-marker SYNTHETIC_CONTINUATION",
+        });
+        yield* server.run(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* Failover.send("SYNTHETIC_ORIGINAL");
+            const { nativeTurnId } = yield* Failover.awaitHeldOn("A");
+            yield* server.release(nativeTurnId);
+            const { run, nativeTurnId: heldOnB } = yield* Failover.awaitHeldOn("B");
+            const active = yield* Failover.awaitThread(
+              (projection) => goalOf(projection) === "active",
+            );
+            if (action === "Pause") {
+              expect(yield* pauseGoal(active)).toMatchObject({ outcome: "applied" });
+              yield* server.release(heldOnB);
+            } else
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("owner-stop"),
+                threadId: Failover.threadId,
+                runId: run.id,
+              });
+            yield* Failover.awaitThread(
+              (projection) => Failover.isIdle(projection) && goalOf(projection) === "paused",
+            );
+          }),
+        );
+        expect(goalOf(yield* server.run(Failover.awaitThread(Failover.isIdle)))).toBe("paused");
+        expect(yield* goalTurns(server)).toEqual([]);
+        expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+      }).pipe(Failover.provideFailoverTest),
+  );
+
+  /** What Codex was asked about the goal on this account, in order. */
+  const goalTrace = (server: Server, account: Failover.Account, method: string) =>
+    server.traces.pipe(
+      Effect.map((rows) =>
+        rows.flatMap((row) =>
+          row.method === method && row.instance === account ? [row.status] : [],
+        ),
+      ),
+    );
+
+  it.live.each([
+    ["finished", "complete", "complete"],
+    ["was paused", "paused", "paused"],
+    ["was replaced", "replaced", "usage_limited"],
+    ["was edited", "edited", "usage_limited"],
+    ["was edited while Codex answered the last check,", "during-read", "usage_limited"],
+  ] as const)("is not restarted when it %s just before the restart", ([, change, status]) =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer(`goal-${change}`, {
+        A: "--hold --goal",
+        B: `--outcome success --goal-change ${change}`,
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* Failover.awaitHeldOn("A");
+          yield* server.release(nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 2,
+          );
+        }),
+      );
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(Failover.describeRuns(after)).toEqual(["ORIGINAL@A failed", "CONTINUE@B completed"]);
+      expect(goalOf(after)).toBe(status);
+      expect(saysStopped(after)).toBe(status === "usage_limited" ? 1 : 0);
+      // The change itself is the only thing that happened to the goal on this account.
+      expect(yield* goalTrace(server, "B", "synthetic/goal")).toHaveLength(1);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("stays stopped, and says so, when Codex never reported the limit on it", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-limit-unknown", {
+        ...movesToB,
+        A: `${movesToB.A} --goal-limit never`,
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 2,
+          );
+        }),
+      );
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(goalOf(after)).toBe("usage_limited");
+      expect(saysStopped(after)).toBe(1);
+      expect(yield* goalTrace(server, "B", "synthetic/goal")).toEqual([]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  const unreadOnB = {
+    A: "--hold --goal",
+    B: "--outcome success --goal-unread --hold-marker SYNTHETIC_CONTINUATION",
+  };
+  it.live("waits for a goal Codex could not read, and continues the thread only once", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-unread", unreadOnB);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          const { nativeTurnId } = yield* Failover.awaitHeldOn("B");
+          expect(yield* goalTrace(server, "B", "synthetic/goal-read")).toContain("unavailable");
+          expect(yield* goalTrace(server, "B", "synthetic/goal")).toEqual([]);
+          yield* server.release("goal");
+          yield* Failover.awaitThread((projection) => goalOf(projection) === "active");
+          yield* server.release(nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      expect(yield* goalTrace(server, "B", "synthetic/goal")).toEqual(["active", "complete"]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("still restarts it after a server restart, once Codex can read it", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-unread-restart", unreadOnB);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* server.release((yield* Failover.awaitHeldOn("B")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 2,
+          );
+        }),
+      );
+      expect(yield* goalTrace(server, "B", "synthetic/goal")).toEqual([]);
+      yield* server.release("goal");
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_NEXT");
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      expect(yield* goalTrace(server, "B", "synthetic/goal")).toEqual(["active", "complete"]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("still goes on when the next account runs out before it confirms the restart", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-late-reply", {
+        A: "--hold --goal",
+        B: "--goal-reply after-limit",
+        C: "--outcome success",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) =>
+              Failover.isIdle(projection) &&
+              projection.runs.length === 3 &&
+              projection.runs.at(-1)?.status === "completed",
+          );
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(goalOf(after)).toBe("complete");
+      expect(yield* goalTurns(server)).toEqual(["C"]);
+      expect((yield* server.startedOn("SYNTHETIC_CONTINUATION")).toSorted()).toEqual(["B", "C"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  const blockClaims = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER synthetic_claim_block BEFORE UPDATE ON jones_codex_goal_restarts
+      WHEN NEW.continue_run_id IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+  });
+  const allowClaims = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DROP TRIGGER synthetic_claim_block`;
+  });
+
+  it.live("is restarted as soon as a restart that could not be saved can be", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-claim-retried", {
+        A: "--hold --goal",
+        B: "--outcome success --hold-marker SYNTHETIC_CONTINUATION",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* blockClaims;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          const { nativeTurnId } = yield* Failover.awaitHeldOn("B");
+          yield* allowClaims;
+          yield* Failover.awaitThread((projection) => goalOf(projection) === "active");
+          yield* server.release(nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+          );
+        }),
+      );
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);
+      expect(yield* goalTurns(server)).toEqual(["B"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("stays stopped, and says so, when its restart could never be saved", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-claim-lost", movesToB);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* blockClaims;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 2,
+          );
+          yield* allowClaims;
+        }),
+      );
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_NEXT");
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 3,
+          );
+        }),
+      );
+      const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
+      expect(goalOf(after)).toBe("usage_limited");
+      expect(saysStopped(after)).toBe(1);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("is not restarted by a later message the owner sends on another account", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-other-account", {
+        ...unreadOnB,
+        D: "--outcome success",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          yield* server.release((yield* Failover.awaitHeldOn("B")).nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 2,
+          );
+          yield* Failover.send("SYNTHETIC_NEXT", { modelSelection: Failover.selectionOn("D") });
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 3,
+          );
+        }),
+      );
+      expect(yield* server.startedOn("SYNTHETIC_NEXT")).toEqual(["D"]);
+      expect(yield* goalTrace(server, "D", "synthetic/goal")).toEqual([]);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("is not restarted after the owner's Stop, even when an outage moves the thread on", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer(
+        "goal-outage",
+        {
+          A: "--hold-marker SYNTHETIC_ORIGINAL --goal",
+          B: "--goal-unread --hold-marker SYNTHETIC_CONTINUATION",
+        },
+        ["A", "B"],
+      );
+      yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          const { run } = yield* Failover.awaitHeldOn("B");
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("owner-stop"),
+            threadId: Failover.threadId,
+            runId: run.id,
+          });
+          yield* Failover.awaitThread(Failover.isIdle);
+        }),
+      );
+      // B is unavailable for this message, and the thread moves back to A, which can read the goal.
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_NEXT");
+          yield* Failover.awaitThread(
+            (projection) => Failover.isIdle(projection) && projection.runs.length === 4,
+          );
+        }),
+      );
+      const continuedOn = yield* server.startedOn("SYNTHETIC_CONTINUATION");
+      expect(continuedOn.toSorted()).toEqual(["A", "B"]);
+      expect(yield* goalTrace(server, "A", "synthetic/goal")).toEqual(["active", "usageLimited"]);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  const onlyA = { A: "--hold-marker SYNTHETIC_ORIGINAL --goal --limit 3" };
+  /** Runs A out of usage, asks to resume at the reset, and returns that time. */
+  const waitsForReset = (paused: boolean) =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-resets", onlyA, ["A"]);
+      const resetAt = yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId, projection, run } = yield* Failover.awaitHeldOn("A");
+          if (paused) expect(yield* pauseGoal(projection)).toMatchObject({ outcome: "applied" });
+          yield* server.release(nativeTurnId);
+          const failed = yield* Failover.awaitThread(Failover.isIdle);
+          expect(goalOf(failed)).toBe(paused ? "paused" : "usage_limited");
+          const [resetAt] = failed.turnItems.flatMap((item) =>
+            item.type === "error" ? [item.failure.resetAt] : [],
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("owner-arms-resume"),
+            threadId: Failover.threadId,
+            limitRecovery: { runId: run.id, resetAt: resetAt!, autoResume: true },
+          });
+          return DateTime.makeUnsafe(resetAt!);
+        }),
+      );
+      return { server, resetAt };
+    });
+
+  it.live("goes on by itself once its own account's limit resets, after a restart", () =>
+    Effect.gen(function* () {
+      const { server } = yield* waitsForReset(false);
+      const sweep = Layer.fresh(UsageLimitRecoveryWorker.layer);
+      const after = yield* server.run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            // Two sweeps race for the same resume.
+            yield* Layer.build(
+              Layer.merge(sweep, Layer.fresh(sweep)).pipe(
+                Layer.provide([Scheduler.layer, ServerSettings.layerTest()]),
+              ),
+            );
+            return yield* Failover.awaitThread(
+              (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
+            );
+          }),
+        ),
+      );
+      expect(continuityHolds(after)).toEqual([]);
+      expect(yield* goalTurns(server)).toEqual(["A"]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["A"]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("is not resumed after its own account's limit resets when the owner paused it", () =>
+    Effect.gen(function* () {
+      const { server, resetAt } = yield* waitsForReset(true);
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          const projections = yield* Projections.ProjectionStoreV2;
+          const due = { now: DateTime.add(resetAt, { minutes: 1 }), autoResume: true };
+          expect(yield* projections.getLimitRecoveryCandidates({ ...due, snooze: false })).toEqual(
+            [],
+          );
+          return yield* Failover.awaitThread(Failover.isIdle);
+        }),
+      );
+      expect(goalOf(after)).toBe("paused");
+      expect(yield* goalTurns(server)).toEqual([]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
   );
 });

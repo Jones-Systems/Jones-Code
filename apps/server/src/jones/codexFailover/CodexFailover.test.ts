@@ -27,12 +27,15 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Events from "../../orchestration-v2/EventStore.ts";
@@ -52,6 +55,7 @@ import * as Settings from "../../serverSettings.ts";
 import * as Evidence from "./CodexFailoverEvidence.ts";
 import * as Store from "./CodexFailoverStore.ts";
 import * as Failover from "./CodexFailover.ts";
+import * as Testkit from "./CodexFailover.testkit.ts";
 import * as Lineage from "./CodexFailoverLineage.ts";
 
 const threadId = ThreadId.make("thread:failover-service");
@@ -1490,4 +1494,378 @@ it.effect("without ProviderRegistry every hook fails closed", () =>
     assert.deepEqual(ctx.queues, []);
     assert.equal((yield* ctx.store.getEvidence(providerTurnId))?.state, "recorded");
   }).pipe(Effect.provide(testLayer)),
+);
+
+// A failed child holds its result until the account decision is final, even when that waits on a helper.
+/**
+ * `lastOn`: the thread whose event is the last active work under the limited child.
+ * `restart`: whether the server restarts while that work still runs, or after the parent was told.
+ */
+const ranOutOfAccounts = (lastOn: "child" | "helper", restart: "before" | "after") => {
+  // The orchestrator checks whether the parent can be told after each end it sees.
+  let checks = 0;
+  const waiting: Array<readonly [total: number, reached: Deferred.Deferred<void>]> = [];
+  const checksReach = (total: number) =>
+    Effect.suspend(() => {
+      if (checks >= total) return Effect.void;
+      const reached = Deferred.makeUnsafe<void>();
+      waiting.push([total, reached]);
+      return Deferred.await(reached);
+    });
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (time, exit) => {
+        end(time, exit);
+        if (span.name !== "Orchestrator.finalizeAppOwnedSubagent") return;
+        checks++;
+        for (const [total, reached] of waiting)
+          if (checks >= total) Deferred.doneUnsafe(reached, Effect.void);
+      };
+      return span;
+    },
+  });
+  const parentId = Testkit.threadId;
+  const childId = ThreadId.make("thread:told-child");
+  const taskNode = NodeId.make("task:told-child");
+  const { instanceId: account } = Testkit.selectionOn("A");
+  let n = 0;
+  /** The parent works a turn and delegates; its child runs out of accounts with work still running. */
+  const runOut = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* Sink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const id = () => EventId.make(`told:event:${++n}`);
+    const write = (threadId: ThreadId, type: string, payload: unknown, runId?: RunId) =>
+      sink.write({
+        events: [
+          {
+            id: id(),
+            type,
+            threadId,
+            ...(runId === undefined ? {} : { runId }),
+            occurredAt: now,
+            payload,
+          } as never,
+        ],
+      });
+    yield* Testkit.send("SYNTHETIC_ORIGINAL");
+    const parent = yield* Testkit.awaitThread(
+      (projection) => projection.runs[0]?.status === "completed",
+    );
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:told-child"),
+      threadId: childId,
+      projectId: parent.thread.projectId,
+      title: "Told",
+      modelSelection: Testkit.selectionOn("A"),
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: parent.thread.worktreePath,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const childProvider = {
+      id: ProviderThreadId.make("provider:told-child"),
+      driver,
+      providerInstanceId: account,
+      providerSessionId: null,
+      appThreadId: childId,
+      ownerNodeId: null,
+      nativeThreadRef: { driver, nativeId: "native-child", strength: "strong" as const },
+      nativeConversationHeadRef: null,
+      status: "idle" as const,
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 1,
+      handoffIds: [],
+      forkedFrom: null,
+      pendingBackgroundTasks: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const childThread = {
+      ...(yield* orchestrator.getThreadProjection(childId)).thread,
+      activeProviderThreadId: childProvider.id,
+      lineage: {
+        rootThreadId: parentId,
+        parentThreadId: parentId,
+        relationshipToParent: "subagent" as const,
+      },
+      forkedFrom: { type: "node" as const, nodeId: taskNode },
+    };
+    yield* write(childId, "thread.metadata-updated", childThread);
+    yield* write(childId, "provider-thread.updated", childProvider);
+    const run = (threadId: ThreadId, name: string, status: string) => ({
+      id: RunId.make(`run:${name}`),
+      threadId,
+      ordinal: 1,
+      providerInstanceId: account,
+      modelSelection: Testkit.selectionOn("A"),
+      providerThreadId: threadId === childId ? childProvider.id : null,
+      userMessageId: MessageId.make(`message:${name}`),
+      rootNodeId: NodeId.make(`root:${name}`),
+      activeAttemptId: threadId === childId ? RunAttemptId.make(`attempt:${name}`) : null,
+      status,
+      queuePosition: null,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: status === "running" ? null : now,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const node = (
+      threadId: ThreadId,
+      runId: RunId,
+      nodeId: NodeId,
+      root: NodeId,
+      kind: string,
+      status: string,
+    ) => ({
+      id: nodeId,
+      threadId,
+      runId,
+      parentNodeId: kind === "root_turn" ? null : root,
+      rootNodeId: root,
+      kind,
+      status,
+      countsForRun: kind === "root_turn",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: now,
+      completedAt: status === "running" ? null : now,
+    });
+    // P: its turn is over; it waits for the delegated child.
+    const parentRun = {
+      ...parent.runs[0]!,
+      delegatedCompletion: { disposition: "open", nextGeneration: 1, delivery: null },
+    };
+    yield* write(parentId, "run.updated", parentRun, parentRun.id);
+    const task = {
+      id: taskNode,
+      threadId: parentId,
+      runId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver,
+      providerInstanceId: account,
+      providerThreadId: null,
+      childThreadId: childId,
+      nativeTaskRef: null,
+      prompt: "Synthetic delegated task",
+      title: null,
+      model: null,
+      completionWake: "settled_only",
+      completionDelivery: { state: "pending", observedByRunId: null },
+      status: "running",
+      result: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+    };
+    yield* write(parentId, "subagent.updated", task);
+    yield* write(
+      parentId,
+      "node.updated",
+      node(parentId, parentRun.id, taskNode, parentRun.rootNodeId!, "subagent", "running"),
+    );
+
+    // C: running, with a native helper N that has left one background command.
+    const running = { ...run(childId, "child", "running"), delegatedTaskId: taskNode };
+    yield* write(childId, "run.created", running, running.id);
+    yield* write(
+      childId,
+      "node.updated",
+      node(childId, running.id, running.rootNodeId, running.rootNodeId, "root_turn", "running"),
+    );
+    const providerTurnId = ProviderTurnId.make("turn:told-child");
+    const helperThreadId = ThreadId.make("thread:told-helper");
+    const helperNode = NodeId.make("node:told-helper");
+    const helperProvider = {
+      ...childProvider,
+      id: ProviderThreadId.make("provider:told-helper"),
+      appThreadId: helperThreadId,
+      nativeThreadRef: { driver, nativeId: "native-helper", strength: "strong" as const },
+      forkedFrom: { providerThreadId: childProvider.id, providerTurnId },
+      firstRunOrdinal: null,
+      lastRunOrdinal: null,
+    };
+    yield* write(
+      helperThreadId,
+      "thread.created",
+      makeSubagentChildThread({
+        parentThread: childThread as never,
+        childThreadId: helperThreadId,
+        parentNodeId: helperNode,
+        activeProviderThreadId: helperProvider.id,
+        providerInstanceId: account,
+        modelSelection: Testkit.selectionOn("A"),
+        title: "helper",
+        now,
+        createdBy: "agent",
+        creationSource: "provider",
+      }),
+    );
+    yield* write(helperThreadId, "provider-thread.updated", helperProvider);
+    const helperTask = {
+      ...task,
+      id: helperNode,
+      threadId: childId,
+      runId: running.id,
+      parentNodeId: running.rootNodeId,
+      origin: "provider_native",
+      providerThreadId: helperProvider.id,
+      childThreadId: helperThreadId,
+      nativeTaskRef: { driver, nativeId: "spawn:helper", strength: "strong" },
+      completionWake: undefined,
+      completionDelivery: undefined,
+    };
+    yield* write(childId, "subagent.updated", helperTask);
+    const onHelper = lastOn === "helper";
+    const command = {
+      id: TurnItemId.make("item:told-command"),
+      type: "command_execution",
+      threadId: onHelper ? helperThreadId : childId,
+      runId: onHelper ? null : running.id,
+      nodeId: onHelper ? NodeId.make("root:told-helper") : running.rootNodeId,
+      providerThreadId: onHelper ? helperProvider.id : childProvider.id,
+      providerTurnId: onHelper ? ProviderTurnId.make("turn:told-helper") : providerTurnId,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "running",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      input: "npm run build --watch",
+    };
+    yield* write(command.threadId, "turn-item.updated", command);
+    // N finishes. Its command is still running.
+    yield* write(childId, "subagent.updated", {
+      ...helperTask,
+      status: "completed",
+      completedAt: now,
+    });
+
+    // C hits its usage limit.
+    yield* write(childId, "run-attempt.created", {
+      id: running.activeAttemptId,
+      runId: running.id,
+      attemptOrdinal: 1,
+      rootNodeId: running.rootNodeId,
+      providerInstanceId: account,
+      providerThreadId: childProvider.id,
+      providerTurnId,
+      providerSettlement: {
+        runAttemptId: running.activeAttemptId,
+        providerTurnId,
+        status: "failed",
+        completedAt: now,
+      },
+      reason: "initial",
+      status: "failed",
+      startedAt: now,
+      completedAt: now,
+    });
+    const recorder = yield* Evidence.make;
+    yield* recorder.record({
+      providerTurnId,
+      threadId: childId,
+      runId: running.id,
+      attemptId: running.activeAttemptId!,
+      providerThreadId: childProvider.id,
+      providerInstanceId: account,
+      status: "failed",
+      evidenceKind: "provider_result",
+      rawErrorInfo: "usageLimitExceeded",
+      occurredAt: DateTime.formatIso(now),
+      capacityExhausted: false,
+    });
+    yield* write(
+      childId,
+      "run.updated",
+      { ...running, status: "failed", completedAt: now },
+      running.id,
+    );
+
+    // The limit decision waits for the running command, and so does the parent.
+    yield* checksReach(2);
+    return { ...command, status: "completed", completedAt: now };
+  });
+  /** What the parent knows: its task's state, and how often Codex got the notice. */
+  const told = (server: Effect.Success<ReturnType<typeof Testkit.makeServer>>) =>
+    Effect.gen(function* () {
+      const { subagents } = yield* Testkit.awaitThread(Testkit.isIdle);
+      return {
+        task: subagents.find((row) => row.id === taskNode)?.status,
+        notices: (yield* server.startedOn("SYNTHETIC_DELEGATED_RESULT")).length,
+      };
+    });
+  return Effect.gen(function* () {
+    // No other account is available, so the child's limit ends its task.
+    const server = yield* Testkit.makeServer(
+      `told-${lastOn}-${restart}`,
+      { A: "--outcome success" },
+      ["A"],
+    );
+    /** The last active work under the child ends. Codex can report the same end again. */
+    const endLastWork = (ended: { readonly threadId: ThreadId }) =>
+      Effect.gen(function* () {
+        const sink = yield* Sink.EventSinkV2;
+        const before = checks;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`told:event:${++n}`),
+              type: "turn-item.updated",
+              threadId: ended.threadId,
+              occurredAt: yield* DateTime.now,
+              payload: ended,
+            } as never,
+          ],
+        });
+        yield* checksReach(before + 1);
+      });
+    const parentTold = Testkit.awaitThread(
+      (projection) => projection.runs.length === 2 && Testkit.isIdle(projection),
+    );
+    const ended = yield* server.run(
+      Effect.gen(function* () {
+        const ended = yield* runOut;
+        assert.deepEqual(yield* told(server), { task: "running", notices: 0 });
+        if (restart === "after") {
+          yield* endLastWork(ended);
+          yield* parentTold;
+          yield* endLastWork(ended);
+        }
+        return ended;
+      }),
+    );
+    const once = { task: "failed" as const, notices: 1 };
+    yield* server.run(
+      Effect.gen(function* () {
+        yield* endLastWork(ended);
+        yield* parentTold;
+        yield* endLastWork(ended);
+        assert.deepEqual(yield* told(server), once);
+      }),
+    );
+    assert.deepEqual(yield* server.run(told(server)), once);
+  }).pipe(Testkit.provideFailoverTest, Effect.withTracer(tracer));
+};
+
+it.live.each([
+  ["child", "after"],
+  ["helper", "after"],
+  ["helper", "before"],
+] as const)(
+  "a parent is told once that its child ran out of accounts: last work on the %s's thread, restart %s it is told",
+  ([lastOn, restart]) => ranOutOfAccounts(lastOn, restart),
 );
