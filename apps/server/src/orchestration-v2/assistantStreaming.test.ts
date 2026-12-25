@@ -12,9 +12,7 @@ type Step =
   | { readonly id: string; readonly at: number; readonly text: string; readonly shows: string }
   // Held snapshots due by `idle` ms, delivered whole.
   | { readonly idle: number; readonly shows: ReadonlyArray<string> }
-  | { readonly dueAt: number | null }
-  // Messages the stream left open when it stopped, whole.
-  | { readonly open: ReadonlyArray<string> };
+  | { readonly dueAt: number | null };
 
 const createdAt = DateTime.makeUnsafe(0);
 const snapshot = (id: string, text: string, streaming: boolean) =>
@@ -118,7 +116,6 @@ const paragraphCases: ReadonlyArray<{
       { at: 5_200, text: "A\n\nB more and.\n\nC", shows: "A\n\nB more and.\n\n" },
       { at: 5_300, final: "A\n\nB more and.\n\nC." },
       { idle: 10_000, shows: [] },
-      { open: [] },
     ],
   },
   {
@@ -226,12 +223,7 @@ const paragraphCases: ReadonlyArray<{
   {
     name: "turn mode",
     mode: "turn",
-    steps: [
-      { at: 0, text: "A\n\nB", shows: null },
-      { dueAt: null },
-      { idle: 60_000, shows: [] },
-      { open: ["A\n\nB"] },
-    ],
+    steps: [{ at: 0, text: "A\n\nB", shows: null }, { dueAt: null }],
   },
 ];
 it.each(paragraphCases)(
@@ -241,7 +233,6 @@ it.each(paragraphCases)(
     const item = isReasoning ? reasoning : snapshot;
     for (const step of steps) {
       if ("dueAt" in step) assert.equal(filter.nextIdleFlushAt(), step.dueAt);
-      else if ("open" in step) assert.deepEqual(filter.takeOpen().map(shown), [...step.open]);
       else if ("idle" in step)
         assert.deepEqual(filter.takeIdleFlushes(step.idle).map(shown), [...step.shows]);
       else if ("final" in step)

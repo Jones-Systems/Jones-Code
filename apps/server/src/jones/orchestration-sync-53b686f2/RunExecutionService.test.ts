@@ -1918,56 +1918,61 @@ it.effect(
     }),
 );
 
-it.effect("keeps the text of an answer cut off when T3 releases its session", () =>
-  Effect.gen(function* () {
-    const key = "released-mid-paragraph";
-    const text = "First paragraph.\n\nThe second one was still being";
-    const saved = yield* Ref.make<ReadonlyArray<readonly [string, string, boolean]>>([]);
-    const { observed } = yield* captureRootRunTermination({
-      key,
-      shouldFinalizeRun: () => Effect.succeed(true),
-      events: (ids) =>
-        Stream.make({
-          type: "turn_item.updated" as const,
-          driver,
-          turnItem: {
-            ...makeLinkedChildTurnItemFixture({ ids, driver, type: "assistant_message" }),
-            id: ids.itemId,
-            threadId: ids.threadId,
-            runId: ids.runId,
-            nodeId: ids.rootNodeId,
-            providerThreadId: ids.providerThreadId,
-            providerTurnId: ids.rootProviderTurnId,
-            text,
-          } as OrchestrationV2TurnItem,
-        }).pipe(
-          Stream.concat(
-            Stream.fail(
-              new ProviderAdapter.ProviderAdapterEventStreamError({
-                driver,
-                providerSessionId: ProviderSessionId.make(`session:${key}`),
-                raisedByT3: true,
-                cause: "Provider instance codex was reconfigured.",
-              }),
+it.effect.each(["paragraph", "turn"] as const)(
+  "keeps the text of an answer cut off when T3 releases its session, in %s mode",
+  (responseStreamingMode) =>
+    Effect.gen(function* () {
+      const key = `released-mid-answer-${responseStreamingMode}`;
+      const text = "First paragraph.\n\nThe second one was still being";
+      const saved = yield* Ref.make<ReadonlyArray<readonly [string, string, boolean]>>([]);
+      const { observed } = yield* captureRootRunTermination({
+        key,
+        settings: { responseStreamingMode },
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) =>
+          Stream.make({
+            type: "turn_item.updated" as const,
+            driver,
+            turnItem: {
+              ...makeLinkedChildTurnItemFixture({ ids, driver, type: "assistant_message" }),
+              id: ids.itemId,
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              text,
+            } as OrchestrationV2TurnItem,
+          }).pipe(
+            Stream.concat(
+              Stream.fail(
+                new ProviderAdapter.ProviderAdapterEventStreamError({
+                  driver,
+                  providerSessionId: ProviderSessionId.make(`session:${key}`),
+                  raisedByT3: true,
+                  cause: "Provider instance codex was reconfigured.",
+                }),
+              ),
             ),
           ),
-        ),
-      ingestNormalized: ({ event }) => {
-        if (event.type !== "turn_item.updated") return Effect.succeed([]);
-        const item = event.turnItem;
-        if (item.type !== "assistant_message") return Effect.succeed([]);
-        return Ref.update(saved, (items) => [
-          ...items,
-          [item.text, item.status, item.streaming] as const,
-        ]).pipe(Effect.as([]));
-      },
-    });
-    assert.deepEqual(yield* Ref.get(saved), [
-      ["First paragraph.\n\n", "running", true],
-      [text, "interrupted", false],
-    ]);
-    assert.equal(observed[0], "run:failed");
-  }),
+        ingestNormalized: ({ event }) => {
+          if (event.type !== "turn_item.updated") return Effect.succeed([]);
+          const item = event.turnItem;
+          if (item.type !== "assistant_message") return Effect.succeed([]);
+          return Ref.update(saved, (items) => [
+            ...items,
+            [item.text, item.status, item.streaming] as const,
+          ]).pipe(Effect.as([]));
+        },
+      });
+      assert.deepEqual(yield* Ref.get(saved), [
+        ...(responseStreamingMode === "paragraph"
+          ? [["First paragraph.\n\n", "running", true] as const]
+          : []),
+        [text, "interrupted", false],
+      ]);
+      assert.equal(observed[0], "run:failed");
+    }),
 );
 
 it.effect("restores dropped inline handoffs when ingestion fails before the terminal", () =>
@@ -2199,6 +2204,7 @@ registerAcceptedTerminalRecoveryTests(captureRootRunTermination, rootTerminalEve
 
 export function captureRootRunTermination(input: {
   readonly key: string;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly driver?: ProviderDriverKind;
   readonly backgroundTasksEndWithProcess?: true;
   readonly shouldFinalizeRun: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
@@ -2355,7 +2361,7 @@ export function captureRootRunTermination(input: {
                 Effect.andThen(input.ingestNormalized?.(request) ?? Effect.succeed([])),
               ),
           }),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest(input.settings),
           Layer.succeed(RunFinalizationService.RunFinalizationObserver, {
             refresh: () => Effect.void,
             refreshRepositories: () => Effect.void,

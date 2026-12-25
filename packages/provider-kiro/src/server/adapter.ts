@@ -394,7 +394,7 @@ function steeringNotePrefixLength(text: string): number {
  * note meant for Kiro's own UI. This drops it from the streamed text, holding back a
  * chunk end that may be the start of the note until the next chunk shows otherwise.
  */
-function makeKiroSteeringNoteFilter() {
+export function makeKiroSteeringNoteFilter() {
   const sessions = new Map<string, { held: string; inNote: boolean }>();
   return (
     notification: EffectAcpSchema.SessionNotification,
