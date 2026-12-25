@@ -5100,7 +5100,7 @@
     },
     {
       "id": "owner-ui-choices",
-      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime.",
+      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime. Web provider icons keep the small Jones account-initials badge on the logo's corner instead of the larger upstream tab (#35777, #57299, #57307); ProviderInstanceIcon renders it through one hook.",
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
         "apps/web/src/components/sidebar/mainAppLocation.test.ts",
