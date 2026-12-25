@@ -579,6 +579,9 @@ function isStartupSettleable(
   );
 }
 
+/** The helper leaves these when it is cut off in the middle of a write, and clears them itself. */
+const interruptedWrite = /\.json\.[0-9a-f]{32}$|^\.jones-recovery-probe-/;
+
 /** Refuses unresolved native replacement before the caller opens application state. */
 function inspectJonesNativeWriterFence(input: {
   readonly home: string;
@@ -638,6 +641,7 @@ function inspectJonesNativeWriterFence(input: {
         "Native transaction history exceeds its bound.",
       );
     for (const entry of entries) {
+      if (interruptedWrite.test(entry.name)) continue;
       if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name))
         throw new JonesNativeStartupRefusal(
           "ownership-unknown",
@@ -660,7 +664,7 @@ function inspectJonesNativeWriterFence(input: {
                 entry.name,
               );
             }
-          } else if (NodeFS.readdirSync(directory).length !== 0) {
+          } else if (NodeFS.readdirSync(directory).some((name) => !interruptedWrite.test(name))) {
             throw new JonesNativeStartupRefusal(
               "ownership-unknown",
               "Unknown native transaction requires reconciliation.",

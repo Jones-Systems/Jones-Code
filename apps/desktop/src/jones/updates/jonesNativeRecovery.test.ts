@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory(prefix='jones-recovery-policy-') as scratch:
         assert flags == 1
         source, target = pathlib.Path(os.fsdecode(source)), pathlib.Path(os.fsdecode(target))
         assert source.name == 'source' and target.name == 'clone', 'Probe touched existing state'
+        assert not list(recovery.iterdir()), 'A probe that is cut off here would hold every later start'
         if sys.argv[1] in ('unsupported', 'unknown'):
             ctypes.set_errno(errno.ENOTSUP if sys.argv[1] == 'unsupported' else errno.EIO)
             return -1

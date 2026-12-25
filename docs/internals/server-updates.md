@@ -623,6 +623,15 @@ withdrawn and retired instead, under the owner lease, so not while another deskt
 holds it. A valid candidate trial or later paired rollback still follows
 its existing path. No automatic broad repair or artifact deletion is implied.
 
+A write that is cut off leaves `<record>.json.<32 hex>` or `.jones-recovery-probe-*`
+beside the records. These are never evidence. The fence passes over them where nothing
+else is unfinished, and otherwise asks the helper as described above. The helper
+deletes them once it holds the activation lock, except when it only looks (startup
+inspection, database retirement, manual settlement, and the install doctor without
+`--fix`). A probe folder that holds anything but its own two files stays, and the helper
+keeps refusing it. The rescue tool clears the same leftovers itself, because the helper
+that is installed on the Mac may be older.
+
 If the fence still refuses, startup reports **Jones Code could not start safely**
 with the code, optional transaction ID and the
 [user recovery reference](../user/updating.md#if-an-update-fails), preserves the

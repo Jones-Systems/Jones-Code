@@ -9,8 +9,9 @@ Applications, after a power cut, a forced restart or a stopped update.
 
 It decides from what is on the disk. An update that had finished is marked finished.
 Any other update is undone: the earlier app goes back, and the recovery copy goes back
-if the new version may have opened the database. Nothing is deleted: the database the
-new version changed stays in the update's own folder. Running it again is safe.
+if the new version may have opened the database. The database the new version changed
+stays in the update's own folder. Only records that the update had not finished writing
+are deleted. Running it again is safe.
 
 Every check and file operation comes from the update helper that the installed app left in
 ~/.t3/runtime/jones-updates, so this file needs nothing else from the repository.
@@ -60,14 +61,31 @@ class Helper:
 def present(path): return os.path.lexists(path)
 
 
-def unfinished(helper, manifest):
+def cut_short(path): return re.search(r'\.json\.[0-9a-f]{32}$|^\.jones-recovery-probe-', path.name)
+
+
+def leftovers(root):
+    """What a write that was cut short leaves: a record beside its place, or a folder for trying out a file copy."""
     found = []
-    root = manifest.parent / 'jones-updates' / 'transactions'
+    updates = [folder for folder in sorted(root.iterdir()) if not cut_short(folder)] if root.is_dir() else []
+    for folder in [root] + updates + [update / name for update in updates for name in ('previous-pair', 'advanced-state')]:
+        for path in filter(cut_short, sorted(folder.iterdir()) if folder.is_dir() and not folder.is_symlink() else []):
+            trial = path.name.startswith('.jones-recovery-probe-')
+            inside = sorted(path.iterdir()) if trial and path.is_dir() and not path.is_symlink() else []
+            if path.is_symlink() or path.is_dir() != trial or any(item.name not in ('source', 'clone') or item.is_symlink() or not item.is_file() for item in inside):
+                raise Stop('Unknown item in the update folder: ' + path.name)
+            found += inside + [path]
+    return found
+
+
+def unfinished(helper, root):
+    found = []
     for folder in sorted(root.iterdir()) if root.is_dir() else []:
+        if cut_short(folder): continue
         if not re.fullmatch('[0-9a-f]{64}', folder.name) or folder.is_symlink() or not folder.is_dir(): raise Stop('Unknown item in the update folder: ' + folder.name)
         if present(folder / 'journal.json'):
             if helper.bounded_native_json(folder / 'journal.json')[0].get('phase') not in FINISHED: found.append(folder)
-        elif any(folder.iterdir()): found.append(folder)
+        elif not all(map(cut_short, folder.iterdir())): found.append(folder)
     return found
 
 
@@ -76,6 +94,9 @@ class Rescue:
         self.helper, self.manifest, self.folder, self.steps = helper, manifest, folder, []
         self.active = helper.bounded_native_json(manifest)[0]
         if self.active.get('protocol') != 1 or self.active.get('owner') != 'desktop': raise Stop('The install record does not belong to the desktop app.')
+        if folder is None:
+            self.outcome = 'No update is unfinished, but the last write was cut short.'
+            return
         if not present(folder / 'intent.json'):
             if present(folder / 'journal.json') or not present(folder / 'prepare-intent.json'): raise Stop('This update has no record of what it was installing.')
             self.outcome = 'The update had only been prepared. Nothing was changed.'
@@ -196,7 +217,7 @@ class Rescue:
             return self.helper.acquire_writer_exclusion(self.active)
         except Exception as problem:
             if not any(text in str(problem) for text in ('still has open writers', 'database is locked')): raise
-            raise NotYet('Jones Code is still open, even if only its error window shows. Quit it, wait a few seconds, then run this again.') from problem
+            raise NotYet('Jones Code is still open, even if only its error window shows, or another program has its database open. Quit it, wait a few seconds, then run this again.') from problem
 
 
 def main():
@@ -211,12 +232,14 @@ def main():
     try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError: raise NotYet('The update is still running. Leave it alone and try again later.') from None
     helper = Helper(manifest)
-    folders = unfinished(helper, manifest)
-    if not folders:
+    root = manifest.parent / 'jones-updates' / 'transactions'
+    folders, scraps = unfinished(helper, root), leftovers(root)
+    if not folders and not scraps:
         print('No unfinished update was found. Open Jones Code as usual.')
         return 0
     if len(folders) > 1: raise Stop('More than one unfinished update was found.')
-    rescue = Rescue(helper, manifest, folders[0])
+    rescue = Rescue(helper, manifest, folders[0] if folders else None)
+    if scraps: rescue.steps.insert(0, ('clear away what a write that was cut short left behind', lambda: [path.rmdir() if path.is_dir() else path.unlink() for path in scraps]))
     print(rescue.outcome)
     for text, _ in rescue.steps: print('  - ' + text)
     if not choice.apply:

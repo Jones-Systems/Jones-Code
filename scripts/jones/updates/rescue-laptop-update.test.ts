@@ -119,6 +119,20 @@ async function files(home: string): Promise<readonly string[]> {
   );
 }
 
+/** What the update helper leaves in `folder` when the power goes out in the middle of a write. */
+async function leaveScraps(folder: string) {
+  await NodeFSP.writeFile(NodePath.join(folder, "journal.json." + "a".repeat(32)), '{"phase":');
+  const probe = NodePath.join(folder, ".jones-recovery-probe-x1y2z3");
+  await NodeFSP.mkdir(probe, { mode: 0o700 });
+  await NodeFSP.writeFile(NodePath.join(probe, "source"), "probe");
+  await NodeFSP.writeFile(NodePath.join(probe, "clone"), "");
+}
+
+async function scraps(home: string) {
+  const names = await NodeFSP.readdir(NodePath.join(home, "runtime"), { recursive: true });
+  return names.filter((name) => /\.json\.[0-9a-f]{32}$|\.jones-recovery-probe-/.test(name));
+}
+
 const before = { app: "old opens", upgrades: 1, settings: "old settings" };
 const after = { app: "new opens", upgrades: 3, settings: "new settings" };
 
@@ -147,6 +161,64 @@ it.each([
   expect(applied.status, applied.stderr).toBe(0);
   expect(await state(home)).toEqual(ends);
   expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+it.each([
+  { when: "a prepared update", stop: "preparation", ends: before },
+  { when: "an update that had changed nothing", stop: "quiescent", ends: before },
+  { when: "a half upgraded database", stop: "half upgraded", ends: before },
+  { when: "undoing that was cut off", stop: "rename 6", failing: true, ends: before },
+  { when: "a finished update", stop: "record", ends: after },
+])("clears away writes that were cut short beside $when", async ({ stop, failing, ends }) => {
+  const home = await cutOff(stop, failing ?? false);
+  const updates = NodePath.join(home, "runtime/jones-updates/transactions");
+  const folder = NodePath.join(updates, "e".repeat(64));
+  await leaveScraps(folder);
+  await NodeFSP.mkdir(NodePath.join(updates, ".jones-recovery-probe-root12"));
+  const pair = NodePath.join(folder, "previous-pair");
+  if (stop === "half upgraded")
+    await NodeFSP.writeFile(NodePath.join(pair, "pair.json." + "b".repeat(32)), "");
+  const untouched = await files(home);
+  const shown = rescue(home);
+  expect(shown.status, shown.stderr).toBe(0);
+  expect(shown.stdout).toContain("clear away");
+  expect(await files(home)).toEqual(untouched);
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await scraps(home)).toEqual([]);
+  expect(await state(home)).toEqual(ends);
+  expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+it("clears away writes that were cut short when no update is unfinished", async () => {
+  const home = await cutOff("half upgraded", false);
+  expect(rescue(home, "--apply").status).toBe(0);
+  const updates = NodePath.join(home, "runtime/jones-updates/transactions");
+  await NodeFSP.mkdir(NodePath.join(updates, ".jones-recovery-probe-root12"));
+  // The next update had only begun to write its first record.
+  const next = NodePath.join(updates, "d".repeat(64));
+  await NodeFSP.mkdir(next, { mode: 0o700 });
+  await NodeFSP.writeFile(NodePath.join(next, "prepare-intent.json." + "a".repeat(32)), "");
+  expect(await openApp(home)).toBe("old opens");
+  const applied = rescue(home, "--apply");
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await scraps(home)).toEqual([]);
+  expect(await state(home)).toEqual(before);
+  expect(rescue(home, "--apply").stdout).toContain("No unfinished update was found.");
+});
+
+it("changes nothing when something it does not know looks like such a leftover", async () => {
+  const home = await cutOff("half upgraded", false);
+  const folder = NodePath.join(home, "runtime/jones-updates/transactions", "e".repeat(64));
+  await leaveScraps(folder);
+  await NodeFSP.writeFile(NodePath.join(folder, ".jones-recovery-probe-x1y2z3", "mine"), "");
+  const untouched = await files(home);
+  const refused = rescue(home, "--apply");
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain(
+    "Unknown item in the update folder: .jones-recovery-probe-x1y2z3",
+  );
+  expect(await files(home)).toEqual(untouched);
 });
 
 // Two app moves, then the database and two settings files, out and back in.
@@ -220,6 +292,8 @@ sys.exit(subprocess.run(sys.argv[3:]).returncode)`,
     "--apply",
   );
   expect(open.status).toBe(1);
+  expect(open.stderr).toContain("Jones Code is still open");
+  expect(open.stderr).toContain("or another program has its database open");
   expect(open.stderr).toContain("Quit it, wait a few seconds, then run this again.");
   expect(open.stderr).not.toContain("ask for help");
   expect(await files(home)).toEqual(untouched);

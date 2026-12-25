@@ -638,11 +638,13 @@ To do it, add `--apply`, then open Jones Code:
 - Otherwise the earlier version and its database come back, and you can install the
   update again later.
 
-The [rescue tool](../../scripts/jones/updates/rescue-laptop-update.py) deletes nothing and
-can be run again if it is cut off too. A database that the new version had started to
-change is kept in the update's folder, so the disk stays fuller until it is cleaned up.
+The [rescue tool](../../scripts/jones/updates/rescue-laptop-update.py) deletes only records
+that the update had not finished writing, and can be run again if it is cut off too. A
+database that the new version had started to change is kept in the update's folder, so the
+disk stays fuller until it is cleaned up.
 If the tool says **The update is still running**, leave it alone and try again later. If it
-says **Jones Code is still open**, quit the app or close its error window, then run it again.
+says **Jones Code is still open**, quit the app or close its error window, and quit any other
+program that has the Jones Code database open. Then run it again.
 If it stops for any other reason, keep everything as it is and ask for help.
 
 The tool may have to move the app in **Applications**. If macOS asks whether **Terminal** may

@@ -43,6 +43,22 @@ def durable_scratch(path):
     stem, _, suffix = path.name.rpartition('.')
     return stem.endswith('.json') and len(suffix) == 32 and all(c in '0123456789abcdef' for c in suffix)
 
+def clear_interrupted_writes():
+    # Only a holder of the activation lock writes these, so under that lock their writer is gone.
+    # Whatever is not exactly such a leftover stays, and every reader still refuses it.
+    root = manifest_path.parent / 'jones-updates' / 'transactions'
+    if root.is_symlink() or not root.is_dir(): return
+    transactions = [path for path in root.iterdir() if database_hex(path.name)]
+    for folder in [root] + transactions + [path / name for path in transactions for name in ('previous-pair', 'advanced-state')]:
+        if folder.is_symlink() or not folder.is_dir(): continue
+        for path in list(folder.iterdir()):
+            if durable_scratch(path) and stat.S_ISREG(path.lstat().st_mode): path.unlink()
+            elif path.name.startswith('.jones-recovery-probe-') and stat.S_ISDIR(path.lstat().st_mode):
+                files = list(path.iterdir())
+                if any(file.name not in ('source', 'clone') or not stat.S_ISREG(file.lstat().st_mode) for file in files): continue
+                for file in files: file.unlink()
+                path.rmdir()
+
 def digest(path):
     result = hashlib.sha256()
     with open(path, 'rb') as stream:
@@ -2077,7 +2093,7 @@ def inspect_recovery(active, handle, selection_path, selection_sha256):
             if device not in requirements: requirements[device] = {'role': role, 'availableBytes': os.statvfs(path).f_bavail * os.statvfs(path).f_frsize, 'copyRequiredBytes': RECOVERY_HEADROOM, 'cloneRequiredBytes': RECOVERY_HEADROOM}
             requirements[device]['copyRequiredBytes'] += copy_bytes
             requirements[device]['cloneRequiredBytes'] += clone_bytes
-        clone = {'status': 'unsupported', 'reason': 'No existing state to back up; no clone choice is available.'} if first_install else strict_recovery_probe(state, recovery)
+        clone = {'status': 'unsupported', 'reason': 'No existing state to back up; no clone choice is available.'} if first_install else strict_recovery_probe(state, manifest_path.parent / 'jones-updates')
         if read(manifest_path) != active or selection_binding(active, handle, selection_path, selection_sha256)[2] != raw:
             raise RuntimeError('Native selection or generation changed during recovery inspection.')
         result = {'protocol': 1, 'firstInstall': first_install, 'stateBytes': state_bytes, 'candidateBytes': candidate_bytes, 'volumes': list(requirements.values()), 'clone': clone}
@@ -4722,6 +4738,7 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         raise
     retention_exclusion_held = True
     retention_exclusion_descriptor = lock.fileno()
+    if not readonly_lock and (args.fix or not args.install_doctor): clear_interrupted_writes()
     if startup_inspection:
         print(json.dumps(inspect_laptop_startup(args.inspect_laptop_startup, args.selection, args.selection_sha256, args.manifest_sha256)))
         raise SystemExit(0)
