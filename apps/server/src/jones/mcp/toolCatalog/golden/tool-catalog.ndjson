@@ -83,7 +83,7 @@
 {"enabledWhen":"hiddenWhileLinksOff","inputSchemaSha256":"71cb84cc5610e7eda520ed6c11307f6a45377016363006d51e41486b394e9fcf","name":"t3_environment_unlink"}
 {"enabledWhen":"hiddenWhileFeedbackOff","inputSchemaSha256":"14e9e9fb6cdce3056fb5ffd67d73aaac17ce826ef55620d0e7e6e70889beaa73","name":"t3_feedback"}
 {"enabledWhen":"always","inputSchemaSha256":"6e757af5a7507ba1b48f7af271b7347a6bac02b314af96100e7874cc5820bdaf","name":"t3_host_start_admission_read"}
-{"enabledWhen":"always","inputSchemaSha256":"81420e197c852053dfd7b703a6289d2facc53bf4d4650f157e2ead0a8ed76781","name":"t3_host_start_admission_set"}
+{"enabledWhen":"always","inputSchemaSha256":"64b420612adb2edc2afee303dc564ede17237de823614a1aedb27f1282698c2f","name":"t3_host_start_admission_set"}
 {"enabledWhen":"always","inputSchemaSha256":"1b21089ae7a728e727fa99199fca8c65936a3cbb140b4b86b0ad707817d4a045","name":"t3_install_status"}
 {"enabledWhen":"always","inputSchemaSha256":"c81d38ddf80cb541da0bc4a6c56110141bd3461bbf644a4759cb48100fd87be4","name":"t3_mcp_server_update"}
 {"enabledWhen":"always","inputSchemaSha256":"4b3a92cccb307f5fb52d6f2a62c471f9bb1b3955d3d835e40486546d06c61e8f","name":"t3_mcp_servers_read"}

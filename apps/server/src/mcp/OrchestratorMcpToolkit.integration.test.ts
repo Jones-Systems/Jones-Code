@@ -1281,7 +1281,7 @@ describe("orchestrator MCP toolkit", () => {
             (query) =>
               /FROM orchestration_v2_projection_(nodes|run_attempts)\b/.test(query) ||
               (/FROM orchestration_v2_projection_runs\b/.test(query) &&
-                !query.includes("AND run_id IN") &&
+                !/\b(?:AND|WHERE) run_id IN\b/.test(query) &&
                 !/WHERE run_id = \?$/.test(query)) ||
               (/FROM orchestration_v2_projection_subagents\b/.test(query) &&
                 !query.includes("AND subagent_id IN")),

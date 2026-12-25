@@ -76,7 +76,7 @@ import { buildThreadRouteParams } from "../../components/../threadRoutes";
 import {
   useHiddenThreadKeys,
   useProjects,
-  useThreadProjection,
+  useQuietThreadProjection,
   useThreadRelationshipShells,
 } from "../../components/../state/entities";
 import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
@@ -278,7 +278,7 @@ export function JonesLinkedRelationshipsPanel(props: {
 }) {
   const gt = useGT();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
-  const projection = useThreadProjection(ref)?.projection ?? null;
+  const projection = useQuietThreadProjection(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProviders();
   const environment = useEnvironment(props.environmentId);
   const machine = useMachineLocation(props.environmentId);
@@ -315,7 +315,7 @@ export function JonesLinkedRelationshipsPanel(props: {
     parentShell && isProviderNativeSubagentThread(parentShell)
       ? scopeThreadRef(props.environmentId, parentShell.id)
       : null;
-  const parentProjection = useThreadProjection(parentRef)?.projection;
+  const parentProjection = useQuietThreadProjection(parentRef)?.projection;
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const trigger = useSideThreadTrigger();
