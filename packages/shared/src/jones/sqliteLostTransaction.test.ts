@@ -256,7 +256,21 @@ it.effect.each(Object.keys(readerKinds) as Array<keyof typeof readerKinds>)(
           ).pipe(SqliteClient.readOnly);
           for (let read = 0; read < 6; read++) assert.lengthOf(yield* names, 1);
           yield* sql.withTransaction(names).pipe(SqliteClient.readOnly);
+
+          // This one lets go of a snapshot that is still open. The main-thread client has no
+          // reader lease to end it with.
+          if (kind !== "on this thread")
+            yield* Effect.scoped(
+              Effect.flatMap(sql.reserve, (connection) =>
+                Effect.andThen(
+                  connection.executeUnprepared("BEGIN", [], undefined),
+                  connection.executeUnprepared("SELECT * FROM entries", [], undefined),
+                ),
+              ),
+            ).pipe(SqliteClient.readOnly);
           yield* insert(sql, "next write");
+          for (let read = 0; read < 6; read++) assert.lengthOf(yield* names, 2, "a new snapshot");
+          yield* sql.withTransaction(names).pipe(SqliteClient.readOnly);
         }),
       true,
       readerKinds[kind],
