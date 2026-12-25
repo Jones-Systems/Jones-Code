@@ -1758,23 +1758,16 @@ describe.concurrent("WorktreePublishService push destination", () => {
     }).pipe(Effect.provide(fx.layer));
   });
 
-  it.effect.each(["before the push reads the remote", "while the push connects"])(
-    "asks again when the branch that held the other commits goes away %s",
-    (moment) => {
+  it.effect(
+    "asks again when the branch that held the other commits goes away before the push",
+    () => {
       const branch = "feat/late-commits";
       const fx = setupRepoFixture(branch);
       startFromRelease(fx, branch);
-      const forgetRelease = `git -C '${fx.remoteDir}' update-ref -d refs/heads/release
-  git -C '${fx.remoteDir}' prune --expire=now`;
-      if (moment === "while the push connects") {
-        connectThroughScript(
-          fx,
-          `case "$command" in git-receive-pack*)\n  ${forgetRelease};;\nesac`,
-        );
-      } else {
-        testFixture.getStore()!.beforePush = () =>
-          void NodeChildProcess.execFileSync("sh", ["-c", forgetRelease]);
-      }
+      testFixture.getStore()!.beforePush = () => {
+        runGit(fx.remoteDir, ["update-ref", "-d", "refs/heads/release"]);
+        runGit(fx.remoteDir, ["prune", "--expire=now"]);
+      };
 
       return Effect.gen(function* () {
         yield* fx.seed;
@@ -1800,31 +1793,101 @@ describe.concurrent("WorktreePublishService push destination", () => {
     },
   );
 
-  it.effect.each([
-    { change: "says so", goesAway: true },
-    { change: "stays quiet when nothing changed", goesAway: false },
-  ])("a remote without atomic pushes may take more commits: $change", ({ goesAway }) => {
-    const branch = "feat/not-atomic";
-    const fx = setupRepoFixture(branch);
-    startFromRelease(fx, branch);
-    runGit(fx.remoteDir, ["config", "receive.advertiseAtomic", "false"]);
+  /** Runs a command on the remote once the push has connected. */
+  function changeRemoteDuringPush(fx: RepoFixture, script: string) {
     connectThroughScript(
       fx,
-      goesAway
-        ? `case "$command" in git-receive-pack*)
-  git -C '${fx.remoteDir}' update-ref -d refs/heads/release;;
-esac`
-        : "",
+      `case "$command" in git-receive-pack*)\n  cd '${fx.remoteDir}'\n  ${script}\n  ;;\nesac`,
     );
+  }
+  const releaseGoesAway = "git update-ref -d refs/heads/release";
+
+  it.effect.each([
+    { during: "nothing else happens", script: ":", mayHoldMore: undefined },
+    {
+      during: "the branch that held the other commits goes away",
+      script: releaseGoesAway,
+      mayHoldMore: true,
+    },
+    {
+      during: "main moves on",
+      script: "git update-ref refs/heads/main refs/peer/next",
+      mayHoldMore: undefined,
+    },
+    {
+      during: "the remote stores it but answers with an error",
+      script: `sh -c "$command"
+  echo 'fatal: the receiving end does not support --atomic push' >&2
+  exit 1`,
+      mayHoldMore: undefined,
+    },
+  ])("sends an approved branch once when $during", ({ during, script, mayHoldMore }) => {
+    const branch = "feat/sent-once";
+    const fx = setupRepoFixture(branch);
+    if (during !== "main moves on") startFromRelease(fx, branch);
+    const nextTree = runGit(fx.remoteDir, ["rev-parse", "main^{tree}"]);
+    const next = runGit(fx.remoteDir, [
+      "-c",
+      "user.name=Peer",
+      "-c",
+      "user.email=peer@example.com",
+      "commit-tree",
+      nextTree,
+      "-p",
+      "main",
+      "-m",
+      "next",
+    ]);
+    runGit(fx.remoteDir, ["update-ref", "refs/peer/next", next]);
+    runGit(fx.remoteDir, ["config", "receive.advertiseAtomic", "false"]);
+    changeRemoteDuringPush(fx, script);
+    const received = NodePath.join(fx.tmpDir, "received");
+    installRemoteHook(fx, "post-receive", `echo once >> '${received}'`);
+    // The owner's own hook allows one push for each approval.
+    const hook = NodePath.join(fx.repoDir, ".git", "hooks", "pre-push");
+    NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+    NodeFS.writeFileSync(hook, `#!/bin/sh\nmkdir '${fx.tmpDir}/approved'\n`, { mode: 0o755 });
 
     return Effect.gen(function* () {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
-      const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-not-atomic");
+      const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-sent-once");
       expect(attempt).toMatchObject({ failure: null, status: "published" });
       const { result } = yield* svc.getPeerStatus(fx.peer, attempt.requestId);
-      expect(result!.mayHoldUnreviewedCommits).toBe(goesAway ? true : undefined);
+      expect(result!.mayHoldUnreviewedCommits).toBe(mayHoldMore);
       expect(remoteBranchSha(fx.remoteDir, branch)).toBe(result!.sha);
+      expect(NodeFS.readFileSync(received, "utf8")).toBe("once\n");
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("still warns about other commits when the result could not be saved", () => {
+    const branch = "feat/unsaved-warning";
+    const fx = setupRepoFixture(branch);
+    startFromRelease(fx, branch);
+    changeRemoteDuringPush(fx, releaseGoesAway);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      yield* sql`
+        CREATE TRIGGER test_fail_publish_save BEFORE UPDATE ON jones_worktree_publish_requests
+        WHEN NEW.status = 'published'
+        BEGIN SELECT RAISE(ABORT, 'injected publish save failure'); END
+      `;
+      const { requestId, status } = yield* attemptBranchPublish(
+        fx,
+        "owner_push_branch",
+        "req-unsaved-warning",
+      );
+      expect(status).toBe("executing");
+      yield* sql`DROP TRIGGER test_fail_publish_save`;
+
+      yield* svc.reconcileInterrupted();
+      expect(yield* svc.getPeerStatus(fx.peer, requestId)).toMatchObject({
+        status: "published",
+        result: { mayHoldUnreviewedCommits: true },
+      });
     }).pipe(Effect.provide(fx.layer));
   });
 
