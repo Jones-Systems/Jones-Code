@@ -185,6 +185,34 @@ function recoverCommits(run, revisions) {
     throw new Error("Exact PR commits unavailable after fetch");
 }
 
+// CI tests GitHub's merge of the PR head into main, so that merge's own change decides
+// what can break. Its first parent can be older or newer than the event's base, and a
+// diff from the event's base counts everything main changed since the PR branched.
+function testedMerge(run, repository, pr) {
+  try {
+    const [merge, base, head, ...others] = run("git", [
+      "rev-list",
+      "--parents",
+      "--max-count=1",
+      "HEAD",
+    ])
+      .trim()
+      .split(" ");
+    const sha = /^[0-9a-f]{40}$/;
+    if (!sha.test(merge) || !sha.test(base) || head !== pr.head.sha || others.length) return null;
+    if (base !== pr.base.sha) {
+      // A merge left from an earlier PR base would hide that branch's changes to main.
+      const comparison = JSON.parse(
+        run("gh", ["api", `repos/${repository}/compare/${base}...${pr.base.ref}`]),
+      );
+      if (comparison.merge_base_commit?.sha !== base) return null;
+    }
+    return { base, merge };
+  } catch {
+    return null;
+  }
+}
+
 function changedPaths(eventName, event, run, githubRepository, githubRunAttempt) {
   if (eventName !== "pull_request") return { files: null, reason: "Non-PR full qualification" };
   let pilotComparison;
@@ -255,7 +283,9 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
     if (pr.head.repo?.full_name === repository) {
       pilotComparison = `repos/${repository}/compare/${pr.base.sha}...${pr.head.sha}`;
     }
-    const missing = missingCommits(run, [...new Set([pr.base.sha, pr.head.sha])]);
+    const tested = testedMerge(run, repository, pr);
+    const [from, to] = tested ? [tested.base, tested.merge] : [pr.base.sha, pr.head.sha];
+    const missing = missingCommits(run, [...new Set([from, to])]);
     if (missing.length) {
       const verifyRecoveryIdentity = (candidate) => {
         if (
@@ -272,18 +302,10 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
       metadata = readMetadata();
       verifyRecoveryIdentity(metadata);
     }
-    const paths = run("git", [
-      "diff",
-      "--no-renames",
-      "--name-only",
-      "-z",
-      pr.base.sha,
-      pr.head.sha,
-      "--",
-    ]);
+    const paths = run("git", ["diff", "--no-renames", "--name-only", "-z", from, to, "--"]);
     if (paths && !paths.endsWith("\0")) throw new Error("Incomplete changed-path output");
     const files = paths.split("\0").filter(Boolean);
-    // Distinct exact revisions always differ somewhere; no paths is no evidence.
+    // A PR whose change is already on main leaves an empty merge; no paths is no evidence.
     if (files.length === 0) throw new Error("Empty changed-path evidence");
     if (
       files.some(
@@ -297,7 +319,7 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
       serverCachePilot: pilotComparison !== undefined && files.includes(SERVER_CACHE_DRIVER),
       serverCacheEligible:
         pilotComparison !== undefined && metadata.head?.repo?.full_name === repository,
-      reason: `Exact PR diff ${pr.base.sha}..${pr.head.sha} (renames include both paths)`,
+      reason: `Exact ${tested ? "tested merge" : "PR"} diff ${from}..${to} (renames include both paths)`,
     };
   } catch (error) {
     return {
