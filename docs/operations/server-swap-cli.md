@@ -41,8 +41,9 @@ files Linux hides, such as `ssh-agent`, no longer matter. Leases need a local
 file system, `/usr/bin/perl` (Debian and Ubuntu always include it, in
 `perl-base`), and `fs.leases-enable=1`, which is the default. To test them,
 `plan` and `apply` briefly create and remove a `.server-swap-lease-*` directory
-beside the state files. An empty one left by a crash can be deleted. macOS uses
-`lsof` instead.
+beside the state files. An empty one left by a crash can be deleted. If Perl or
+the setting goes missing after the stop, the refusal says how to put it back.
+macOS uses `lsof` instead.
 
 Use an independent terminal or SSH session, outside the server being stopped.
 The CLI rejects running inside that service's process ownership. Pause active
@@ -205,7 +206,8 @@ be 1 second–30 minutes; polling must be 100 milliseconds–30 seconds and with
 the deadline. Every SSH call is capped by the remaining deadline. Unknown
 outcomes, failed-before-start, recovery-required, rolled-back, changed plan digests
 and deadline expiry stop progression and return exit code 2. Invalid input returns
-exit code 1. Output names the stopping host; the laptop handoff stays pending.
+exit code 1. Output names the stopping host and repeats that host's own reason
+and advice, whose commands run on that host; the laptop handoff stays pending.
 All hosts are revalidated after the final host finishes.
 
 The controller deadline or interruption does not stop detached host workers.
@@ -243,8 +245,8 @@ Fleet status revalidates that identity before offering the laptop handoff.
 `rollback` is the way back from an interrupted or failed swap. Run it directly;
 it needs no `reconcile` first and can be repeated if it is interrupted itself.
 Every refusal, and `status` in its `next` field, prints the exact command to run
-next, including the ones to type by hand. Read that first; this table is the
-overview:
+next, including the ones to type by hand. They carry the tool's full path, so
+they work from any folder. Read that first; this table is the overview:
 
 | Situation                                           | What to do                                                       |
 | --------------------------------------------------- | ---------------------------------------------------------------- |
@@ -254,6 +256,9 @@ overview:
 | New server keeps failing to start                   | Stop it with the printed command, then `rollback`                |
 | Previous server came back, wrote data and went down | Start it with the printed command, then `rollback`               |
 | New server wrote data and went down                 | Start it again, then `reconcile`; or put the backup back by hand |
+| New server made a database the plan does not list   | Set it aside with the printed command, then `rollback`           |
+| Putting the backup back stopped partway             | Run the newly printed command, then `rollback`                   |
+| Journal missing or damaged                          | `rollback`, or `reconcile` if the new server runs                |
 | Swap finished, but its server is down               | Start it with the printed command, then repeat the command       |
 | Worker launched, but `status` stays `not-started`   | Read the printed `worker.log`, then `apply` on that host         |
 
@@ -279,9 +284,27 @@ ID for the next attempt.
 
 After target startup may have written data, the CLI does not automatically put
 back an old database or start an old binary against advanced state. When a
-complete backup exists, the refusal prints one command that puts it back by hand
-and moves the current files aside, so neither copy is lost. Backups are retained;
-this CLI has no cleanup or delete command.
+complete backup exists, the refusal prints one command that puts it back by hand:
+
+1. It does nothing unless the service manager says the server is stopped.
+2. It copies the backup to a new `.server-swap-<id>-restore-<time>` folder in
+   `home`. That needs room for a second copy; without it, the refusal says how
+   much to free instead of printing the command.
+3. It renames the current files into `replaced` in that folder, then renames the
+   copies into place.
+
+It overwrites and deletes nothing, so it can be typed twice. If it is cut short,
+run `rollback` again, which prints a command for only what is left. The files it
+moved aside stay in `replaced`. A database the plan does not list is set aside in
+the same way, in `.server-swap-<id>-unlisted-<time>`.
+
+A missing or damaged journal is described from the ownership files, which say
+whether this plan still holds the server and since when. `rollback` and
+`reconcile` then go on with the same checks as before; a damaged journal is kept
+as `journal.json.damaged-*`. `resume` refuses, because the step it stopped at is
+no longer known.
+
+Backups are retained; this CLI has no cleanup or delete command.
 
 ## Package and check
 

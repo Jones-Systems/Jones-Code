@@ -390,13 +390,18 @@ async function descendsFrom(pid, ancestor) {
 function inventory(p) {
   const userdata = path.join(p.home, "userdata");
   insist(fs.realpathSync(userdata) === userdata, "State directory must be canonical");
-  for (const name of fs.readdirSync(userdata)) {
-    if (/\.(sqlite\d*|db)(-(wal|shm|journal))?$/.test(name))
-      insist(
-        p.stateFiles.includes(`userdata/${name}`),
-        "Unlisted database or journal file; update paired state inventory and qualification",
-      );
-  }
+  const unlisted = fs
+    .readdirSync(userdata)
+    .filter((name) => /\.(sqlite\d*|db)(-(wal|shm|journal))?$/.test(name))
+    .map((name) => `userdata/${name}`)
+    .filter((name) => !p.stateFiles.includes(name));
+  if (unlisted.length > 0)
+    throw Object.assign(
+      new Error(
+        `Unlisted database or journal file: ${unlisted.join(", ")}. A plan must name it in stateFiles and be qualified with it`,
+      ),
+      { unlisted },
+    );
   insist(
     ["state.sqlite", "statev2.sqlite"].some((name) => fs.existsSync(path.join(userdata, name))),
     "No recognized state database exists",
@@ -410,8 +415,6 @@ function inventory(p) {
       return {
         name,
         path: file,
-        device: String(st.dev),
-        inode: String(st.ino),
         identity: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
         mode: Number(st.mode & 0o777n),
       };
@@ -471,6 +474,7 @@ print "held\n";
 <STDIN>;
 for my $handle (@held) { exit 4 if fcntl($handle, F_GETLEASE, 0) != F_RDLCK }
 print "kept\n";`;
+const LEASE_NEEDS = `Leases need a local file system, ${PERL} (on Debian or Ubuntu: \`sudo apt install --reinstall perl-base\`) and permission from the kernel (\`sudo sysctl fs.leases-enable=1\`)`;
 async function takeLease(files) {
   const child = childProcess.spawn(PERL, ["-e", LEASE_HELPER, "--", ...files], {
     stdio: ["pipe", "pipe", "ignore"],
@@ -504,34 +508,6 @@ async function takeLease(files) {
     drop: () => child.kill("SIGKILL"),
   };
 }
-// Only names processes for the operator. The lease is the proof; this misses what Linux hides.
-function visibleWriters(files) {
-  const writers = [];
-  for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
-    const directory = `/proc/${pid}`;
-    const writes = (fd) => {
-      try {
-        const stat = fs.statSync(`${directory}/fd/${fd}`, { bigint: true });
-        const flags = /^flags:\s+([0-7]+)$/m.exec(
-          fs.readFileSync(`${directory}/fdinfo/${fd}`, "utf8"),
-        )[1];
-        return (
-          (parseInt(flags, 8) & 3) !== 0 &&
-          files.some((f) => f.device === String(stat.dev) && f.inode === String(stat.ino))
-        );
-      } catch {
-        return false;
-      }
-    };
-    try {
-      if (fs.readdirSync(`${directory}/fd`).some(writes))
-        writers.push(`${pid} (${fs.readFileSync(`${directory}/comm`, "utf8").trim()})`);
-    } catch {
-      /* Gone, or hidden from this account. */
-    }
-  }
-  return writers;
-}
 // Proves nothing can be writing the files. On Linux the proof lasts until release, which rejects
 // if a writer came meanwhile; elsewhere it describes the moment of the call.
 async function holdState(p, files) {
@@ -540,15 +516,14 @@ async function holdState(p, files) {
     await writerScan(p, existing);
     return { async release() {}, drop() {} };
   }
-  const lease = await takeLease(existing.map((file) => file.path));
+  const lease = await takeLease(existing.map((file) => file.path)).catch((error) => ({
+    refused: { reason: error.message },
+  }));
   if (!lease.refused) return lease;
   const { file, writer, reason } = lease.refused;
-  insist(writer, `Cannot prove ${file} unused: ${reason}`);
-  const writers = visibleWriters(existing);
+  insist(writer, `Cannot prove the state files unused: ${reason}. ${LEASE_NEEDS}`);
   throw new Error(
-    writers.length > 0
-      ? `State writer is active: process ${writers.join(", ")}. Close it first`
-      : `State writer is active: a process this account cannot see has ${file} open. Find and close it first: \`sudo lsof ${quote(file)}\``,
+    `State writer is active: another process has ${file} open for writing. Find and close it: \`sudo lsof ${quote(file)}\` (u or w after the number in its FD column means writing)`,
   );
 }
 // Before the service stops: would the proof needed after the stop work here at all? Checked beside
@@ -574,7 +549,7 @@ async function writerProofReady(p) {
       await granted.release();
     } catch (error) {
       throw new Error(
-        `File leases do not work in ${directory}, so the swap could not prove the state unused after stopping the server: ${error.message}. They need a local file system, ${PERL} (on Debian or Ubuntu: \`sudo apt install perl-base\`) and leases enabled (\`sudo sysctl fs.leases-enable=1\`)`,
+        `File leases do not work in ${directory}, so the swap could not prove the state unused after stopping the server: ${error.message}. ${LEASE_NEEDS}`,
         { cause: error },
       );
     } finally {
@@ -597,17 +572,25 @@ async function quiescence(p, service) {
   }
   return before;
 }
-// What a person types to do by hand what this tool refuses to decide for them.
+// What a person types to do by hand what this tool refuses to decide for them. "idle" is the test
+// that lets a longer command go on only while the server is not running.
 function byHand(p, verb) {
   const { manager, name, domain, configPath } = p.service;
   if (manager === "launchd")
-    return verb === "stop"
-      ? `launchctl bootout ${domain}/${name}`
-      : `launchctl bootstrap ${domain} ${quote(configPath)}`;
-  const systemctl = manager === "systemd-user" ? "systemctl --user" : "sudo systemctl";
-  return verb === "stop"
-    ? `${systemctl} stop ${name}`
-    : `${systemctl} daemon-reload; ${systemctl} reset-failed ${name}; ${systemctl} start ${name}`;
+    return {
+      stop: `launchctl bootout ${domain}/${name}`,
+      start: `launchctl bootstrap ${domain} ${quote(configPath)}`,
+      idle: `launchctl print ${domain}/${name} 2>&1 | grep -q 'Could not find service'`,
+    }[verb];
+  const user = manager === "systemd-user" ? " --user" : "";
+  const systemctl = user ? "systemctl --user" : "sudo systemctl";
+  return {
+    stop: `${systemctl} stop ${name}`,
+    start: `${systemctl} daemon-reload; ${systemctl} reset-failed ${name}; ${systemctl} start ${name}`,
+    // "Not active" is not enough: a crash-looping server is that between restarts, and so is one
+    // whose manager cannot be asked.
+    idle: `systemctl${user} show --property=ActiveState --value ${name} | grep -qxE 'inactive|failed'`,
+  }[verb];
 }
 function proveDarwinImage(output, expected) {
   let record = {};

@@ -170,7 +170,7 @@ function stateFixture(t) {
 test("an open writer is refused whether or not this account can see it", linuxOnly, async (t) => {
   const f = stateFixture(t);
   const close = await f.writer("/bin/sh");
-  await assert.rejects(f.hold(), /writer is active: process \d+ \(sh\)\. Close it first/);
+  await assert.rejects(f.hold(), /writer is active.*u or w/);
   await close();
   // The kernel hides the descriptors of a program its own user cannot read.
   const program = path.join(f.root, "hidden");
@@ -178,8 +178,7 @@ test("an open writer is refused whether or not this account can see it", linuxOn
   fs.chmodSync(program, 0o111);
   const closeHidden = await f.writer(program);
   await assert.rejects(f.hold(), (error) => {
-    assert.match(error.message, /this account cannot see/);
-    assert.ok(error.message.endsWith(`\`sudo lsof ${quote(f.database)}\``));
+    assert.ok(error.message.includes(`\`sudo lsof ${quote(f.database)}\``));
     return true;
   });
   await closeHidden();
@@ -225,7 +224,7 @@ test(
     });
     const answer = (script) => () => spawn("/bin/sh", ["-c", script]);
     for (const [stub, reason] of [
-      [() => spawn("/nonexistent/perl"), /ENOENT.*`sudo apt install perl-base`/],
+      [() => spawn("/nonexistent/perl"), /ENOENT.*`sudo apt install --reinstall perl-base`/],
       [
         answer("echo '0 22 Invalid argument'"),
         /Invalid argument.*`sudo sysctl fs\.leases-enable=1`/,
@@ -234,6 +233,9 @@ test(
       [answer("exit 1"), /could not hold the state files/],
     ]) {
       childProcess.spawn = stub;
+      // After the stop the same cause needs the same remedy.
+      if (!String(reason).includes("unnoticed"))
+        await assert.rejects(f.hold(), /`sudo apt install --reinstall perl-base`/);
       await assert.rejects(writerProofReady(f.plan), (error) => {
         assert.match(error.message, reason);
         assert.ok(error.message.startsWith(`File leases do not work in ${f.userdata}`));
@@ -265,6 +267,22 @@ test("the way back clears the manager's failure count, and by-hand commands matc
   const launchd = { manager: "launchd", domain: "gui/501", configPath: "/a b/t3.plist" };
   assert.equal(by(launchd, "start"), "launchctl bootstrap gui/501 '/a b/t3.plist'");
   assert.equal(by(launchd, "stop"), "launchctl bootout gui/501/t3code.service");
+  // Files are moved by hand only when the manager says "stopped", not when it cannot answer.
+  const { spawnSync } = require("node:child_process");
+  const stopped = (command, answer, code) =>
+    spawnSync("/bin/sh", [
+      "-c",
+      `systemctl() { ${answer}; return ${code}; }; launchctl() { ${answer}; return ${code}; }; ${command}`,
+    ]).status === 0;
+  const states = ["inactive", "failed", "active", "activating", "deactivating"];
+  assert.deepEqual(
+    states.filter((state) => stopped(by({}, "idle"), `echo ${state}`, 0)),
+    ["inactive", "failed"],
+  );
+  assert.equal(stopped(by({}, "idle"), "echo 'Failed to connect to bus' >&2", 1), false);
+  assert.equal(stopped(by(launchd, "idle"), "echo 'Could not find service' >&2", 113), true);
+  assert.equal(stopped(by(launchd, "idle"), "echo 'Could not find domain' >&2", 113), false);
+  assert.equal(stopped(by(launchd, "idle"), "echo 'state = running'", 0), false);
 });
 
 test("launchd bootout readback distinguishes absent service from manager failure", async () => {

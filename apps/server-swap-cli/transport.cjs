@@ -18,6 +18,19 @@ function quote(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
+function isSea() {
+  try {
+    return require("node:sea").isSea();
+  } catch {
+    return false;
+  }
+}
+// Starts this very tool on this host, whether or not it is on anyone's PATH.
+const toolCommand = () =>
+  (isSea() ? [process.execPath] : [process.execPath, path.join(__dirname, "cli.cjs")])
+    .map(quote)
+    .join(" ");
+
 function remoteArgs(target, command) {
   if (
     !target ||
@@ -71,17 +84,30 @@ async function remote(target, command, runner = exec, options = {}) {
       maxBuffer: 1024 * 1024,
       encoding: "utf8",
     });
-    const value = JSON.parse(result.stdout);
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      throw new Error("invalid worker response");
+    const value = parsed(result.stdout);
+    if (!value) throw new Error("invalid worker response");
     return value;
   } catch (error) {
+    // A worker that needs a person exits with 2 and its answer; one that refused, with 1 and why.
+    const answer = error.code === 2 ? parsed(error.stdout) : undefined;
+    if (answer) return answer;
+    const refusal = error.code === 1 ? parsed(error.stderr)?.error : undefined;
     // The remote process can outlive SSH. A failed transport never authorizes replay.
     return {
       status: "unknown",
-      reason: "SSH result unavailable; inspect the host journal before any new launch",
+      reason: refusal
+        ? `The host refused: ${refusal}`
+        : "SSH result unavailable; inspect the host journal before any new launch",
       transportCode: typeof error.code === "string" ? error.code : null,
     };
+  }
+}
+function parsed(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -133,7 +159,7 @@ async function workerMain(argv, dependencies = {}) {
       status: receipt ? "launched" : "unknown",
       planDigest: digest,
       receipt,
-      reason: `Launch already recorded; it is never repeated. See the swap: \`server-swap status ${quote(planPath)}\`. If that says not-started and ${receipt ? `process ${receipt.pid}` : "its worker"} has ended, ${quote(path.join(root, "worker.log"))} says why; then run it on this host: \`server-swap apply ${quote(planPath)}\``,
+      reason: `Launch already recorded; it is never repeated. See the swap: \`${toolCommand()} status ${quote(planPath)}\`. If that says not-started and ${receipt ? `process ${receipt.pid}` : "its worker"} has ended, ${quote(path.join(root, "worker.log"))} says why; then run it on this host: \`${toolCommand()} apply ${quote(planPath)}\``,
     };
   }
   if (operation === "status") return { status: "not-launched", planDigest: digest };
@@ -164,11 +190,7 @@ async function workerMain(argv, dependencies = {}) {
     fs.closeSync(snapshotFd);
   }
   durableWrite(path.join(root, "intent.json"), { planDigest: digest, planPath, action: "apply" });
-  let isSea = false;
-  try {
-    isSea = require("node:sea").isSea();
-  } catch {}
-  const childArgs = isSea
+  const childArgs = isSea()
     ? ["apply", snapshotPath]
     : [path.join(__dirname, "cli.cjs"), "apply", snapshotPath];
   const output = fs.openSync(path.join(root, "worker.log"), "ax", 0o600);
@@ -190,4 +212,13 @@ async function workerMain(argv, dependencies = {}) {
   }
 }
 
-module.exports = { absolute, quote, remoteArgs, remote, durableWrite, workerMain, launchPaths };
+module.exports = {
+  absolute,
+  quote,
+  toolCommand,
+  remoteArgs,
+  remote,
+  durableWrite,
+  workerMain,
+  launchPaths,
+};

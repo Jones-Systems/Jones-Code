@@ -38,6 +38,12 @@ function loadFleet(file) {
   return value;
 }
 
+// Only an answer about the pinned plan counts. An answer without any plan keeps its own reason.
+function pinned(target, observation, mismatch) {
+  if (observation?.planDigest === target.planDigest) return observation;
+  const reason = observation?.planDigest === undefined && observation?.reason;
+  return { status: "unknown", reason: reason || mismatch };
+}
 async function runFleet(manifest, operation, invoke = remote) {
   if (!["plan", "apply", "status", "resume", "reconcile"].includes(operation))
     throw new Error("Unsupported fleet command");
@@ -47,26 +53,27 @@ async function runFleet(manifest, operation, invoke = remote) {
       target,
       ["plan", "reconcile"].includes(operation) ? operation : "status",
     );
+    observation = pinned(target, observation, "Missing or changed host plan digest");
     if (observation.planDigest !== target.planDigest) {
-      results.push({
-        id: target.id,
-        observation: { status: "unknown", reason: "Missing or changed host plan digest" },
-      });
+      results.push({ id: target.id, observation });
       break;
     }
     if (
       ["apply", "resume", "status"].includes(operation) &&
       ["committed", "committed-unverified"].includes(observation.status)
-    ) {
-      observation = await invoke(target, "reconcile");
-      if (observation.planDigest !== target.planDigest)
-        observation = { status: "unknown", reason: "Reconciliation plan digest mismatch" };
-    }
+    )
+      observation = pinned(
+        target,
+        await invoke(target, "reconcile"),
+        "Reconciliation plan digest mismatch",
+      );
     const state = observation.status;
     if (["apply", "resume"].includes(operation) && state === "not-started") {
-      observation = await invoke(target, "launch");
-      if (observation.planDigest !== target.planDigest)
-        observation = { status: "unknown", reason: "Launch receipt plan digest mismatch" };
+      observation = pinned(
+        target,
+        await invoke(target, "launch"),
+        "Launch receipt plan digest mismatch",
+      );
     }
     results.push({ id: target.id, observation });
     // Launch is durably claimed once on the host, including across lost SSH responses.
@@ -113,6 +120,11 @@ async function main(argv) {
   };
 }
 
+// What the host itself says, and the command to type there.
+const explain = (target, { reason, error, next }, fallback) =>
+  [reason || error || (next ? undefined : fallback), next && `On ${target.id}: ${next}`]
+    .filter(Boolean)
+    .join(". ");
 // Ends a fleet run without a commit.
 const ENDED = ["unknown", "failed-before-start", "recovery-required", "rolled-back", "timed-out"];
 async function runUntilComplete(manifest, options, dependencies = {}) {
@@ -170,10 +182,7 @@ async function runUntilComplete(manifest, options, dependencies = {}) {
         status: "timed-out",
         reason: "Fleet deadline reached; host workers may still be running",
       };
-    if (!observation || observation.planDigest !== target.planDigest) {
-      return { status: "unknown", reason: "Missing or changed host plan digest" };
-    }
-    return observation;
+    return pinned(target, observation, "Missing or changed host plan digest");
   }
   for (const target of manifest.targets) {
     let launched = false;
@@ -195,7 +204,7 @@ async function runUntilComplete(manifest, options, dependencies = {}) {
         return report(
           status,
           target.id,
-          observation.reason || observation.error || "Host requires inspection before continuing",
+          explain(target, observation, "Host requires inspection before continuing"),
         );
       }
       if (now() >= deadline)
@@ -217,7 +226,7 @@ async function runUntilComplete(manifest, options, dependencies = {}) {
       return report(
         status,
         target.id,
-        observation.reason || observation.error || "Final runtime verification failed",
+        explain(target, observation, "Final runtime verification failed"),
       );
     }
   }

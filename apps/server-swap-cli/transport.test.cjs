@@ -40,6 +40,36 @@ test("lost SSH response stays unknown without retry", async () => {
   assert.equal(calls, 1);
 });
 
+test("a host that answers with a problem is quoted, not called unreachable", async () => {
+  const host = { status: "recovery-required", planDigest: digest, next: "Bring it back: `x`" };
+  const failing = (failure) => async () => {
+    throw Object.assign(new Error("Command failed"), { stdout: "", stderr: "", ...failure });
+  };
+  const needsPerson = failing({ code: 2, stdout: JSON.stringify(host) });
+  assert.deepEqual(await remote(target, "status", needsPerson), host);
+  const refused = failing({
+    code: 1,
+    stderr: `${JSON.stringify({ status: "error", error: "No room" })}\n`,
+  });
+  const answer = await remote(target, "launch", refused);
+  assert.equal(answer.status, "unknown");
+  assert.match(answer.reason, /No room/);
+  // Nothing the host said, or not an answer at all: still unknown, never replayed.
+  for (const failure of [
+    { code: 255 },
+    { code: 2, stdout: "banner" },
+    { code: 1, stderr: "sh: gone" },
+  ])
+    assert.match(
+      (await remote(target, "status", failing(failure))).reason,
+      /SSH result unavailable/,
+    );
+  const fleet = await runFleet({ targets: [target] }, "status", (each, command) =>
+    remote(each, command, refused),
+  );
+  assert.match(fleet.targets[0].observation.reason, /No room/);
+});
+
 test("fleet starts only first unfinished host and leaves laptop pending", async () => {
   const calls = [];
   const result = await runFleet(
@@ -141,7 +171,7 @@ test("detached worker keeps an immutable snapshot and is launched once", async (
   assert.equal(repeated.status, "launched");
   assert.match(
     repeated.reason,
-    /`server-swap status '.*process 12345 has ended, '.*worker\.log' says why.*`server-swap apply '/,
+    /cli\.cjs' status '.*process 12345 has ended, '.*worker\.log' says why.*cli\.cjs' apply '/,
   );
   assert.equal(starts, 1);
   assert.equal(
