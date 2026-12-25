@@ -132,6 +132,7 @@ function fixture(
     launchKeys: string[] = [],
     launchTexts: string[] = [],
     linkIds = new Set<string>();
+  let continuation: LinkedThreadLink | null = null;
   const services = Layer.mergeAll(
     Layer.succeed(Invocation.McpInvocationContext, scope),
     Layer.mock(Environment.ServerEnvironment)({
@@ -190,6 +191,7 @@ function fixture(
     }),
     options.links === undefined
       ? Layer.mock(Links.LinkedThreads)({
+          findContinuation: () => Effect.sync(() => continuation),
           link: (_actor, value) => {
             const identity = linkedThreadIdentity(value.kind, value.from, value.to);
             linkIds.add(identity.linkId);
@@ -206,6 +208,7 @@ function fixture(
               updatedAt: "now",
               acceptedAt: null,
             };
+            continuation = link;
             return Effect.succeed({ link, outcome: "recorded", revision: 1 });
           },
           recordMirrorStatus: ({ mutation, reverse }) =>
@@ -540,6 +543,48 @@ it.effect(
     return check(rejected, "rejected").pipe(Effect.andThen(check(unknown, "unknown")));
   },
 );
+
+it.effect("a handoff retried after its thread was renamed is still the accepted one", () => {
+  let title = "Original title";
+  let accepted: string | undefined;
+  const f = fixture(undefined, {
+    originTitle: () => title,
+    // The receiver keeps the first message a key named, and the first reply is lost.
+    send: (_scope, { message }) => {
+      const first = accepted === undefined;
+      accepted ??= message;
+      return first
+        ? Effect.fail(
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: "Reply lost." }),
+          )
+        : accepted === message
+          ? Effect.succeed({
+              threadId: target,
+              messageId: "message" as never,
+              runId: RunId.make("run"),
+              status: "running",
+              delivery: "started",
+            })
+          : Effect.fail(
+              new OrchestratorMcpFailure({ code: "request_conflict", message: "Other message." }),
+            );
+    },
+  });
+  return Effect.gen(function* () {
+    const handoffs = yield* Handoff.ThreadHandoff;
+    const lost = yield* handoffs.execute(input, gate);
+    expect(lost.delivery).toBe("unknown");
+
+    title = "Renamed since";
+    const retried = yield* handoffs.execute(input, gate);
+    expect(retried.delivery).toBe("accepted");
+    expect(retried.handoff).toEqual(lost.handoff);
+
+    const edited = yield* handoffs.execute({ ...input, goal: "Another goal" }, gate);
+    expect(edited.delivery).toBe("rejected");
+    expect(edited.handoff.origin.title).toBe("Renamed since");
+  }).pipe(Effect.provide(f.layer));
+});
 
 it.effect.each(["held", "denied", "cancelled"] as const)(
   "preserves a linked existing-target handoff admission in state %s",

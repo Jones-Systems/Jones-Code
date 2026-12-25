@@ -54,6 +54,8 @@ export class ThreadHandoff extends Context.Service<
     >;
   }
 >()("t3/jones/linkedThreads/handoff/ThreadHandoff") {}
+const offerContent = ({ goal, scope, status, sourceRefs }: LinkedThreadHandoff) =>
+  canonicalJson({ goal, scope, status, sourceRefs });
 const make = Effect.gen(function* () {
   const links = yield* Links.LinkedThreads;
   const environment = yield* Environment.ServerEnvironment;
@@ -160,6 +162,14 @@ const make = Effect.gen(function* () {
       sourceRefs: input.sourceRefs ?? [],
       offeredAt: DateTime.formatIso(yield* DateTime.now),
     };
+    if (destination !== null) {
+      // A retry must repeat its first message exactly, although a thread was renamed since.
+      const offered = yield* links
+        .findContinuation(actor, from, destination)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (offered?.handoff != null && offerContent(offered.handoff) === offerContent(handoff))
+        handoff = offered.handoff;
+    }
     const initialText = renderThreadHandoff({ handoff, linkId: null, message: input.message });
     if (input.to.type === "portable")
       return {
