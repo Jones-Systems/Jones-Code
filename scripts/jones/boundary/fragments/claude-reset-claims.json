@@ -1,7 +1,12 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "claude-reset-claims",
-  "jonesOwnedPaths": ["apps/server/src/jones/provider/claudeResetClaims.ts"],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/claudeResetAccount.ts",
+    "apps/server/src/jones/provider/codex/codexResetAccount.ts",
+    "apps/server/src/jones/provider/codex/codexResets.testkit.ts",
+    "apps/server/src/jones/provider/resetClaims.ts"
+  ],
   "hookPaths": [
     "apps/server/src/provider/claudeResetCredits.ts",
     "apps/server/src/provider/claudeResetCredits.test.ts",
@@ -11,7 +16,19 @@
   "allowedImports": [
     {
       "from": "apps/server/src/provider/resetCreditCoordinator.ts",
-      "to": "apps/server/src/jones/provider/claudeResetClaims.ts"
+      "to": "apps/server/src/jones/provider/resetClaims.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+      "to": "apps/server/src/jones/provider/claudeResetAccount.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/CodexDriver.ts",
+      "to": "apps/server/src/jones/provider/codex/codexResetAccount.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/CodexDriver.test.ts",
+      "to": "apps/server/src/jones/provider/codex/codexResets.testkit.ts"
     }
   ]
 }

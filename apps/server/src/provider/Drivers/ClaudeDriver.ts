@@ -33,6 +33,7 @@ import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
 import { makeClaudeCompanionUsage } from "../../jones/provider/claudeCompanionUsage.ts";
+import { claudeResetAccount } from "../../jones/provider/claudeResetAccount.ts";
 import { checkClaudeUsageLimits } from "../../jones/provider/claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "../../jones/provider/claudeUsageProbe.full.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
@@ -384,12 +385,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
 
     const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (creditId) =>
-      resetCreditCoordinator.claude
+      resetCreditCoordinator.resets
         .use({
-          configDir,
-          accountConfigPath,
+          provider: "Claude",
           stateDir,
           usageAccess,
+          account: claudeResetAccount({ configDir, accountConfigPath }).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
           requested: creditId,
           getSnapshot: snapshot.getSnapshot,
           refresh: (outcome) =>
@@ -400,7 +405,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             }),
         })
         .pipe(
-          Effect.provideService(HttpClient.HttpClient, httpClient),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
           Effect.mapError(

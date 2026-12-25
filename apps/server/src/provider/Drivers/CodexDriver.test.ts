@@ -34,6 +34,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
+import { makeCodexResets } from "../../jones/provider/codex/codexResets.testkit.ts";
 import * as ProcessAttribution from "../../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../../config.ts";
@@ -1344,6 +1345,46 @@ it.layer(layerTest)("CodexDriver", (it) => {
       yield* TestClock.adjust("250 millis");
       expect(yield* Queue.take(probes)).toBe(true);
     }),
+  );
+
+  it.effect("asks Codex about the same reset after a restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-reset-" });
+      // Codex refreshes this at launch, and each check waits for it.
+      yield* fs.writeFileString(
+        NodePath.join(homePath, "models_cache.json"),
+        '{"fetched_at":"2999-01-01T00:00:00Z"}',
+      );
+      const { state, spawner, spent } = makeCodexResets(homePath);
+      const startServer = Effect.gen(function* () {
+        const instance = yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex-reset"),
+          displayName: "Codex reset",
+          enabled: true,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), homePath },
+        });
+        yield* instance.snapshot.refresh;
+        return instance.consumeResetCredit!(undefined).pipe(
+          Effect.match({ onSuccess: String, onFailure: (error) => error.detail }),
+        );
+      }).pipe(
+        Effect.provideServiceEffect(
+          ResetCreditCoordinator.ResetCreditCoordinator,
+          ResetCreditCoordinator.make,
+        ),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(CodexHomeParentWatcher, silentParentWatcher),
+      );
+
+      state.codex = "loses the answer";
+      const lost = yield* yield* startServer;
+      state.codex = "answers";
+      expect(yield* yield* startServer).toBe("reset");
+      expect(spent()).toEqual(["credit-soon"]);
+      expect(lost).toContain("may or may not have been used");
+    }).pipe(TestClock.withLive, Effect.scoped),
   );
 
   it.effect("stops the warm app-server helper on beforeUpdate and invalidateCaches", () =>
