@@ -134,6 +134,10 @@ export class SlotPoolLauncher extends Context.Service<
     ) => Effect.Effect<SlotInspectionOutcome>;
     /** Whether the leaf has ended, from its task here. Never asks another computer. */
     readonly readEnding: (pool: SlotPoolRecord, taskId: NodeId) => Effect.Effect<SlotLeafEnding>;
+    /** Whether the thread was archived or deleted. Fails when that can't be read. */
+    readonly isThreadStopped: (
+      threadId: ThreadId,
+    ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
   }
 >()("t3/jones/slotPool/SlotPoolPorts/SlotPoolLauncher") {}
 

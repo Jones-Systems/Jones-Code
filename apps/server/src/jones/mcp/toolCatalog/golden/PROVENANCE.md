@@ -73,7 +73,8 @@ authoring laptop. The catalog test confirms the result in CI.
 
 On 2026-12-25 EST, write mode on `work/slot-pool-safety`, after it merged
 `main` at `dc1323bb0d`, changed the input schemas of `pool_create` and
-`pool_set_target`: `pool_set_target` gained `slotIndex`, and the descriptions
+`pool_set_target`: `pool_set_target` gained `slotIndex` and `generation`, which
+together name the one leaf that `releaseQuarantined` frees, and the descriptions
 of `targetN` and `ceilingC` say exactly what they limit. No other tool changed.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the

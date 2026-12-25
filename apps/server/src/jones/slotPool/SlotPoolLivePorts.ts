@@ -781,18 +781,28 @@ const makeLauncher = Effect.gen(function* () {
     };
   });
 
+  const isThreadStopped: SlotPoolLauncher["Service"]["isThreadStopped"] = Effect.fn(
+    "SlotPoolLauncher.isThreadStopped",
+  )(function* (threadId) {
+    const thread = yield* projections
+      .getThread(threadId)
+      .pipe(Effect.mapError((error) => failure("orchestration_error", errorMessage(error))));
+    return thread.archivedAt !== null || thread.deletedAt !== null;
+  });
+
   return SlotPoolLauncher.of({
     preparePoolCreation,
     resolveAdmissionTarget,
     launchSlot,
     inspectSlot,
     readEnding,
+    isThreadStopped,
   });
 });
 
 export const layerLauncher = Layer.effect(SlotPoolLauncher, makeLauncher);
 
-const wakeMessageForEvent = (
+export const wakeMessageForEvent = (
   event: SlotPoolWakeEvent,
 ): {
   readonly key: string;
@@ -843,7 +853,7 @@ const wakeMessageForEvent = (
       return {
         key: `quarantined:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} needs you to check it`,
-        text: `Slot pool "${event.poolId}" can't find out what became of the leaf in slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}): ${event.error} The slot is now QUARANTINED and stays taken, because that leaf may still be running. Check it, stop it if needed, then free the slot with pool_set_target({ poolId: "${event.poolId}", releaseQuarantined: true, slotIndex: ${event.slotIndex} }).`,
+        text: `Slot pool "${event.poolId}" can't find out what became of the leaf in slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}): ${event.error} The slot is now QUARANTINED and stays taken, because that leaf may still be running. Check it, stop it if needed, then free the slot with pool_set_target({ poolId: "${event.poolId}", releaseQuarantined: true, slotIndex: ${event.slotIndex}, generation: ${event.generation} }).`,
         outcome: "failed",
         taskId: event.taskId,
         childThreadId: event.childThreadId,

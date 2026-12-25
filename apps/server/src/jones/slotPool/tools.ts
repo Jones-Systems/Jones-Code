@@ -58,7 +58,7 @@ export const PoolStatusTool = Tool.make("pool_status", {
 
 export const PoolSetTargetTool = Tool.make("pool_set_target", {
   description:
-    "Adjust `targetN` (and optional `ceilingC`, `maxUnknown`, `circuitBreakerThreshold`) of a slot pool owned by THIS parent thread, pass `resumeBreaker: true` to explicitly resume a `paused_breaker` pool, or pass `releaseQuarantined: true` with a `slotIndex` to free a `QUARANTINED` slot once you have checked that its leaf stopped. Reuse `clientRequestId` only to repeat a call: until the server restarts, a repeat changes nothing.",
+    "Adjust `targetN` (and optional `ceilingC`, `maxUnknown`, `circuitBreakerThreshold`) of a slot pool owned by THIS parent thread, pass `resumeBreaker: true` to explicitly resume a `paused_breaker` pool, or pass `releaseQuarantined: true` with a `slotIndex` and `generation` to free a `QUARANTINED` slot once you have checked that its leaf stopped. Reuse `clientRequestId` only to repeat a call: until the server restarts, a repeat changes nothing.",
   parameters: OrchestratorMcpPoolSetTargetInput,
   success: OrchestratorMcpPoolStatusResult,
   failure: OrchestratorMcpFailure,
