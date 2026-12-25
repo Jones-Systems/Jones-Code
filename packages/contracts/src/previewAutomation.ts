@@ -52,6 +52,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "privateSignIn",
   "saveDownload",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
@@ -94,6 +95,8 @@ export const PreviewAutomationStatus = Schema.Struct({
   tabId: Schema.NullOr(PreviewTabId),
   url: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
+  /** Jones: a person is signing in, so everything about the page is left out. */
+  privateSignIn: Schema.optional(Schema.Boolean),
   loading: Schema.Boolean,
   loadError: Schema.optional(PreviewAutomationLoadError),
   control: Schema.optional(
@@ -140,6 +143,7 @@ export const PreviewAutomationStatus = Schema.Struct({
       Schema.Struct({
         tabId: PreviewTabId,
         url: Schema.NullOr(Schema.String),
+        privateSignIn: Schema.optional(Schema.Boolean),
         openerTabId: Schema.optional(PreviewTabId),
         owner: Schema.optional(PreviewAutomationTabOwner),
         ownedByCaller: Schema.optional(Schema.Boolean),
@@ -830,6 +834,7 @@ export const PreviewAutomationControlReason = Schema.Literals([
   "interrupted",
   "dialogPending",
   "tabLimit",
+  "privateSignIn",
 ]);
 export type PreviewAutomationControlReason = typeof PreviewAutomationControlReason.Type;
 
@@ -848,6 +853,8 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
       return "This tab has no agent owner. Ask the user to close it in the browser panel.";
     if (this.reason === "humanControl")
       return "A person has control of this browser tab in the Browser panel. It frees up when they press Release control, or close or leave the tab. Then take a fresh preview_snapshot before acting.";
+    if (this.reason === "privateSignIn")
+      return "A person is signing in privately in this browser tab, so agents cannot see or use it. It frees up when they press End private sign-in in the Browser panel, or close the tab. Do not poll: end your turn and wait for them to say they are done. Then take a fresh preview_snapshot.";
     if (this.reason === "tabRequired")
       return "Multiple browser tabs belong to this session. Pass a tabId from preview_open or from the tabs listed by preview_status.";
     if (this.reason === "dialogPending")

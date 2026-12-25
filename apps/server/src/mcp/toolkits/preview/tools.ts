@@ -104,6 +104,17 @@ const PreviewDialogTool = browserTool(
   }).annotate(Tool.Title, "Resolve browser dialog"),
 );
 
+const PreviewPrivateSignInTool = safeBrowserTool(
+  Tool.make("preview_private_sign_in", {
+    description:
+      "Hand the chosen tab to the user to sign in privately, on the sign-in page you already opened. The tab is shown to them. Until they end it, no agent can see or use the tab or its pop-ups, and an active recording is discarded. Tell the user what to sign in to and to press End private sign-in, then end your turn. Do not poll. Afterwards take a fresh `preview_snapshot`. Never ask for passwords or codes in chat.",
+    parameters: PreviewAutomationTabTargetInput,
+    success: PreviewAutomationStatus,
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Ask for private sign-in"),
+);
+
 const PreviewNavigateTool = safeBrowserTool(
   Tool.make("preview_navigate", {
     description:
@@ -239,6 +250,7 @@ const PreviewRecordingStopTool = safeBrowserTool(
 
 export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
+  PreviewPrivateSignInTool,
   PreviewStatusTool,
   PreviewOpenTool,
   PreviewNavigateTool,
@@ -255,6 +267,7 @@ export const PreviewToolkit = Toolkit.make(
 
 export const PreviewStandardToolkit = Toolkit.make(
   PreviewDialogTool,
+  PreviewPrivateSignInTool,
   PreviewStatusTool,
   PreviewOpenTool,
   PreviewNavigateTool,

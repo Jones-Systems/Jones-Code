@@ -27,6 +27,12 @@ interface UnfinishedDownload {
   readonly error?: string;
 }
 
+interface UnfinishedEntry {
+  readonly download: UnfinishedDownload;
+  /** Whether private sign-in overlapped it, so agents must never hear of it. */
+  readonly wasPrivate: () => boolean;
+}
+
 const UNFINISHED_LIMIT = 20;
 
 const isOperationError = Schema.is(ServerBrowserOperationError);
@@ -39,10 +45,10 @@ const notSaved = (message: string, cause?: unknown) =>
 
 /** The downloads of one tab that have no usable file, so an agent can tell why. */
 export class UnfinishedDownloads {
-  private readonly entries = new Map<string, UnfinishedDownload>();
+  private readonly entries = new Map<string, UnfinishedEntry>();
 
-  start(download: Omit<UnfinishedDownload, "state" | "error">) {
-    this.entries.set(download.id, { ...download, state: "running" });
+  start(download: Omit<UnfinishedDownload, "state" | "error">, wasPrivate: () => boolean) {
+    this.entries.set(download.id, { download: { ...download, state: "running" }, wasPrivate });
     for (const id of this.entries.keys()) {
       if (this.entries.size <= UNFINISHED_LIMIT) break;
       this.entries.delete(id);
@@ -51,7 +57,13 @@ export class UnfinishedDownloads {
 
   fail(id: string, error: string) {
     const entry = this.entries.get(id);
-    if (entry) this.entries.set(id, { ...entry, state: "failed", error: error.slice(0, 200) });
+    if (!entry) return;
+    // It is over, so a later private sign-in is none of its business.
+    const wasPrivate = entry.wasPrivate();
+    this.entries.set(id, {
+      download: { ...entry.download, state: "failed", error: error.slice(0, 200) },
+      wasPrivate: () => wasPrivate,
+    });
   }
 
   complete(id: string) {
@@ -59,12 +71,14 @@ export class UnfinishedDownloads {
   }
 
   list(): ReadonlyArray<UnfinishedDownload> {
-    return [...this.entries.values()];
+    return [...this.entries.values()].flatMap(({ download, wasPrivate }) =>
+      wasPrivate() ? [] : [download],
+    );
   }
 
   /** Why `id` cannot be saved, when the tab has no complete download with that id. */
   refusal(id: string) {
-    const entry = this.entries.get(id);
+    const entry = this.list().find((download) => download.id === id);
     if (entry?.state === "running")
       return notSaved(
         "This download is still running. Save it once preview_status reports it complete.",
