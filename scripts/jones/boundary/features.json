@@ -5445,9 +5445,12 @@
       "id": "preview-tab-handoff",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
-        "apps/server/src/mcp/PreviewAutomationBroker.test.ts"
+        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
       ],
-      "scope": "After a person releases a server browser tab, or closes or disconnects their viewer, the thread's current agent continues in that tab once it has taken a new snapshot, and a later agent session of the same thread inherits a tab whose session's MCP credential was revoked. TabHandoff owns these rules; ServerBrowser and SessionControl carry the hooks because tab ownership and its queue live there. Blocked actions say who has control and what frees the tab. A status call never picks the tab the next action uses: this ports upstream #64484 and is stricter than it for status. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. No other thread's tab, stored data, wire schema, client or installed runtime changes."
+      "scope": "After a person releases a server browser tab, or closes or disconnects their viewer, the thread's current agent continues in that tab once it has taken a new snapshot, and a later agent session of the same thread inherits a tab whose session's MCP credential was revoked. TabHandoff owns these rules; ServerBrowser and SessionControl carry the hooks because tab ownership and its queue live there. Blocked actions say who has control and what frees the tab. A status call never picks the tab the next action uses: this ports upstream #64484 and is stricter than it for status. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. Browser shows a tab an agent keeps hidden before it opens a blank one, a parent thread lists the browser tabs of its delegated children, looking at a tab again does not take control while a press on the page does, and a popup shows where its opener is shown. No agent gains another thread's tab, and no stored data, wire schema or installed runtime changes."
     },
     {
       "id": "antigravity-mcp-discovery-parity",

@@ -51,7 +51,7 @@ function setup() {
   }));
 }
 
-async function renderSurface(controller: PreviewStreamControl["controller"]) {
+async function renderSurface(controller: PreviewStreamControl["controller"], followSize = false) {
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
@@ -62,7 +62,7 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
         threadId="thread-copy"
         tabId="tab-copy"
         visible
-        followSize={false}
+        followSize={followSize}
         className="flex-1"
       />,
       { container },
@@ -540,5 +540,74 @@ describe("ServerBrowserSurface frame cap", () => {
     ];
     expect(second.maxWidth).toBeGreaterThan(first.maxWidth);
     expect(second.maxHeight).toBeGreaterThan(first.maxHeight);
+  });
+});
+
+describe("ServerBrowserSurface taking control", () => {
+  const actions = () =>
+    mocks.sent
+      .filter((input) => input.type !== "resize")
+      .map((input) => (input.type === "mouse" ? input.action : input.type));
+  const watch = async (controller: PreviewStreamControl["controller"], wider = 0) => {
+    setup();
+    const surface = await renderSurface(controller, true);
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    // The control bar has just changed the panel's size; wait until that is measured.
+    const panel = surface.canvas.parentElement!.getBoundingClientRect();
+    const size = { width: Math.round(panel.width), height: Math.round(panel.height) };
+    await vi.waitFor(() => expect(mocks.sent.at(-1)).toEqual({ type: "resize", ...size }));
+    await act(() => {
+      handlers.onViewport({ ...size, width: size.width + wider } as never);
+      mocks.painted?.();
+    });
+    const control = (next: PreviewStreamControl["controller"]) =>
+      act(() =>
+        handlers.onControl?.({ canOperate: true, controller: next, generation: 2, dialog: null }),
+      );
+    return { ...surface, control };
+  };
+
+  it("does not take control while a person only looks", async () => {
+    const { screen, canvas } = await watch("agent");
+    await using _screen = screen;
+    await userEvent.hover(canvas);
+    canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true }));
+    expect(actions()).toEqual([]);
+  });
+
+  it("a press takes over an agent's tab without clicking its page", async () => {
+    const { screen, canvas, input, control } = await watch("agent");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    expect(actions()).toEqual(["takeControl"]);
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(expect.arrayContaining(["down", "up"]));
+  });
+
+  it("a press in a tab no agent owns takes control and then clicks the page once", async () => {
+    const { screen, canvas, control } = await watch("unclaimed");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    expect(actions()).toEqual(["takeControl", "move", "down", "up"]);
+  });
+
+  it("a press that will resize the page only takes control", async () => {
+    const { screen, canvas, control } = await watch("unclaimed", 200);
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    await control("you");
+    expect(actions()).not.toContain("down");
+  });
+
+  it("a press never takes a tab from another viewer", async () => {
+    const { screen, canvas } = await watch("another-viewer");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual([]);
   });
 });

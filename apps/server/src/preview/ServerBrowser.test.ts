@@ -8,7 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PreviewTabId } from "@t3tools/contracts/preview";
+import { type PreviewEvent, PreviewTabId } from "@t3tools/contracts/preview";
 import type {
   PreviewAutomationResizeResult,
   PreviewAutomationSnapshot,
@@ -4604,6 +4604,113 @@ it.effect("asking for a tab's status does not make it the tab the next action us
 
       const next = yield* invokeAs(scope)<PreviewAutomationStatus>("status");
       expect(next.tabId).toBe(used);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("looking at a tab again does not take control, and a person can still take it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      const opened = yield* manager.open({
+        threadId: scope.thread.threadId,
+        url: "http://localhost:5173/mine",
+        runtime: "server",
+      });
+      const tabId = PreviewTabId.make(opened.tabId);
+      const status = () => invokeAs(scope, tabId)<PreviewAutomationStatus>("status");
+      const firstLook = yield* Scope.fork(yield* Effect.scope);
+      // The first look at a tab the person just opened: no agent may act in it meanwhile.
+      yield* browser.attachViewer(viewerInput(tabId, true)).pipe(Scope.provide(firstLook));
+      expect((yield* status()).control).toMatchObject({ owner: "human" });
+      // Switching threads closes the panel's stream; switching back opens a new one.
+      yield* Scope.close(firstLook, Exit.void);
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      expect((yield* status()).control).toMatchObject({ owner: "unclaimed" });
+      const agent = invokeAs(scope, tabId);
+      yield* agent("snapshot");
+      expect(yield* agent<string>("evaluate")).toBe("evaluated");
+
+      yield* viewer.input({ type: "takeControl" });
+      expect((yield* status()).control).toMatchObject({ owner: "human" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+const nextPopup = Effect.fn("nextPopup")(function* (
+  events: PubSub.Subscription<PreviewEvent>,
+  revealed: boolean,
+) {
+  let event = yield* PubSub.take(events);
+  while (
+    event.type !== (revealed ? "navigated" : "opened") ||
+    event.snapshot.openerTabId === undefined ||
+    (revealed && !event.snapshot.revealRequest)
+  )
+    event = yield* PubSub.take(events);
+  return event.snapshot;
+});
+
+it.effect("a popup is shown when a person is looking at the agent tab that opened it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      yield* browser.attachViewer(viewerInput(tabId, true));
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext().page);
+      const popup = yield* nextPopup(events, true);
+      expect(popup).toMatchObject({
+        openerTabId: tabId,
+        reveal: true,
+        revealRequest: { force: true },
+      });
+      // The agent's own click opened it, so looking at it leaves the agent in control.
+      const popupId = PreviewTabId.make(popup.tabId);
+      yield* browser.attachViewer(viewerInput(popupId, true));
+      const status = yield* invokeAs(scope, popupId)<PreviewAutomationStatus>("status");
+      expect(status.control).toMatchObject({ owner: "agent", ownedByCaller: true });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a popup a person opened in an agent's tab is theirs until they release it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext().page);
+      const popupId = PreviewTabId.make((yield* nextPopup(events, true)).tabId);
+      const popup = yield* browser.attachViewer(viewerInput(popupId, true));
+      const agent = invokeAs(scope, popupId);
+      expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "humanControl" });
+      yield* popup.input({ type: "releaseControl" });
+      yield* agent("snapshot");
+      expect(yield* agent<string>("evaluate")).toBe("evaluated");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a popup stays hidden when the agent tab that opened it is hidden", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      contexts[0]!.page.emit("popup", makeContext().page);
+      const popup = yield* nextPopup(events, false);
+      expect(popup).toMatchObject({ openerTabId: tabId, reveal: false });
+      // Adoption finishes after the popup is published; a reveal would land by the next status.
+      yield* invokeAs(scope, PreviewTabId.make(popup.tabId))("status");
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const current = sessions.find((session) => session.tabId === popup.tabId);
+      expect(current).toMatchObject({ reveal: false });
+      expect(current?.revealRequest).toBeUndefined();
     }),
   ).pipe(Effect.provide(layer)),
 );
