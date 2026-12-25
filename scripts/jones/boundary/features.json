@@ -5495,6 +5495,15 @@
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
     },
     {
+      "id": "renderer-profile",
+      "tests": [
+        "apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts",
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/performance/v2Workload.test.ts"
+      ],
+      "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
+    },
+    {
       "id": "preview-durable-downloads",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
