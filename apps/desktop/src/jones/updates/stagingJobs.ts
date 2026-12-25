@@ -1225,6 +1225,8 @@ async function discoverCleanup(
     completion = { schema: 1, handle, directory: legacy };
   }
   const attempts = NodePath.join(root, "attempts");
+  const published =
+    pinned?.target ?? (index && completion ? targetOf(root, completion) : undefined);
   if (await optionalInfo(attempts)) {
     await ownedDirectory(attempts, rootInfo.dev);
     for (const name of await boundedEntries(attempts)) {
@@ -1233,8 +1235,14 @@ async function discoverCleanup(
       if (attempt === pinned?.target) continue;
       await ownedDirectory(attempt, rootInfo.dev);
       const evidence = NodePath.join(attempt, "completion.json");
-      // A download that was cut off never completes. It holds only the stage it was for.
-      if (!(await optionalInfo(evidence)) && !(await optionalInfo(NodePath.join(attempt, handle))))
+      // A download that was cut off never completes. It holds only the stage it was for, and only
+      // until a later attempt has published that stage.
+      if (
+        !(await optionalInfo(evidence)) &&
+        (published === undefined
+          ? !(await optionalInfo(NodePath.join(attempt, handle)))
+          : published !== attempt)
+      )
         continue;
       const record = await boundedRecord(evidence, rootInfo.dev);
       const candidate = completionRecord(record.raw, root);
