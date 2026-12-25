@@ -58,7 +58,7 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 
 ## Update 09:55 UTC
 
-- #2113 is merged. #2114, #2119 and #2123 still merge cleanly with `main` (`3f4d686a53`).
+- #2113 and #2114 are merged. #2119 and #2123 still merge cleanly with `main`.
 - GitHub's file lists overstate stacked pull requests. Checked with a trial merge instead: nobody changes the files of
   MOB-1, WEB-2 and WEB-6 any more, so they are being fixed and go to #2123 in ONE more push.
 - Local branch, not pushed yet (patches below hold the same commits): WEB-2 (notice buttons reload the app), WEB-6 (linked
