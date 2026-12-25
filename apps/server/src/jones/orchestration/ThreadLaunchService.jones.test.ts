@@ -831,6 +831,7 @@ it.effect.each([
         checkForLaunch,
         refresh,
         activateWorkspace: () => Effect.void,
+        pullDueProjects: Effect.void,
         health: Stream.empty,
         checkHealth: () => Effect.die("not a notification action"),
       },

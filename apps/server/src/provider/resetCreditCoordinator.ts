@@ -25,7 +25,7 @@ export class ResetCreditCoordinator extends Context.Service<
       consume: (idempotencyKey: string) => Effect.Effect<ProviderConsumeResetCreditOutcome, E, R>,
       isSettled?: (error: E) => boolean,
     ) => Effect.Effect<ProviderConsumeResetCreditOutcome, E | PlatformError.PlatformError, R>;
-    /** What Codex and Claude use: each request survives a retry, another window and a restart. */
+    /** Claude and Codex resets, which keep each request across restarts. */
     readonly resets: ResetClaims;
   }
 >()("t3/provider/resetCreditCoordinator") {}
@@ -72,7 +72,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const resets = makeResetClaims(random.uuidV4());
+  const resets = yield* makeResetClaims(random.uuidV4());
   return { redeem, resets } satisfies ResetCreditCoordinator["Service"];
 });
 

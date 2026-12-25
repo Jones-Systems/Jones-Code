@@ -1,8 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { AuthSessionId, EnvironmentId, RpcClientId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
+  ServerProviderResetCredits,
   ServerProviderUsageWindow,
   UsageLimitSourceSnapshot,
 } from "@t3tools/contracts/providerUsageLimits";
@@ -21,14 +23,18 @@ import {
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
@@ -36,6 +42,10 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import * as ServerConfig from "../config.ts";
+import { codexRecordKey } from "../jones/provider/codex/codexResetAccount.ts";
+import * as HubResets from "../jones/provider/codex/hubResets.ts";
+import * as ResetCreditCoordinator from "../provider/resetCreditCoordinator.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
 
@@ -881,4 +891,247 @@ it.effect(
       );
     });
   },
+);
+
+const HubCall = Schema.Struct({ url: Schema.String, data: Schema.optional(Schema.String) });
+const decodeHubCall = Schema.decodeUnknownSync(Schema.fromJsonString(HubCall));
+const decodeRedeem = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ redeem_request_id: Schema.String, credit_id: Schema.String }),
+  ),
+);
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** A hub with one Codex account. OpenAI uses each of its resets once and counts a repeated ID once. */
+const withResetHub = <E>(
+  body: (hub: {
+    readonly state: {
+      answer:
+        | "answers"
+        | "loses the answer"
+        | "is unreadable"
+        | "never gets it"
+        | "is rate-limited";
+      readFails: boolean;
+      credits: ReadonlyArray<string>;
+      onConsume: Effect.Effect<void>;
+    };
+    readonly requestIds: ReadonlyArray<string>;
+    readonly spent: () => ReadonlyArray<string>;
+    readonly recordFile: string;
+    readonly startServer: Effect.Effect<
+      {
+        readonly hubs: UsageLimitSources.UsageLimitSources["Service"];
+        readonly use: (creditId: string) => Effect.Effect<string>;
+        readonly shown: Effect.Effect<ServerProviderResetCredits | undefined>;
+      },
+      never,
+      Scope.Scope
+    >;
+  }) => Effect.Effect<void, E, FileSystem.FileSystem | Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-resets-" });
+    const spentBy = new Map<string, string>();
+    const requestIds: string[] = [];
+    const state: Parameters<typeof body>[0]["state"] = {
+      answer: "answers",
+      readFails: false,
+      credits: ["credit-1", "credit-2"],
+      onConsume: Effect.void,
+    };
+    const available = () => state.credits.filter((id) => ![...spentBy.values()].includes(id));
+    const consume = (data: string | undefined) => {
+      const { redeem_request_id: requestId, credit_id: creditId } = decodeRedeem(data);
+      requestIds.push(requestId);
+      if (state.answer === "is rate-limited") return { status_code: 429, body: "{}" };
+      if (state.answer === "never gets it") return undefined;
+      const isRepeated = spentBy.has(requestId);
+      const isLeft = available().includes(creditId);
+      if (!isRepeated && isLeft) spentBy.set(requestId, creditId);
+      const code = isRepeated ? "already_redeemed" : isLeft ? "reset" : "no_credit";
+      if (state.answer === "loses the answer") return undefined;
+      return {
+        status_code: 200,
+        body: state.answer === "is unreadable" ? "" : encodeJson({ code }),
+      };
+    };
+    const client = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        const respond = (content: unknown, status = 200) =>
+          HttpClientResponse.fromWeb(request, Response.json(content, { status }));
+        const { pathname } = new URL(request.url);
+        if (pathname.endsWith("/auth-files")) {
+          const id_token = { chatgpt_account_id: "workspace-1" };
+          const login = { id: "codex.json", auth_index: "a", provider: "codex", id_token };
+          return respond({ files: [{ ...login, email: "one@example.com" }] });
+        }
+        if (!pathname.endsWith("/api-call") || request.body._tag !== "Uint8Array") {
+          return respond({});
+        }
+        const { url, data } = decodeHubCall(new TextDecoder().decode(request.body.body));
+        if (url.endsWith("/consume")) {
+          yield* state.onConsume;
+          const answer = consume(data);
+          return answer ? respond(answer) : respond({}, 504);
+        }
+        if (state.readFails) return respond({ status_code: 500, body: "" });
+        const limits = { rate_limit: { primary_window: { used_percent: 100 } } };
+        const credits = available().map((id, index) => ({
+          id,
+          status: "available",
+          reset_type: "codex_rate_limits",
+          expires_at: `2099-0${index + 1}-01T00:00:00Z`,
+        }));
+        return respond({
+          status_code: 200,
+          body: encodeJson(url.endsWith("/rate-limit-reset-credits") ? { credits } : limits),
+        });
+      }),
+    );
+    const sourceId = UsageLimitSourceId.make("hub");
+    const settings = {
+      usageLimitSources: {
+        [sourceId]: {
+          kind: "cliproxy" as const,
+          url: "http://hub.test:8317",
+          managementKey: "management-secret",
+          enabled: true,
+        },
+      },
+    };
+    const startServer = Effect.gen(function* () {
+      const context = yield* Layer.build(
+        Layer.fresh(
+          HubResets.layer.pipe(
+            Layer.provide(ResetCreditCoordinator.layerTest),
+            Layer.provide(ServerConfig.layerTest(directory, directory)),
+            Layer.provide(layerUsageTestEnv(settings, client)),
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      ).pipe(Effect.orDie);
+      const hubs = Context.get(context, UsageLimitSources.UsageLimitSources);
+      yield* hubs.refresh;
+      return {
+        hubs,
+        use: (creditId: string) =>
+          hubs.consumeResetCredit({ sourceId, accountId: "codex.json", creditId }).pipe(
+            Effect.match({
+              onSuccess: ({ outcome }): string => outcome,
+              onFailure: ({ detail }) => detail,
+            }),
+          ),
+        shown: Effect.map(hubs.current, ([hub]) => hub?.accounts[0]?.usageLimits.resetCredits),
+      };
+    });
+    const { stateDir } = yield* ServerConfig.ServerConfig.pipe(
+      Effect.provide(ServerConfig.layerTest(directory, directory)),
+    );
+    const key = codexRecordKey("workspace-1", "one@example.com");
+    const recordFile = path.join(stateDir, "codex-resets", `${key}.json`);
+    yield* body({ state, requestIds, spent: () => [...spentBy.values()], recordFile, startServer });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+it.effect("asks a hub about the same reset until its result is known", () =>
+  withResetHub(
+    Effect.fnUntraced(function* ({ state, requestIds, spent, recordFile, startServer }) {
+      const { hubs, use, shown } = yield* startServer;
+      expect(yield* shown).toMatchObject({ availableCount: 2, nextCreditId: "credit-1" });
+      state.answer = "loses the answer";
+      expect(yield* use("credit-1")).toContain("may or may not have been used");
+      const unconfirmed = {
+        nextCreditId: "credit-1",
+        unconfirmed: { email: "one@example.com", workspaceId: "workspace-1" },
+        options: [{ creditId: "credit-1" }, { creditId: expect.stringMatching(/^after:/) }],
+      };
+      for (const readFails of [false, true]) {
+        state.readFails = readFails;
+        yield* hubs.refresh;
+        expect(yield* shown).toMatchObject(unconfirmed);
+      }
+      // Codex itself, signed in to the same account on this computer, finds this record and its ID.
+      const fs = yield* FileSystem.FileSystem;
+      const record = yield* fs.readFileString(recordFile).pipe(Effect.orDie);
+      expect(record).toContain(requestIds[0]);
+
+      state.readFails = false;
+      const restarted = yield* startServer;
+      expect(yield* restarted.shown).toMatchObject(unconfirmed);
+      // The hub itself offers the next one by now, and an open screen can still name it.
+      expect(yield* restarted.use("credit-2")).toContain("may or may not have been used");
+      state.answer = "answers";
+      expect(yield* restarted.use("credit-2")).toBe("reset");
+      expect(spent()).toEqual(["credit-1"]);
+      expect(new Set(requestIds).size).toBe(1);
+      const settled = yield* restarted.shown;
+      expect(settled?.nextCreditId).toBe("credit-2");
+      expect(settled?.unconfirmed).toBeUndefined();
+    }),
+  ),
+);
+
+it.effect("uses another reset through a hub only when the person says so", () =>
+  withResetHub(
+    Effect.fnUntraced(function* ({ state, spent, startServer }) {
+      const { hubs, use, shown } = yield* startServer;
+      // The provider refused these, so nothing about them is uncertain.
+      state.answer = "is rate-limited";
+      expect(yield* use("credit-1")).toContain("rate-limiting reset-credit redemptions");
+      expect((yield* shown)?.unconfirmed).toBeUndefined();
+
+      state.answer = "never gets it";
+      expect(yield* use("credit-1")).toContain("may or may not have been used");
+      // It expired in the meantime.
+      state.credits = ["credit-2"];
+      state.answer = "answers";
+      yield* hubs.refresh;
+      expect(yield* use("credit-2")).toContain("Codex no longer offers it");
+      expect(spent()).toEqual([]);
+      const startNew = (yield* shown)?.options?.[1];
+      expect(startNew?.label).toContain("I checked, start a new one");
+      expect(yield* use(startNew!.creditId)).toBe("reset");
+      expect(spent()).toEqual(["credit-2"]);
+      expect((yield* shown)?.unconfirmed).toBeUndefined();
+    }),
+  ),
+);
+
+it.effect("uses no second reset when an old choice to start a new one is pressed again", () =>
+  withResetHub(
+    Effect.fnUntraced(function* ({ state, spent, startServer }) {
+      const { use, shown } = yield* startServer;
+      state.answer = "never gets it";
+      yield* use("credit-1");
+      const startNew = (yield* shown)?.options?.[1]?.creditId ?? "";
+      state.answer = "is unreadable";
+      expect(yield* use(startNew)).toContain("may or may not have been used");
+      expect(spent()).toEqual(["credit-1"]);
+      // The hub sends the same ID for the same reset, so this choice still names an open request.
+      state.answer = "answers";
+      expect(yield* use(startNew)).toBe("noCredit");
+      expect(spent()).toEqual(["credit-1"]);
+      expect((yield* shown)?.unconfirmed).toBeDefined();
+    }),
+  ),
+);
+
+it.effect("marks a hub's reset while the hub is still being asked about it", () =>
+  withResetHub(
+    Effect.fnUntraced(function* ({ state, spent, startServer }) {
+      const { hubs, use, shown } = yield* startServer;
+      const marked = yield* Deferred.make<void>();
+      yield* hubs.streamChanges.pipe(
+        Stream.filter(([hub]) => Boolean(hub?.accounts[0]?.usageLimits.resetCredits?.unconfirmed)),
+        Stream.runForEach(() => Deferred.succeed(marked, undefined)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      state.onConsume = Deferred.await(marked);
+      expect(yield* use("credit-1")).toBe("reset");
+      expect((yield* shown)?.unconfirmed).toBeUndefined();
+      expect(spent()).toEqual(["credit-1"]);
+    }),
+  ),
 );

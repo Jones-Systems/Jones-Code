@@ -34,6 +34,7 @@ import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
 import { makeClaudeCompanionUsage } from "../../jones/provider/claudeCompanionUsage.ts";
 import { claudeResetAccount } from "../../jones/provider/claudeResetAccount.ts";
+import { showUnconfirmedResets } from "../../jones/provider/unconfirmedResets.ts";
 import { checkClaudeUsageLimits } from "../../jones/provider/claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "../../jones/provider/claudeUsageProbe.full.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
@@ -249,11 +250,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.provideService(Path.Path, path),
       );
 
-    const resetOwner = {
-      provider: "Claude" as const,
-      stateDir,
-      account: withProbeServices(claudeResetAccount({ configDir, accountConfigPath })),
-    };
     const companionUsage = yield* makeClaudeCompanionUsage({
       settings: effectiveConfig,
       environment: processEnv,
@@ -281,11 +277,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       ),
       readResetCredits: (version: string) =>
-        withProbeServices(
-          ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
-            Effect.flatMap((credits) => resetCreditCoordinator.resets.show(resetOwner, credits)),
-          ),
-        ),
+        withProbeServices(ClaudeResetCredits.readClaudeResetCredits(configDir, version)),
     };
     const fullProbe = yield* makeClaudeFullCapabilitiesProbe({
       ...probeIdentity,
@@ -338,7 +330,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
-    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<ClaudeSettings>>({
+    const managed = yield* makeManagedServerProvider<ProviderSnapshotSettings<ClaudeSettings>>({
       resolveMaintenance,
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
@@ -379,7 +371,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           }),
       ),
     );
-    readCurrentSnapshot = snapshot.getSnapshot;
+    readCurrentSnapshot = managed.getSnapshot;
+    const resetRecords = { provider: "Claude" as const, stateDir, holder: instanceId };
+    const snapshot = yield* withProbeServices(
+      showUnconfirmedResets(managed, resetCreditCoordinator.resets, resetRecords),
+    );
     recheckAfterAuthChange = fullProbe.invalidate.pipe(
       Effect.andThen(snapshot.refresh),
       Effect.asVoid,
@@ -396,10 +392,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (creditId) =>
       resetCreditCoordinator.resets
         .use({
-          ...resetOwner,
+          ...resetRecords,
+          account: withProbeServices(
+            claudeResetAccount({ configDir, accountConfigPath, shown: managed.getSnapshot }),
+          ),
           usageAccess,
           requested: creditId,
-          getSnapshot: snapshot.getSnapshot,
           refresh: (outcome) =>
             ResetCreditCoordinator.refreshAfterRedemption({
               outcome,

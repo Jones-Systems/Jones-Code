@@ -119,6 +119,11 @@ export interface BackgroundPreparationController {
 export interface JonesBackgroundPreparationOptions {
   readonly controller: BackgroundPreparationController;
   readonly suppressed?: (source: string) => Promise<boolean>;
+  /**
+   * True while the install plan runs a Laptop download or install. The controller is idle between
+   * the two, and background work that claims it there makes the automatic install give up.
+   */
+  readonly laptopWorkActive?: () => boolean;
   readonly store: BackgroundPreparationStore;
   /** Removes a replaced payload in the preparation process. */
   readonly reclaim: (handle: string) => Promise<JonesReclaimResult>;
@@ -171,8 +176,13 @@ export class JonesBackgroundPreparation {
     this.#kick();
   }
 
+  #laptopWorkActive(): boolean {
+    return this.#options.laptopWorkActive?.() === true;
+  }
+
   /** The scheduled and manual check path: prepare only from what a check just observed. */
   async check(): Promise<boolean> {
+    if (this.#laptopWorkActive()) return false;
     const checked = await this.#controller.check();
     this.#kick();
     return checked;
@@ -276,6 +286,7 @@ export class JonesBackgroundPreparation {
   async #retryReclaims(): Promise<void> {
     if (this.#controller.preparationHold !== undefined) return;
     for (const handle of this.#record.unreclaimed) {
+      if (this.#laptopWorkActive()) return;
       if ((this.#reclaimRetryAt.get(handle) ?? 0) > this.#now()) continue;
       await this.#controller.reclaimExclusive(() => this.#reclaim(handle)).catch(() => undefined);
     }
@@ -285,7 +296,7 @@ export class JonesBackgroundPreparation {
     );
     let offered = 0;
     for (const handle of historical) {
-      if (offered >= HISTORICAL_SWEEP_PER_RUN || this.#closed) break;
+      if (offered >= HISTORICAL_SWEEP_PER_RUN || this.#closed || this.#laptopWorkActive()) break;
       if (
         handle === this.#controller.stagedBuild?.handle ||
         this.#record.unreclaimed.includes(handle) ||
@@ -339,7 +350,9 @@ export class JonesBackgroundPreparation {
       if (decision.action === "none") return;
       const latest = this.#controller.latestAvailable;
       if (latest === undefined || latest.source !== decision.target.source) return;
-      if (await this.#options.suppressed?.(latest.source)) {
+      const suppressed = await this.#options.suppressed?.(latest.source);
+      if (this.#laptopWorkActive()) return;
+      if (suppressed) {
         await this.#controller.setPreparationStatus({
           enabled: this.#record.enabled,
           phase: "watching",

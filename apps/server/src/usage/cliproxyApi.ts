@@ -209,6 +209,12 @@ const describeManagementFailure = (error: unknown) => {
   }
   return "The hub management request failed.";
 };
+const UNEXPECTED_CONSUME_RESPONSE = "The hub returned an unexpected reset-credit response.";
+/** Jones: the reset was asked for, so only a clear refusal means that it wasn't used. */
+const asUnconfirmed = (error: UsageLimitSourceError | Schema.SchemaError) =>
+  isUsageLimitSourceError(error)
+    ? new UsageLimitSourceError({ detail: error.detail, unconfirmed: error.unconfirmed ?? true })
+    : new UsageLimitSourceError({ detail: UNEXPECTED_CONSUME_RESPONSE, unconfirmed: true });
 const decodeConsumeResponse = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -225,7 +231,7 @@ const CREDIT_REDEEM_NAMESPACE = new Uint8Array([
 ]);
 
 // UUIDv5 per account and credit also deduplicates retries across T3 environments.
-const creditRedeemRequestId = Effect.fn("CliproxyApi.creditRedeemRequestId")(function* (
+export const creditRedeemRequestId = Effect.fn("CliproxyApi.creditRedeemRequestId")(function* (
   accountId: string,
   creditId: string,
 ) {
@@ -492,7 +498,10 @@ export const makeCliproxyApi = Effect.gen(function* () {
     });
     const response = yield* decodeApiResponse(raw);
     if (response.status_code < 200 || response.status_code >= 300) {
+      const { status_code: status } = response;
       return yield* new UsageLimitSourceError({
+        // Jones: with these, the provider carried out nothing. A 408 or 5xx doesn't say.
+        ...(status >= 400 && status < 500 && status !== 408 ? { unconfirmed: false } : {}),
         detail:
           response.status_code === 429
             ? rateLimitDetail
@@ -617,8 +626,8 @@ export const makeCliproxyApi = Effect.gen(function* () {
           ).pipe(Effect.provideService(Digest.Digest, digest)),
           credit_id: creditId,
         },
-      );
-      const response = yield* decodeConsumeResponse(body);
+      ).pipe(Effect.mapError(asUnconfirmed));
+      const response = yield* decodeConsumeResponse(body).pipe(Effect.mapError(asUnconfirmed));
       const outcome = (
         {
           reset: "reset",
@@ -645,9 +654,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       Effect.mapError((error) =>
         isUsageLimitSourceError(error)
           ? error
-          : new UsageLimitSourceError({
-              detail: "The hub returned an unexpected reset-credit response.",
-            }),
+          : new UsageLimitSourceError({ detail: UNEXPECTED_CONSUME_RESPONSE }),
       ),
     );
   });

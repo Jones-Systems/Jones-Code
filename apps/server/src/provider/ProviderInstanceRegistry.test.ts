@@ -835,7 +835,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  const makeClaudeResetRegistry = (usageAccess: "allowed" | undefined, claimStatus = 200) =>
+  const makeClaudeResetRegistry = (
+    usageAccess: "allowed" | undefined,
+    { claimStatus = 200, failsAfterClaim = false } = {},
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -880,7 +883,12 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         driver: ProviderDriverKind.make("claudeAgent"),
         enabled: true,
         ...(usageAccess === undefined ? {} : { usageAccess }),
-        environment: [{ name: "T3_CLAUDE_RESET_MARKER", value: marker, sensitive: false }],
+        environment: [
+          { name: "T3_CLAUDE_RESET_MARKER", value: marker, sensitive: false },
+          ...(failsAfterClaim
+            ? [{ name: "T3_CLAUDE_USAGE_FAILS_AFTER_CLAIM", value: "1", sensitive: false }]
+            : []),
+        ],
         config: makeClaudeConfig({
           enabled: true,
           binaryPath: fixtures.claudeBinaryPath,
@@ -942,23 +950,42 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     ),
   );
 
-  it.live.skipIf(windowsHost)("shows a Claude reset that nobody confirmed", () =>
-    Effect.gen(function* () {
-      const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed", 504);
-      const instance = yield* registry.getInstance(instanceId);
-      const before = yield* instance!.snapshot.refresh;
-      expect(before.usageLimits?.resetCredits?.availableCount).toBe(1);
-      expect(before.usageLimits?.resetCredits?.unconfirmed).toBeUndefined();
-      const failure = yield* instance!.consumeResetCredit!("grant_a").pipe(Effect.flip);
-      expect(failure.detail).toContain("Claude did not confirm it");
-      const after = yield* instance!.snapshot.getSnapshot;
-      expect(after.usageLimits?.resetCredits).toMatchObject({
-        availableCount: 1,
-        unconfirmed: true,
-        options: [{ creditId: "grant_a" }, { creditId: expect.stringMatching(/^after:/) }],
-      });
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
-  );
+  for (const failsAfterClaim of [false, true]) {
+    it.live.skipIf(windowsHost)(
+      failsAfterClaim
+        ? "shows a Claude reset that nobody confirmed, though the limits can't be read after it"
+        : "shows a Claude reset that nobody confirmed",
+      () =>
+        Effect.gen(function* () {
+          const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed", {
+            claimStatus: 504,
+            failsAfterClaim,
+          });
+          const instance = yield* registry.getInstance(instanceId);
+          const before = yield* instance!.snapshot.refresh;
+          expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
+          expect(before.usageLimits?.resetCredits?.availableCount).toBe(1);
+          expect(before.usageLimits?.resetCredits?.unconfirmed).toBeUndefined();
+          const failure = yield* instance!.consumeResetCredit!("grant_a").pipe(Effect.flip);
+          expect(failure.detail).toContain("Claude did not confirm it");
+
+          for (const status of [
+            yield* instance!.snapshot.getSnapshot,
+            yield* instance!.snapshot.refresh,
+          ]) {
+            expect(status.usageLimits?.windows[0]?.usedPercent).toBe(failsAfterClaim ? 100 : 0);
+            expect(status.usageLimits?.resetCredits?.unconfirmed).toEqual({
+              email: "test@example.com",
+              workspaceId: "fake-org",
+            });
+            expect(status.usageLimits?.resetCredits?.options).toMatchObject([
+              { creditId: "grant_a" },
+              { creditId: expect.stringMatching(/^after:/) },
+            ]);
+          }
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+    );
+  }
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (
     state: "signed-out" | "usage-failed",

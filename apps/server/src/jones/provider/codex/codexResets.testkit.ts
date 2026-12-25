@@ -49,6 +49,9 @@ export const makeCodexResets = (codexHome = "/codex-home") => {
     codex: "answers" as CodexAnswer,
     /** Codex falls back to a bare count when it can't read the list. */
     lists: true,
+    readFails: false,
+    /** Runs once Codex has been asked for a reset. */
+    onConsume: () => {},
     credits: [
       { id: "credit-late", expiresAt: 3_000 as number | null, status: "available" },
       { id: "credit-soon", expiresAt: 2_000 as number | null, status: "available" },
@@ -123,6 +126,9 @@ export const makeCodexResets = (codexHome = "/codex-home") => {
       const answer = Effect.fnUntraced(function* (line: string) {
         const { id, method, params } = yield* decodeFrame(line);
         if (id === undefined) return;
+        if (state.readFails && method === "account/rateLimits/read") {
+          return yield* write({ id, error: { code: -32603, message: "failed to fetch limits" } });
+        }
         if (method !== "account/rateLimitResetCredit/consume") {
           return yield* write({ id, result: results[method]?.() ?? {} });
         }
@@ -130,6 +136,7 @@ export const makeCodexResets = (codexHome = "/codex-home") => {
         const requestId = params?.idempotencyKey ?? "";
         const creditId = params?.creditId;
         requests.push({ requestId, creditId });
+        state.onConsume();
         if (codex === "refuses") {
           return yield* write({ id, error: { code: -32600, message: "authentication required" } });
         }

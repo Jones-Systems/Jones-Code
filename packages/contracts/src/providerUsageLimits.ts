@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import {
+  EnvironmentId,
   ForwardCompatibleArray,
   IsoDateTime,
   NonNegativeInt,
@@ -40,8 +41,16 @@ export const ServerProviderResetCredits = Schema.Struct({
   nextCreditId: Schema.optional(TrimmedNonEmptyString),
   /** Present when resets differ in what they refill; redeem one by its `creditId`. */
   options: Schema.optional(ForwardCompatibleArray(ServerProviderResetCreditOption)),
-  /** Nobody knows whether a reset started here was used, and only this server can ask about it. */
-  unconfirmed: Schema.optional(Schema.Boolean),
+  /**
+   * Nobody knows whether a reset started here was used, and only this server can ask about it.
+   * It names the account, which the rest of the status can't do after a failed check.
+   */
+  unconfirmed: Schema.optional(
+    Schema.Struct({
+      email: Schema.optional(TrimmedNonEmptyString),
+      workspaceId: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
 });
 export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 
@@ -147,7 +156,11 @@ export type ProviderConsumeResetCreditInput = typeof ProviderConsumeResetCreditI
 
 export class UsageLimitSourceError extends Schema.TaggedError<UsageLimitSourceError>()(
   "UsageLimitSourceError",
-  { detail: Schema.String },
+  {
+    detail: Schema.String,
+    /** Jones: the provider may have carried out the request that failed. */
+    unconfirmed: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return this.detail;
@@ -180,6 +193,8 @@ export const UsageLimitsReport = Schema.Struct({
       sourceLabel: Schema.optional(TrimmedNonEmptyString),
       instanceId: Schema.optional(ProviderInstanceId),
       resetCreditInput: Schema.optional(ProviderConsumeResetCreditInput),
+      /** The computer to send `resetCreditInput` to, when that isn't the thread's own. */
+      resetCreditEnvironmentId: Schema.optional(EnvironmentId),
       displayName: Schema.optional(Schema.String),
       accentColor: Schema.optional(Schema.String),
       limits: ServerProviderUsageLimits,

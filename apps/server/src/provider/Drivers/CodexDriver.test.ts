@@ -1347,7 +1347,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }),
   );
 
-  it.effect("asks Codex about the same reset after a restart", () =>
+  it.effect("asks Codex about the same reset after a failed limits read and a restart", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-reset-" });
@@ -1367,7 +1367,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         });
         yield* instance.snapshot.refresh;
         const unconfirmed = instance.snapshot.getSnapshot.pipe(
-          Effect.map(({ usageLimits }) => usageLimits?.resetCredits?.unconfirmed ?? false),
+          Effect.map(({ usageLimits }) => usageLimits?.resetCredits?.unconfirmed !== undefined),
         );
         return {
           use: instance.consumeResetCredit!(undefined).pipe(
@@ -1378,6 +1378,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
             instance.snapshot.refreshUsage!(),
             unconfirmed,
           ),
+          unconfirmedAfterFullCheck: Effect.andThen(instance.snapshot.refresh, unconfirmed),
         };
       }).pipe(
         Effect.provideServiceEffect(
@@ -1391,8 +1392,16 @@ it.layer(layerTest)("CodexDriver", (it) => {
       state.codex = "loses the answer";
       const first = yield* startServer;
       expect(yield* first.unconfirmed).toBe(false);
+      // No later reading of the limits works, so only the saved record knows about the reset.
+      state.onConsume = () => {
+        state.readFails = true;
+      };
       const lost = yield* first.use;
       expect(yield* first.unconfirmed).toBe(true);
+      expect(yield* first.unconfirmedAfterLimitsCheck).toBe(true);
+      expect(yield* first.unconfirmedAfterFullCheck).toBe(true);
+      state.readFails = false;
+      state.onConsume = () => {};
       state.codex = "answers";
       const restarted = yield* startServer;
       expect(yield* restarted.unconfirmedAfterLimitsCheck).toBe(true);

@@ -1,13 +1,9 @@
 /**
  * Uses a banked reset, which can't be undone. Each one is saved before the provider is asked for it.
- * While nobody knows whether it was used, later requests ask about that same one, until the provider
- * says that it was used or the person starts a new one. Refusals and elapsed time don't end it.
+ * While nobody knows whether it was used, no other is. That ends when the provider says that it was
+ * used, or when the person starts a new one. Refusals and elapsed time don't end it.
  */
-import type {
-  ProviderConsumeResetCreditOutcome,
-  ServerProviderResetCredits,
-} from "@t3tools/contracts/providerUsageLimits";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ProviderConsumeResetCreditOutcome } from "@t3tools/contracts/providerUsageLimits";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -17,10 +13,12 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
-/** How long an unconfirmed reset, or one that was just used, holds back another. */
+/** How long a press still means the reset before it. */
 const WINDOW_MS = 10 * 60_000;
 
 /** The latest reset of one kind, as saved on disk. */
@@ -29,25 +27,33 @@ const SavedReset = Schema.Struct({
   requestId: Schema.String,
   grantId: Schema.String,
   label: Schema.String,
-  /** How many of these were left before the provider was asked. */
-  left: Schema.Number,
+  /** What used it, and for whose account, so that their limits show it while it is unconfirmed. */
+  holder: Schema.String,
+  email: Schema.optional(Schema.String),
+  workspaceId: Schema.optional(Schema.String),
   startedAt: Schema.Number,
   /** Missing while the reset may or may not have gone through. */
   wentThroughAt: Schema.optional(Schema.Number),
   /** A later request was told that it went through. The first answer may never have arrived. */
   told: Schema.optional(Schema.Boolean),
 });
-type SavedReset = typeof SavedReset.Type;
+export type SavedReset = typeof SavedReset.Type;
 const SavedResets = Schema.fromJsonString(Schema.Array(SavedReset));
 const decodeSaved = Schema.decodeEffect(SavedResets);
 const encodeSaved = Schema.encodeEffect(SavedResets);
 
 const isUnconfirmed = (reset: SavedReset) => reset.wentThroughAt === undefined;
 
-/** Picked in place of a reset, this gives up on one unconfirmed request and no other. */
+/** Picked in place of a reset, this gives up on one unconfirmed request, no other, to use that one. */
 const START_NEW = "after:";
-const startNewId = ({ requestId }: SavedReset) => `${START_NEW}${requestId}`;
-const START_NEW_LABEL = "I checked, start a new one";
+export const startNewId = ({ requestId }: SavedReset, grantId: string) =>
+  `${START_NEW}${requestId}:${grantId}`;
+const parseStartNew = (requested: string | undefined) => {
+  if (!requested?.startsWith(START_NEW)) return undefined;
+  const [requestId, ...grantId] = requested.slice(START_NEW.length).split(":");
+  return { requestId, grantId: grantId.join(":") || undefined };
+};
+export const START_NEW_LABEL = "I checked, start a new one";
 
 export class ResetRefused extends Schema.TaggedError<ResetRefused>()("ResetRefused", {
   detail: Schema.String,
@@ -62,11 +68,11 @@ export const refuse = (detail: string, cause?: unknown) =>
 const isResetRefused = Schema.is(ResetRefused);
 
 /** The signed-in account, read once so that its record and its reset are for the same one. */
-export interface ResetAccount {
+export interface ResetAccount extends Pick<SavedReset, "email" | "workspaceId"> {
   /** Names the account's record. */
   readonly key: string;
   /** The account's resets, or undefined when the limits on screen are someone else's. */
-  readonly resetsFor: (shown: ServerProvider) => AccountResets | undefined;
+  readonly resets: Effect.Effect<AccountResets | undefined>;
 }
 
 export interface AccountResets {
@@ -81,10 +87,11 @@ export interface AccountResets {
       /** The screen has one button for each kind. */
       readonly kind: string;
       readonly label: string;
-      readonly left: number;
     }>,
     ResetRefused
   >;
+  /** The ID that is sent for a reset, when it isn't a new one for each request. */
+  readonly requestIdFor?: (id: string) => Effect.Effect<string>;
   /** Fails with ResetRefused only when this request can't have used one. */
   readonly use: (reset: {
     readonly id: string;
@@ -94,17 +101,18 @@ export interface AccountResets {
   }) => Effect.Effect<ProviderConsumeResetCreditOutcome, ResetRefused | { readonly _tag: string }>;
 }
 
-interface ResetOwner<Account> {
+/** Where a server keeps the resets of one provider. */
+export interface ResetRecords {
   readonly provider: "Claude" | "Codex";
   readonly stateDir: string;
-  readonly account: Effect.Effect<Account, ResetRefused, Scope.Scope>;
 }
 
-export interface ResetRequest extends ResetOwner<ResetAccount> {
+export interface ResetRequest extends ResetRecords {
+  readonly holder: string;
+  readonly account: Effect.Effect<ResetAccount, ResetRefused, Scope.Scope>;
   readonly usageAccess: Effect.Effect<boolean>;
   /** The reset the person picked. Without one, the next reset their screen shows. */
   readonly requested: string | undefined;
-  readonly getSnapshot: Effect.Effect<ServerProvider>;
   /** Reads the limits again; false when they still show what they were before a reset. */
   readonly refresh: (outcome: ProviderConsumeResetCreditOutcome) => Effect.Effect<boolean>;
 }
@@ -121,17 +129,17 @@ interface Use {
 }
 type Failure = ResetRefused | PlatformError.PlatformError;
 type Services = FileSystem.FileSystem | Path.Path;
-type Records = Effect.Success<ReturnType<typeof openRecords>>;
 
 export interface ResetClaims {
   readonly use: (
     request: ResetRequest,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, Failure, Services>;
-  /** The resets to show. The person can ask about an unconfirmed one again, or give up on it. */
-  readonly show: (
-    owner: ResetOwner<Pick<ResetAccount, "key">>,
-    credits: ServerProviderResetCredits | undefined,
-  ) => Effect.Effect<ServerProviderResetCredits | undefined, never, Services>;
+  /** The resets that nobody knows the result of, for every account that used one here. */
+  readonly unconfirmed: (
+    where: ResetRecords,
+  ) => Effect.Effect<ReadonlyArray<SavedReset>, never, Services>;
+  /** Emits when a reset was saved or its result became known. */
+  readonly changes: Stream.Stream<void>;
 }
 
 const currentTime = Effect.map(DateTime.now, DateTime.toEpochMillis);
@@ -144,105 +152,97 @@ const requireUsageAccess = Effect.fnUntraced(function* (request: ResetRequest) {
   }
 });
 
-const recordsFile = Effect.fnUntraced(function* (
-  { provider, stateDir }: Pick<ResetRequest, "provider" | "stateDir">,
-  { key }: Pick<ResetAccount, "key">,
-) {
+const recordsFolder = Effect.fnUntraced(function* ({ provider, stateDir }: ResetRecords) {
   const path = yield* Path.Path;
-  return path.join(stateDir, `${provider.toLowerCase()}-resets`, `${key}.json`);
+  return path.join(stateDir, `${provider.toLowerCase()}-resets`);
 });
 
-/** An account's saved resets: the latest of each kind. */
-const openRecords = Effect.fnUntraced(function* (provider: ResetRequest["provider"], file: string) {
+const readResets = Effect.fnUntraced(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
-  let resets = yield* fs.readFileString(file).pipe(
+  return yield* fs.readFileString(file).pipe(
     Effect.flatMap(decodeSaved),
     Effect.catchIf(
       (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
       () => Effect.succeed<ReadonlyArray<SavedReset>>([]),
     ),
-    Effect.mapError((cause) =>
-      refuse(
-        `The record of your resets can't be read, so nothing was used now. Check your limits in ${provider} to see whether the last one went through, then delete this file to use resets here again: ${file}`,
-        cause,
-      ),
-    ),
   );
-  const write = (next: ReadonlyArray<SavedReset>) =>
-    encodeSaved(next).pipe(
-      Effect.flatMap((contents) => writeFileStringAtomically({ filePath: file, contents })),
-      Effect.tap(() =>
-        Effect.sync(() => {
-          resets = next;
-        }),
-      ),
-    );
-  const others = ({ kind }: SavedReset) => resets.filter((saved) => saved.kind !== kind);
-  return {
-    all: () => resets,
-    save: (reset: SavedReset) => write([...others(reset), reset]),
-    forget: (reset: SavedReset) => write(others(reset)),
-  };
 });
 
-const showUnconfirmed = (
-  provider: ResetRequest["provider"],
-  credits: ServerProviderResetCredits | undefined,
-  saved: ReadonlyArray<SavedReset>,
-): ServerProviderResetCredits | undefined => {
-  const unconfirmed = saved.filter(isUnconfirmed);
-  if (unconfirmed.length === 0) return credits;
-  const offered = credits?.options ?? [];
-  const optionFor = ({ label }: SavedReset) => {
-    if (credits?.options) return offered.find((option) => option.label === label);
-    // Without options, every reset is of the same kind.
-    if (!credits?.availableCount) return undefined;
-    const { availableCount, nextExpiresAt } = credits;
-    return { availableCount, ...(nextExpiresAt ? { expiresAt: nextExpiresAt } : {}) };
-  };
-  return {
-    availableCount: 0,
-    ...credits,
-    unconfirmed: true,
-    options: [
-      ...unconfirmed.flatMap((reset) => {
-        const option = optionFor(reset);
-        const askAgain = {
-          availableCount: 0,
-          ...option,
-          creditId: reset.grantId,
-          label: `${reset.label} (not confirmed)`,
-          description: `Asks ${provider} about the one you already started. It doesn't start another.`,
-        };
-        if (!option) return [askAgain];
-        const startNew = {
-          ...option,
-          creditId: startNewId(reset),
-          label: `${reset.label}: ${START_NEW_LABEL}`,
-          description:
-            "Only if your limits show that the last one was not used. Otherwise this uses a second one.",
-        };
-        return [askAgain, startNew];
-      }),
-      ...offered.filter(({ label }) => !unconfirmed.some((reset) => reset.label === label)),
-    ],
-  };
-};
-
-export const makeResetClaims = (
+export const makeResetClaims = Effect.fnUntraced(function* (
   newRequestId: Effect.Effect<string, PlatformError.PlatformError>,
-): ResetClaims => {
+) {
   /** Each account's latest use, kept once it ends for the requests that started before then. */
   const latest = new Map<string, Use>();
   let ended = 0;
+  /** What each account's file holds: its latest reset of each kind. */
+  const known = new Map<string, ReadonlyArray<SavedReset>>();
+  const foldersRead = new Set<string>();
+  const changes = yield* PubSub.sliding<void>(1);
+
+  const openRecords = Effect.fnUntraced(function* (
+    provider: ResetRequest["provider"],
+    file: string,
+  ) {
+    let resets = yield* readResets(file).pipe(
+      Effect.mapError((cause) =>
+        refuse(
+          `The record of your resets can't be read, so nothing was used now. Check your limits in ${provider} to see whether the last one went through, then delete this file to use resets here again: ${file}`,
+          cause,
+        ),
+      ),
+    );
+    known.set(file, resets);
+    return {
+      all: () => resets,
+      write: Effect.fnUntraced(function* (next: ReadonlyArray<SavedReset>) {
+        yield* writeFileStringAtomically({ filePath: file, contents: yield* encodeSaved(next) });
+        resets = next;
+        known.set(file, next);
+        yield* PubSub.publish(changes, undefined);
+      }, Effect.uninterruptible),
+    };
+  });
+  type Records = Effect.Success<ReturnType<typeof openRecords>>;
+
+  const readFolder = Effect.fnUntraced(function* (folder: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const names = yield* fs.readDirectory(folder).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed<ReadonlyArray<string>>([]),
+      ),
+    );
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const file = path.join(folder, name);
+      // `use` says so when a record can't be read.
+      const resets = yield* readResets(file).pipe(
+        Effect.tapError((cause) => Effect.logWarning("Could not read saved resets", { cause })),
+        Effect.orElseSucceed(() => []),
+      );
+      // A reset that was used in the meantime is newer than this.
+      if (!known.has(file)) known.set(file, resets);
+    }
+    foldersRead.add(folder);
+  });
+
+  const unconfirmed: ResetClaims["unconfirmed"] = Effect.fnUntraced(function* (where) {
+    const path = yield* Path.Path;
+    const folder = yield* recordsFolder(where);
+    if (!foldersRead.has(folder)) yield* readFolder(folder).pipe(Effect.ignore({ log: true }));
+    return [...known].flatMap(([file, resets]) =>
+      path.dirname(file) === folder ? resets.filter(isUnconfirmed) : [],
+    );
+  });
 
   const claim = Effect.fnUntraced(function* (
     request: ResetRequest,
     account: ResetAccount,
     records: Records,
   ) {
-    const { provider, requested } = request;
-    const resets = account.resetsFor(yield* request.getSnapshot);
+    const { provider, requested, holder } = request;
+    const resets = yield* account.resets;
     // The resets on screen belong to this person. Someone who signed in since then has their own.
     if (!resets) {
       return yield* refuse(
@@ -256,21 +256,24 @@ export const makeResetClaims = (
 
     const ask = ({ grantId, requestId }: SavedReset, isRetry: boolean) =>
       Effect.andThen(requireUsageAccess(request), resets.use({ id: grantId, requestId, isRetry }));
+    const change = (reset: SavedReset, changed: Partial<SavedReset>) =>
+      records
+        .write(records.all().map((each) => (each === reset ? { ...reset, ...changed } : each)))
+        .pipe(Effect.ignore({ log: true }));
     const wentThrough = Effect.fnUntraced(function* (
       reset: SavedReset,
       outcome: ProviderConsumeResetCreditOutcome,
     ) {
-      // Without this, the next request asks about the same reset again.
-      yield* records
-        .save({ ...reset, wentThroughAt: yield* currentTime })
-        .pipe(Effect.ignore({ log: true }));
+      // If this can't be saved, the next request asks about the same reset again.
+      yield* change(reset, { wentThroughAt: yield* currentTime });
       return { reset, outcome, late: !isRecent(reset.startedAt) };
     });
+    const howToEnd = `If your limits show that it was not used, pick "${START_NEW_LABEL}".`;
     /** An earlier request may have used it, so a refusal of this one settles nothing. */
     const askAgain = Effect.fnUntraced(function* (reset: SavedReset) {
       const stillUnknown = (reason: string, cause?: unknown) =>
         refuse(
-          `${reset.label}: ${provider} still has not confirmed the one you used first, so it may or may not have been used. No other was used now. ${reason}If your limits show that it was not used, pick "${START_NEW_LABEL}".`,
+          `${reset.label}: ${provider} still has not confirmed the one you used first, so it may or may not have been used. No other was used now. ${reason}${howToEnd}`,
           cause,
         );
       const outcome = yield* ask(reset, true).pipe(
@@ -287,78 +290,80 @@ export const makeResetClaims = (
       return yield* wentThrough(reset, outcome);
     });
 
-    const givenUp = saved.find((reset) => isUnconfirmed(reset) && startNewId(reset) === requested);
-    if (!givenUp && requested?.startsWith(START_NEW)) {
+    // Asking about a saved reset doesn't need the list, so it is only read when something else does.
+    const list = yield* Effect.cached(resets.list);
+    const startNew = parseStartNew(requested);
+    const wanted = (startNew ? startNew.grantId : requested) ?? resets.next;
+    const offered = Effect.map(list, (grants) => grants.find(({ id }) => id === wanted));
+    // The screen has one button for each kind, whichever reset of that kind it names.
+    const readKind = Effect.gen(function* () {
+      return (
+        resets.onlyKind ??
+        saved.find(({ grantId }) => grantId === requested)?.kind ??
+        (yield* offered)?.kind
+      );
+    });
+
+    const unknown = saved.find(isUnconfirmed);
+    if (startNew && startNew.requestId !== unknown?.requestId) {
       return yield* refuse(
         "That choice is out of date, so nothing was used now. Refresh your limits and check them again.",
       );
     }
-    // A request that names no reset means the latest one whose answer may not have arrived.
-    const unnamed =
-      requested === undefined && resets.onlyKind === undefined
-        ? saved.filter(({ told }) => !told).toSorted((a, b) => b.startedAt - a.startedAt)[0]
-        : undefined;
-    if (unnamed && isUnconfirmed(unnamed) && !isRecent(unnamed.startedAt)) {
+    if (unknown && !startNew) {
+      // Without a name, it can only mean this one while the press before it is still recent.
+      const isMeant =
+        requested === unknown.grantId ||
+        (requested === undefined && resets.onlyKind === undefined
+          ? isRecent(unknown.startedAt)
+          : (yield* readKind) === unknown.kind);
+      if (isMeant) return yield* askAgain(unknown);
       return yield* refuse(
-        `${unnamed.label}: ${provider} never confirmed the one you used first, so nothing was used now. Pick that kind to ask about the same one, or pick another kind.`,
+        `${unknown.label}: ${provider} has not confirmed the one you used first, so it may or may not have been used. No other was used now. Pick "${unknown.label}" to ask about that same one. ${howToEnd}`,
       );
     }
 
-    // Asking about a saved reset doesn't need the list, so it is only read when something else does.
-    const offered = yield* Effect.cached(resets.list);
-    const wanted = givenUp?.grantId ?? requested ?? resets.next;
-    const grant = Effect.map(
-      offered,
-      (grants) =>
-        grants.find(({ id }) => id === wanted) ?? grants.find(({ kind }) => kind === givenUp?.kind),
-    );
-    // The screen has one button for each kind, whichever reset of that kind it names.
-    const kind =
-      resets.onlyKind ??
-      (givenUp ?? unnamed ?? saved.find(({ grantId }) => grantId === requested))?.kind ??
-      (yield* grant)?.kind;
-    const last = saved.find((reset) => reset.kind === kind);
-    if (last && last !== givenUp) {
-      if (last.wentThroughAt === undefined) return yield* askAgain(last);
+    // A request that names no reset means the latest one whose answer may not have arrived.
+    const unheard =
+      requested === undefined && resets.onlyKind === undefined
+        ? saved.filter(({ told }) => !told).toSorted((a, b) => b.startedAt - a.startedAt)[0]
+        : undefined;
+    const kind = unheard?.kind ?? (yield* readKind);
+    const last = saved.find((reset) => reset !== unknown && reset.kind === kind);
+    if (last?.wentThroughAt !== undefined) {
       if (isRecent(last.wentThroughAt)) {
         return yield* refuse(
           `${last.label}: the one you just used went through, so no other was used. Check your limits. You can use another after 10 minutes.`,
         );
       }
       if (!last.told) {
-        yield* records.save({ ...last, told: true }).pipe(Effect.ignore({ log: true }));
+        yield* change(last, { told: true });
         return yield* refuse(
           `${last.label}: the last one you used went through, so no other was used now. Check your limits, then try again to use another.`,
         );
       }
     }
 
-    const chosen = yield* grant;
-    if (!chosen) return undefined;
-    const grants = yield* offered;
-    const leftOf = ({ grantId }: SavedReset) => grants.find(({ id }) => id === grantId)?.left ?? 0;
-    const other = saved.find(
-      (reset) =>
-        reset.kind !== chosen.kind &&
-        isUnconfirmed(reset) &&
-        isRecent(reset.startedAt) &&
-        leftOf(reset) >= reset.left,
-    );
-    if (other) {
-      return yield* refuse(
-        `${other.label}: ${provider} has not confirmed the one you used first. Try it again before using another.`,
-      );
-    }
+    const found = yield* offered;
+    if (!found) return undefined;
+    // The same one again is the safest: if it was used after all, there may be none of it left.
+    const again =
+      found.kind === unknown?.kind
+        ? (yield* list).find(({ id }) => id === unknown.grantId)
+        : undefined;
+    const chosen = again ?? found;
     const reset: SavedReset = {
       kind: chosen.kind,
-      requestId: yield* newRequestId,
+      requestId: yield* resets.requestIdFor?.(chosen.id) ?? newRequestId,
       grantId: chosen.id,
       label: chosen.label,
-      left: chosen.left,
+      holder,
+      email: account.email,
+      workspaceId: account.workspaceId,
       startedAt: now,
     };
     yield* records
-      .save(reset)
+      .write([...saved.filter((each) => each !== unknown && each.kind !== reset.kind), reset])
       .pipe(
         Effect.mapError((cause) =>
           refuse("This reset could not be saved first, so nothing was used now.", cause),
@@ -366,9 +371,7 @@ export const makeResetClaims = (
       );
     // It used nothing, so what was saved before still holds, even one the person gave up on. If this
     // fails, the next request only asks about the same reset again.
-    const undo = (last ? records.save(last) : records.forget(reset)).pipe(
-      Effect.ignore({ log: true }),
-    );
+    const undo = records.write(saved).pipe(Effect.ignore({ log: true }));
     const outcome = yield* ask(reset, false).pipe(
       Effect.catch((error) =>
         isResetRefused(error)
@@ -391,7 +394,7 @@ export const makeResetClaims = (
   ) {
     const records = yield* openRecords(request.provider, file);
     const claimed = yield* claim(request, account, records).pipe(
-      // The screen then offers what can be done about a reset that is unconfirmed.
+      // Whether to give up on an unconfirmed reset depends on what the limits show now.
       Effect.tapError(() =>
         records.all().some(isUnconfirmed) ? request.refresh("nothingToReset") : Effect.void,
       ),
@@ -419,7 +422,8 @@ export const makeResetClaims = (
     const endedBefore = ended;
     yield* requireUsageAccess(request);
     const account = yield* request.account;
-    const file = yield* recordsFile(request, account);
+    const path = yield* Path.Path;
+    const file = path.join(yield* recordsFolder(request), `${account.key}.json`);
     const mine: Use = {
       answer: yield* Deferred.make<Exit.Exit<Answer, Failure>>(),
       endedAt: Infinity,
@@ -464,15 +468,5 @@ export const makeResetClaims = (
     return (yield* exit).outcome;
   }, Effect.scoped);
 
-  const show: ResetClaims["show"] = Effect.fn("ResetClaims.show")(
-    function* (owner, credits) {
-      const file = yield* recordsFile(owner, yield* owner.account);
-      const records = yield* openRecords(owner.provider, file);
-      return showUnconfirmed(owner.provider, credits, records.all());
-    },
-    // Without a record that can be read, `use` refuses and says why.
-    (effect, _, credits) => Effect.orElseSucceed(Effect.scoped(effect), () => credits),
-  );
-
-  return { use, show };
-};
+  return { use, unconfirmed, changes: Stream.fromPubSub(changes) } satisfies ResetClaims;
+});
