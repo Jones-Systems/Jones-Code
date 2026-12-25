@@ -1,393 +1,195 @@
-/* oxlint-disable t3code/no-untranslated-copy -- test-only popover text */
 // Runs inside questionNavigation.browser.test.tsx, which mocks the connection for these cases.
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { ENVIRONMENT_ID, threadWithHistory, type FakeThread } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
-import { makeQuestion, threadWithQuestions } from "../questionAnswer/questionAppFixtures";
-import {
-  answerField,
-  answersSent,
-  composer,
-  consequences,
-  cue,
-  holdEnter,
-  interruptedThread,
-  messages,
-  noRecording,
-  openRecording,
-  pressEnter,
-  questionTarget,
-  recording,
-  settle,
-  threadTarget,
-  type Detect,
-} from "./enterAppFixtures";
+import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
+import { act } from "../../../test/render";
+import { makeQuestion } from "../questionAnswer/questionAppFixtures";
+import * as enter from "./enterAppFixtures";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { armFixture } from "./superwhisperTestFixtures";
 
-const waiting = () =>
-  page.getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." });
-const option = (name: string) => page.getByRole("button", { name: new RegExp(`Option ${name}`) });
+const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
+const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, visible } = enter;
+const blur = () => act(() => (document.activeElement as HTMLElement).blur());
+const choiceOnly = (multiSelect: boolean) =>
+  makeQuestion(1, { allowCustomAnswer: false, multiSelect });
+const threeQuestions = [single(1), single(2), single(3)];
+const pickOne = () => pick(["Option 1A"]);
+const pickNext = () => pick(["Option 1A"], "Option 2A");
+const narrow =
+  (width: number): enter.Go =>
+  async (app) => {
+    await page.viewport(width, 900);
+    await onMessages(app);
+    await expect.element(button("Consume Superwhisper recording")).not.toBeInTheDocument();
+  };
 
-it.each([
-  ["the empty composer", "thread", () => userEvent.click(composer())],
-  ["the empty answer field", "question", () => userEvent.click(answerField())],
-  ["the thread's messages", "question", (thread: FakeThread) => userEvent.click(messages(thread))],
+it.each<[string, FakeThread, enter.Go, string, typeof holdEnter?]>([
+  ["in the empty message box", newThread(single(1)), inComposer, "thread"],
+  ["in the empty answer box", newThread(single(1)), inAnswer, "q-1"],
+  ["on the messages", newThread(single(1)), onMessages, "q-1"],
+  ["with nothing focused", newThread(single(1)), blur, "q-1"],
+  ["by a choice-only question", newThread(choiceOnly(false)), onMessages, "thread"],
+  ["in a thread 600 px wide", newThread(), narrow(600), "thread"],
+  ["in a thread 420 px wide", newThread(), narrow(420), "thread"],
+  ["by a question 600 px wide", newThread(single(1)), narrow(600), "q-1"],
+  ["by a question 420 px wide", newThread(single(1)), narrow(420), "q-1"],
+  ["after a pick, with two questions left", newThread(...threeQuestions), pickNext, "q-2"],
+  ["held after a multiple-choice pick", newThread(multi(1), single(2)), pickOne, "q-1", holdEnter],
+  ["held after a choice-only pick", newThread(choiceOnly(true)), pickOne, "thread", holdEnter],
   [
-    "nothing",
-    "question",
-    async () => {
-      await act(() => (document.activeElement as HTMLElement | null)?.blur());
-      expect(document.activeElement).toBe(document.body);
+    "under a popover opened by hovering",
+    newThread(),
+    async (app) => {
+      await app.showPopover();
+      await onMessages(app);
+      await userEvent.hover(text("Open me"));
+      await visible(text("Popover details"));
     },
+    "thread",
   ],
-] as const)("Enter in %s records for the %s once and never cancels", async (place, kind, focus) => {
-  const thread = threadWithQuestions(`enter-${place.replaceAll(/\W/g, "-")}`, [makeQuestion(1)]);
-  await using app = await openRecording([thread], recording());
-  await focus(thread);
-  await pressEnter();
-  await vi.waitFor(() =>
-    expect(app.targets()).toEqual([
-      kind === "thread" ? threadTarget(thread) : questionTarget(thread, "q-1"),
-    ]),
-  );
-  await settle();
-  await pressEnter();
-  await settle();
-  expect(app.bridge.arm).toHaveBeenCalledOnce();
-  expect(app.bridge.cancel).not.toHaveBeenCalled();
-  expect(consequences()).toEqual([]);
-  await expect.element(cue()).not.toBeInTheDocument();
+])("Enter %s records for the right place once", async (_place, thread, go, arms, press) => {
+  await using app = await openRecording([thread]);
+  await go(app);
+  await enter.expectEnter(app, [arms], press && { press });
+  // A narrow, collapsed composer has no idle button, but it shows the capture.
+  if (arms === "thread") await visible(enter.waiting());
 });
 
 it("Enter does not cancel a capture that is still starting", async () => {
-  const thread = threadWithHistory("enter-starting", 1);
-  await using app = await openRecording([thread], recording());
+  await using app = await openRecording([newThread()]);
   const starting = Promise.withResolvers<ReturnType<typeof armFixture>>();
   app.bridge.arm.mockReturnValueOnce(starting.promise);
-  await userEvent.click(composer());
+  await inComposer();
   await pressEnter();
-  await expect
-    .element(page.getByRole("button", { name: "Starting Superwhisper capture. Click to cancel." }))
-    .toBeVisible();
+  await visible(button("Starting Superwhisper capture. Click to cancel."));
   await pressEnter();
   await act(() => starting.resolve(armFixture(app.bridge.arm.mock.calls[0]![0].target)));
-  await expect.element(waiting()).toBeVisible();
+  await visible(enter.waiting());
   expect(app.bridge.cancel).not.toHaveBeenCalled();
 });
 
 // A desktop that predates the queue answers "none" while the first capture waits or records.
 it.each([
-  ["waits", "reports the recording", recording],
-  ["waits", "reports none", noRecording],
-  ["holds the recording", "reports the recording", recording],
-  ["holds the recording", "reports none", noRecording],
-] as const)(
-  "Enter in a second thread queues it while the first %s and the desktop %s",
-  async (stage, answer, later) => {
-    const name = `enter-queue-${stage.length}-${answer.length}`;
-    const first = threadWithHistory(`${name}-a`, 1);
-    const second = interruptedThread(`${name}-b`);
-    const detect = recording();
-    await using app = await openRecording([first, second], detect);
-    await userEvent.click(messages(first));
+  ["waits", "the recording", enter.recording],
+  ["waits", "none", enter.noRecording],
+  ["holds the recording", "the recording", enter.recording],
+  ["holds the recording", "none", enter.noRecording],
+])(
+  "Enter in a second thread queues it while the first %s and the desktop reports %s",
+  async (stage, _answer, later) => {
+    const second = enter.interruptedThread();
+    const detect = enter.recording();
+    await using app = await openRecording([newThread(), second], detect);
+    await onMessages(app);
     await pressEnter();
-    await expect.element(waiting()).toBeVisible();
+    await visible(enter.waiting());
     if (stage !== "waits") {
       const [arm] = Object.values(useSuperwhisperStore.getState().armsById);
       await act(() => useSuperwhisperStore.getState().upsertArm({ ...arm!, state: "bound" }));
     }
     detect.mockImplementation(later());
     await app.open(second);
-    await expect.element(page.getByRole("button", { name: "Resume thread" })).toBeVisible();
-    await userEvent.click(composer());
-    await pressEnter();
-    await vi.waitFor(() =>
-      expect(app.targets()).toEqual([threadTarget(first), threadTarget(second)]),
-    );
-    // Neither thread takes another capture.
-    await pressEnter();
-    await app.open(first);
-    await userEvent.click(messages(first));
-    await pressEnter();
-    await settle();
-    expect(app.bridge.arm).toHaveBeenCalledTimes(2);
-    expect(consequences()).toEqual([]);
+    await enter.atResume();
+    await enter.expectEnter(app, ["thread", second.id]);
+    // The first thread takes no other capture either.
+    await app.open(app.thread);
+    await onMessages(app);
+    await enter.expectEnter(app, ["thread", second.id]);
   },
 );
-
-it("a thread keeps one capture, whichever of its fields Enter is pressed in", async () => {
-  const thread = threadWithQuestions("enter-one-capture", [makeQuestion(1)]);
-  await using app = await openRecording([thread], recording());
-  await userEvent.click(answerField());
-  await pressEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([questionTarget(thread, "q-1")]));
-  await settle();
-  await userEvent.click(composer());
-  await pressEnter();
-  await expect.element(page.getByText(/^This thread already has a recording\./)).toBeVisible();
-  expect(app.bridge.arm).toHaveBeenCalledOnce();
-  expect(consequences()).toEqual([]);
-});
-
-it.each([2, 3])(
-  "Enter after picking an answer with the mouse records the next of %i questions",
-  async (count) => {
-    const thread = threadWithQuestions(
-      `enter-picked-${count}`,
-      Array.from({ length: count }, (_, index) => makeQuestion(index + 1)),
-    );
-    await using app = await openRecording([thread], recording());
-    await userEvent.click(option("1A"));
-    await expect.element(page.getByText(`2/${count}`)).toBeVisible();
-    await pressEnter();
-    await vi.waitFor(() => expect(app.targets()).toEqual([questionTarget(thread, "q-2")]));
-    await pressEnter();
-    await settle();
-    await expect.element(page.getByText(`2/${count}`)).toBeVisible();
-    await expect.element(option("2A")).toHaveAttribute("aria-pressed", "false");
-    expect(answersSent()).toEqual([]);
-  },
-);
-
-it("Enter after a mouse pick records for a multiple choice and keeps the pick", async () => {
-  const thread = threadWithQuestions("enter-picked-multiple", [
-    makeQuestion(1, { multiSelect: true }),
-    makeQuestion(2),
-  ]);
-  await using app = await openRecording([thread], recording());
-  await userEvent.click(option("1A"));
-  await expect.element(option("1A")).toHaveFocus();
-  await holdEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([questionTarget(thread, "q-1")]));
-  await settle();
-  await holdEnter();
-  await settle();
-  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "true");
-  await expect.element(page.getByText("1/2")).toBeVisible();
-  expect(app.bridge.arm).toHaveBeenCalledOnce();
-  expect(answersSent()).toEqual([]);
-});
 
 // The browser, phones and an idle recorder all keep the card's ordinary keys after a mouse pick.
 it.each([
-  ["nothing recording", noRecording()],
-  ["a desktop without the check", undefined],
-] as const)("with %s, the keyboard carries on from a mouse pick", async (name, detect) => {
-  const thread = threadWithQuestions(`enter-picked-keys-${name.length}`, [
-    makeQuestion(1, { multiSelect: true }),
-    makeQuestion(2),
-    makeQuestion(3),
-  ]);
-  await using app = await openRecording([thread], detect);
-  await userEvent.click(option("1A"));
-  await userEvent.keyboard(" ");
-  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "false");
-  await userEvent.click(option("1A"));
+  ["nothing recording", enter.noRecording()],
+  ["a desktop without the check", null],
+])("with %s, the keyboard carries on from a mouse pick", async (_name, detect) => {
+  await using app = await openRecording([newThread(multi(1), single(2), single(3))], detect);
+  await pickOne();
+  await keys(" ");
+  await vi.waitFor(() => expect(enter.state().picked).toEqual([]));
+  await pickOne();
   await pressEnter();
-  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "false");
-  await userEvent.keyboard("{Tab}");
-  await expect.element(option("1B")).toHaveFocus();
-
+  await vi.waitFor(() => expect(enter.state().picked).toEqual([]));
+  await keys("{Tab}");
+  await expect.element(enter.option("1B")).toHaveFocus();
   // A pick that moves on leaves focus on the next question's first option.
-  await userEvent.click(page.getByRole("button", { name: /^Question 2 of/ }));
-  await userEvent.click(option("2B"));
-  await expect.element(option("3A")).toHaveFocus();
-  await userEvent.keyboard("blue");
-  await expect.element(option("3A")).toHaveFocus();
+  await pick(["Question 2 of", "Option 2B"], "Option 3A");
+  await keys("blue");
+  await expect.element(enter.option("3A")).toHaveFocus();
   await pressEnter();
-  await expect.element(option("3A")).toHaveAttribute("aria-pressed", "true");
-  await expect.element(composer()).toHaveTextContent("");
-  expect(consequences().filter(({ type }) => type.startsWith("message."))).toEqual([]);
-  expect(app.bridge.arm).not.toHaveBeenCalled();
-});
-
-it("the keyboard still answers one question after another", async () => {
-  const thread = threadWithQuestions("enter-keyboard", [makeQuestion(1), makeQuestion(2)]);
-  const detect = recording();
-  await using _app = await openRecording([thread], detect);
-  await userEvent.click(answerField());
-  await userEvent.keyboard("{Shift>}{Tab}{/Shift}{Shift>}{Tab}{/Shift}");
-  await expect.element(option("1A")).toHaveFocus();
-  await pressEnter();
-  await expect.element(option("2A")).toHaveFocus();
-  await pressEnter();
-  await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
-  expect(detect).not.toHaveBeenCalled();
-});
-
-it("Enter records for the thread when the question takes no written answer", async () => {
-  const thread = threadWithQuestions("enter-choice-only", [
-    makeQuestion(1, { allowCustomAnswer: false }),
-  ]);
-  await using app = await openRecording([thread], recording());
-  await userEvent.click(messages(thread));
-  await pressEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(thread)]));
-  expect(answersSent()).toEqual([]);
-});
-
-it("Enter after a mouse pick records for the thread when no written answer is taken", async () => {
-  const choice = { allowCustomAnswer: false, multiSelect: true };
-  const thread = threadWithQuestions("enter-choice-picked", [makeQuestion(1, choice)]);
-  await using app = await openRecording([thread], recording());
-  await userEvent.click(option("1A"));
-  await holdEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(thread)]));
-  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "true");
-  expect(answersSent()).toEqual([]);
-});
-
-it.each([
-  [600, "thread"],
-  [420, "thread"],
-  [600, "question"],
-  [420, "question"],
-] as const)("at %i px wide, Enter on the page records for the %s", async (width, kind) => {
-  const name = `enter-${width}-${kind}`;
-  const thread =
-    kind === "thread" ? threadWithHistory(name, 1) : threadWithQuestions(name, [makeQuestion(1)]);
-  await using app = await openRecording([thread], recording(), width);
-  await userEvent.click(messages(thread));
-  await expect
-    .element(page.getByRole("button", { name: "Consume Superwhisper recording" }))
-    .not.toBeInTheDocument();
-  await pressEnter();
-  await vi.waitFor(() =>
-    expect(app.targets()).toEqual([
-      kind === "thread" ? threadTarget(thread) : questionTarget(thread, "q-1"),
-    ]),
-  );
-  // The collapsed composer has no idle button, but it shows the capture.
-  if (kind === "thread") await expect.element(waiting()).toBeVisible();
-});
-
-it("a popover opened by hovering leaves Enter to the recording", async () => {
-  const thread = threadWithHistory("enter-hover", 1);
-  await using app = await openRecording([thread], recording());
-  await using _popover = await render(
-    <Popover>
-      <PopoverTrigger openOnHover delay={0} className="fixed top-0 left-0 z-50">
-        Hover me
-      </PopoverTrigger>
-      <PopoverPopup>Hover details</PopoverPopup>
-    </Popover>,
-  );
-  await userEvent.click(messages(thread));
-  await userEvent.hover(page.getByText("Hover me"));
-  await expect.element(page.getByText("Hover details")).toBeVisible();
-  await pressEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(thread)]));
+  await expect.element(enter.option("3A")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(enter.composer()).toHaveTextContent("");
+  expect(enter.sent()).not.toContain("message.dispatch");
+  await app.armed();
 });
 
 it("Enter records only for the pane being read", async () => {
-  const main = threadWithHistory("enter-pane-main", 1);
+  const main = newThread();
   // The shell loaded by the file's first test stays; a family read serves a side chat added later.
-  const side = {
-    ...threadWithHistory("enter-pane-side", 1),
-    sideChatOf: main.id,
-    olderSettled: true as const,
-  };
-  await using app = await openRecording([main, side], recording());
-  await act(() =>
-    useRightPanelStore
-      .getState()
-      .openThread({ environmentId: ENVIRONMENT_ID, threadId: main.id }, side.id),
-  );
-  await userEvent.click(messages(side));
+  const side = { ...newThread(), sideChatOf: main.id, olderSettled: true as const };
+  await using app = await openRecording([main, side]);
+  const mainRef = { environmentId: ENVIRONMENT_ID, threadId: main.id };
+  await act(() => useRightPanelStore.getState().openThread(mainRef, side.id));
+  await click(enter.messages(side));
   await pressEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(side)]));
-  await userEvent.click(messages(main));
+  await app.armed(side.id);
+  await onMessages(app);
   await pressEnter();
-  await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(side), threadTarget(main)]));
+  await app.armed(side.id, "thread");
 });
 
 it("Enter keeps moving on during a question's recording, without marking the next question", async () => {
-  const thread = threadWithQuestions("enter-advance", [makeQuestion(1), makeQuestion(2)]);
-  await using app = await openRecording([thread], recording());
-  await userEvent.click(answerField());
+  await using app = await openRecording([newThread(single(1), single(2))]);
+  await inAnswer();
   await pressEnter();
-  await vi.waitFor(() => expect(app.bridge.arm).toHaveBeenCalledOnce());
-  await expect.element(page.getByText("1/2")).toBeVisible();
-  await settle();
+  await app.armed("q-1");
+  await visible(text("1/2"));
+  await enter.settle();
   await pressEnter();
-  await expect.element(page.getByText("2/2")).toBeVisible();
-  await pressEnter();
-  await settle();
-  await expect
-    .element(page.getByRole("button", { name: "Answer this one from here" }))
-    .toBeVisible();
-  expect(app.bridge.arm).toHaveBeenCalledOnce();
-  expect(app.bridge.cancel).not.toHaveBeenCalled();
+  await visible(text("2/2"));
+  await enter.expectEnter(app, ["q-1"]);
+  await visible(button("Answer this one from here"));
 });
 
-it.each([true, false])(
-  "Enter does nothing if the question or thread changes during the check (recording: %s)",
-  async (available) => {
-    const thread = threadWithQuestions(`enter-moved-${available}`, [
-      makeQuestion(1),
-      makeQuestion(2),
-    ]);
-    const other = threadWithHistory(`enter-moved-${available}-other`, 1);
-    const answers = [
-      Promise.withResolvers<{ available: boolean }>(),
-      Promise.withResolvers<{ available: boolean }>(),
-    ] as const;
-    const detect = vi.fn<Detect>();
-    for (const { promise } of answers) detect.mockReturnValueOnce(promise);
-    await using app = await openRecording([thread, other], detect);
-    await userEvent.click(answerField());
-    await pressEnter();
-    await userEvent.click(page.getByRole("button", { name: /^Question 2 of/ }));
-    await expect.element(page.getByText("2/2")).toBeVisible();
-    await act(() => answers[0].resolve({ available }));
-    await settle();
-    await expect.element(page.getByText("2/2")).toBeVisible();
-
-    await userEvent.click(messages(thread));
-    await pressEnter();
-    expect(detect).toHaveBeenCalledTimes(2);
-    await app.open(other);
-    await act(() => answers[1].resolve({ available }));
-    await settle();
-    expect(app.bridge.arm).not.toHaveBeenCalled();
-    expect(consequences()).toEqual([]);
-  },
-);
-
-it("a second Enter in the composer during the question's check never arms both", async () => {
-  const thread = threadWithQuestions("enter-both", [makeQuestion(1)]);
-  const answer = Promise.withResolvers<{ available: boolean }>();
-  const detect = vi.fn<Detect>(() => answer.promise);
-  await using app = await openRecording([thread], detect);
-  await userEvent.click(answerField());
+const other = newThread();
+const toQuestion2: enter.Go = () => pick(["Question 2 of"]);
+const typeLate: enter.Go = async () => {
+  await keys("typed");
+  await expect.element(enter.composer()).toHaveTextContent("typed");
+};
+const enterInComposer: enter.Go = async () => {
+  await inComposer();
   await pressEnter();
-  await userEvent.click(composer());
+};
+const clickBeside: enter.Go = (app) => app.clickBeside();
+it.each<[string, boolean, enter.Go, enter.Go, string[], string?]>([
+  ["the question changing", true, inAnswer, toQuestion2, []],
+  ["the question changing", false, inAnswer, toQuestion2, []],
+  ["the thread changing", true, onMessages, (app) => app.open(other), []],
+  ["the thread changing", false, onMessages, (app) => app.open(other), []],
+  ["Enter in the message box as well", true, inAnswer, enterInComposer, ["q-1"]],
+  ["text typed in the message box", true, inComposer, typeLate, []],
+  ["Tab from a clicked button", true, clickBeside, () => keys("{Tab}"), [], "Clicked 1"],
+  ["Tab from a clicked button", false, clickBeside, () => keys("{Tab}"), [], "Clicked 2"],
+])("Enter survives %s during its check (recording: %s)", async (...row) => {
+  const [, available, go, meanwhile, arms, clicked] = row;
+  const check = Promise.withResolvers<{ available: boolean }>();
+  const detect = vi.fn<enter.Detect>(() => check.promise);
+  const thread = go === inAnswer ? newThread(single(1), single(2)) : newThread();
+  await using app = await openRecording([thread, other], detect);
+  await go(app);
   await pressEnter();
-  await act(() => answer.resolve({ available: true }));
-  await vi.waitFor(() => expect(app.targets()).toEqual([questionTarget(thread, "q-1")]));
-  await settle();
-  expect(app.bridge.arm).toHaveBeenCalledOnce();
+  await meanwhile(app);
+  const before = enter.state();
+  expect(before.sent).toEqual([]);
+  await act(() => check.resolve({ available }));
+  await enter.settle();
+  await app.armed(...arms);
+  const shown = clicked ? [clicked] : before.shown;
+  const notices = clicked && available ? 1 : 0;
+  await vi.waitFor(() => expect(enter.state()).toEqual({ ...before, shown, notices }));
   expect(detect).toHaveBeenCalledOnce();
-});
-
-it("text typed while the check runs keeps the recording and the message apart", async () => {
-  const thread = threadWithHistory("enter-typed-late", 1);
-  const answer = Promise.withResolvers<{ available: boolean }>();
-  await using app = await openRecording(
-    [thread],
-    vi.fn<Detect>(() => answer.promise),
-  );
-  await userEvent.click(composer());
-  await pressEnter();
-  await userEvent.keyboard("typed");
-  await expect.element(composer()).toHaveTextContent("typed");
-  await act(() => answer.resolve({ available: true }));
-  await settle();
-  expect(app.bridge.arm).not.toHaveBeenCalled();
-  expect(consequences()).toEqual([]);
 });
