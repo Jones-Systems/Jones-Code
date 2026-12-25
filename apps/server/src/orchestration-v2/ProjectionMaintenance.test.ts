@@ -10,6 +10,7 @@ import {
   PlanId,
   ProjectId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -347,6 +348,89 @@ it.effect.each([false, true])(
           stored.event.type === "subagent.updated" ? stored.event.payload.prompt : null,
         ),
         ["Review prompt A. ".repeat(40)],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([false, true])(
+  "steers a queued message at a tool boundary (mode change pruned=%s)",
+  (pruned) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:pruned-mode");
+      const thread = makeThread(threadId, now);
+      const [activeRunId, queuedRunId] = [RunId.make("run:active"), RunId.make("run:queued")];
+      const node = makeNode(threadId, NodeId.make("node:tool"), now, {
+        runId: activeRunId,
+        kind: "tool_call",
+        status: "completed",
+        providerThreadId: ProviderThreadId.make("provider-thread"),
+        providerTurnId: ProviderTurnId.make("provider-turn"),
+        nativeItemRef: { driver: providerDriver, nativeId: "tool", strength: "strong" },
+      });
+      const commit = (name: string, events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+        sink.commitCommand({
+          commandId: CommandId.make(`command:${name}`),
+          commandType: "message.dispatch",
+          threadId,
+          acceptedAt: now,
+          effects: [],
+          events,
+        });
+      yield* sink.write({
+        events: [threadCreated({ ...thread, runtimeMode: "approval-required" }, now)],
+      });
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:mode-change"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: thread,
+          },
+          itemEvent(threadId, now, itemSpecs[0], 0),
+        ],
+      });
+      yield* maintenance.pruneEventStore();
+      if (pruned) yield* TestClock.adjust("1 day");
+      yield* maintenance.pruneEventStore();
+      yield* commit("active", [
+        runEvent(
+          "event:active",
+          "run.created",
+          makeRun(threadId, activeRunId, now, { status: "running" }),
+        ),
+      ]);
+      const message = makeMessage(threadId, MessageId.make("message:queued"), now, {
+        runId: queuedRunId,
+      });
+      yield* commit("queued", [
+        runEvent(
+          "event:queued",
+          "run.created",
+          makeRun(threadId, queuedRunId, now, {
+            ordinal: 2,
+            status: "queued",
+            userMessageId: message.id,
+            queuedToolBoundaryEligible: true,
+          }),
+        ),
+        messageUpdatedEvent("event:message", message),
+      ]);
+      const [boundary] = yield* sink.write({ events: [nodeUpdatedEvent("event:tool", node)] });
+      assert.isTrue(
+        yield* sink.canPromoteQueuedAtToolBoundary({
+          threadId,
+          activeRunId,
+          queuedRunId,
+          messageId: message.id,
+          boundary: boundary!,
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+        }),
       );
     }).pipe(Effect.provide(layerTest)),
 );

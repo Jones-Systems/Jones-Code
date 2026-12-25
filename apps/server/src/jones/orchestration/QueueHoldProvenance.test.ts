@@ -1,3 +1,4 @@
+import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 import {
   CommandId,
@@ -19,7 +20,13 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
-import { classifyAutomaticQueueHolds } from "./QueueHoldProvenance.ts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { RecordedEventJson } from "../../orchestration-v2/RecordedTypes.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { insertTestEvent } from "../persistence/prunedEventLog.testkit.ts";
+import { classifyAutomaticQueueHolds, readAutomaticQueueHolds } from "./QueueHoldProvenance.ts";
 
 const now = DateTime.makeUnsafe(0);
 const threadId = ThreadId.make("provenance");
@@ -178,7 +185,53 @@ const eligible = (
   }),
 ];
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const encodeEvent = Schema.encodeSync(RecordedEventJson);
+
 describe("automatic queue hold recorded provenance", () => {
+  effectIt.effect.each([0, 4096])("reads the proof past %s unrelated tool calls", (toolCalls) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const f = fixture();
+      for (const { sequence, commandId, event } of f.events)
+        yield* insertTestEvent({
+          sequence: sequence * 100,
+          eventId: event.id,
+          streamId: threadId,
+          type: event.type,
+          commandId,
+          payload: encodeEvent(event).payload,
+        });
+      yield* sql`INSERT INTO orchestration_command_receipts
+        (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status)
+        VALUES ('queue', 'thread', ${threadId}, 'message.dispatch', '2026-11-01T00:00:00.000Z', 3000, 'accepted')`;
+      const tool = encodeEvent({
+        ...f.events[3]!.event,
+        payload: {
+          ...f.events[3]!.event.payload,
+          type: "command_execution",
+          status: "completed",
+          input: "ls",
+        },
+      } as OrchestrationV2DomainEvent).payload;
+      yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${toolCalls})
+        INSERT INTO orchestration_events (sequence, event_id, aggregate_kind, stream_id, stream_version,
+          event_type, occurred_at, actor_kind, payload_json, metadata_json, application_event_version)
+        SELECT 10000 + i, 'tool:' || i, 'thread', ${threadId}, 1000 + i, 'turn-item.updated',
+          '2026-11-01T00:00:00.000Z', 'provider', ${encodeJson(tool)}, '{}', 2 FROM n WHERE ${toolCalls} > 0`;
+      const completion = f.events.at(-1)!;
+      const released = yield* readAutomaticQueueHolds(sql, {
+        threadId,
+        candidates: [f.held],
+        recovery: {
+          type: "completion",
+          stored: { ...completion, sequence: completion.sequence * 100 },
+          current: f.recovery,
+        },
+      });
+      expect([...released]).toEqual([f.queued.id]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
   it("proves automatic recovery with equal timestamps using exact execution and event sequence", () => {
     const f = fixture();
     expect(eligible(f)).toEqual([f.queued.id]);
