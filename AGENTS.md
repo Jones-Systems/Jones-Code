@@ -91,6 +91,10 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
   and delegate the execution lane with an explicit `target.environmentId`
   (Mac mini first, then VPS or Test Server), or push focused changes and let
   GitHub CI verify.
+- Lint with `vp exec effect-tsgo vp lint <files>`; plain `vp lint` stops with
+  `Unknown plugin: 'effecttsgo'`. If `vp` is not on PATH, use
+  `node_modules/.bin/vp` of an installed worktree;
+  `node scripts/setup-worktree.ts` prints one.
 - These instructions do not authorize credential access, shared route changes,
   process termination outside the task, privileged operations, release, or
   deployment. Ordinary PR publication and merge follow the contract below.

@@ -488,6 +488,18 @@ Explicit `bindToCurrentThread: true` without a caller thread in that project
 is rejected. Pausing uses `schedule_task` with `scheduledTaskId` and `enabled: false`;
 deletion is permanent.
 
+`gateScript` is a shell command the server runs before each timed run. The agent
+starts only when it exits 0, so a check that finds nothing uses no model. It
+runs in the bound thread's folder, or the project folder for a task that starts
+new threads. Omitting it on an edit keeps the stored command and `null` removes
+it; `enabled` in the same call takes effect in the same save. **Run now** skips
+the gate, and a webhook task cannot have one. After the gate stops a run,
+`list_scheduled_tasks` reports `Gate script did not pass.` in `lastRunError`
+while `lastRunAt` and `runCount` stay unchanged. A task that has not come due
+has a null `lastRunError`. Setting or clearing a gate needs a caller with full
+access in default mode. A linked environment that predates the field is refused
+before anything is saved.
+
 Agents need explicit owner approval for each create, edit, pause, resume, or
 delete. A direct request specifying the task and change supplies that approval.
 When the owner has asked for a proposal or the change is ambiguous, resolve the

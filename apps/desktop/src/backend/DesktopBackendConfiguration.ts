@@ -33,7 +33,6 @@ import {
   refreshBackendPort,
 } from "../jones/backendSupervision/backendPort.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
-import { resolveJonesColdBackendPermit } from "../jones/updates/jonesColdBackendCustody.ts";
 
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopCliShim from "../app/DesktopCliShim.ts";
@@ -585,9 +584,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       ...buildObservabilityFragment(input.observabilitySettings),
     };
 
-    const jonesColdBackendPermit = resolveJonesColdBackendPermit();
     return {
-      ...(jonesColdBackendPermit === undefined ? {} : { jonesColdBackendPermit }),
       ...(jonesDesktopOwner === undefined ? {} : { jonesDesktopOwner }),
       executablePath: process.execPath,
       // Packaged builds have a separate cache; --require prevents cache settings leaking to provider subprocesses.

@@ -33,7 +33,6 @@ import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
-import { wordCiTraceCommand } from "./src/jones/wordCiTrace";
 import { installRehearsalCommand } from "./src/jones/installStatus/fleetRehearsalCommand";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
@@ -209,7 +208,6 @@ const browserTestProject = {
       ],
       screenshotFailures: false,
       commands: {
-        wordCiTrace: wordCiTraceCommand,
         // Jones: the Install status UI rehearsal drives the L1 fleet in this Node process.
         installRehearsal: installRehearsalCommand,
         // Playwright's mouse outlives each test, so whatever mounts under its last

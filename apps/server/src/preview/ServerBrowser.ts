@@ -80,7 +80,14 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import type { CDPSession, Download, FileChooser, Frame, Page } from "playwright-core";
+import type {
+  BrowserContext,
+  CDPSession,
+  Download,
+  FileChooser,
+  Frame,
+  Page,
+} from "playwright-core";
 
 import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -106,7 +113,16 @@ import { rawAsset } from "../rawAsset.ts";
 type ServerBrowserContextsLike = Pick<
   ServerBrowserContexts,
   "contextFor" | "scratchPage" | "connectDesktopPage" | "clearProfile" | "close"
->;
+> & {
+  /** Names the browser that holds a context, for people. */
+  readonly engineLabel?: (context: BrowserContext) => string | undefined;
+  /** Reports a new page whose first frame this browser leaves out of a running screencast. */
+  readonly onFirstPaint?: (
+    context: BrowserContext,
+    cdp: CDPSession,
+    refresh: () => void,
+  ) => Promise<void>;
+};
 
 interface ServerBrowserContextsFactory {
   readonly create: (
@@ -1282,6 +1298,18 @@ const make = Effect.gen(function* () {
         isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
       ));
     if (isolatedContext) opened.push(() => context.close());
+    const engineLabel = desktop ? undefined : contexts.engineLabel?.(context);
+    if (engineLabel !== undefined) {
+      await runPromise(
+        manager
+          .markHeadless({
+            threadId: ThreadId.make(snapshot.threadId),
+            tabId: snapshot.tabId,
+            engineLabel,
+          })
+          .pipe(Effect.ignore),
+      );
+    }
     if (adopted?.page.isClosed()) throw new Error("The popup closed before it opened.");
     const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
     if (!desktop) opened.push(() => page.close());
@@ -1385,6 +1413,12 @@ const make = Effect.gen(function* () {
       if (name === TITLE_BINDING) return titleChanged(tab, executionContextId);
     });
     if (!desktop) {
+      await contexts.onFirstPaint?.(context, cdp, () => {
+        for (const viewer of tab.viewers) void viewer.resume();
+        if (!tab.recording) return;
+        void setRecordingScreencast(tab, tab.recording, true);
+        void setRecordingScreencast(tab, tab.recording, false);
+      });
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     }
     await applyRendering(tab, snapshot);

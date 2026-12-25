@@ -302,7 +302,13 @@ it.effect("starts a timed run only after its gate script exits 0", () =>
         Stream.runHead,
       );
       expect(yield* Deferred.isDone(launched)).toBe(false);
-      expect((yield* service.list()).tasks[0]?.lastRunStatus).toBe("never");
+      // The recorded reason separates a skipped run from a task that has not come due.
+      expect((yield* service.list()).tasks[0]).toMatchObject({
+        lastRunStatus: "never",
+        lastRunAt: null,
+        lastRunError: "Gate script did not pass.",
+        runCount: 0,
+      });
 
       yield* Ref.set(gateExit, 0);
       yield* TestClock.adjust("60 seconds");

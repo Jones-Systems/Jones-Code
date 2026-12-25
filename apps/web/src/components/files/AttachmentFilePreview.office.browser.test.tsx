@@ -1,8 +1,6 @@
 import { render, stubGlobal, type Screen, act } from "../../../test/render";
-import { expect, it, onTestFinished, vi } from "vite-plus/test";
-import { commands } from "vite-plus/test/browser";
+import { expect, it, vi } from "vite-plus/test";
 import { wordOpenTraceWorkerName } from "~/jones/filePreview/wordOpenTrace";
-import type { WordWorkerEvidence } from "~/jones/wordCiTrace";
 import "~/index.css";
 
 const { refresh, assetUrlState } = vi.hoisted(() => ({
@@ -457,15 +455,6 @@ it.each([60, 100])(
         wordEngineFixture.actual = previousEngine;
       },
     };
-    const capture: WordWorkerEvidence = { marks: [], disposed: false, capped: false };
-    if (pages === 100) {
-      onTestFinished(async (context) => {
-        Object.assign(context.task.meta, {
-          jonesWordCiTrace: await commands.wordCiTrace("finish", capture),
-        });
-      });
-      await commands.wordCiTrace("start");
-    }
     // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Diagnostic-only clock origin; does not control pass/fail or waits.
     const testStartedAt = performance.now();
     // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Diagnostic-only timestamps correlate browser and worker events; assertions and timeouts remain unchanged.
@@ -477,7 +466,6 @@ it.each([60, 100])(
     };
     using _trace = {
       [Symbol.dispose]() {
-        capture.disposed = true;
         console.info("Word CI timing", JSON.stringify({ pages, workerTrace }));
       },
     };
@@ -496,16 +484,6 @@ it.each([60, 100])(
           record({ worker: name, event: "started" });
           this.addEventListener("message", (event) => {
             const data = event.data;
-            if (pages === 100 && data?.type === "jones-word-open-phase") {
-              if (capture.marks.length < 128) {
-                capture.marks.push({
-                  worker: name,
-                  traceId: data.traceId,
-                  mark: data.mark,
-                  phase: data.phase,
-                });
-              } else capture.capped = true;
-            }
             record({
               worker: name,
               event: "reply",

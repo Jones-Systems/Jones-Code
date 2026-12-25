@@ -112,8 +112,8 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
     ["packages/provider-testing/src/TestProviderHost.ts", ["@t3tools/evals"]],
     // apps/mobile/app.config.test.ts
     ["apps/web/public/.well-known/assetlinks.json", ["test_mobile"]],
-    // apps/desktop/src/jones/updates/jonesColdBackendCustody.testFixtures.ts
-    ["scripts/jones/updates/native-fixture-support.mjs", ["test_desktop", "test_server"]],
+    // apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts
+    ["scripts/jones/updates/paired-executor-fixture.mjs", ["test_desktop", "test_server"]],
     // apps/server/vite.config.ts
     ["scripts/jones/serverParallelism/seaAssets.ts", ["test_server"]],
     // apps/server/src/jones/importedHistory/ApplicationBirth.test.ts

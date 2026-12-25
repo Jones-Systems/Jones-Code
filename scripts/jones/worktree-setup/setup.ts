@@ -24,6 +24,62 @@ const RELEASE_AGE_ADVICE = [
   `Cause: a locked package version is younger than this host's pnpm minimumReleaseAge (${RELEASE_AGE_CODE}). pnpm lists only the first few.`,
   "Fix: run `node scripts/jones/ci/release-age.mjs --all` to list every such version, then land them as exact entries in pnpm-workspace.yaml minimumReleaseAgeExclude through a pull request (`--all --write` regenerates the block). Leave the host pnpm policy alone.",
 ].join("\n");
+
+/** Say how to reach `vp` and `pnpm` when PATH lacks them; undefined when both resolve. */
+export function toolPathAdvice(
+  worktree: string,
+  projectRoot: string | undefined,
+  { searchPath = process.env.PATH ?? "", home = NodeOS.homedir() } = {},
+): string | undefined {
+  const holds = (directory: string, tool: string) =>
+    ["", ".cmd", ".exe"].some((suffix) =>
+      NodeFS.existsSync(NodePath.join(directory, `${tool}${suffix}`)),
+    );
+  const missing = (tool: string) =>
+    !searchPath.split(NodePath.delimiter).some((entry) => entry !== "" && holds(entry, tool));
+  const absent = ["vp", "pnpm"].filter(missing);
+  if (absent.length === 0) return undefined;
+  const directories: Record<string, string | undefined> = {};
+  if (absent.includes("vp")) {
+    // An agent host may have no global vp; then only installed checkouts carry one.
+    const parent = NodePath.dirname(worktree);
+    const siblings = NodeFS.readdirSync(parent).sort();
+    directories.vp = [
+      worktree,
+      ...(projectRoot ? [projectRoot] : []),
+      ...siblings.map((name) => NodePath.join(parent, name)),
+    ]
+      .map((checkout) => NodePath.join(checkout, "node_modules", ".bin"))
+      .find((directory) => holds(directory, "vp"));
+  }
+  if (absent.includes("pnpm")) {
+    const manifest = NodePath.join(worktree, "package.json");
+    const version = NodeFS.existsSync(manifest)
+      ? /"packageManager":\s*"pnpm@([^"+]+)/.exec(NodeFS.readFileSync(manifest, "utf8"))?.[1]
+      : undefined;
+    // Vite+ downloads the pinned pnpm to one of these. A checkout's own vp needs it for `vp i`.
+    if (version)
+      directories.pnpm = [
+        NodePath.join(home, ".local", "share", "vite-plus"),
+        NodePath.join(home, ".vite-plus"),
+      ]
+        .map((data) => NodePath.join(data, "package_manager", "pnpm", version, "pnpm", "bin"))
+        .find((directory) => holds(directory, "pnpm"));
+  }
+  const found = absent.flatMap((tool) => directories[tool] ?? []);
+  const unknown = absent.filter((tool) => !directories[tool]);
+  const lines = [`Not on PATH: ${absent.join(", ")}.`];
+  if (found.length > 0)
+    lines.push(
+      `For this shell only: export PATH=${found.map((directory) => JSON.stringify(directory)).join(":")}:"$PATH"`,
+    );
+  if (unknown.length > 0)
+    lines.push(
+      `No copy found of: ${unknown.join(", ")}. Install vp as README.md#install-vp describes; it manages pnpm.`,
+    );
+  return lines.join("\n");
+}
+
 type Options = { install: boolean; warm: boolean; reserve: bigint; peak: bigint };
 type Runner = (
   command: string,
@@ -213,6 +269,8 @@ type LifecycleDependencies = {
   stderr: Pick<NodeJS.WriteStream, "write">;
   /** Test seam for the optional completion sink; production uses its bounded default. */
   record?: typeof recordCompletion;
+  /** Test seam; production reads this process's PATH and home. */
+  toolAdvice?: typeof toolPathAdvice;
 };
 
 export async function runSetupWorktree(
@@ -253,6 +311,13 @@ export async function runSetupWorktree(
   } catch {
     dependencies.report("Setup finalization marker unavailable.");
   }
+  let toolAdvice: string | undefined;
+  try {
+    toolAdvice = (dependencies.toolAdvice ?? toolPathAdvice)(worktree, projectRoot);
+  } catch {
+    // Advice is optional; an unreadable neighbor directory must not fail setup.
+  }
+  if (toolAdvice) dependencies.report(toolAdvice);
   let failureDetail = "";
   let unknownClosure = false;
   const abortController = new AbortController();
@@ -330,6 +395,8 @@ export async function runSetupWorktree(
               ? (spawnError.stack ?? String(spawnError))
               : [
                   ...(releaseAgeViolation ? [RELEASE_AGE_ADVICE, ""] : []),
+                  // 127 is the shell's "command not found".
+                  ...(code === 127 && toolAdvice ? [toolAdvice, ""] : []),
                   output.trimEnd().split("\n").slice(-30).join("\n"),
                 ].join("\n");
           return code || 1;
