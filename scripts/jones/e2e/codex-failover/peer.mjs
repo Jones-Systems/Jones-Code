@@ -796,6 +796,7 @@ const handle = ({ id, method, params = {} }) => {
       finish("completed");
       return refuse();
     }
+    if (options["--steer"]) throw new Error("Unsupported synthetic steer answer");
     // Accepted, and never read before the turn ends.
     return respond({ turnId: active.id });
   }
