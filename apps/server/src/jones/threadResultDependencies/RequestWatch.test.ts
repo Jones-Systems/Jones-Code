@@ -125,6 +125,46 @@ it.effect(
     }).pipe(Effect.provide(layer())),
 );
 
+it.effect("a receiver event stream that fails ends the wait instead of silencing it", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const core = yield* Orchestrator.OrchestratorV2;
+    const watch = yield* Watch.RequestWatch.pipe(
+      Effect.provide(
+        Watch.layer.pipe(
+          Layer.provide(
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              ...core,
+              streamStoredEventsFrom: () =>
+                Stream.fail(
+                  new Orchestrator.OrchestratorDomainEventStreamError({ cause: "overflow" }),
+                ),
+            }),
+          ),
+        ),
+      ),
+    );
+    const input = yield* f.send("stream-loss");
+    const initial = yield* watch.observe({
+      originEnvironmentId: "local",
+      operationId: input.operationId,
+      timeoutMs: 0,
+    });
+    const waiting = yield* watch
+      .observe({
+        originEnvironmentId: "local",
+        operationId: input.operationId,
+        afterToken: initial.token,
+        timeoutMs: Infinity,
+      })
+      .pipe(Effect.exit, Effect.timeoutOption(60_000), Effect.forkScoped);
+    for (let i = 0; i < 200; i++) yield* Effect.yieldNow;
+    yield* TestClock.adjust(60_000);
+    const exit = yield* Fiber.join(waiting);
+    assert.isTrue(exit._tag === "Some" && Exit.isFailure(exit.value), "the wait still hangs");
+  }).pipe(Effect.provide(layer())),
+);
+
 it.effect(
   "active to pending continuation to eventless decline is observed without treating either as an answer",
   () =>

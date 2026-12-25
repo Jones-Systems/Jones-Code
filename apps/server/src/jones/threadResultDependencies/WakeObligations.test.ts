@@ -447,6 +447,43 @@ it.effect("an accepted start releases a held wake after its first read fails", (
   }).pipe(Effect.provide(Fixture.layer)),
 );
 
+it.effect("a restart finishes a hold that a start armed before the server stopped", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const wake = yield* admit(f);
+    yield* wake.refuse();
+    // The accepted start commits, then the server stops before the reactor sees it.
+    yield* witness(f, wake);
+    const wakeHold = f.store
+      .get(wake.dependency.dependencyId)
+      .pipe(Effect.map((dependency) => dependency?.wakeHold));
+    assert.equal(yield* wakeHold, "armed");
+    const dispatched: string[] = [];
+    const ports = Layer.mergeAll(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        ...unusedCorePorts(),
+        acquireDomainEvents: Effect.succeed(Stream.never),
+        dispatch: (command) =>
+          Effect.sync(() => dispatched.push(command.type)).pipe(Effect.andThen(Effect.never)),
+        finalizeDelegatedTask: () => Effect.void,
+      }),
+      Layer.mock(Watch.RequestWatch)({ observe: () => Effect.never }),
+      Layer.mock(Forwarding.PeerForwarding)({ call: () => Effect.never }),
+      Layer.mock(PeerLinks.PeerLinks)({}),
+      Layer.succeed(Probe.Probe, { open: () => Effect.succeed(true) }),
+      NodeCrypto.layer,
+    );
+    yield* Effect.gen(function* () {
+      yield* (yield* Reactor.DependencyReactor).start();
+      for (let i = 0; i < 300; i++) yield* Effect.yieldNow;
+      yield* TestClock.adjust(120_000);
+      for (let i = 0; i < 300; i++) yield* Effect.yieldNow;
+      assert.equal(yield* wakeHold, "consumed");
+      assert.deepEqual(dispatched, ["message.dispatch"]);
+    }).pipe(Effect.provide(Reactor.layer.pipe(Layer.provide(ports))));
+  }).pipe(Effect.provide(Fixture.layer)),
+);
+
 it.effect(
   "queued wake request survives prune before classification without relying on a binding",
   () =>

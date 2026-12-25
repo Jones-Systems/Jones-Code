@@ -503,6 +503,8 @@ describe("scheduled dispatch reliability", () => {
             // No run happened, and the recurring task waits for its normal next run.
             assert.equal(recurringRow?.runCount, 0);
             assert.isTrue(Date.parse(recurringRow?.nextRunAt ?? "") > now);
+            // It keeps the cadence of the slot that failed, not of the late scan that found it.
+            assert.equal(recurringRow?.nextRunAt, iso(BASE + 120_000));
 
             const onceRow = yield* find(service, once.id);
             assert.equal(onceRow?.lastRunStatus, "failed");
