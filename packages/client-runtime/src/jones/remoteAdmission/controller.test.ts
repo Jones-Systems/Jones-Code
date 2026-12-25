@@ -782,3 +782,65 @@ it.each([
   expect(result).toMatchObject({ matched: denied, succeeded: denied, incomplete: true });
   expect(client.mutate).toHaveBeenCalledTimes(denied);
 });
+
+it("reads the opened older pages again on every feed refresh instead of dropping them", async () => {
+  let records = ["a", "b", "c", "d", "e", "f"].map((id) => heldItem(id));
+  let revision = "revision-1";
+  let policyRevision = "receiver-policy";
+  let unreadable = "";
+  const polls: PromiseWithResolvers<ChangeBatch>[] = [];
+  const client = clientOf({
+    page: async (_view, cursor) => {
+      if (cursor && cursor === unreadable) throw new Error("connection lost");
+      const start = Number(cursor ?? 0);
+      const nextCursor = start + 2 < records.length ? String(start + 2) : null;
+      const page = { ...pageOf(records.slice(start, start + 2)), nextCursor };
+      return { ...page, revision, policyRevision };
+    },
+    changes: (after, signal) => {
+      const poll = Promise.withResolvers<ChangeBatch>();
+      polls.push(poll);
+      return Promise.race([poll.promise, untilAborted(after, signal)]);
+    },
+  });
+  const controller = createReviewController(client);
+  await controller.load();
+  const feed = controller.watchResults();
+  const refresh = async () => {
+    const count = polls.length;
+    polls.at(-1)!.resolve({ cursor: "head", revision, results: [] });
+    await vi.waitFor(() => expect(polls).toHaveLength(count + 1));
+    return controller.getSnapshot();
+  };
+  const listed = () => controller.getSnapshot().page!.records.map((entry) => entry.record.id);
+  try {
+    await vi.waitFor(() => expect(polls).toHaveLength(1));
+    await controller.load("current", true);
+    expect(listed()).toEqual(["a", "b", "c", "d"]);
+
+    // The evaluator settings and derived evidence change without a new history revision.
+    policyRevision = "new-policy";
+    records = records.map((entry) => ({ ...entry, canRecheck: true }));
+    const state = await refresh();
+    expect(listed()).toEqual(["a", "b", "c", "d"]);
+    expect(state.page!.records.every((entry) => entry.canRecheck)).toBe(true);
+    expect(state.policyRevision).toBe("new-policy");
+    expect(state.page!.nextCursor).toBe("4");
+    expect(state.incoming.map((entry) => entry.record.id)).toEqual(["a", "b"]);
+
+    // A request decided on another device leaves the list.
+    revision = "revision-2";
+    records = records.filter((entry) => entry.record.id !== "c");
+    await refresh();
+    expect(listed()).toEqual(["a", "b", "d", "e"]);
+
+    // Older requests that cannot be read again are not shown as current.
+    unreadable = "2";
+    await refresh();
+    expect(listed()).toEqual(["a", "b"]);
+    expect(controller.getSnapshot().page!.nextCursor).toBe("2");
+  } finally {
+    controller.stopResults();
+    await feed;
+  }
+});

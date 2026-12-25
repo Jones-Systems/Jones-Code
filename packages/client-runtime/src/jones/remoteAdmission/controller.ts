@@ -494,6 +494,25 @@ export function createReviewController(
       persistAttention();
     }
   };
+  /**
+   * Reads the older pages that were open again, so a refresh neither drops them nor leaves them
+   * outdated. A page that fails or belongs to a newer history keeps only the first page.
+   */
+  const rereadOlder = async (view: View, first: Page, opened: Page): Promise<Page> => {
+    const size = (page: Page) => page.records.length + page.access.length;
+    const ordinal = readOrdinal;
+    let page = first;
+    while (page.nextCursor && size(page) < size(opened) && ordinal === readOrdinal) {
+      const next = await client.page(view, page.nextCursor).catch(() => null);
+      if (next?.revision !== first.revision || next.nextCursor === page.nextCursor) return first;
+      page = {
+        ...next,
+        records: [...page.records, ...next.records],
+        access: [...page.access, ...next.access],
+      };
+    }
+    return page;
+  };
   const load = async (view = state.view, older = false) => {
     if (state.pending.size > 0 || policyWriting) return;
     const previous = state.view === view ? state.page : null;
@@ -506,10 +525,11 @@ export function createReviewController(
       if (ordinal !== readOrdinal || epoch !== mutationEpoch) return;
       observeCapabilities(capabilities);
       if (!capabilities.canDecide) return;
-      const page = await client.page(
+      const first = await client.page(
         view,
         older && previous?.nextCursor ? previous.nextCursor : undefined,
       );
+      const page = older || !previous ? first : await rereadOlder(view, first, previous);
       if (ordinal !== readOrdinal || epoch !== mutationEpoch) return;
       if (older && previous && previous.revision !== page.revision) {
         publish({ error: "Request history changed. Refresh to load a consistent page." });
@@ -564,7 +584,9 @@ export function createReviewController(
         currentHeldCount: page.counts.currentHeldAdmissions,
         ...(view === "current" && !older
           ? {
-              incoming: observed.filter((item) => !item.blocked && item.record.status === "held"),
+              incoming: observed
+                .slice(0, first.records.length)
+                .filter((item) => !item.blocked && item.record.status === "held"),
             }
           : {}),
       });
