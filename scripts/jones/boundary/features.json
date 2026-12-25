@@ -252,6 +252,7 @@
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
         "packages/contracts/src/settings.test.ts",
         "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
+        "apps/web/src/jones/pendingSends/steerHandoff.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/web/src/jones/dispatcher/useDispatcherHosts.browser.test.tsx",
@@ -264,6 +265,8 @@
         "packages/shared/src/toolOutput.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
+        "packages/client-runtime/src/jones/messageOrigins.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
@@ -520,6 +523,7 @@
         "apps/mobile/src/reactCompilerCoverage.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
@@ -4047,6 +4051,7 @@
         "packages/shared/src/jones/sqliteReaders/checkpoint.test.ts",
         "packages/shared/src/jones/sqliteReaders/lifecycle.test.ts",
         "packages/shared/src/jones/sqliteReaders/outsideReader.test.ts",
+        "packages/shared/src/jones/sqliteLostTransaction.test.ts",
         "packages/shared/src/nodeSqliteClient.test.ts",
         "scripts/jones/ci/server-parallel-observer-control.node-test.mjs",
         "scripts/jones/serverParallelism/buildIdentity.node-test.mjs",
@@ -4551,7 +4556,7 @@
     {
       "id": "active-workspace-handoff",
       "tests": ["apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts"],
-      "scope": "A workspace metadata change records the existing run.interrupt before detaching a live session owned by a running run. Handoff interruption requires a live session at planning and control; its existing session-release permit remains held through confirmed native control and durable settlement. A genuine stream failure that removes the session before planning or control retains failure settlement and the provider_failure queue hold. Explicit Stop and subagent control retain their existing behavior. These shared-file hooks use existing private orchestrator, effect-worker and session lifecycle machinery rather than duplicate it. The Jones-owned fake-provider integration exercises actual handoff, session removal, ingestion and continuation, including failure before planning, before control and after lease acquisition. A separate per-runtime outcome permit orders observed stream-failure ownership before release waits against handoff settlement admission after control; settlement rechecks captured runtime identity and the current run-attempt binding. Deterministic fixtures establish this transition only, not historical cause or live native qualification."
+      "scope": "A workspace metadata change records the existing run.interrupt before detaching a live session owned by a running run. Handoff interruption requires a live session at planning and control; its existing session-release permit remains held through confirmed native control and durable settlement. A genuine stream failure that removes the session before planning or control retains failure settlement and the provider_failure queue hold. Explicit Stop and subagent control retain their existing behavior. These shared-file hooks use existing private orchestrator, effect-worker and session lifecycle machinery rather than duplicate it. The Jones-owned fake-provider integration exercises actual handoff, session removal, ingestion and continuation, including failure before planning, before control and after lease acquisition. A separate per-runtime outcome permit orders observed stream-failure ownership before release waits against handoff settlement admission after control; settlement rechecks captured runtime identity and the current run-attempt binding. Deterministic fixtures establish this transition only, not historical cause or live native qualification. A workspace interruption is not a Stop: the ended run keeps its delegated-completion cohort open, and the readers that settle, reoffer or restart delegated work distinguish the two through WorkspaceInterrupt. An accepted Stop still disposes the cohort, survives a later attach, and cancels the handoff's follow-up, which is checked under the thread's dispatch lock."
     },
     {
       "id": "preparation-history-reconciliation",
@@ -5359,14 +5364,25 @@
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
     },
     {
+      "id": "database-log-disk-warning",
+      "tests": [
+        "apps/server/src/resourceTelemetry/HostResources.test.ts",
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx"
+      ],
+      "scope": "The host-pressure sample also reads the size of the database's write-ahead log. While the log is at least 256 MiB and the disk could not take it back, disk pressure is severe and carries the optional databaseLog with that disk's free space. Another short disk, or a log its own disk can take back, never sends it. Web and desktop then show one sidebar footer icon naming the computer, the log size, the free space and what to do; it clears with the sample. General host-pressure notices stay unmounted. Older clients ignore the field and older servers omit it. Nothing holds or refuses database work."
+    },
+    {
       "id": "slow-span-log",
       "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
       "scope": "The server trace sink also writes spans lasting at least one second to a rotating slow-spans.ndjson (2 MiB, 3 backups) and spans that end in failure to a rotating failed-spans.ndjson (4 MB, 4 backups), both beside the server trace, so slow starts, stalls and failed starts stay attributable after the main trace rotates. The server's trace diagnostics also read the failed-span log and count a failure once when both files hold it. The main trace's format, size and rotation are unchanged."
     },
     {
       "id": "preview-secret-ref-guard",
-      "tests": ["apps/server/src/mcp/toolkits/preview/handlers.test.ts"],
-      "scope": "Preview tools refuse a request_secret handle (secretRef) anywhere in their input before any browser sees it, without repeating it. The shared preview handlers keep two small hooks into the Jones guard: one in invoke, and one before preview_act decodes its input, whose errors can quote a field. No tool, schema or wire change."
+      "tests": [
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "apps/server/src/mcp/toolkits/preview/handlers.test.ts"
+      ],
+      "scope": "Preview and device tools refuse a request_secret handle (secretRef) anywhere in their input before any browser or device sees it, without repeating it. The shared preview handlers keep two small hooks into the Jones guard: one in invoke, and one before preview_act decodes its input, whose errors can quote a field. Device tools use one hook in the shared MCP server's argument check, which runs before their input is decoded. No tool, schema or wire change."
     },
     {
       "id": "boolean-option-values",
@@ -5378,6 +5394,11 @@
         "apps/server/src/jones/remoteDelegation/RemoteDelegationMocked.test.ts"
       ],
       "scope": "MCP and ACP callers whose tool calls send a boolean model option such as fastMode or ultracode as the text \"true\" or \"false\" have it read as the boolean where the model's descriptor declares a boolean. validateModelOptions applies it for local delegate_task, t3_thread_launch and create_threads, and on the destination of a remote delegate_task; the scheduled-task model edit, the account router's candidate admission and t3_thread_configure apply it too. Any other text, such as \"maybe\", \"1\" or \"True\", is still refused, and select options keep their text. The source of a remote task forwards options unchanged, because the destination's catalog decides them. No wire schema, tool description, persisted event or stored selection decoding changes."
+    },
+    {
+      "id": "mobile-nitro-saved-drafts",
+      "tests": ["apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"],
+      "scope": "A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
     },
     {
       "id": "pending-input-priority",
@@ -5515,6 +5536,14 @@
       "id": "native-client-build-limits",
       "tests": ["scripts/mobile-native-client.test.ts"],
       "scope": "Local native client builds use a third of the logical CPUs, between one and six jobs, at low priority. T3_NATIVE_CLIENT_JOBS cannot exceed six. xcodebuild also gets single-threaded whole-module Swift compiles, because Xcode sizes those by CPU count and ignores -jobs. The xcodebuild nested in the expo-modules-jsi script phase drops the environment, so a pnpm patch reads its cap (two jobs at most) from a build setting and leaves other builds unchanged. Gradle gets the same worker cap and a low-priority daemon. All heavy build commands start in runBuildTool. The cases stay in the upstream test because they run the upstream command path. Fingerprints, cache keys and output are unchanged."
+    },
+    {
+      "id": "bounded-start-reads",
+      "tests": [
+        "apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts",
+        "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
+      ],
+      "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
     }
   ]
 }
