@@ -26,23 +26,20 @@ function dropSecondName(copy, live) {
 }
 
 // Moves a database with everything beside it, or one other file, into a new folder. The companions
-// get their second name first: SQLite deletes a -wal or -journal it finds without its database.
-function moveAside(home, names, folder) {
+// get their second name first: SQLite deletes a -wal or -journal it finds without its database. That
+// goes too when only companions are left, because a server may be making a new database beside them.
+function moveAside(home, database, names, folder) {
   const live = (name) => path.join(home, name);
   const kept = (name) => path.join(folder, name);
-  const directory = path.dirname(kept(names[0]));
-  privateParent(kept(names[0]));
-  const database = names.find(isDatabase);
-  const companions = names.filter((name) => name !== database);
-  if (!database) for (const name of names) fs.renameSync(live(name), kept(name));
-  else {
-    for (const name of companions) fs.linkSync(live(name), kept(name));
-    F.syncDirectory(directory);
-    fs.renameSync(live(database), kept(database));
-    for (const suffix of COMPANIONS) finishCompanion(live, kept, database, `${database}${suffix}`);
-  }
+  const directory = path.dirname(kept(database));
+  privateParent(kept(database));
+  for (const name of names) if (name !== database) fs.linkSync(live(name), kept(name));
   F.syncDirectory(directory);
-  F.syncDirectory(path.dirname(live(names[0])));
+  if (fs.existsSync(live(database))) fs.renameSync(live(database), kept(database));
+  if (isDatabase(database))
+    for (const suffix of COMPANIONS) finishCompanion(live, kept, database, `${database}${suffix}`);
+  F.syncDirectory(directory);
+  F.syncDirectory(path.dirname(live(database)));
 }
 function finishCompanion(live, kept, database, name) {
   if (sameFile(live(name), kept(name))) {
@@ -58,24 +55,24 @@ function finishCompanion(live, kept, database, name) {
   }
 }
 
-// Links do not work across mounts or on every file system. Better known before the first move.
-function proveMovable(folder, directories) {
-  const probe = path.join(folder, "probe");
+// Putting a backup back needs links, and those do not work across mounts or on every file system.
+function proveMovable(home, directories) {
+  const probe = path.join(home, `.server-swap-probe-${process.pid}-${Date.now()}`);
   fs.closeSync(fs.openSync(probe, "wx", 0o600));
   try {
     for (const directory of directories) {
-      if (!fs.existsSync(directory)) continue;
-      const link = path.join(directory, `${path.basename(folder)}-probe`);
-      fs.linkSync(probe, link);
+      if (!fs.existsSync(path.join(home, directory))) continue;
+      const link = path.join(home, directory, path.basename(`${probe}-link`));
+      try {
+        fs.linkSync(probe, link);
+      } catch (error) {
+        throw new Error(
+          `Nothing was moved, because files cannot be linked from ${home} to its ${directory} folder, and putting a backup back needs that. Both have to be on one file system that has hard links: ${error.message}`,
+          { cause: error },
+        );
+      }
       fs.unlinkSync(link);
     }
-  } catch (error) {
-    throw new Error(
-      `This run moved nothing, because files cannot be linked here: ${error.message}`,
-      {
-        cause: error,
-      },
-    );
   } finally {
     fs.unlinkSync(probe);
   }

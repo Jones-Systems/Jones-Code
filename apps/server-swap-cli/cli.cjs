@@ -11,7 +11,7 @@ async function main(argv = process.argv.slice(2)) {
       usage: [
         "server-swap prepare /absolute/request.json /absolute/new-preparation.json",
         "server-swap finalize /absolute/preparation.json /absolute/qualification.json /absolute/new-plan.json",
-        "server-swap plan|apply|status|resume|reconcile|rollback|restore|set-aside /absolute/plan.json",
+        "server-swap plan|apply|status|resume|reconcile|rollback|restore|set-aside|keep /absolute/plan.json",
         "server-swap worker launch|status /absolute/plan.json",
         "server-swap fleet plan|apply|status|resume|reconcile /absolute/fleet.json",
         "server-swap fleet run /absolute/fleet.json deadline-ms poll-ms",
@@ -19,7 +19,7 @@ async function main(argv = process.argv.slice(2)) {
       requirements:
         "Exact staged runtime/config pair, external compatibility qualification, independent host worker, Node >=24 when running source. Elevation requires explicit systemd-system sudo-noninteractive selection; no credential prompts.",
     };
-  const recovery = ["resume", "reconcile", "rollback", "restore", "set-aside"];
+  const recovery = ["resume", "reconcile", "rollback", "restore", "set-aside", "keep"];
   const operations = ["plan", "apply", "status", ...recovery];
   if (argv.length !== 2 || !operations.includes(argv[0]))
     throw new Error(`Expected ${operations.join("|")} and one absolute plan path; use --help`);

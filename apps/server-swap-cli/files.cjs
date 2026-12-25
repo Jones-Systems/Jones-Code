@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const { readHostProcess } = require("./host-process.mjs");
+const { quote } = require("./transport.cjs");
 
 function insist(condition, message) {
   if (!condition) throw new Error(message);
@@ -377,9 +378,14 @@ function verifyHost(p) {
     fs.realpathSync(p.home) === p.home && fs.statSync(p.home).uid === p.uid,
     "State home must be canonical and owned by the operator",
   );
+  const identity = path.join(p.home, IDENTITY);
   insist(
-    fs.readFileSync(path.join(p.home, IDENTITY), "utf8").trim() === p.environmentId,
-    "State environment ID mismatch",
+    fs.existsSync(identity),
+    `The identity file ${identity} is missing. Put it back: \`printf '%s\\n' ${quote(p.environmentId)} > ${quote(identity)}\`. Then repeat the command`,
+  );
+  insist(
+    fs.readFileSync(identity, "utf8").trim() === p.environmentId,
+    `State environment ID mismatch: ${identity} does not hold ${p.environmentId}, which the plan names`,
   );
 }
 function verifyPayload(release) {

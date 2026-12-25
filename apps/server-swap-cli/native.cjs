@@ -411,12 +411,28 @@ function unlistedFiles(p) {
     .filter((name) => fs.existsSync(path.join(p.home, name)));
   return [...new Set([...databases, ...beside])].filter((name) => !p.stateFiles.includes(name));
 }
+// A person has to repair this before the same command can go on.
+const byHandFirst = (message) => Object.assign(new Error(message), { byHand: true });
+// SQLite keeps the companions beside the real file, so they have to come along.
+function linked(name, file) {
+  const real = path.resolve(path.dirname(file), fs.readlinkSync(file));
+  const suffixes = isDatabase(name) ? ["", ...COMPANIONS] : [""];
+  const moves = suffixes
+    .filter((suffix) => fs.existsSync(`${real}${suffix}`))
+    .map((suffix) => `mv -f ${quote(`${real}${suffix}`)} ${quote(`${file}${suffix}`)}`);
+  return byHandFirst(
+    `${file} is only a link to ${real}, and a swap covers what is in the state folder itself. ${moves.length > 0 ? `Put the file there: \`${moves.join(" && ")}\`` : "That file does not exist"}`,
+  );
+}
 function stateFile(p, name) {
   const file = path.join(p.home, name);
   try {
+    if (fs.lstatSync(file).isSymbolicLink()) throw linked(name, file);
     regular(file);
     const st = fs.statSync(file, { bigint: true });
-    insist(st.uid === BigInt(p.uid), "State file has a different owner");
+    insist(st.uid === BigInt(p.uid), `State file has a different owner: ${file}`);
+    if (!(st.mode & 0o400n))
+      throw byHandFirst(`${file} cannot be read. Allow that: \`chmod u+rw ${quote(file)}\``);
     return {
       name,
       path: file,
@@ -661,7 +677,6 @@ async function runtimeIdentity(p, release, service, allowStaleConfig = false) {
     executable === release.executable.path,
     "Running executable path does not match selected runtime",
   );
-  verifyArtifact(release.executable);
   if (p.platform === "linux") {
     const disk = fs.statSync(executable),
       live = fs.statSync(`/proc/${runtime.pid}/exe`);
@@ -718,12 +733,12 @@ async function runtimeIdentity(p, release, service, allowStaleConfig = false) {
       JSON.parse(fs.readFileSync(runtimePath, "utf8")).pid === runtime.pid,
     "Runtime generation changed during identity proof",
   );
-  verifyPayload(release);
+  if (release.payload) verifyPayload(release);
   return {
     managerPid: observed.pid,
     runtimePid: runtime.pid,
     executable,
-    executableSha256: release.executable.sha256,
+    executableSha256: hashFile(executable),
     environmentId: descriptor.environmentId,
     serverVersion: descriptor.serverVersion,
   };
