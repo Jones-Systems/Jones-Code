@@ -194,13 +194,18 @@ export const make = Effect.gen(function* () {
             );
           return withoutRemoteTask(sent);
         }
-        if (sent.runId === current.envelope.previousRemoteRunId) return yield* pending();
+        // An in-place restart keeps the run's id, so the task it replaced still names that run.
+        // Each owns its own attempt there: the receipt tells their answers apart.
+        const inPlace = sent.delivery === "restarted" && sent.status !== "queued";
+        if (!inPlace && sent.runId === current.envelope.previousRemoteRunId)
+          return yield* pending();
         if (current.status !== "recorded") {
           if (current.status !== "pending") return yield* pending();
           const { subagents } = yield* threads
             .getThreadRecords(current.envelope.request.parentThreadId, ["subagents"])
             .pipe(Effect.mapError(pending));
           if (
+            !inPlace &&
             subagents.some(
               (task) =>
                 task.id !== current.taskId &&
