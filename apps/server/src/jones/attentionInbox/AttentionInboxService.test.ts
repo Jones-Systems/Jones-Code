@@ -20,25 +20,33 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
+import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import {
   AttentionInbox,
-  PENDING_ATTENTION_THREAD_IDS_SQL,
   boundedAttentionInboxItemId,
   compareAttentionInboxItems,
   diffAttentionInbox,
   layer,
   partitionEncodableAttentionInboxItems,
 } from "./AttentionInboxService.ts";
+import {
+  PENDING_ATTENTION_AMONG_THREADS_SQL,
+  PENDING_ATTENTION_THREAD_IDS_SQL,
+  REQUEST_DETAILS_SQL,
+  SECRET_CARDS_SQL,
+} from "./threadReads.ts";
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeDestructiveGuardHold = Schema.decodeSync(DestructiveGuardHold);
 
 const environmentId = EnvironmentId.make("env-1");
@@ -101,24 +109,6 @@ const threads = {
   holder: shell("t-holder", null),
 };
 
-const contexts: Record<string, unknown> = {
-  "req-question": {
-    request: { kind: "user_input" },
-    item: {
-      type: "user_input_request",
-      questions: [{ question: "Which branch should I clean up?" }, { question: "Also tags?" }],
-    },
-  },
-  "req-approval": {
-    request: { kind: "command" },
-    item: { type: "approval_request", prompt: "Run rm -rf build" },
-  },
-  "req-archived": {
-    request: { kind: "user_input" },
-    item: { type: "user_input_request", questions: [] },
-  },
-};
-
 const insertThread = (
   sql: SqlClient.SqlClient,
   id: string,
@@ -143,17 +133,37 @@ const insertRuntimeRequest = (
     readonly kind: string;
     readonly status: string;
     readonly createdAt: string;
+    /** The turn item that carries the wording, when the request has one. */
+    readonly item?:
+      | {
+          readonly type: "user_input_request";
+          readonly questions: ReadonlyArray<{ readonly question: string }>;
+        }
+      | { readonly type: "approval_request"; readonly prompt: string };
   },
 ) =>
-  sql`
-    INSERT INTO orchestration_v2_projection_runtime_requests (
-      runtime_request_id, thread_id, node_id, provider_turn_id, kind, status,
-      created_at, resolved_at, payload_json
-    ) VALUES (
-      ${input.id}, ${input.threadId}, ${`node-${input.id}`}, NULL, ${input.kind},
-      ${input.status}, ${input.createdAt}, NULL, '{}'
-    )
-  `;
+  Effect.gen(function* () {
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runtime_requests (
+        runtime_request_id, thread_id, node_id, provider_turn_id, kind, status,
+        created_at, resolved_at, payload_json
+      ) VALUES (
+        ${input.id}, ${input.threadId}, ${`node-${input.id}`}, NULL, ${input.kind},
+        ${input.status}, ${input.createdAt}, NULL, '{}'
+      )
+    `;
+    if (input.item === undefined) return;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+        parent_item_id, ordinal, type, status, updated_at, payload_json
+      ) VALUES (
+        ${`item-${input.id}`}, ${input.threadId}, NULL, ${`node-${input.id}`}, NULL, NULL,
+        NULL, 1, ${input.item.type}, 'waiting', ${input.createdAt},
+        ${encodeJson({ ...input.item, requestId: input.id })}
+      )
+    `;
+  });
 
 const insertRun = (
   sql: SqlClient.SqlClient,
@@ -189,7 +199,8 @@ const insertSecretTurnItem = (
       parent_item_id, ordinal, type, status, updated_at, payload_json
     ) VALUES (
       ${input.itemId}, ${input.threadId}, ${input.runId}, ${`node-${input.itemId}`}, NULL, NULL,
-      NULL, 1, 'secret_request', ${input.status}, '2026-12-06T12:02:00.000Z', '{}'
+      NULL, 1, 'secret_request', ${input.status}, '2026-12-06T12:02:00.000Z',
+      ${encodeJson({ label: "GitHub token", secretStatus: "pending" })}
     )
   `;
 
@@ -211,6 +222,10 @@ const seedDefaultProjectionRows = Effect.gen(function* () {
     kind: "user_input",
     status: "pending",
     createdAt: "2026-12-06T12:05:00.000Z",
+    item: {
+      type: "user_input_request",
+      questions: [{ question: "Which branch should I clean up?" }, { question: "Also tags?" }],
+    },
   });
   yield* insertRuntimeRequest(sql, {
     id: "req-approval",
@@ -218,6 +233,7 @@ const seedDefaultProjectionRows = Effect.gen(function* () {
     kind: "command",
     status: "pending",
     createdAt: "2026-12-06T12:01:00.000Z",
+    item: { type: "approval_request", prompt: "Run rm -rf build" },
   });
   yield* insertRuntimeRequest(sql, {
     id: "req-resolved",
@@ -263,37 +279,36 @@ const seedDefaultProjectionRows = Effect.gen(function* () {
 });
 
 interface MockProjectionHooks {
-  readonly onGetThreadShell?: (threadId: ThreadId) => Effect.Effect<void>;
+  /** Runs once for each batched shell read, with the threads it names. */
+  readonly onReadShells?: (threadIds: ReadonlyArray<ThreadId>) => Effect.Effect<void>;
   readonly shellOverride?: (threadId: ThreadId) => unknown;
 }
 
 const makeProjectionsLayer = (hooks: MockProjectionHooks = {}) =>
   Layer.mock(ProjectionStoreV2)({
-    readShellSnapshot: () =>
-      Effect.die(new Error("AttentionInbox must not scan full active shell snapshots")),
-    getRuntimeResponseContext: (_thread: ThreadId, request: string) =>
-      Effect.succeed((contexts[request] ?? { request: undefined, item: undefined }) as never),
-    getTurnItem: ({ itemId }: { itemId: string }) =>
-      Effect.succeed(
-        itemId === "card-secret" || itemId.startsWith("card-long-")
-          ? ({
-              id: itemId,
-              type: "secret_request",
-              label: "GitHub token",
-              secretStatus: "pending",
-            } as never)
-          : null,
-      ),
-    getThreadShell: (thread: ThreadId) =>
+    readShellSnapshot: (options) =>
       Effect.gen(function* () {
-        if (hooks.onGetThreadShell !== undefined) yield* hooks.onGetThreadShell(thread);
-        if (hooks.shellOverride !== undefined) return hooks.shellOverride(thread) as never;
-        return (
-          Object.values(threads).find((candidate) => (candidate as { id: string }).id === thread) ??
-          null
-        );
+        const threadIds =
+          options?.threadIds ??
+          (yield* Effect.die(new Error("AttentionInbox must not scan full shell snapshots")));
+        if (hooks.onReadShells !== undefined) yield* hooks.onReadShells(threadIds);
+        const shells = threadIds.flatMap((id) => {
+          const found =
+            hooks.shellOverride === undefined
+              ? Object.values(threads).find((candidate) => (candidate as { id: string }).id === id)
+              : hooks.shellOverride(id);
+          return found === undefined || found === null ? [] : [found];
+        });
+        return Effect.succeed({ threads: shells, archivedThreads: [] } as never);
       }),
-  } as never);
+  });
+
+/** No orchestration event arrives; `liveRefresh.test.ts` covers those over the real sink. */
+const quietSink = Layer.mock(EventSinkV2)({
+  supersededTerminalTrace: SupersededTerminalTrace.make(),
+  latestSequence: () => Effect.succeed(0),
+  stream: () => Stream.never,
+});
 
 const environment = Layer.mock(ServerEnvironment.ServerEnvironment)({
   getEnvironmentId: Effect.succeed(environmentId),
@@ -321,18 +336,18 @@ const withInbox = <A, E>(
           if (options.onListHolds !== undefined) yield* options.onListHolds();
           return yield* Ref.get(holdsRef);
         }),
-      changes: Stream.fromPubSub(changes),
+      subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
     });
-    const inbox = yield* AttentionInbox.pipe(
+    return yield* Effect.flatMap(AttentionInbox, body).pipe(
       Effect.provide(
         layer.pipe(
           Layer.provide(holds),
           Layer.provide(makeProjectionsLayer(options.projections)),
+          Layer.provide(quietSink),
           Layer.provide(environment),
         ),
       ),
     );
-    return yield* body(inbox);
   }).pipe(Effect.provide(memorySqlite));
 
 describe("AttentionInbox snapshot", () => {
@@ -342,7 +357,7 @@ describe("AttentionInbox snapshot", () => {
         hold("hold-1", "t-holder", "2026-12-06T12:09:00.000Z"),
       ]);
       const changes = yield* PubSub.sliding<void>(1);
-      const shellsRead = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
+      const shellsRead = yield* Ref.make<ReadonlyArray<ReadonlyArray<ThreadId>>>([]);
       yield* withInbox(
         holdsRef,
         changes,
@@ -369,18 +384,22 @@ describe("AttentionInbox snapshot", () => {
               holdItem?.kind === "guard_hold" ? holdItem.threadTitle : "",
               "Thread t-holder",
             );
-            // Quiet, resolved, archived, deleted and completed-run threads are never hydrated.
+            const approval = snapshot.items.find((item) => item.kind === "tool_approval");
+            assert.strictEqual(
+              approval?.kind === "tool_approval" ? approval.summary : "",
+              "Run rm -rf build",
+            );
+            // Quiet, resolved, archived, deleted and completed-run threads are never hydrated, and
+            // the rest are hydrated together.
             const hydrated = yield* Ref.get(shellsRead);
-            assert.deepStrictEqual([...hydrated].toSorted(), [
-              "t-approval",
-              "t-holder",
-              "t-question",
-              "t-secret",
-            ]);
+            assert.deepStrictEqual(
+              hydrated.map((ids) => [...ids].toSorted()),
+              [["t-approval", "t-question", "t-secret"]],
+            );
           }),
         {
           projections: {
-            onGetThreadShell: (threadId) => Ref.update(shellsRead, (all) => [...all, threadId]),
+            onReadShells: (threadIds) => Ref.update(shellsRead, (all) => [...all, threadIds]),
           },
         },
       );
@@ -429,10 +448,11 @@ describe("AttentionInbox snapshot", () => {
     Effect.gen(function* () {
       yield* runMigrations();
       const sql = yield* SqlClient.SqlClient;
-      const plan = yield* sql.unsafe<{ readonly detail: string }>(
-        `EXPLAIN QUERY PLAN ${PENDING_ATTENTION_THREAD_IDS_SQL}`,
-      );
-      const details = plan.map((row) => row.detail);
+      const explain = (query: string, params: ReadonlyArray<string> = []) =>
+        sql
+          .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params)
+          .pipe(Effect.map((plan) => plan.map((row) => row.detail)));
+      const full = yield* explain(PENDING_ATTENTION_THREAD_IDS_SQL);
       for (const table of [
         "orchestration_v2_projection_threads",
         "orchestration_v2_projection_runtime_requests",
@@ -440,8 +460,20 @@ describe("AttentionInbox snapshot", () => {
         "orchestration_v2_projection_turn_items",
       ]) {
         assert.isFalse(
-          details.some((detail) => detail.includes(`SCAN ${table}`)),
-          `Expected indexed search for ${table}, got plan:\n${details.join("\n")}`,
+          full.some((detail) => detail.includes(`SCAN ${table}`)),
+          `Expected indexed search for ${table}, got plan:\n${full.join("\n")}`,
+        );
+      }
+      // The reads an event causes start from the named rows and find everything else by key.
+      for (const [query, params] of [
+        [PENDING_ATTENTION_AMONG_THREADS_SQL, ["[]", "[]"]],
+        [REQUEST_DETAILS_SQL, ["[]"]],
+        [SECRET_CARDS_SQL, ["[]"]],
+      ] as const) {
+        const scans = (yield* explain(query, params)).filter((detail) => detail.startsWith("SCAN"));
+        assert.deepStrictEqual(
+          scans.filter((detail) => !/^SCAN (json_each|asked|c)\b/.test(detail)),
+          [],
         );
       }
     }).pipe(Effect.provide(memorySqlite)),
@@ -462,13 +494,13 @@ describe("AttentionInbox snapshot", () => {
           Effect.gen(function* () {
             const first = yield* Effect.forkChild(inbox.snapshot);
             yield* Deferred.await(entered);
-            // Two concurrent callers join the same in-flight read.
+            // Two concurrent callers wait for the read already in flight and share it.
             const second = yield* Effect.forkChild(inbox.snapshot);
             const third = yield* Effect.forkChild(inbox.snapshot);
             yield* Effect.yieldNow;
             assert.strictEqual(yield* Ref.get(readCount), 1);
 
-            // Advance past SHELL_READ_MIN_AGE_MILLIS (1500ms) while the read is still in flight.
+            // Advance past THREAD_READ_MIN_AGE_MILLIS (1500ms) while the read is still in flight.
             yield* TestClock.adjust("2 seconds");
             yield* Deferred.succeed(release, undefined);
 
@@ -508,7 +540,7 @@ describe("AttentionInbox snapshot", () => {
             });
           }),
           projections: {
-            onGetThreadShell: () =>
+            onReadShells: () =>
               Effect.gen(function* () {
                 const count = yield* Ref.updateAndGet(readCount, (n) => n + 1);
                 if (count === 1) {
@@ -561,7 +593,7 @@ describe("AttentionInbox snapshot", () => {
             });
           }),
           projections: {
-            onGetThreadShell: () =>
+            onReadShells: () =>
               Effect.gen(function* () {
                 const count = yield* Ref.updateAndGet(readCount, (n) => n + 1);
                 if (count === 1) {
@@ -575,26 +607,21 @@ describe("AttentionInbox snapshot", () => {
     }),
   );
 
-  it.effect("does not emit pendingRequestItem trace spans for quiet threads", () =>
+  it.effect("reads no request details for a thread that stopped asking", () =>
     Effect.gen(function* () {
       const holdsRef = yield* Ref.make<ReadonlyArray<GuardHold>>([]);
       const changes = yield* PubSub.sliding<void>(1);
-      const spans: Array<string> = [];
-      const tracer = Tracer.make({
-        span: (options) => {
-          spans.push(options.name);
-          return new Tracer.NativeSpan(options);
-        },
-      });
+      const { queries, trace } = traceSqlRouting();
 
       yield* withInbox(
         holdsRef,
         changes,
         (inbox) =>
           Effect.gen(function* () {
-            const snap = yield* inbox.snapshot.pipe(Effect.withTracer(tracer));
+            const snap = yield* trace(inbox.snapshot);
             assert.deepStrictEqual(snap.items, []);
-            assert.notInclude(spans, "AttentionInbox.pendingRequestItem");
+            assert.isAbove(queries.length, 0);
+            assert.isFalse(queries.some(({ query }) => query === REQUEST_DETAILS_SQL));
           }),
         {
           seed: Effect.gen(function* () {
@@ -602,7 +629,7 @@ describe("AttentionInbox snapshot", () => {
             for (let i = 0; i < 20; i += 1) {
               yield* insertThread(sql, `t-quiet-${i}`);
             }
-            // Even a candidate thread whose shell resolved concurrently produces no span.
+            // A candidate whose request resolved before its shell was read.
             yield* insertThread(sql, "t-stale");
             yield* insertRuntimeRequest(sql, {
               id: "req-stale",
@@ -658,7 +685,7 @@ describe("AttentionInbox events", () => {
     }),
   );
 
-  it.effect("runs periodic subscription refreshes at background read priority", () =>
+  it.effect("runs live refreshes at background read priority", () =>
     Effect.gen(function* () {
       const holdsRef = yield* Ref.make<ReadonlyArray<GuardHold>>([]);
       const changes = yield* PubSub.sliding<void>(1);
@@ -677,8 +704,9 @@ describe("AttentionInbox events", () => {
             yield* TestClock.adjust("1 second");
             // Opening snapshot ran at interactive priority.
             assert.deepStrictEqual(yield* Ref.get(priorities), ["interactive"]);
-            // Advance past refresh interval and trigger a change so delta runs.
+            // A change makes the live refresh read again.
             yield* Ref.set(holdsRef, [hold("hold-1", "t-holder", "2026-12-06T12:09:00.000Z")]);
+            yield* PubSub.publish(changes, undefined);
             yield* TestClock.adjust("2 seconds");
             yield* Fiber.join(sub);
             const observed = yield* Ref.get(priorities);
@@ -709,14 +737,6 @@ describe("AttentionInbox long request identifiers", () => {
     "t-long-approval": shell("t-long-approval", longApprovalId, "2026-12-06T12:04:00.000Z"),
     "t-long-secret": shell("t-long-secret", longCardId, "2026-12-06T12:06:00.000Z"),
     "t-question": threads.question,
-  };
-  contexts[longRequestId] = {
-    request: { kind: "user_input" },
-    item: { type: "user_input_request", questions: [{ question: "Long one?" }] },
-  };
-  contexts[longApprovalId] = {
-    request: { kind: "command" },
-    item: { type: "approval_request", prompt: "Run the long one" },
   };
   const encodeEvent = Schema.encodeUnknownExit(AttentionInboxEvent);
 

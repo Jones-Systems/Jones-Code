@@ -1,0 +1,502 @@
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  NodeId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { AttentionInboxEvent } from "@t3tools/contracts/jones/attentionInbox";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
+import { GuardHoldDelivery } from "../destructiveGuardHold/GuardHoldDelivery.ts";
+import { GuardHoldService, layerWithoutSweep } from "../destructiveGuardHold/GuardHoldService.ts";
+import {
+  IngressProvenanceService,
+  layer as provenanceLayer,
+} from "../ingressProvenance/IngressProvenanceService.ts";
+import {
+  dispatch,
+  harness,
+  read,
+  type RecordedEvent,
+  seedThread,
+  send,
+  threadId,
+} from "../orchestration/queuedRuns.testkit.ts";
+import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
+import { AttentionInbox, layer as inboxLayer } from "./AttentionInboxService.ts";
+import { PENDING_ATTENTION_AMONG_THREADS_SQL } from "./threadReads.ts";
+
+// Every event here is committed and published by the real sink over the real projection.
+const layer = harness("attention-live-refresh");
+
+const environment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+  getEnvironmentId: Effect.succeed(EnvironmentId.make("env-1")),
+} as ServerEnvironment.ServerEnvironment["Service"]);
+const holdsLayer = layerWithoutSweep.pipe(
+  Layer.provide(Layer.succeed(GuardHoldDelivery, { deliver: () => Effect.void })),
+  Layer.provide(SecureRandom.layerWebCrypto),
+);
+const services = inboxLayer.pipe(
+  Layer.provideMerge(Layer.merge(holdsLayer, provenanceLayer)),
+  Layer.provide(environment),
+);
+
+let written = 0;
+const write = (id: ThreadId, events: ReadonlyArray<RecordedEvent>) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSinkV2;
+    const occurredAt = yield* DateTime.now;
+    yield* sink.write({
+      events: events.map((event) => {
+        written += 1;
+        return {
+          ...event,
+          id: EventId.make(`written:${written}`),
+          threadId: id,
+          occurredAt,
+        } as OrchestrationV2DomainEvent;
+      }),
+    });
+  });
+
+const openThread = (name: string) =>
+  Effect.gen(function* () {
+    const id = ThreadId.make(name);
+    const now = yield* DateTime.now;
+    const { thread } = workModeFixture();
+    yield* write(id, [
+      {
+        type: "thread.created",
+        payload: {
+          ...thread,
+          id,
+          title: name,
+          lineage: { ...thread.lineage, rootThreadId: id },
+          activeProviderThreadId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+    ]);
+    return id;
+  });
+
+/** A question, or an approval when a run is named, in the state a provider or an answer leaves it. */
+const request = (
+  id: ThreadId,
+  name: string,
+  status: "pending" | "resolved" | "cancelled",
+  approvalRunId?: RunId,
+) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const nodeId = NodeId.make(`node:${name}`);
+    const requestId = RuntimeRequestId.make(name);
+    const item = {
+      id: TurnItemId.make(`item:${name}`),
+      threadId: id,
+      runId: approvalRunId ?? null,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: status === "pending" ? ("waiting" as const) : ("completed" as const),
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      requestId,
+    };
+    yield* write(id, [
+      {
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: approvalRunId === undefined ? "user_input" : "command",
+          status,
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: status === "pending" ? null : now,
+        },
+      },
+      {
+        type: "turn-item.updated",
+        payload:
+          approvalRunId === undefined
+            ? {
+                ...item,
+                type: "user_input_request",
+                questions: [{ id: "q", header: "Review", question: `Ship ${name}?`, options: [] }],
+              }
+            : {
+                ...item,
+                type: "approval_request",
+                requestKind: "command",
+                prompt: `Run ${name}`,
+              },
+      },
+    ]);
+  });
+
+/** Moves the clock, then lets the reads it started finish. */
+const advance = (duration: Parameters<typeof TestClock.adjust>[0]) =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust(duration);
+    for (let turn = 0; turn < 50; turn += 1) yield* Effect.yieldNow;
+  });
+
+const describeEvent = (event: AttentionInboxEvent) =>
+  event.type === "snapshot"
+    ? `snapshot:${event.snapshot.items.map((item) => item.itemId).join(",")}`
+    : event.type === "upsert"
+      ? `upsert:${event.item.itemId}`
+      : `remove:${event.key.itemId}`;
+
+/** Subscribes and records what the client receives, in order. */
+const subscribe = Effect.gen(function* () {
+  const inbox = yield* AttentionInbox;
+  const events: Array<AttentionInboxEvent> = [];
+  const fiber = yield* inbox.events.pipe(
+    Stream.runForEach((event) => Effect.sync(() => void events.push(event))),
+    Effect.forkScoped,
+  );
+  yield* advance("1 second");
+  return { events, fiber, seen: () => events.map(describeEvent) };
+});
+
+type Services = Layer.Success<typeof layer> | Layer.Success<typeof services> | Scope.Scope;
+
+const live = <E>(
+  name: string,
+  body: (sql: ReturnType<typeof traceSqlRouting>["queries"]) => Effect.Effect<void, E, Services>,
+) =>
+  it.effect(name, () => {
+    const { queries, trace } = traceSqlRouting();
+    return trace(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-25T12:00:00.000Z"));
+        yield* Effect.scoped(body(queries)).pipe(Effect.provide(services));
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+live("reads nothing while idle, then everything once a minute in a fixed number of reads", (sql) =>
+  Effect.gen(function* () {
+    yield* request(yield* openThread("t-0"), "q-0", "pending");
+    const client = yield* subscribe;
+    assert.deepEqual(client.seen(), ["snapshot:q-0"]);
+
+    sql.length = 0;
+    yield* advance("55 seconds");
+    assert.deepEqual(sql, []);
+    yield* advance("10 seconds");
+    const forOneThread = sql.length;
+    assert.isAbove(forOneThread, 0);
+
+    for (let index = 1; index < 27; index += 1)
+      yield* request(yield* openThread(`t-${index}`), `q-${index}`, "pending");
+    yield* advance("2 seconds");
+    assert.lengthOf(client.events, 27);
+    sql.length = 0;
+    yield* advance("30 seconds");
+    assert.deepEqual(sql, []);
+    yield* advance("30 seconds");
+    assert.strictEqual(sql.length, forOneThread);
+    assert.lengthOf(client.events, 27);
+  }),
+);
+
+live("shows a question and an approval, and drops each once answered, within two seconds", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    const run = yield* send("approve", "the owner");
+    const asking = yield* openThread("t-question");
+    const client = yield* subscribe;
+    yield* request(asking, "question", "pending");
+    yield* advance("2 seconds");
+    yield* request(threadId, "approval", "pending", run.id);
+    yield* advance("2 seconds");
+    assert.deepEqual(client.seen(), ["snapshot:", "upsert:question", "upsert:approval"]);
+    const [, question, approval] = client.events;
+    assert.deepInclude(question?.type === "upsert" ? question.item : {}, {
+      kind: "user_input",
+      contextExcerpt: "Ship question?",
+      questionCount: 1,
+    });
+    assert.deepInclude(approval?.type === "upsert" ? approval.item : {}, {
+      kind: "tool_approval",
+      summary: "Run approval",
+      voiceTainted: false,
+    });
+
+    yield* request(asking, "question", "resolved");
+    yield* advance("2 seconds");
+    yield* request(threadId, "approval", "cancelled", run.id);
+    yield* advance("2 seconds");
+    assert.deepEqual(client.seen().slice(3), ["remove:question", "remove:approval"]);
+  }),
+);
+
+live("follows a rename, an archive and its reverse", () =>
+  Effect.gen(function* () {
+    yield* seedThread({ title: "Before" });
+    yield* request(threadId, "question", "pending");
+    const client = yield* subscribe;
+    yield* dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename"),
+      threadId,
+      title: "After",
+    });
+    yield* advance("2 seconds");
+    const renamed = client.events[1];
+    assert.strictEqual(renamed?.type === "upsert" ? renamed.item.threadTitle : "", "After");
+    // The archive command also cancels the question, so the events alone show each reverse state.
+    const { thread } = yield* read;
+    const archivedAt = yield* DateTime.now;
+    yield* write(threadId, [{ type: "thread.archived", payload: { ...thread, archivedAt } }]);
+    yield* advance("2 seconds");
+    yield* write(threadId, [{ type: "thread.unarchived", payload: thread }]);
+    yield* advance("2 seconds");
+    assert.deepEqual(client.seen().slice(2), ["remove:question", "upsert:question"]);
+  }),
+);
+
+live("reads a burst once, and only the threads it named", (sql) =>
+  Effect.gen(function* () {
+    const ids = yield* Effect.forEach(Array.from({ length: 20 }), (_, index) =>
+      openThread(`t-${index}`),
+    );
+    const client = yield* subscribe;
+    sql.length = 0;
+    for (const id of ids) {
+      yield* request(id, `q-${id}`, "pending");
+      yield* request(id, `q-${id}`, "resolved");
+      yield* request(id, `q-${id}`, "pending");
+    }
+    yield* advance("2 seconds");
+    assert.lengthOf(
+      sql.filter(({ query }) => query === PENDING_ATTENTION_AMONG_THREADS_SQL),
+      1,
+    );
+    assert.lengthOf(client.events, 21);
+  }),
+);
+
+live("streaming output reads nothing", (sql) =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    yield* request(threadId, "question", "pending");
+    yield* subscribe;
+    const now = yield* DateTime.now;
+    for (let index = 0; index < 20; index += 1)
+      yield* write(threadId, [
+        {
+          type: "turn-item.updated",
+          payload: {
+            id: TurnItemId.make("command"),
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "running",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "command_execution",
+            input: "vp test",
+            output: "x".repeat(index),
+          },
+        },
+      ]);
+    sql.length = 0;
+    yield* advance("3 seconds");
+    assert.deepEqual(sql, []);
+  }),
+);
+
+live("the minute's full read recovers a change no event reported", () =>
+  Effect.gen(function* () {
+    yield* request(yield* openThread("t-missed"), "question", "pending");
+    const client = yield* subscribe;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      UPDATE orchestration_v2_projection_runtime_requests SET status = 'resolved',
+        payload_json = json_set(payload_json, '$.status', 'resolved')
+    `;
+    yield* advance("50 seconds");
+    assert.deepEqual(client.seen(), ["snapshot:question"]);
+    yield* advance("10 seconds");
+    assert.deepEqual(client.seen(), ["snapshot:question", "remove:question"]);
+  }),
+);
+
+it.effect("misses nothing committed while the first read is still running", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-12-25T12:00:00.000Z"));
+    const id = yield* openThread("t-gap");
+    const context = yield* Effect.context<EventSinkV2>();
+    let asked = false;
+    // The opening read has finished with the threads when it lists the holds.
+    const racing = Layer.effect(
+      GuardHoldService,
+      Effect.map(GuardHoldService, (holds) => ({
+        ...holds,
+        list: (input: Parameters<typeof holds.list>[0]) =>
+          Effect.suspend(() => {
+            if (asked) return holds.list(input);
+            asked = true;
+            return request(id, "question", "pending").pipe(
+              Effect.provideContext(context),
+              Effect.orDie,
+              Effect.andThen(holds.list(input)),
+            );
+          }),
+      })),
+    ).pipe(Layer.provide(holdsLayer));
+    yield* Effect.gen(function* () {
+      const client = yield* subscribe;
+      yield* advance("1 second");
+      assert.deepEqual(client.seen(), ["snapshot:", "upsert:question"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(inboxLayer.pipe(Layer.provide(racing), Layer.provide(environment))),
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
+live("a client that reconnects gets the whole current list, and clients share the reads", (sql) =>
+  Effect.gen(function* () {
+    const first = yield* openThread("t-first");
+    const second = yield* openThread("t-second");
+    yield* request(first, "first", "pending");
+    const before = yield* subscribe;
+    assert.deepEqual(before.seen(), ["snapshot:first"]);
+    yield* Fiber.interrupt(before.fiber);
+
+    sql.length = 0;
+    yield* advance("5 minutes");
+    assert.deepEqual(sql, []);
+    yield* request(first, "first", "resolved");
+    yield* request(second, "second", "pending");
+    const [left, right] = [yield* subscribe, yield* subscribe];
+    assert.deepEqual(left.seen(), ["snapshot:second"]);
+    assert.deepEqual(right.seen(), ["snapshot:second"]);
+
+    sql.length = 0;
+    yield* request(first, "again", "pending");
+    yield* advance("2 seconds");
+    assert.lengthOf(
+      sql.filter(({ query }) => query === PENDING_ATTENTION_AMONG_THREADS_SQL),
+      1,
+    );
+    assert.deepEqual(left.seen().slice(1), ["upsert:again"]);
+    assert.deepEqual(right.seen().slice(1), ["upsert:again"]);
+  }),
+);
+
+live("a guard hold appears when proposed and ends at its time without an event", () =>
+  Effect.gen(function* () {
+    const id = yield* openThread("t-hold");
+    const holds = yield* GuardHoldService;
+    const client = yield* subscribe;
+    const { hold } = yield* holds.create({
+      threadId: id,
+      origin: { channel: "voice_wake", originLabel: "Voice", isVoice: true },
+      proposal: {
+        ttlSeconds: 60,
+        items: [
+          {
+            itemId: "one",
+            effect: { action: "remove" },
+            title: "Remove",
+            shortExplanation: "Merged.",
+            reversibility: "recoverable",
+          },
+        ],
+      },
+    });
+    yield* advance("2 seconds");
+    assert.deepEqual(client.seen(), ["snapshot:", `upsert:${hold.holdId}`]);
+    yield* advance("57 seconds");
+    assert.lengthOf(client.events, 2);
+    yield* advance("3 seconds");
+    assert.deepEqual(client.seen().slice(2), [`remove:${hold.holdId}`]);
+  }),
+);
+
+live("an approval turns voice-tainted when a voice run reaches its run", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    const run = yield* send("approve", "the owner");
+    yield* request(threadId, "approval", "pending", run.id);
+    const client = yield* subscribe;
+    const provenance = yield* IngressProvenanceService;
+    yield* provenance.propagate({
+      fromRunId: RunId.make("run-voice"),
+      from: {
+        rootIngressId: "voice-command",
+        channel: "voice_wake",
+        trustTier: "ambient_voice",
+        originLabel: "Voice",
+        provenance: undefined,
+        viaTool: null,
+      },
+      toThreadId: threadId,
+      toRunId: run.id,
+      viaTool: "t3_thread_send",
+    });
+    yield* advance("2 seconds");
+    const tainted = client.events[1];
+    assert.isTrue(
+      tainted?.type === "upsert" &&
+        tainted.item.kind === "tool_approval" &&
+        tainted.item.voiceTainted,
+    );
+  }),
+);
+
+live("a failed refresh ends the subscription, and the next one works", () =>
+  Effect.gen(function* () {
+    const id = yield* openThread("t-broken");
+    const client = yield* subscribe;
+    const sql = yield* SqlClient.SqlClient;
+    const rename = (from: string, to: string) => sql.unsafe(`ALTER TABLE ${from} RENAME TO ${to}`);
+    yield* request(id, "question", "pending");
+    yield* rename("jones_guard_holds", "jones_guard_holds_away");
+    yield* advance("61 seconds");
+    const exit = yield* Fiber.await(client.fiber);
+    assert.isTrue(Exit.isFailure(exit));
+    yield* rename("jones_guard_holds_away", "jones_guard_holds");
+    const again = yield* subscribe;
+    assert.deepEqual(again.seen(), ["snapshot:question"]);
+  }),
+);

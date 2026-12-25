@@ -54,7 +54,7 @@ describe("attentionInboxRpcHandlers", () => {
             Effect.andThen(Effect.die("stop")),
           ),
         list: () => Effect.succeed([]),
-        changes: Stream.empty,
+        subscribeChanges: Effect.succeed(Stream.empty),
       });
       const environment = Layer.mock(ServerEnvironment.ServerEnvironment)({
         getEnvironmentId: Effect.succeed(EnvironmentId.make("env-1")),
