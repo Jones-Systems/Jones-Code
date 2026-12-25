@@ -64,6 +64,8 @@ export interface RestartAdapterState {
   readonly rejectSelection?: boolean;
   readonly handoffSelection?: boolean;
   readonly failInterrupt?: boolean;
+  /** Completed once an interrupt arrives, which then never gets an answer. */
+  readonly interruptHangs?: Deferred.Deferred<void>;
   /** Closing succeeds without evidence that native work ended, as on an external server. */
   readonly closeWithoutProof?: boolean;
   /** Holds a closing session open, as a native process that is slow to exit. */
@@ -369,6 +371,11 @@ export function makeRestartAdapter(
             ...current,
             interrupted: [...(current.interrupted ?? []), input],
           }));
+          const { interruptHangs } = yield* Ref.get(state);
+          if (interruptHangs !== undefined) {
+            yield* Deferred.succeed(interruptHangs, undefined);
+            return yield* Effect.never;
+          }
           if ((yield* Ref.get(state)).failInterrupt)
             return yield* new ProviderAdapter.ProviderAdapterInterruptError({
               driver,

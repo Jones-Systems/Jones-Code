@@ -1201,3 +1201,54 @@ it.effect.each([true, false])(
       else yield* assertHeld({ ...f, preparation: next });
     }).pipe(Effect.provide(testLayer)),
 );
+
+it.effect.each([
+  { cut: "an interrupt cut short by shutdown", stage: "interrupt", signalled: true, held: false },
+  { cut: "a detach cut short by shutdown", stage: "detach", signalled: true, held: false },
+  { cut: "an interrupt cancelled on its own", stage: "interrupt", signalled: false, held: true },
+  { cut: "an interrupt that fails in a shutdown", stage: "fails", signalled: true, held: true },
+] as const)("$cut leaves the thread held after a server restart: $held", (scenario) =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const scope = yield* Scope.make();
+    const before = new Set(process.listeners("SIGTERM"));
+    const server = {
+      ...f,
+      preparation: yield* afterServerRestart.pipe(Effect.provideService(Scope.Scope, scope)),
+    };
+    // Only this server hears it. A real signal would also reach the test runner.
+    const heard = process.listeners("SIGTERM").filter((listener) => !before.has(listener));
+    const entered = yield* Deferred.make<void>();
+    const failing = yield* Deferred.make<void, RestartPreparation.RestartPreparationError>();
+    const working = Deferred.succeed(entered, undefined).pipe(
+      Effect.andThen(Deferred.await(failing)),
+    );
+    const restart = yield* server.preparation
+      .run({
+        effect: f.effect,
+        interrupt: scenario.stage === "detach" ? f.completeOld : working,
+        detach: scenario.stage === "detach" ? working : Effect.die("not detached yet"),
+        start: Effect.die("the replacement must not start"),
+      })
+      .pipe(Effect.exit, Effect.forkScoped);
+    yield* Deferred.await(entered);
+    if (scenario.signalled) for (const listener of heard) listener("SIGTERM");
+    if (scenario.stage === "fails") {
+      yield* Deferred.fail(
+        failing,
+        new RestartPreparation.RestartPreparationError({
+          threadId: f.target.threadId,
+          stage: "interrupt",
+          cause: "synthetic interrupt failure",
+        }),
+      );
+      yield* Fiber.join(restart);
+    } else yield* Fiber.interrupt(restart);
+    // Nothing starts beside the old turn while this server is still closing it.
+    yield* assertHeld(server);
+    yield* Scope.close(scope, Exit.void);
+    const next = { ...f, preparation: yield* afterServerRestart };
+    if (scenario.held) yield* assertHeld(next);
+    else yield* next.preparation.assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
+);

@@ -136,7 +136,9 @@ frees nothing.
 loads the rows before recovery or any start runs. A new server process cannot
 observe the old runtime, so a restored hold clears only on a recorded Stop of
 that runtime. Startup recovery closes leftover provider turns itself, so their
-status counts only on the first load, before recovery has run.
+status counts only on the first load, before recovery has run. A restart that
+only the server's own shutdown cut short did not fail. Its old turn ends like any
+other running turn, so its hold lasts until this process exits and is not saved.
 
 Without proof, only a person can open the thread. "Start anyway" calls
 `restartHold.startWithoutProof`, which looks for proof again before anyone is
