@@ -1,5 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { makeLocalFileTracer, type TraceRecord } from "@t3tools/shared/observability";
+import { keepRoutineSample } from "@t3tools/shared/routineSpan";
+import * as Tracer from "effect/Tracer";
+import { findReplayFixture, runReplayFixture } from "../../../testkit/ProviderReplayFixtures.ts";
+import { ClaudeOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
+import * as RecordedMetadata from "../legacyBootstrap/RecordedMetadata.ts";
 import * as TestClock from "effect/testing/TestClock";
 import { assert, describe, it } from "@effect/vitest";
 import { EventId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -545,5 +550,78 @@ describe("Provider session residency", () => {
       const result = yield* observe("mark_idle").pipe(Effect.as("continued"));
       assert.equal(result, "continued");
     }),
+  );
+});
+
+describe("Routine trace spans", () => {
+  /** Runs an effect under the local trace file's tracer, on the test clock, so every span is fast. */
+  const traced = Effect.fn("traced")(function* <A, E, R>(run: Effect.Effect<A, E, R>) {
+    const started: Array<string> = [];
+    const recorded: Array<TraceRecord> = [];
+    const tracer = yield* makeLocalFileTracer({
+      filePath: "unused",
+      maxBytes: 1024,
+      maxFiles: 1,
+      batchWindowMs: 10_000,
+      sampleRoutineSpans: true,
+      sink: {
+        filePath: "unused",
+        push: (record) => recorded.push(record),
+        flush: Effect.void,
+        flushSync: () => {},
+        close: () => Effect.void,
+      },
+      delegate: Tracer.make({
+        span: (options) => {
+          started.push(options.name);
+          return new Tracer.NativeSpan(options);
+        },
+      }),
+    });
+    yield* run.pipe(Effect.withTracer(tracer));
+    return { started, recorded: recorded.filter((record) => !keepRoutineSample(record.spanId)) };
+  });
+
+  it.effect("a healthy Claude turn leaves its per-frame spans out of the trace file", () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("simple")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "claudeAgent")!;
+      const { started, recorded } = yield* traced(
+        runReplayFixture({
+          fixtureName: fixture.name,
+          buildInput: fixture.buildInput,
+          driver,
+          harness: ClaudeOrchestratorReplayHarness,
+        }),
+      );
+      const names = new Set(recorded.map((record) => record.name));
+      for (const routine of [
+        "ClaudeAdapter.handleSdkMessageFrame",
+        "ClaudeAdapter.emitProviderEvent",
+        "ProjectionStore.getThread",
+        "EffectOutbox.decodeOrchestrationEffectPayloadV2",
+      ]) {
+        assert.include(started, routine);
+        assert.isFalse(names.has(routine), routine);
+      }
+      // Marking a span does not hide the work inside it.
+      assert.isTrue(names.has("orchestrationV2.EventSink.write"));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a routine span that fails is still recorded", () =>
+    Effect.gen(function* () {
+      const mismatch = RecordedMetadata.mergeThread(
+        { id: "other" } as Parameters<typeof RecordedMetadata.mergeThread>[0],
+        { identity: { threadId: "thread" }, metadata: {} } as Parameters<
+          typeof RecordedMetadata.mergeThread
+        >[1],
+      );
+      const { recorded } = yield* traced(Effect.exit(mismatch));
+      assert.deepEqual(
+        recorded.map((record) => [record.name, record.type === "effect-span" && record.exit._tag]),
+        [["LegacyMetadata.mergeThread", "Failure"]],
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

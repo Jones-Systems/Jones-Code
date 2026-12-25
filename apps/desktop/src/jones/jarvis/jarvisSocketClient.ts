@@ -98,21 +98,46 @@ async function readConfiguredStateDirectory(
   }
 }
 
-export async function resolveJarvisSocketPath(options: {
+interface JarvisDirectoryOptions {
   readonly homeDir: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly expectedUid?: number | null;
-}): Promise<string> {
+}
+
+async function resolveJarvisStateDirectory(options: JarvisDirectoryOptions): Promise<string> {
   const overrideDir = trimNonEmpty(options.env?.VOICE_PILOT_JARVIS_DIRECTORY);
-  if (overrideDir !== null) {
-    return NodePath.join(overrideDir, "runtime", "control.sock");
-  }
+  if (overrideDir !== null) return overrideDir;
   const uid = options.expectedUid === undefined ? currentUid() : options.expectedUid;
   const configuredDir = await readConfiguredStateDirectory(options.homeDir, uid);
-  const stateDir =
+  return (
     configuredDir ??
-    NodePath.join(options.homeDir, ".local", "share", "voice-control-plane", "jarvis");
-  return NodePath.join(stateDir, "runtime", "control.sock");
+    NodePath.join(options.homeDir, ".local", "share", "voice-control-plane", "jarvis")
+  );
+}
+
+export async function resolveJarvisSocketPath(options: JarvisDirectoryOptions): Promise<string> {
+  return NodePath.join(await resolveJarvisStateDirectory(options), "runtime", "control.sock");
+}
+
+/**
+ * Whether Jarvis transcribes long Superwhisper recordings again. Its control socket does not say,
+ * so this reads the preference file: on while the file is absent, off when Jarvis would reject it.
+ */
+export async function readJarvisAutoRetranscribeEnabled(
+  options: JarvisDirectoryOptions,
+): Promise<boolean> {
+  const settingsPath = NodePath.join(
+    await resolveJarvisStateDirectory(options),
+    "auto-retranscribe-settings.json",
+  );
+  try {
+    const stats = await NodeFSP.lstat(settingsPath);
+    if (!stats.isFile() || stats.size > 512) return false;
+    const settings = parseFrame(await NodeFSP.readFile(settingsPath, "utf8"));
+    return settings?.version === 1 && settings.auto_retranscribe_enabled === true;
+  } catch (error) {
+    return asRecord(error)?.code === "ENOENT";
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

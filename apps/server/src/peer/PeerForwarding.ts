@@ -22,6 +22,7 @@ import {
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
+import * as OwnerSelectedSettle from "../jones/settlementOrigins/ownerSelectedSettle.ts";
 import { changesGateScript, requireLinkedGateScripts } from "../jones/scheduledTasks/gateScript.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -346,7 +347,7 @@ const make = Effect.gen(function* () {
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : newest === undefined
-        ? forwardTool(params)
+        ? OwnerSelectedSettle.forwardOwnerSelected(tool.name, params, forwardTool)
         : readNewestOrRetry(forwardTool, newest, params);
     const checked = requireDispatcher.pipe(
       Effect.andThen(requireGateScripts),

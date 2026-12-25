@@ -853,8 +853,10 @@ function EnterComposer({
   initialPrompt = "",
   disabled = false,
   onEnter,
+  questionCard,
 }: {
   captureTarget?: SuperwhisperTarget;
+  questionCard?: ReactNode;
   initialPrompt?: string;
   disabled?: boolean;
   onEnter?: (key: string) => void;
@@ -863,6 +865,7 @@ function EnterComposer({
   const [editorRef] = useState(() => createRef<ComposerPromptEditorHandle>());
   return (
     <form onSubmit={(event) => event.preventDefault()}>
+      {questionCard ? <div data-question-answer-card="true">{questionCard}</div> : null}
       <ComposerPromptEditorTiptap
         editorRef={editorRef}
         value={prompt}
@@ -1781,5 +1784,41 @@ describe("question cards", () => {
     await pressEnterInEditor();
     await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(1);
     expect(fixture.bridge.arm.mock.calls[0]![0].target).toEqual(enterTarget);
+  });
+
+  it("records on Enter only for the question in the pane being read", async () => {
+    using fixture = setupQuestions([text("color")]);
+    const detect = recordingCheck();
+    using _desktop = stubGlobal("desktopBridge", {
+      superwhisper: { ...fixture.bridge, detectRecording: detect },
+    });
+    const pane = threadTarget("superwhisper-enter-pane");
+    await using _screen = await render(
+      <>
+        <p>Main thread</p>
+        <EnterComposer questionCard={questionApp(fixture)} />
+        <div data-side-chat-pane="">
+          <p>Pane thread</p>
+          <EnterComposer captureTarget={pane} />
+        </div>
+        <div data-slot="attention-dock">
+          <p>Another thread</p>
+        </div>
+      </>,
+    );
+    await vi.waitFor(() => expect(recorderButton()).not.toBeNull());
+    await page.getByText("Another thread").click();
+    await pressEnterUnfocused();
+    expect(detect).not.toHaveBeenCalled();
+
+    await page.getByText("Pane thread").click();
+    await pressEnterUnfocused();
+    await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(1);
+    expect(fixture.bridge.arm.mock.calls[0]![0].target).toEqual(pane);
+
+    await page.getByText("Main thread").click();
+    await pressEnterUnfocused();
+    await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(2);
+    expect(fixture.bridge.arm.mock.calls[1]![0].target).toEqual(fixture.target);
   });
 });
