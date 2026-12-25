@@ -87,6 +87,7 @@ describe("Dispatcher run telemetry", () => {
     ).toBeUndefined();
     begin("t3_thread_read")!({ kind: "input" });
     const discovery = begin("t3_thread_read")!;
+    begin("t3_thread_search")!({ kind: "result", value: {} });
     begin("t3_thread_send", 5_100)!({ kind: "result", value: {} });
     begin("t3_thread_launch", 5_200)!({ kind: "result", value: {} });
     observe("provider-turn.updated", {
@@ -101,21 +102,27 @@ describe("Dispatcher run telemetry", () => {
     telemetry.bind(ThreadId.make("replacement"));
     const record = discovery({ kind: "result", value: "é" });
     expect(record).toEqual({
-      schema: "jones.dispatcher-run/v1",
+      run: { ...run, status: "completed", completedAt: done },
       runClass: "owner_launch",
       outcome: "completed",
-      startingContextTokens: 900,
-      endingContextTokens: 1050,
-      discoveryCalls: 1,
-      discoveryResultBytes: 4,
-      discoveryByTool: { t3_thread_read: { calls: 1, resultBytes: 4 } },
-      sendCalls: 1,
-      launchCalls: 1,
-      timeToFirstSendMs: 100,
-      timeToFirstLaunchMs: 200,
-      durationMs: 600,
+      observedModel: null,
       completeObservation: true,
+      usage: {
+        startingContextTokens: 900,
+        endingContextTokens: 1050,
+        discoveryCalls: 2,
+        discoveryResultBytes: 6,
+        discoveryByTool: {
+          t3_thread_read: { calls: 1, resultBytes: 4 },
+          t3_thread_search: { calls: 1, resultBytes: 2 },
+        },
+        sendCalls: 1,
+        launchCalls: 1,
+        timeToFirstSendMs: 100,
+        timeToFirstLaunchMs: 200,
+      },
     });
+    expect(JSON.stringify(record)).not.toContain("private-prompt");
     expect(discovery({ kind: "result", value: "again" })).toBeUndefined();
     expect(complete()).toBeUndefined();
   });
@@ -126,9 +133,26 @@ describe("Dispatcher run telemetry", () => {
     begin("t3_routing_index")!({ kind: "unavailable" });
     expect(complete()).toMatchObject({
       completeObservation: false,
-      discoveryCalls: 1,
-      discoveryResultBytes: null,
+      usage: { discoveryCalls: 1, discoveryResultBytes: null, startingContextTokens: 900 },
     });
     expect(complete()).toBeUndefined();
+  });
+
+  it("reports the model the provider named for the account that ran it", () => {
+    const observedOn = (account: string) => {
+      const { observe, complete } = fixture();
+      observe("run.created", run);
+      observe("provider-thread.updated", {
+        id: providerThreadId,
+        providerSessionId,
+        runtimeIdentity: {
+          requested: { providerInstanceId: account, model: "codex-test" },
+          observed: { model: { status: "observed", value: "codex-actual" } },
+        },
+      });
+      return complete()?.observedModel;
+    };
+    expect(observedOn("codex")).toBe("codex-actual");
+    expect(observedOn("codex_other")).toBeNull();
   });
 });

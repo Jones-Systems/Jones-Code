@@ -3,6 +3,7 @@ import {
   DispatcherSlotError,
   type DispatcherDegradation,
   type DispatcherFailoverOrder,
+  type DispatcherRunRecord,
   type DispatcherBindInput,
   type DispatcherRotateInput,
   DispatcherSlotState,
@@ -37,8 +38,10 @@ import { OrchestrationEventStore } from "../../persistence/OrchestrationEventSto
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { maintainRuns, readRuns, saveRun } from "./runRecords.ts";
 import {
   makeDispatcherRunTelemetry,
+  type ObservedDispatcherRun,
   type ToolObservationResult,
 } from "./DispatcherRunTelemetry.ts";
 import { ROTATION_COOLDOWN_MS } from "./rotationPolicy.ts";
@@ -78,6 +81,10 @@ export class DispatcherSlotService extends Context.Service<
   {
     readonly get: Effect.Effect<DispatcherSlotState, DispatcherSlotError>;
     readonly subscribe: Stream.Stream<DispatcherSlotState, DispatcherSlotError>;
+    /** The newest finished runs first. */
+    readonly readRuns: (
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<DispatcherRunRecord>, DispatcherSlotError>;
     readonly observeDegradation: (
       environmentId: EnvironmentId,
       publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
@@ -85,7 +92,7 @@ export class DispatcherSlotService extends Context.Service<
     readonly observeRuns: Effect.Effect<void>;
     /**
      * One upkeep pass: replaces a failed Dispatcher, sends the requests it carried, rotates a
-     * healthy Dispatcher that is due, and closes replaced ones to other threads.
+     * healthy Dispatcher that is due, closes replaced ones to other threads, and keeps run records.
      */
     readonly autoRotateIfDue: Effect.Effect<void>;
     readonly observeEvent: (event: OrchestrationV2StoredEvent) => Effect.Effect<void>;
@@ -111,6 +118,7 @@ const sameState = Schema.toEquivalence(DispatcherSlotState);
 
 /** Catches checkout loss and restoration that no event reports, such as a removed directory. */
 const CHECK_INTERVAL = "30 seconds";
+const RUN_RECORDS_INTERVAL_MS = 10 * 60_000;
 /** A transient read failure retries for about 15 seconds before the subscription fails. */
 const READ_RETRY = { schedule: Schedule.exponential("500 millis"), times: 5 } as const;
 /** A lost event feed resubscribes forever, backing off to one attempt per check interval. */
@@ -540,6 +548,13 @@ const make = Effect.gen(function* () {
     withSql,
     Effect.catchCause(() => Effect.logWarning("Dispatcher automatic rotation evaluation failed")),
   );
+  let maintainedAt: number | undefined;
+  const keepRunRecords = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (maintainedAt !== undefined && now - maintainedAt < RUN_RECORDS_INTERVAL_MS) return;
+    maintainedAt = now;
+    yield* step("maintain its run records", maintainRuns(projections).pipe(withSql));
+  });
   const autoRotateIfDue = Effect.suspend(() => {
     if (evaluating) return Effect.void;
     evaluating = true;
@@ -548,6 +563,7 @@ const make = Effect.gen(function* () {
         step("replace the failed Dispatcher", recovery.recoverIfFailed()),
         evaluateRotation(),
         settleReplacement,
+        keepRunRecords,
       ],
       { discard: true },
     ).pipe(
@@ -559,18 +575,19 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const logRun = (record: ReturnType<typeof telemetry.observeEvent>) =>
-    record ? Effect.logInfo("jones.dispatcher.run", record) : Effect.void;
+  /** Routing never waits on, or fails with, a record that cannot be saved. */
+  const recordRun = (observed: ObservedDispatcherRun | undefined) =>
+    observed ? step("save a run record", saveRun(observed).pipe(withSql)) : Effect.void;
   // Per-event and tool callbacks share the observer or MCP tool span.
   const observeEvent = Effect.fnUntraced(
     function* (event: OrchestrationV2StoredEvent) {
-      yield* logRun(telemetry.observeEvent(event));
+      yield* recordRun(telemetry.observeEvent(event));
     },
     (effect) => Effect.ignoreCause(effect),
   );
   const finishTool = Effect.fnUntraced(
     function* (ticket: ToolTicket, result: ToolObservationResult) {
-      yield* logRun(ticket(result));
+      yield* recordRun(ticket(result));
     },
     (effect) => Effect.ignoreCause(effect),
   );
@@ -824,6 +841,10 @@ const make = Effect.gen(function* () {
     bind,
     rotate,
     subscribe,
+    readRuns: Effect.fn("DispatcherSlotService.readRuns")(
+      (limit) => readRuns(limit),
+      (effect) => effect.pipe(readOnly, withSql, Effect.mapError(storageError)),
+    ),
     observeDegradation,
     observeRuns: observeRuns(),
     autoRotateIfDue,

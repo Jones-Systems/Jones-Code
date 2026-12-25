@@ -1172,6 +1172,61 @@ it.effect("observes runs again after its event feed inherits an interrupt, until
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("saves a watched run as it ends, and a failed save does not stop the observer", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* bindDispatcher(null);
+    const injected = yield* Faults;
+    yield* Ref.set(injected.muted, true);
+    yield* dispatcher.observeRuns.pipe(Effect.forkScoped);
+    yield* Queue.take(injected.openedFeeds);
+    const now = yield* DateTime.now;
+    const finishRun = Effect.fn("test.finishRun")(function* (id: string, ordinal: number) {
+      const run: OrchestrationV2Run = {
+        id: RunId.make(id),
+        threadId,
+        ordinal,
+        providerInstanceId: instanceId,
+        providerThreadId: null,
+        modelSelection: selection,
+        userMessageId: MessageId.make("message:" + id),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "running",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      const event = { threadId, runId: run.id, occurredAt: now };
+      yield* dispatcher.observeEvent({
+        sequence: ordinal * 2,
+        commandId: null,
+        event: { ...event, type: "run.created", id: EventId.make("start:" + id), payload: run },
+      });
+      yield* dispatcher.observeEvent({
+        sequence: ordinal * 2 + 1,
+        commandId: null,
+        event: {
+          ...event,
+          type: "run.updated",
+          id: EventId.make("end:" + id),
+          payload: { ...run, status: "completed", completedAt: now },
+        },
+      });
+    });
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE jones_dispatcher_runs RENAME TO unavailable_runs`;
+    yield* finishRun("unsaved", 1);
+    yield* sql`ALTER TABLE unavailable_runs RENAME TO jones_dispatcher_runs`;
+    yield* finishRun("saved", 2);
+    const rows = yield* dispatcher.readRuns(10);
+    assert.lengthOf(rows, 1);
+    assert.deepInclude(rows[0], { runId: RunId.make("saved"), observedModel: null });
+    assert.deepInclude(rows[0]?.usage, { startingContextTokens: null, sendCalls: 0 });
+  }).pipe(Effect.provide(layer)),
+);
+
 describe("Dispatcher default model setting", () => {
   const instanceId = ProviderInstanceId.make("codex_work");
   const selection: ModelSelection = {

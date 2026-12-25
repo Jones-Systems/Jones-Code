@@ -250,6 +250,7 @@
         "apps/server/src/jones/dispatcher/RecoveryAccounts.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts",
         "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
+        "apps/server/src/jones/dispatcher/runRecords.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
         "packages/contracts/src/settings.test.ts",
