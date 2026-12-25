@@ -9,51 +9,50 @@ import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 const SECRET_RULES: ReadonlyArray<{ readonly rule: string; readonly pattern: RegExp }> = [
   {
     rule: "private_key_pem",
-    pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/,
+    pattern:
+      /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----[\w+/=\\\s]{0,200}/g,
   },
-  { rule: "aws_access_key", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
-  { rule: "github_token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
-  { rule: "github_pat", pattern: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/ },
-  { rule: "slack_token", pattern: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/ },
-  { rule: "openai_key", pattern: /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,}\b/ },
-  { rule: "anthropic_key", pattern: /\bsk-ant-[A-Za-z0-9_-]{24,}\b/ },
-  { rule: "stripe_live_key", pattern: /\bsk_live_[0-9A-Za-z]{16,}\b/ },
+  { rule: "aws_access_key", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
+  { rule: "github_token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },
+  { rule: "github_pat", pattern: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
+  { rule: "slack_token", pattern: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/g },
+  { rule: "openai_key", pattern: /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,}\b/g },
+  { rule: "anthropic_key", pattern: /\bsk-ant-[A-Za-z0-9_-]{24,}\b/g },
+  { rule: "stripe_live_key", pattern: /\bsk_live_[0-9A-Za-z]{16,}\b/g },
 ];
 
-const MAX_SCAN_TEXT_BYTES = 512 * 1024;
-const utf8 = new TextDecoder("utf-8", { fatal: false });
-
-export function scanBytesForSecrets(
-  bytes: Uint8Array,
-  source: WorktreePublishSecretWarning["source"],
-  path: string,
-  commitSha: string | null = null,
-): WorktreePublishSecretWarning[] {
-  const slice =
-    bytes.byteLength > MAX_SCAN_TEXT_BYTES ? bytes.subarray(0, MAX_SCAN_TEXT_BYTES) : bytes;
-  // Skip obvious binary payloads containing NUL bytes.
-  if (slice.includes(0)) return [];
-  const text = utf8.decode(slice);
-  return scanTextForSecrets(text, source, path, commitSha);
+/** Finds every text that looks like a secret, also in a file that is not plain text. */
+export function findSecrets(bytes: Buffer) {
+  // One character per byte: the rules only name ASCII characters.
+  const content = bytes.toString("latin1");
+  return SECRET_RULES.flatMap(({ rule, pattern }) =>
+    Array.from(content.matchAll(pattern), ([text]) => ({ rule, text })),
+  );
 }
 
-export function scanTextForSecrets(
-  text: string,
+export function scanBytesForSecrets(
+  bytes: Buffer,
   source: WorktreePublishSecretWarning["source"],
   path: string,
   commitSha: string | null = null,
 ): WorktreePublishSecretWarning[] {
-  const findings: WorktreePublishSecretWarning[] = [];
-  for (const { rule, pattern } of SECRET_RULES) {
-    if (pattern.test(text)) {
-      findings.push({ source, path, commitSha, rule });
-    }
-  }
-  return findings;
+  return [...new Set(findSecrets(bytes).map(({ rule }) => rule))].map((rule) => ({
+    source,
+    path,
+    commitSha,
+    rule,
+  }));
+}
+
+/** Removes what can sign in from every address in a text: its user part and its query. */
+export function removeLogins(text: string): string {
+  return text
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi, "$1")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#'"]*)\?[^\s'"]*/gi, "$1");
 }
 
 export function sanitizeRemoteDisplay(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  const trimmed = removeLogins(rawUrl.trim());
   // SCP-style git@host:owner/repo.git
   const scpMatch = /^[^@\s]+@([^:\s]+):(.+)$/.exec(trimmed);
   if (scpMatch) {

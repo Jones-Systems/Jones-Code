@@ -3,6 +3,8 @@
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -19,7 +21,12 @@ import { aroundEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
-import { pushUrlFingerprint, sanitizeTransferBranchSlug } from "./secretScan.ts";
+import {
+  pushUrlFingerprint,
+  removeLogins,
+  sanitizeRemoteDisplay,
+  sanitizeTransferBranchSlug,
+} from "./secretScan.ts";
 import { assertBranchNotFenced } from "./takeoverGuard.ts";
 import * as WorktreePublish from "./WorktreePublishService.ts";
 import { makeWorktreePublishStore } from "./WorktreePublishStore.ts";
@@ -1397,14 +1404,170 @@ describe.concurrent("WorktreePublishService push destination", () => {
     }).pipe(Effect.provide(fx.layer));
   });
 
-  it.effect("blocks history it cannot check, and says so", () => {
-    const fx = setupRepoFixture("feat/unreadable-history");
-    commitFile(fx, "large.txt", "x\n".repeat(700_000));
+  it.effect("finds a secret in lines and files that a patch shows differently", () => {
+    const branch = "feat/disguised-secrets";
+    const fx = setupRepoFixture(branch);
+    const key = "AKIAIOSFODNN7EXAMPLE";
+    // In the patch this line reads `+++ …`, like a file header.
+    const plusSigns = commitFile(fx, "plus.md", `++ ${key}\n`);
+    commitFile(fx, ".gitattributes", "*.lock -diff\n*.cfg diff=quiet\n");
+    runGit(fx.repoDir, ["config", "diff.quiet.textconv", "true"]);
+    const marked = commitFile(fx, "deps.lock", `${key}\n`);
+    const converted = commitFile(fx, "app.cfg", `${key}\n`);
+    const picture = commitFile(fx, "picture.lock", `\0${key}\n`);
+    for (const side of ["side-1", "side-2"]) {
+      runGit(fx.worktreeDir, ["switch", "-c", side, "main"]);
+      commitFile(fx, `${side}.md`, "side\n");
+    }
+    runGit(fx.worktreeDir, ["switch", branch]);
+    runGit(fx.worktreeDir, ["merge", "--no-edit", "side-1", "side-2"]);
+    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "merged.md"), `${key}\n`);
+    runGit(fx.worktreeDir, ["add", "merged.md"]);
+    runGit(fx.worktreeDir, ["commit", "--amend", "--no-edit"]);
+    const merge = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+    expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD^3"])).toHaveLength(40);
 
     return Effect.gen(function* () {
       yield* fx.seed;
-      const { preflight } = yield* reviewSnapshot(fx, "req-unreadable");
-      expect(preflight.blockers).toEqual([expect.stringContaining("could not be checked")]);
+      const { preflight } = yield* reviewSnapshot(fx, "req-disguised-secrets");
+      const found = preflight.secretWarnings.map((warning) => [warning.path, warning.commitSha]);
+      expect(found).toEqual(
+        expect.arrayContaining([
+          ["plus.md", plusSigns],
+          ["deps.lock", marked],
+          ["app.cfg", converted],
+          ["merged.md", merge],
+          ["picture.lock", picture],
+        ]),
+      );
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("keeps a login in a push address out of what is saved and shown", () => {
+    const branch = "feat/login-in-address";
+    const fx = setupRepoFixture(branch);
+    const login = "synthetic-login";
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const server = yield* Effect.acquireRelease(
+        Effect.callback<NodeHttp.Server>((resume) => {
+          const refusing = NodeHttp.createServer((_request, response) =>
+            response.writeHead(401, { "www-authenticate": "Basic realm=x" }).end(),
+          );
+          refusing.listen(0, "127.0.0.1", () => resume(Effect.succeed(refusing)));
+        }),
+        (listening) => Effect.sync(() => listening.close()),
+      );
+      const { port } = server.address() as NodeNet.AddressInfo;
+      const address = `http://${login}@127.0.0.1:${port}/repo.git`;
+      runGit(fx.repoDir, ["config", "credential.helper", ""]);
+
+      // Git names the user it asks a password for.
+      runGit(fx.repoDir, ["remote", "set-url", "origin", address]);
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-login");
+      expect(preflight.blockers).toEqual([expect.stringContaining("could not read Password")]);
+      expect(JSON.stringify(preflight)).not.toContain(login);
+
+      // Git accepts an address where a remote's name belongs.
+      runGit(fx.repoDir, ["config", `branch.${branch}.remote`, address]);
+      const refreshed = yield* svc.getOwnerRequest(requestId, { refresh: true });
+      expect(refreshed.preflight?.blockers).toEqual([expect.stringContaining("named remote")]);
+      expect(JSON.stringify(refreshed)).not.toContain(login);
+    }).pipe(Effect.scoped, Effect.provide(fx.layer));
+  });
+
+  it("shows no login, even in an address that is not well formed", () => {
+    for (const address of [
+      "https://me@mail.invalid:hidden@git.invalid/team/repo.git",
+      "https://me:hidden@git.invalid:99999/team/repo.git",
+      "https://git.invalid/team/repo.git?token=hidden",
+    ]) {
+      expect(sanitizeRemoteDisplay(address)).not.toContain("hidden");
+      expect(sanitizeRemoteDisplay(address)).toContain("team/repo");
+      expect(removeLogins(`fatal: unable to access '${address}': refused`)).toMatch(
+        /^fatal: unable to access 'https:\/\/git\.invalid(:99999)?\/team\/repo\.git': refused$/,
+      );
+    }
+    expect(sanitizeRemoteDisplay("https://me:hidden@git.invalid:8443/team/repo.git")).toBe(
+      "git.invalid:8443/team/repo",
+    );
+  });
+
+  it.effect("finds a secret in a repository's first commit, whatever its settings hide", () => {
+    const fx = setupRepoFixture("feat/first-commit");
+    runGit(fx.worktreeDir, ["switch", "--orphan", "feat/fresh-start"]);
+    const first = commitFile(fx, "notes.md", "AKIAIOSFODNN7EXAMPLE\n");
+    runGit(fx.repoDir, ["config", "log.showRoot", "false"]);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const { preflight } = yield* reviewSnapshot(fx, "req-first-commit");
+      expect(preflight.secretWarnings).toMatchObject([
+        { path: "notes.md", commitSha: first, rule: "aws_access_key" },
+      ]);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("warns only about a secret that a commit adds", () => {
+    const fx = setupRepoFixture("feat/known-example");
+    const example = "AKIAIOSFODNN7EXAMPLE";
+    runGit(fx.worktreeDir, ["switch", "-C", "feat/known-example", "main"]);
+    commitFile(fx, "edited.md", `${example}\n`);
+    commitFile(fx, "moved.md", `${example}\n${"text\n".repeat(20)}`);
+    runGit(fx.worktreeDir, ["push", "origin", "HEAD:main"]);
+    runGit(fx.worktreeDir, ["mv", "moved.md", "new-name.md"]);
+    commitFile(fx, "edited.md", `${example}\nmore\n`);
+    const added = commitFile(fx, "edited.md", `${example}\nAKIAI44QH8DHBEXAMPLE\n`);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const { preflight } = yield* reviewSnapshot(fx, "req-known-example");
+      expect(preflight.unpushedCount).toBe(2);
+      expect(preflight.secretWarnings).toMatchObject([{ path: "edited.md", commitSha: added }]);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("omits a changed file whose secret comes late or after binary data", () => {
+    const fx = setupRepoFixture("feat/late-secret");
+    const late = `${"x\n".repeat(300_000)}AKIAIOSFODNN7EXAMPLE\n`;
+    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), late);
+    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "data.bin"), "\0AKIAIOSFODNN7EXAMPLE\n");
+    runGit(fx.worktreeDir, ["add", "data.bin"]);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const { preflight } = yield* reviewSnapshot(fx, "req-late-secret", "commits_and_wip");
+      expect(preflight.omittedFiles).toMatchObject([
+        { path: "data.bin", reason: "secret_suspected" },
+        { path: "app.ts", reason: "secret_suspected" },
+      ]);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("blocks history it cannot check, and says so", () => {
+    const fx = setupRepoFixture("feat/unreadable-history");
+    commitFile(fx, ".gitattributes", "*.lock -diff\n");
+    commitFile(fx, "deps.lock", `${"x\n".repeat(6 * 1024 * 1024)}AKIAIOSFODNN7EXAMPLE\n`);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-unreadable");
+      expect(preflight.blockers).toEqual([expect.stringMatching(/deps\.lock.*not be checked/)]);
+
+      commitFile(fx, "deps.lock", "small\n");
+      const stored = runGit(fx.worktreeDir, ["rev-parse", "HEAD:deps.lock"]);
+      runGit(fx.worktreeDir, ["reset", "--soft", "HEAD~2"]);
+      runGit(fx.worktreeDir, ["commit", "-m", "small file"]);
+      NodeFS.rmSync(
+        NodePath.join(fx.repoDir, ".git", "objects", stored.slice(0, 2), stored.slice(2)),
+      );
+      const refreshed = yield* svc.getOwnerRequest(requestId, { refresh: true });
+      expect(refreshed.preflight?.blockers).toEqual([
+        expect.stringContaining("could not be checked for secrets"),
+      ]);
     }).pipe(Effect.provide(fx.layer));
   });
 

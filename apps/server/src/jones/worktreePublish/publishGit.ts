@@ -32,14 +32,15 @@ import {
   type Entry,
 } from "../workspaceInspection/snapshotGit.ts";
 import {
+  findSecrets,
   inferRemoteVisibility,
   isSupportedPushUrl,
   pushUrlFingerprint,
   remoteUrlFingerprint,
+  removeLogins,
   sanitizeRemoteDisplay,
   sanitizeTransferBranchSlug,
   scanBytesForSecrets,
-  scanTextForSecrets,
 } from "./secretScan.ts";
 
 const MAX_UNPUSHED_COMMITS = 256;
@@ -171,7 +172,8 @@ function runNetworkGit(
         killSignal: "SIGKILL",
         maxBuffer: 4 * 1024 * 1024,
       },
-      (error, stdout, stderr) => {
+      (error, stdout, output) => {
+        const stderr = removeLogins(output);
         if (error !== null && !(options.allowMissing && error.code === 1)) {
           reject(
             new WorktreePublishGitError(
@@ -303,6 +305,13 @@ async function resolvePushRemote(git: Git, root: string, branch: string): Promis
     throw new WorktreePublishGitError(
       "no_push_remote",
       "No Git push remote is configured for this checkout.",
+    );
+  }
+  // Git also accepts an address here, which can hold a login. A remote's name has no colon.
+  if (remoteName.includes(":")) {
+    throw new WorktreePublishGitError(
+      "no_push_remote",
+      "This branch pushes to an address instead of a named remote. Set up a named remote first.",
     );
   }
 
@@ -648,6 +657,50 @@ async function readWorkingFile(
     : { mode: (before.stats.mode & 0o111n) === 0n ? "100644" : "100755", bytes };
 }
 
+interface RawChange extends Entry {
+  readonly status: string;
+  /** The files that this one replaces, one per parent. */
+  readonly parents: readonly Entry[];
+}
+
+const isFile = ({ mode }: Entry) => mode !== "000000" && mode !== "160000";
+
+/** Lists changes as Git stores them, so no setting or attribute of a repository can hide one. */
+async function readRawChanges(git: Git, root: string, args: readonly string[]) {
+  const [command, ...rest] = args;
+  const fields = nul(
+    await git.text(root, [
+      command!,
+      "--raw",
+      "-z",
+      "--no-abbrev",
+      "--no-renames",
+      "--ignore-submodules=none",
+      ...rest,
+    ]),
+  );
+  return fields.flatMap((record, position): RawChange[] => {
+    if (position % 2 === 1) return [];
+    // A record has one colon, mode and ID for each parent, the new mode and ID after those of the
+    // parents, and a status. Its path follows.
+    const count = record.lastIndexOf(":") + 1;
+    const values = record.slice(count).split(" ");
+    const path = fields[position + 1]!;
+    const entry = (index: number) => ({
+      path,
+      mode: values[index]!,
+      id: values[count + 1 + index]!,
+    });
+    return [
+      {
+        ...entry(count),
+        status: values.at(-1)!,
+        parents: Array.from({ length: count }, (_, index) => entry(index)).filter(isFile),
+      },
+    ];
+  });
+}
+
 /**
  * Reads what a snapshot would send and what the owner sees of it in one pass. The push sends these
  * object IDs and never decides again what belongs in a snapshot.
@@ -659,27 +712,8 @@ async function inspectSnapshotContent(git: Git, ctx: PreflightContext, headSha: 
   const disclosure = await makeDisclosure(git, root, deniedRoots);
   const { index, status, stateDigest } = await readChangedPaths(git, root, disclosure.excludes);
   const untrackedPaths = status.untracked.slice(0, MAX_MANIFEST_ENTRIES);
-  const stagedRecords =
-    headSha === null
-      ? []
-      : nul(
-          await git.text(root, [
-            "diff-index",
-            "--cached",
-            "--raw",
-            "-z",
-            "--no-renames",
-            "--no-abbrev",
-            "--ignore-submodules=none",
-            headSha,
-          ]),
-        );
-  // Each record is `:<old mode> <mode> <old id> <id> <status>`, followed by its path.
-  const stagedDiff = stagedRecords.flatMap((record, position) => {
-    if (position % 2 === 1) return [];
-    const [, mode = "", , id = "", status = ""] = record.split(" ");
-    return [{ path: stagedRecords[position + 1]!, mode, id, status }];
-  });
+  const stagedDiff =
+    headSha === null ? [] : await readRawChanges(git, root, ["diff-index", "--cached", headSha]);
 
   const filtered = await checkFilterOrEolAttrs(git, root, [
     ...new Set([...stagedDiff.map(({ path }) => path), ...status.unstaged, ...untrackedPaths]),
@@ -889,61 +923,64 @@ async function scanUnpushedCommits(
     }
   };
 
-  for (const commitSha of commitLines) {
+  // Commits and files are read as they are stored, because settings and attributes of a repository
+  // can leave content out of a patch.
+  const commits: Array<{ sha: string; added: RawChange[]; before: readonly Entry[] }> = [];
+  for (const sha of commitLines) {
     git.assertActive();
-    const touchedPaths = nul(
-      await git.text(
-        root,
-        // -c also names what a merge commit itself changed.
-        ["diff-tree", "--no-commit-id", "--name-only", "-r", "-c", "-z", "--root", commitSha],
-        { limit: 1024 * 1024 },
-      ),
-    );
-    for (const filePath of touchedPaths) {
-      const reason = safePath(root, filePath, deniedRoots);
-      if (reason === "protected_path") {
-        addWarning({
-          source: "commit",
-          path: filePath,
-          commitSha,
-          rule: "protected_path",
-        });
-      }
-    }
-    const shown = await git.bytes(
-      root,
-      [
-        "show",
-        "--format=%B%x00",
-        "--patch",
-        "--no-color",
-        "--no-ext-diff",
-        "--unified=0",
-        commitSha,
-      ],
-      { limit: 1024 * 1024 },
-    );
-    // Scan commit message + added diff lines
-    const messageEnd = shown.indexOf(0);
-    let currentFile = "(commit-message)";
-    const addedLinesByFile = new Map([
-      [currentFile, [shown.subarray(0, messageEnd).toString("utf8")]],
+    const stored = await git.bytes(root, ["cat-file", "commit", sha]);
+    scanBytesForSecrets(stored, "commit", "(commit-message)", sha).forEach(addWarning);
+    // -c also names what a merge commit itself changed.
+    const changes = await readRawChanges(git, root, [
+      "diff-tree",
+      "--no-commit-id",
+      "-r",
+      "-c",
+      "--root",
+      sha,
     ]);
-    for (const line of shown
-      .subarray(messageEnd + 1)
-      .toString("utf8")
-      .split("\n")) {
-      if (line.startsWith("+++ b/")) {
-        currentFile = line.slice(6);
-      } else if (line.startsWith("+") && !line.startsWith("+++")) {
-        const list = addedLinesByFile.get(currentFile) ?? [];
-        list.push(line.slice(1));
-        addedLinesByFile.set(currentFile, list);
+    for (const { path } of changes) {
+      if (safePath(root, path, deniedRoots) === "protected_path") {
+        addWarning({ source: "commit", path, commitSha: sha, rule: "protected_path" });
       }
     }
-    for (const [file, lines] of addedLinesByFile) {
-      for (const finding of scanTextForSecrets(lines.join("\n"), "commit", file, commitSha)) {
-        addWarning(finding);
+    commits.push({
+      sha,
+      added: changes.filter(isFile),
+      before: changes.flatMap(({ parents }) => parents),
+    });
+  }
+
+  const added = commits.flatMap((commit) => commit.added);
+  const sizes = await blobSizes(git, root, added);
+  const tooLarge = added.find(({ id }) => sizes.get(id)! > MAX_FILE_BYTES);
+  if (tooLarge !== undefined) {
+    blockers.push(
+      `'${tooLarge.path}' in an unpushed commit exceeds 10 MiB, so it could not be checked for secrets; push manually after inspecting it.`,
+    );
+    return { count: commitLines.length, subjects, secretWarnings, blockers };
+  }
+  if ([...sizes.values()].reduce((total, size) => total + size, 0) > MAX_TREE_BYTES) {
+    throw new Error("The unpushed commits hold too much to check.");
+  }
+  const secrets = new Map<string, ReturnType<typeof findSecrets>>();
+  const readSecrets = (blobs: ReadonlyMap<string, number>) =>
+    visitBlobs(git, root, blobs, (id, bytes) => {
+      secrets.set(id, findSecrets(bytes));
+    });
+  await readSecrets(sizes);
+  for (const commit of commits) {
+    const suspects = commit.added.filter(({ id }) => secrets.get(id)!.length > 0);
+    if (suspects.length === 0) continue;
+    // What the commit's parents already held, perhaps under another path, is not new.
+    const before = await blobSizes(git, root, commit.before);
+    await readSecrets(new Map([...before].filter(([id]) => !secrets.has(id))));
+    const known = new Set(
+      [...before.keys()].flatMap((id) => secrets.get(id)!).map(({ text }) => text),
+    );
+    for (const { path, id } of suspects) {
+      for (const { rule, text } of secrets.get(id)!) {
+        if (!known.has(text)) addWarning({ source: "commit", path, commitSha: commit.sha, rule });
       }
     }
   }
