@@ -8224,7 +8224,8 @@
       "tests": [
         "apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts",
         "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
-        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts"
+        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/savedComputers.test.ts"
       ],
       "commands": [
         "cd apps/mobile-nitro && vp test run src/jones/savedDrafts src/state --maxWorkers=1 --no-file-parallelism"
