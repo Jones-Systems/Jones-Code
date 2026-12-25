@@ -23,6 +23,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { GoalNotificationNotDelivered } from "../../jones/goals/GoalNotificationDelivery.ts";
 import * as CodexFailoverEvidence from "../../jones/codexFailover/CodexFailoverEvidence.ts";
+import * as CodexGoalRestart from "../../jones/codexFailover/CodexGoalRestart.ts";
 import { makeCodexFailoverNativeEvidence } from "../../jones/codexFailover/CodexFailoverNativeEvidence.ts";
 import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
 import {
@@ -248,6 +249,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -1475,13 +1477,16 @@ const CODEX_GOAL_STATUSES = {
 function providerGoalFromCodex(goal: CodexThreadGoal): OrchestrationV2ProviderGoal | null {
   const objective = goal.objective.trim();
   if (objective.length === 0) return null;
-  return {
-    objective,
-    status: CODEX_GOAL_STATUSES[goal.status],
-    tokensUsed: Math.max(0, goal.tokensUsed),
-    tokenBudget: goal.tokenBudget ?? null,
-    timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
-  };
+  return CodexGoalRestart.withRevision(
+    {
+      objective,
+      status: CODEX_GOAL_STATUSES[goal.status],
+      tokensUsed: Math.max(0, goal.tokensUsed),
+      tokenBudget: goal.tokenBudget ?? null,
+      timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
+    },
+    goal,
+  );
 }
 
 const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
@@ -4754,6 +4759,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             orphanTurns.delete(nativeThreadId);
             return Effect.asVoid(Deferred.succeed(orphan.ended, undefined));
           });
+        const limitedGoals = CodexGoalRestart.makeLimitedGoals();
         const recordNativeGoal = (
           nativeThreadId: string,
           goal: OrchestrationV2ProviderGoal | null,
@@ -4779,6 +4785,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ) {
             goalsPausedForWake.add(nativeThreadId);
           }
+          limitedGoals.observe(nativeThreadId, goalsByNativeThread.get(nativeThreadId), goal);
           goalsByNativeThread.set(nativeThreadId, goal);
         };
         const latestRunTurnId = (providerTurnId: ProviderTurnId) =>
@@ -9206,6 +9213,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.gen(function* () {
             recordNativeGoal(payload.threadId, providerGoalFromCodex(payload.goal));
             yield* emitGoalUpdate(payload.threadId);
+            if (payload.goal.status === "usageLimited")
+              yield* (
+                adapterOptions.failoverEvidence?.goals?.limitReported(
+                  payload.threadId,
+                  CodexGoalRestart.revisionOf(payload.goal),
+                ) ?? Effect.void
+              );
             if (payload.goal.status !== "active") yield* releaseGoalHold(payload.threadId);
           }).pipe(turnTerminalizationPermit.withPermits(1)),
         );
@@ -10984,6 +10998,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               event.evidenceKind !== "local_failure" &&
               adapterOptions.failoverEvidence !== undefined
             ) {
+              const goalThreadId = input.context.providerThread.nativeThreadRef?.nativeId;
+              const revision =
+                goalThreadId == null
+                  ? undefined
+                  : limitedGoals.atFailure(goalThreadId, goalsByNativeThread.get(goalThreadId));
               yield* adapterOptions.failoverEvidence.record({
                 providerTurnId: input.context.providerTurnId,
                 threadId: input.context.input.threadId,
@@ -10996,6 +11015,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 evidenceKind: event.evidenceKind,
                 rawErrorInfo,
                 capacityExhausted,
+                ...(goalThreadId == null || revision === undefined
+                  ? {}
+                  : { goal: { nativeThreadId: goalThreadId, revision } }),
               });
             }
             if (request !== undefined) request.terminalEmitted = true;
@@ -13548,30 +13570,40 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           return yield* startCapacityTurn(turnInput, input);
         });
 
-        /** Starts a turn and then activates its paused goal; Stop cancels activation. */
+        /** Starts a turn and then activates its stopped goal; Stop cancels activation. */
         const activateGoal = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           threadId: string,
           codexInput: ReturnType<typeof toCodexInput>,
+          // Jones: a restart after a usage limit rechecks its goal right before activating it.
+          restart?: {
+            readonly start: Effect.Effect<
+              unknown,
+              Effect.Error<ReturnType<typeof startNativeTurn>>
+            >;
+            readonly admit: Effect.Effect<boolean>;
+          },
         ) {
           // Hold fast first turns until activation.
           const activation = {
             input: turnInput,
             stopped: false,
-            wakeObjective: goalsPausedForWake.delete(threadId)
-              ? goalsByNativeThread.get(threadId)?.objective
-              : undefined,
+            wakeObjective:
+              restart === undefined && goalsPausedForWake.delete(threadId)
+                ? goalsByNativeThread.get(threadId)?.objective
+                : undefined,
           };
           goalActivations.set(threadId, activation);
           yield* Effect.gen(function* () {
             const goalBeforeStart = goalsByNativeThread.get(threadId);
             yield* applyThreadName(threadId, turnInput.appThread.title);
-            yield* startNativeTurn(turnInput, yield* codexInput);
+            yield* restart?.start ?? startNativeTurn(turnInput, yield* codexInput);
             if (activation.stopped) return;
             // A blocked update can land while the first turn starts; do not force active.
             // A goal already blocked before `/goal resume` is the one the user asked to reactivate.
             const goalAfterStart = goalsByNativeThread.get(threadId);
             if (goalAfterStart !== goalBeforeStart && goalAfterStart?.status === "blocked") return;
+            if (restart !== undefined && (!(yield* restart.admit) || activation.stopped)) return;
             const { goal } = yield* client.request("thread/goal/set", {
               threadId,
               status: "active",
@@ -13611,6 +13643,77 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               ),
             ),
+          );
+        });
+
+        /**
+         * Jones: continues the run a usage limit ended and restarts the goal that limit stopped. The
+         * prompt goes out once. While Codex cannot say what became of the goal, the saved restart
+         * stays open: this turn keeps asking, and a later turn or server takes over.
+         */
+        const restartLimitedGoal = Effect.fnUntraced(function* (
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          threadId: string,
+          startTurn: ReturnType<typeof startNativeTurn>,
+        ) {
+          const goals = adapterOptions.failoverEvidence!.goals!;
+          let started = false;
+          let settled = false;
+          const admit = Effect.gen(function* () {
+            const read = yield* client
+              .request("thread/goal/get", { threadId })
+              .pipe(Effect.timeout(STOP_REQUEST_BUDGET_MS), Effect.result);
+            if (read._tag === "Failure") {
+              settled = isCodexGoalsUnsupportedError(read.failure);
+              return false;
+            }
+            settled = true;
+            const { goal } = read.success;
+            const saved = yield* goals.claimedBy({ ...turnInput, nativeThreadId: threadId });
+            if (
+              goal != null &&
+              saved !== undefined &&
+              CodexGoalRestart.isStillLimited(saved, CodexGoalRestart.revisionOf(goal))
+            )
+              return true;
+            recordNativeGoal(threadId, goal == null ? null : providerGoalFromCodex(goal));
+            yield* emitGoalUpdate(threadId);
+            return false;
+          });
+          const attempt = (start: Effect.Effect<unknown, Effect.Error<typeof startTurn>>) =>
+            activateGoal(turnInput, threadId, Effect.succeed([]), {
+              start: start.pipe(Effect.tap(() => Effect.sync(() => void (started = true)))),
+              admit,
+            }).pipe(
+              // The turn runs whether or not the goal could be set active.
+              Effect.catchIf(
+                () => started,
+                (cause) => {
+                  settled = false;
+                  return Effect.logWarning("Codex goal restart is still pending", { cause });
+                },
+              ),
+              Effect.tap(() => (settled ? goals.settle(threadId) : Effect.void)),
+            );
+          yield* attempt(startTurn);
+          const pending = Effect.gen(function* () {
+            const running = Array.from((yield* Ref.get(activeTurns)).values()).some(
+              (context) => context.subagent === null && context.input.runId === turnInput.runId,
+            );
+            return running && !settled;
+          });
+          yield* pending.pipe(
+            Effect.flatMap((open) =>
+              open && !goalActivations.has(threadId) ? attempt(Effect.void) : Effect.void,
+            ),
+            Effect.andThen(pending),
+            Effect.repeat({
+              while: (open) => open,
+              schedule: Schedule.spaced("5 seconds"),
+            }),
+            Effect.delay("1 second"),
+            Effect.ignore,
+            Effect.forkIn(scope),
           );
         });
 
@@ -14665,26 +14768,38 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   projectedGoal,
                 );
               }
-              // Codex stopped the goal at the limit this message continues from, and an ordinary turn
-              // never reactivates one. A goal stopped for any other reason keeps its status.
-              const continuesLimit =
-                !continuation &&
+              if (nativeThreadId != null) limitedGoals.turnStarted(nativeThreadId);
+              const restartsGoal =
                 nativeThreadId != null &&
-                CodexFailoverEvidence.continuesAfterUsageLimit(turnInput.message.messageId);
-              // Without an answer the message still goes out, and the goal stays as Codex left it.
-              if (continuesLimit) yield* readUnreportedGoal(nativeThreadId).pipe(Effect.ignore);
+                (yield* (
+                  adapterOptions.failoverEvidence?.goals?.claim({
+                    ...turnInput,
+                    nativeThreadId,
+                  }) ?? Effect.undefined
+                )) !== undefined;
               if (
                 !continuation &&
                 nativeThreadId != null &&
-                ((goalsPausedForWake.has(nativeThreadId) &&
-                  goalsByNativeThread.get(nativeThreadId)?.status === "paused") ||
-                  (continuesLimit &&
-                    goalsByNativeThread.get(nativeThreadId)?.status === "usage_limited"))
+                goalsPausedForWake.has(nativeThreadId) &&
+                goalsByNativeThread.get(nativeThreadId)?.status === "paused"
               ) {
                 return yield* activateGoal(
                   turnInput,
                   nativeThreadId,
                   toCodexInput(turnInput, turnInput.modelSelection.model),
+                );
+              }
+              if (restartsGoal) {
+                return yield* restartLimitedGoal(
+                  turnInput,
+                  nativeThreadId,
+                  startNativeTurn(
+                    turnInput,
+                    turnInput.resume !== true
+                      ? yield* toCodexInput(turnInput, turnInput.modelSelection.model)
+                      : [],
+                    continuesRestartGoal,
+                  ),
                 );
               }
               // Not in startNativeTurn: a capacity retry would replay its captured, possibly stale title.

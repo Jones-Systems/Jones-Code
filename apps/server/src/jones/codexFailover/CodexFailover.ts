@@ -1,6 +1,7 @@
 import {
   CommandId,
   EventId,
+  MessageId,
   type NodeId,
   type RunId,
   type ThreadId,
@@ -40,7 +41,6 @@ import {
   codexFailoverPostSwitchEligible,
   latestCodexExecutedRun,
 } from "./CodexFailoverEligibility.ts";
-import { codexFailoverContinuationMessageId } from "./CodexFailoverEvidence.ts";
 import * as Store from "./CodexFailoverStore.ts";
 import * as Lineage from "./CodexFailoverLineage.ts";
 
@@ -319,7 +319,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       targetInstanceId: target.savedSelection.instanceId,
       ...target,
       continueCommandId: CommandId.make(`${prefix}${origin.id}:continue`),
-      continueMessageId: codexFailoverContinuationMessageId(origin.id),
+      continueMessageId: MessageId.make(`codex-failover:${origin.id}`),
       status: "switched",
       createdAt: updatedAt,
       updatedAt,

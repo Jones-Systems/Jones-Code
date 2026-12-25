@@ -268,10 +268,16 @@ not count. Claude's SDK mode emits no goal events; its adapter reads goal state 
 synthetic command output and Stop hook feedback in the transcript.
 
 Codex marks a goal `usageLimited` when its account runs out, and an ordinary turn never restarts
-it. The message Jones sends to continue after a limit, on another account or after the reset,
-therefore sets such a goal active again. A paused goal stays paused. A `blocked` goal also stays
-as it is: Codex uses that status both for an outage and for an agent that is stuck, and records no
-reason that tells them apart.
+it. When a limit ends a turn that was working on a goal, Jones saves that goal's native identity
+and revision with the evidence of the limit, in `jones_codex_goal_restarts`. Only the run that
+recovery continues from that exact turn, on another account or after the reset, can claim the
+restart. It sends its prompt once, reads the goal, and sets it active only if Codex still has
+that goal at that revision and the owner has not stopped the run. Any change cancels the restart.
+If Codex cannot answer, the restart stays saved: the run asks again every few seconds, and after
+that the thread's next turn does. Codex has no compare-and-set for goals, so a change between
+that read and the update is not detected. A `blocked` goal also stays as it is: Codex uses that
+status both for an outage and for an agent that is stuck, and records no reason that tells them
+apart.
 
 Jones [goal continuity](../../apps/server/src/jones/goals/continuity/GoalContinuity.ts)
 stores semantic progress separately from native goal lifecycle. Its durable owner names the exact
