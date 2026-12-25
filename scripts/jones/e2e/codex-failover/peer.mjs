@@ -785,6 +785,11 @@ const handle = ({ id, method, params = {} }) => {
       record();
       return refuse();
     }
+    // An error that does not say whether Codex took the message.
+    if (options["--steer"] === "error" || options["--steer"] === "error-then-read") {
+      write({ id, error: { code: -32000, message: "Synthetic server error" } });
+      return options["--steer"] === "error" ? undefined : read();
+    }
     if (options["--steer"] === "read-then-refuse") {
       read();
       return refuse();
@@ -801,6 +806,7 @@ const handle = ({ id, method, params = {} }) => {
       finish("completed");
       return refuse();
     }
+    if (options["--steer"]) throw new Error("Unsupported synthetic steer answer");
     // Accepted, and never read before the turn ends.
     return respond({ turnId: active.id });
   }
