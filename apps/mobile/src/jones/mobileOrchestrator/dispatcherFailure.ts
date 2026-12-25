@@ -2,7 +2,6 @@ import {
   deriveDispatcherFailureRecovery,
   dispatcherSlotFailure,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -10,11 +9,7 @@ import type {
   DispatcherRecoveredRequest,
   DispatcherSlotState,
 } from "@t3tools/contracts/jones/dispatcher";
-import type {
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2TurnItem,
-} from "@t3tools/contracts/orchestrationV2";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
 import { DispatcherRerouteOrigin, type QueuedThreadMessage } from "../../state/thread-outbox-model";
@@ -25,9 +20,17 @@ import {
   recoverOrchestratorAnswerReply,
 } from "./draft";
 import {
-  dispatcherProviderFailure,
-  dispatcherRunBinding,
+  EMPTY_DEFERRED_WORK,
+  EMPTY_ROUTING_CALLS,
+  getProjectionDispatcherIndex,
+  mergeIndexedRoutingCalls,
+  type DynamicToolItem,
+  type IndexedDispatcherProjection,
+} from "./projectionIndex";
+import {
+  blockedPreflightFromIndex,
   observedRoutingEvidence,
+  routingReceiptEntries,
 } from "./receipts";
 
 const identity = {
@@ -179,10 +182,7 @@ export function followRecoveredRequests(
   return moved ? next : records;
 }
 
-type Projection = Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "turnItems"> & {
-  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
-};
-type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
+type Projection = IndexedDispatcherProjection;
 type ThreadError = { readonly lastError?: string | null; readonly lastErrorSource?: string | null };
 
 export function observeDispatcherRequest(
@@ -191,27 +191,21 @@ export function observeDispatcherRequest(
   threadError?: ThreadError | null,
 ) {
   if (projection?.thread.id !== record.threadId) return null;
-  const message = projection.messages.find(
-    (entry) =>
-      entry.id === record.messageId &&
-      entry.threadId === record.threadId &&
-      entry.role === "user" &&
-      entry.creationSource === "mobile" &&
-      readOrchestratorRequest(entry.text)?.id === record.routingRequestId,
-  );
-  const { run, runId } = dispatcherRunBinding(
-    projection.runs,
-    record.threadId,
-    record.messageId,
-    message?.runId,
-    record.runId,
-  );
+  const index = getProjectionDispatcherIndex(projection);
+  const indexedMessage = index.firstMobileRequestByMessageId.get(record.messageId);
+  const message =
+    indexedMessage?.request.id === record.routingRequestId ? indexedMessage.message : undefined;
+  const original = index.runsByUserMessageId.get(record.messageId);
+  // The message assignment survives a queue-to-steer move. The old run still names
+  // this message as its input, even after cancellation.
+  const runId = message?.runId ?? record.runId ?? original?.id;
+  const run = runId !== undefined ? index.runsById.get(runId) : undefined;
   if (!run && !message) return null;
-  const { item: rootFailure, reason } = dispatcherProviderFailure(
-    run,
-    projection.turnItems.filter((item) => item.threadId === record.threadId),
-    threadError,
-  );
+  const rootFailure =
+    run?.status === "failed" ? (index.rootFailureByRunId.get(run.id) ?? null) : null;
+  const correlatedError =
+    run && threadError?.lastErrorSource?.startsWith(`${run.id}@`) ? threadError.lastError : null;
+  const reason = rootFailure?.failure.message.trim() || correlatedError?.trim() || undefined;
   const failure = run?.status === "failed" ? { message: reason } : undefined;
   return {
     message,
@@ -228,26 +222,16 @@ export function observeDispatcherRequest(
   };
 }
 
-function dispatcherRunIds(record: DispatcherRecovery, projection: Projection): ReadonlySet<RunId> {
-  const observation = observeDispatcherRequest(record, projection);
-  const scopedRuns = new Set<RunId>();
-  if (observation?.runId !== undefined) scopedRuns.add(observation.runId);
-  return scopedRuns;
-}
-
 export function dispatcherDeferredWork(
   record: DispatcherRecovery,
   projection: OrchestrationV2ThreadProjection | undefined,
 ) {
-  if (projection?.thread.id !== record.threadId) return [];
-  const scopedRuns = dispatcherRunIds(record, projection);
-  return projection.visibleTurnItems.flatMap(({ item, sourceItemId, sourceThreadId }) =>
-    sourceThreadId === record.threadId &&
-    item.runId !== null &&
-    scopedRuns.has(item.runId) &&
-    item.deferredWork?.cursor
-      ? [sourceItemId]
-      : [],
+  if (projection?.thread.id !== record.threadId) return EMPTY_DEFERRED_WORK;
+  const observation = observeDispatcherRequest(record, projection);
+  if (observation?.runId === undefined) return EMPTY_DEFERRED_WORK;
+  return (
+    getProjectionDispatcherIndex(projection).deferredWorkByRunId.get(observation.runId) ??
+    EMPTY_DEFERRED_WORK
   );
 }
 
@@ -255,21 +239,78 @@ export function dispatcherRoutingCalls(
   record: DispatcherRecovery,
   projection: Projection | undefined,
 ) {
-  if (projection?.thread.id !== record.threadId) return [];
-  const scopedRuns = dispatcherRunIds(record, projection);
-  return projection.turnItems.filter((item): item is DynamicToolItem => {
-    if (item.type !== "dynamic_tool" || item.threadId !== record.threadId) return false;
-    const tool = resolveT3McpToolId(item.toolName);
-    if (tool !== "t3_thread_send" && tool !== "t3_thread_launch") return false;
-    const { args } = readT3ToolCall(item.input, undefined);
-    const operationId = args?.clientRequestId;
-    const exact =
-      typeof operationId === "string" &&
-      (operationId.startsWith(`${record.routingRequestId}:`) ||
-        operationId.startsWith(`${record.routingRequestId}-`));
-    // A related call with missing/summarized inputs still fences retry.
-    return exact || (item.runId !== null && scopedRuns.has(item.runId));
-  });
+  if (projection?.thread.id !== record.threadId) return EMPTY_ROUTING_CALLS;
+  const index = getProjectionDispatcherIndex(projection);
+  const observation = observeDispatcherRequest(record, projection);
+  const runId = observation?.runId;
+  // A related call with missing/summarized inputs still fences retry.
+  return mergeIndexedRoutingCalls([
+    runId !== undefined ? index.routingCallsByRunId.get(runId) : undefined,
+    index.routingCallsByColonPrefix.get(record.routingRequestId),
+    index.routingCallsByDashPrefix.get(record.routingRequestId),
+  ]);
+}
+
+/**
+ * Returns true when a finished local record has nothing left to display, wake, or persist
+ * against the active projection (either out-of-window with no later-run routing calls, or
+ * confirmed completed in-window with no failure, pending input, later-run calls, or unsaved
+ * routing/attachment evidence).
+ */
+export function isFinishedRecordIdleInProjection(
+  record: DispatcherRecovery,
+  projection: Projection | undefined,
+): boolean {
+  if (projection === undefined || projection.thread.id !== record.threadId) return false;
+  const index = getProjectionDispatcherIndex(projection);
+  const observation = observeDispatcherRequest(record, projection);
+  const calls = dispatcherRoutingCalls(record, projection);
+  if (observation === null) return calls.length === 0;
+  if (
+    observation.run === undefined ||
+    observation.run.id !== record.runId ||
+    observation.run.status !== "completed" ||
+    observation.failure !== undefined
+  ) {
+    return false;
+  }
+  if (observation.message !== undefined && record.attachments === undefined) return false;
+  if (record.runId !== undefined && index.pendingRuntimeRequestRunIds.has(record.runId)) {
+    return false;
+  }
+  // A later-run call matching this request (e.g. destination_unreachable or remote_admission_pending)
+  // must wake the card so the refusal is shown and persisted.
+  if (calls.some((call) => call.runId !== record.runId)) return false;
+  const deferredWork =
+    record.runId !== undefined
+      ? (index.deferredWorkByRunId.get(record.runId) ?? EMPTY_DEFERRED_WORK)
+      : EMPTY_DEFERRED_WORK;
+  if (deferredWork.length > 0 && !record.destinations?.length) return false;
+  if (calls.length === 0) {
+    return (
+      observation.message === undefined ||
+      blockedPreflightFromIndex(
+        record.environmentId,
+        index,
+        observation.message,
+        observation.run,
+      ) === null
+    );
+  }
+  if (!record.routingObserved) return false;
+  const entries = routingReceiptEntries(record.environmentId, record.routingRequestId, calls);
+  if (entries.length === 0) return true;
+  const savedDestinations = new Set(
+    record.destinations?.map((target) => JSON.stringify([target.environmentId, target.threadId])),
+  );
+  return entries.every(
+    (entry) =>
+      !entry.fetch &&
+      entry.evidence?.kind === "routed" &&
+      savedDestinations.has(
+        JSON.stringify([entry.evidence.target.environmentId, entry.evidence.target.threadId]),
+      ),
+  );
 }
 
 export function dispatcherRoutingOutcome(

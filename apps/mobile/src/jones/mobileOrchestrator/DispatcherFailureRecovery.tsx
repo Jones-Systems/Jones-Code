@@ -47,6 +47,7 @@ import {
   dispatcherRecoveryKey,
   dispatcherRoutingCalls,
   dispatcherRoutingOutcome,
+  isFinishedRecordIdleInProjection,
   observeDispatcherRequest,
   settleDispatcherRetry,
   type DispatcherRecovery,
@@ -233,15 +234,25 @@ export function DispatcherFailureRecovery(
           record.destinations?.length,
       ),
     );
+  const heldScopes = new Set<string>();
+  for (const target of props.recoveryTargets ?? []) {
+    for (const held of target.slot?.heldRequests ?? []) {
+      heldScopes.add(scopedThreadKey(target.environmentId, held.threadId));
+    }
+  }
   const cards = [...scopes].map((scope) => {
     const records = recordsByScope.get(scope) ?? [];
     const target = projectedTargets.get(scope);
     const scopedReceipt = receiptScope === scope ? receipt : undefined;
+    // Retired scopes (rotated-out historical Dispatchers outside the active receipt and
+    // recovery/held targets) must not open live thread subscriptions for finished records.
+    const retiredScope = scope !== receiptScope && !target && !heldScopes.has(scope);
     const renderRequests = (projected?: ProjectedDispatcherNotice) => (
       <DispatcherScopeRequests
         actions={{ ...props, showReceipts }}
         candidates={scopedReceipt ? candidates : []}
         projection={scopedReceipt ? projection : undefined}
+        retiredScope={retiredScope}
         answers={answersByScope.get(scope) ?? []}
         dismissedAnswers={dismissedAnswers}
         records={records}
@@ -300,6 +311,7 @@ function isFinishedRecovery(record: DispatcherRecovery) {
 function DispatcherScopeRequests({
   candidates,
   projection,
+  retiredScope,
   actions,
   answers,
   dismissedAnswers,
@@ -312,6 +324,7 @@ function DispatcherScopeRequests({
   readonly actions: RecoveryActions & { readonly showReceipts: boolean };
   readonly candidates: readonly NonNullable<ReturnType<typeof recentOrchestratorReceipt>>[];
   readonly projection: OrchestrationV2ThreadProjection | undefined;
+  readonly retiredScope: boolean;
   readonly answers: readonly AnswerNotice[];
   readonly dismissedAnswers: ReadonlySet<string>;
   readonly records: readonly DispatcherRecovery[];
@@ -354,15 +367,14 @@ function DispatcherScopeRequests({
     const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
     claimed.add(key);
     const recoveryKey = dispatcherRecoveryKey(record);
-    // A finished request draws nothing until loaded work concerns it, such as a later run routing it.
+    // A finished request draws nothing until loaded work concerns it (such as a later run
+    // routing/refusing it) or receipts are toggled open. Retired scopes stay idle while
+    // closed so rotated Dispatcher threads do not keep live subscriptions open.
     const idle =
       isFinishedRecovery(record) &&
       !cardsWithErrors.has(recoveryKey) &&
-      projection !== undefined &&
-      projection.thread.id === record.threadId &&
       !receiptVisibility(key).showReceipts &&
-      observeDispatcherRequest(record, projection) === null &&
-      dispatcherRoutingCalls(record, projection).length === 0;
+      (retiredScope || isFinishedRecordIdleInProjection(record, projection));
     if (!record.dismissed && !idle) {
       addDispatcher(
         key,
