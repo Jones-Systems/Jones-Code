@@ -158,24 +158,31 @@ const make = Effect.gen(function* () {
           client: undefined,
         };
         const target = EnvironmentId.make(current.targetEnvironmentId);
-        // Read before asking: the link may be renewed or replaced while the refusal is on its way.
-        const expired = yield* linkExpired(target);
-        const generation = Option.getOrUndefined(yield* links.currentGeneration(target));
+        const generation = links
+          .currentGeneration(target)
+          .pipe(Effect.map(Option.getOrUndefined), Effect.orDie);
+        let expired = false;
+        let askedOver: string | undefined;
         // Revalidate the surviving caller/mode limits and resolve the current link on every chunk.
         const observed = yield* peerMonitor(
           target,
-          forwarding.call(scope, ThreadRequestObserveTool, target, {
-            operationId: current.operationId,
-            ...(token === undefined ? {} : { afterToken: token }),
-            fence: current.state === "sending",
-            timeoutMs: 50_000,
+          Effect.gen(function* () {
+            // Read as it asks: the link may be renewed or replaced while a refusal is on its way.
+            expired = yield* linkExpired(target).pipe(Effect.orDie);
+            askedOver = yield* generation;
+            return yield* forwarding.call(scope, ThreadRequestObserveTool, target, {
+              operationId: current.operationId,
+              ...(token === undefined ? {} : { afterToken: token }),
+              fence: current.state === "sending",
+              timeoutMs: 50_000,
+            });
           }),
         ).pipe(Effect.result);
         if (observed._tag === "Failure") {
           if (
             (observed.failure.code === "capability_denied" &&
               !expired &&
-              Option.getOrUndefined(yield* links.currentGeneration(target)) === generation) ||
+              (yield* generation) === askedOver) ||
             observed.failure.code === "thread_not_found" ||
             observed.failure.code === "invalid_request"
           ) {
