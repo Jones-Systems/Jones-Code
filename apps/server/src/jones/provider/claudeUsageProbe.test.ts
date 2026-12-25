@@ -704,12 +704,12 @@ const makeResetAccount = Effect.fnUntraced(function* () {
   const path = yield* Path.Path;
   const directory = yield* fs.makeTempDirectoryScoped();
   const accountConfigPath = path.join(directory, ".claude.json");
-  const signIn = (organization: string | undefined) =>
+  const signIn = (organization: string | undefined, person = "person") =>
     fs.writeFileString(
       accountConfigPath,
       organization === undefined
         ? "{}"
-        : `{"oauthAccount":{"organizationUuid":"${organization}","accountUuid":"person"}}`,
+        : `{"oauthAccount":{"organizationUuid":"${organization}","accountUuid":"${person}","emailAddress":"${person}@example.com"}}`,
     );
   yield* signIn("org-1");
   yield* fs.writeFileString(
@@ -727,6 +727,8 @@ const makeResetAccount = Effect.fnUntraced(function* () {
   const state: {
     next: string;
     readonly withdrawn: Set<string>;
+    /** Request IDs that Claude fails on every time. */
+    readonly broken: Set<string>;
     listFails: boolean;
     access: boolean;
     claude: ResetAnswer;
@@ -737,6 +739,7 @@ const makeResetAccount = Effect.fnUntraced(function* () {
   } = {
     next: "session_a",
     withdrawn: new Set(),
+    broken: new Set(),
     listFails: false,
     access: true,
     claude: "answers",
@@ -771,8 +774,13 @@ const makeResetAccount = Effect.fnUntraced(function* () {
       const answer = state.claude;
       yield* state.onClaim;
       if (answer === "rate limits") return reply(429, {});
-      if (answer === "never gets it") return reply(502, {});
-      if (!spentBy.has(claim.request_id)) spentBy.set(claim.request_id, claim.grant_id);
+      if (answer === "never gets it" || state.broken.has(claim.request_id)) return reply(502, {});
+      if (!spentBy.has(claim.request_id)) {
+        if (!usable().some(({ id }) => id === claim.grant_id)) {
+          return reply(200, { result: "ineligible" });
+        }
+        spentBy.set(claim.request_id, claim.grant_id);
+      }
       return answer === "loses the answer" ? reply(504, {}) : reply(200, { result: "reset" });
     }).pipe(Effect.orDie),
   );
@@ -794,7 +802,11 @@ const makeResetAccount = Effect.fnUntraced(function* () {
             requested,
             getSnapshot: Effect.sync(() =>
               signedIn({
-                auth: { status: "authenticated", workspaceId: "org-1" },
+                auth: {
+                  status: "authenticated",
+                  workspaceId: "org-1",
+                  email: "Person@example.com",
+                },
                 usageLimits: {
                   checkedAt: measuredAt,
                   windows: [],
@@ -855,6 +867,8 @@ describe("using a Claude reset", () => {
       Effect.fnUntraced(function* ({ signIn, requests, startServer }) {
         const use = yield* startServer;
         yield* signIn("org-2");
+        assert.include(yield* use(), "not from Claude's current sign-in");
+        yield* signIn("org-1", "colleague");
         assert.include(yield* use(), "not from Claude's current sign-in");
         assert.deepEqual(requests, []);
       }),
@@ -1034,7 +1048,7 @@ describe("using a Claude reset", () => {
         yield* use();
         state.claude = "answers";
         yield* TestClock.adjust("11 minutes");
-        assert.include(yield* use(), "the one you started earlier went through");
+        assert.include(yield* use("session_c"), "the one you started earlier went through");
         assert.deepEqual(spent(), ["session_a"]);
       }),
     ),
@@ -1050,11 +1064,134 @@ describe("using a Claude reset", () => {
         state.next = "weekly_b";
         assert.include(yield* use(), "may or may not have been used");
         yield* TestClock.adjust("11 minutes");
-        assert.include(yield* use(), "Claude never confirmed the one you used first");
+        assert.include(yield* use("session_a"), "Claude never confirmed the one you used first");
         state.claude = "answers";
         assert.deepEqual(spent(), []);
         assert.equal(yield* use(), "reset");
         assert.deepEqual(spent(), ["weekly_b"]);
+      }),
+    ),
+  );
+
+  it.effect("keeps an unanswered reset while another kind is used", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.claude = "loses the answer";
+        yield* use("session_a");
+        state.claude = "answers";
+        // Claude has one fewer 5-hour reset now, so the weekly one needn't wait.
+        assert.equal(yield* use("weekly_b"), "reset");
+        assert.equal(yield* use("session_c"), "reset");
+        assert.deepEqual(spent(), ["session_a", "weekly_b"]);
+        assert.deepEqual(requests, ["request-1", "request-2", "request-1"]);
+      }),
+    ),
+  );
+
+  it.effect("keeps an unanswered reset after ten minutes, too", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.claude = "never gets it";
+        yield* use("session_a");
+        state.claude = "answers";
+        yield* TestClock.adjust("11 minutes");
+        assert.equal(yield* use("weekly_b"), "reset");
+        yield* use("session_c");
+        assert.deepEqual(spent(), ["weekly_b", "session_a"]);
+        assert.deepEqual(requests, ["request-1", "request-2", "request-1"]);
+      }),
+    ),
+  );
+
+  it.effect("uses no second one for a press that repeats a success", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ spent, startServer }) {
+        // The phone lost its connection before the answer, or another window has an old screen.
+        assert.equal(yield* (yield* startServer)("session_a"), "reset");
+        const use = yield* startServer;
+        for (const again of ["session_a", "session_c"]) {
+          assert.include(yield* use(again), "5-hour reset: the one you just used went through");
+        }
+        assert.deepEqual(spent(), ["session_a"]);
+
+        assert.equal(yield* use("weekly_b"), "reset");
+        yield* TestClock.adjust("11 minutes");
+        assert.equal(yield* use("session_c"), "reset");
+        assert.deepEqual(spent(), ["session_a", "weekly_b", "session_c"]);
+      }),
+    ),
+  );
+
+  it.effect("asks which one is meant before it repeats an old request", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, requests, startServer }) {
+        const use = yield* startServer;
+        state.claude = "never gets it";
+        yield* use("session_a");
+        state.claude = "answers";
+        state.next = "weekly_b";
+        yield* TestClock.adjust("30 days");
+        assert.include(yield* use(), "5-hour reset: Claude never confirmed the one you used first");
+        assert.deepEqual(requests, ["request-1"]);
+
+        // Once there is no such kind left to pick, saying so is enough.
+        state.withdrawn.add("session_a").add("session_c");
+        assert.include(yield* use(), "it is gone now");
+        assert.equal(yield* use(), "reset");
+        assert.deepEqual(requests, ["request-1", "request-2"]);
+      }),
+    ),
+  );
+
+  it.effect("says that an unanswered reset has expired", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, spent, startServer }) {
+        const use = yield* startServer;
+        state.claude = "never gets it";
+        yield* use("session_a");
+        state.claude = "answers";
+        state.withdrawn.add("session_a");
+        assert.include(yield* use("session_a"), "it is gone now: used or expired");
+        assert.equal(yield* use("session_c"), "reset");
+        assert.deepEqual(spent(), ["session_c"]);
+      }),
+    ),
+  );
+
+  it.effect("tries a new request only once Claude shows that the old one used nothing", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.broken.add("request-1");
+        yield* use("session_a");
+        yield* TestClock.adjust("11 minutes");
+        assert.include(yield* use("session_a"), "wait 10 minutes before the next try");
+        yield* TestClock.adjust("9 minutes");
+        yield* use("session_a");
+        assert.deepEqual(requests, ["request-1", "request-1", "request-1"]);
+
+        yield* TestClock.adjust("11 minutes");
+        assert.equal(yield* use("session_a"), "reset");
+        assert.deepEqual(spent(), ["session_a"]);
+        assert.deepEqual(requests.slice(3), ["request-2"]);
+      }),
+    ),
+  );
+
+  it.effect("never tries a new request while Claude has fewer left", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer;
+        state.claude = "loses the answer";
+        yield* use("session_a");
+        yield* TestClock.adjust("1 minute");
+        yield* use("session_a");
+        yield* TestClock.adjust("11 minutes");
+        assert.include(yield* use("session_c"), "it is gone now");
+        assert.deepEqual(spent(), ["session_a"]);
+        assert.deepEqual(requests, ["request-1", "request-1", "request-1"]);
       }),
     ),
   );
@@ -1081,13 +1218,15 @@ describe("using a Claude reset", () => {
               makeTempDirectory: () => Effect.fail(diskFull),
             }),
           ),
-          "it was not used",
+          "could not be saved first, so nothing was used now",
         );
 
         const records = path.join(stateDir, "claude-resets");
         yield* fs.makeDirectory(records, { recursive: true });
         yield* fs.writeFileString(path.join(records, "org-1_person.json"), "{");
-        assert.include(yield* use(), "can't be read, so nothing was used now");
+        const damaged = yield* use();
+        assert.include(damaged, "can't be read, so nothing was used now. Check your limits");
+        assert.include(damaged, `delete this file to use resets here again: ${records}`);
         assert.deepEqual(requests, []);
       }),
     ),

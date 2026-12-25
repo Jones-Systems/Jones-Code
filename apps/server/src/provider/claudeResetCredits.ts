@@ -28,6 +28,7 @@ const Config = Schema.Struct({
     Schema.Struct({
       organizationUuid: Schema.optional(Schema.String),
       accountUuid: Schema.optional(Schema.Unknown),
+      emailAddress: Schema.optional(Schema.Unknown),
     }),
   ),
 });
@@ -252,7 +253,10 @@ export const readClaudeResetGrants = Effect.fn("readClaudeResetGrants")(
     const cedarEmber = yield* decodeCedarEmberEffect(yield* readCedarEmber(token, version));
     return usableGrants(cedarEmber, DateTime.toEpochMillis(yield* DateTime.now))
       .filter((grant) => grant.resets_left > 0)
-      .map((grant) => ({ id: grant.id, label: RESET_KINDS[grantKind(grant)].label }));
+      .map((grant) => {
+        const kind = grantKind(grant);
+        return { id: grant.id, kind, label: RESET_KINDS[kind].label, left: grant.resets_left };
+      });
   },
   Effect.timeout("10 seconds"),
   Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "grantsUnreadable", cause })),
@@ -300,12 +304,13 @@ export const readClaudeResetAccount = Effect.fn("readClaudeResetAccount")(functi
   if (!token || !organization) {
     return yield* new ClaudeResetCreditError({ reason: "signedOut" });
   }
-  const { accountUuid } = config.oauthAccount ?? {};
+  const { accountUuid, emailAddress } = config.oauthAccount ?? {};
   return {
     token,
     organization,
     // One organization can hold several people's accounts, each with its own resets.
     member: typeof accountUuid === "string" ? accountUuid.trim() : "",
+    email: typeof emailAddress === "string" ? emailAddress.trim() : "",
   };
 });
 

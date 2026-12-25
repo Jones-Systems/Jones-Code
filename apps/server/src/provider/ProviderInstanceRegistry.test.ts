@@ -848,7 +848,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       );
       yield* fs.writeFileString(
         path.join(fixtures.claudeHomePath, ".claude.json"),
-        '{"oauthAccount":{"organizationUuid":"fake-org"}}',
+        '{"oauthAccount":{"organizationUuid":"fake-org","emailAddress":"test@example.com"}}',
       );
       const client = HttpClient.make((request) =>
         Effect.gen(function* () {
