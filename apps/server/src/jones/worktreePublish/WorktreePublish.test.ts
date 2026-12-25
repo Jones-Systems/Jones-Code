@@ -708,22 +708,19 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
   ] as const)("moves nothing when the owner %s during the fetch", ([action, command, warning]) => {
     const branch = "feat/reclaim-moved";
     const fx = setupRepoFixture(branch);
+    // The reclaim connects first to read the branch and then to fetch it. The owner's action lands
+    // in the middle of the fetch.
+    const reclaiming = NodePath.join(fx.tmpDir, "reclaiming");
+    connectThroughScript(
+      fx,
+      `[ ! -d '${reclaiming}' ] || mkdir '${reclaiming}/read' 2>/dev/null || (unset $(git rev-parse --local-env-vars) && cd '${fx.worktreeDir}' && ${command}) >&2`,
+    );
     return Effect.gen(function* () {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
       runGit(fx.worktreeDir, ["branch", "other"]);
-      // Git connects through this command, first to read the branch and then to fetch it. The
-      // owner's action lands in the middle of the fetch.
-      const connect = NodePath.join(fx.tmpDir, "connect.sh");
-      NodeFS.writeFileSync(
-        connect,
-        `#!/bin/sh\nmkdir '${connect}.read' 2>/dev/null || (unset $(git rev-parse --local-env-vars) && cd '${fx.worktreeDir}' && ${command}) >&2\neval "exec $2"\n`,
-        { mode: 0o755 },
-      );
-      runGit(fx.repoDir, ["config", "core.sshCommand", connect]);
-      runGit(fx.repoDir, ["config", "ssh.variant", "simple"]);
-      runGit(fx.repoDir, ["remote", "set-url", "origin", `ssh://git.invalid${fx.remoteDir}`]);
+      NodeFS.mkdirSync(reclaiming);
 
       const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
         expectedGeneration: generation,
@@ -805,6 +802,47 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
 
       expect(reclaimed.fastForwarded).toBe(false);
       expect(reclaimed.warning).toContain("is not on the pushed branch");
+      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect.each([
+    { handover: "went to another address", recorded: true },
+    { handover: "did not record its address", recorded: false },
+  ])("does not look for the release elsewhere when the handover $handover", ({ recorded }) => {
+    const branch = "feat/reclaim-other-address";
+    const fx = setupRepoFixture(branch);
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
+      if (recorded) {
+        // Only the fork has the released commit.
+        const fork = NodePath.join(fx.tmpDir, "fork.git");
+        runGit(fx.tmpDir, ["clone", "-q", "--bare", fx.remoteDir, fork]);
+        runGit(fx.remoteDir, ["update-ref", `refs/heads/${branch}`, handoffSha]);
+        runGit(fx.repoDir, ["remote", "set-url", "--push", "origin", fork]);
+      } else {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE jones_worktree_publish_requests
+          SET preflight_json = json_remove(preflight_json, '$.destinationFingerprint')
+          WHERE request_id = ${requestId}
+        `;
+      }
+
+      const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
+        expectedGeneration: generation,
+        fastForward: true,
+      });
+
+      expect(reclaimed).toMatchObject({
+        fence: { state: "reclaimed" },
+        fastForwarded: false,
+        warning: expect.stringContaining(
+          recorded ? "now pushes to another address" : "did not record which address",
+        ),
+      });
       expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
     }).pipe(Effect.provide(fx.layer));
   });

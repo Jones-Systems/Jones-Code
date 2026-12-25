@@ -1523,6 +1523,8 @@ export async function reclaimFastForwardLocalBranch(input: {
   readonly branch: string;
   readonly handoffSha: string | null;
   readonly releaseSha: string | null;
+  /** Where the handover went; null when an older server did not record it. */
+  readonly destinationFingerprint: string | null;
   readonly fastForward: boolean;
 }): Promise<{
   readonly fastForwarded: boolean;
@@ -1590,6 +1592,14 @@ export async function reclaimFastForwardLocalBranch(input: {
   const early = await findObstacle();
   if (early !== null) return early;
   const destination = await resolvePushRemote(git, root, branch);
+  // Another repository can hold the released commit without the peer having pushed it here.
+  if (destination.fingerprint !== input.destinationFingerprint) {
+    return skip(
+      input.destinationFingerprint === null
+        ? "The handover did not record which address it was pushed to"
+        : `This branch now pushes to another address (${destination.remoteDisplay.slice(0, 160)}) than at the handover`,
+    );
+  }
   const pushedTip = await readRemoteRefOid(root, destination, fullRef);
   await runNetworkGit(root, ["fetch", "--", DESTINATION, fullRef], { destination });
   const fetched = openGit();
