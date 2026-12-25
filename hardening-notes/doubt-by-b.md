@@ -54,3 +54,44 @@ So the test is "not an `EnvironmentAuthorizationError`", not a list of codes. `E
 - The status flips to `sync_failed` at the first failure and back about 1 s later, so the permanent toast may flash. Acceptable; it closes itself through `reconcilePersonalConditions`.
 
 **Tests to add:** recovers after a failure, after a clean end, no second subscribe after `EnvironmentAuthorizationError`, none after the entry was replaced or disposed.
+
+## CI-3: STANDS. I could not make the faster code answer differently.
+
+**`imports`, tried to break it.** The new code walks a subtree only if `import`, `export` or `require` stands in its source text, or the whole file if it contains `\u`. Differential test of the real old and new functions (b/ci3/fuzz.mjs):
+
+| Input | Cases | References found | Differences |
+| --- | --- | --- | --- |
+| Generated sources: every reference form in every position (types, JSX, templates, decorators, class bodies, enums, namespaces, `import =`, `import defer`, attributes, escaped keywords such as `\u0072equire` and `\u{65}`, BOM, shebang, CRLF, U+2028, non-ASCII neighbours like `érequire`), 9 file extensions | 60,000 | 156,275 | 0 |
+| Real files with random tokens replaced, removed or inserted (19,683 of them no longer parse: same error text) | 25,000 | 32,550 | 0 |
+| All 13,808 tracked source files | 13,808 | 136,565 | 0 |
+| Control: the `\u` rule taken out | 1,500 | 4,113 | 45, so the test can fail |
+
+Why it holds: an identifier or keyword can only be spelled differently with `\u`, `\b` only ever finds too much, and child ranges lie inside their parent's. Parent links are used by nothing left in `imports` (`getText(file)` gets the file passed in).
+
+**Ownership.** Exact by construction: an entry ending in `/` is a prefix of a path exactly when it equals the path cut after one of its slashes. `owned` is no longer changed when the set is built. 40,000 random trees and ownership lists (names with spaces, both forms of é, `/`, `a//b/`, entries equal to a file or a directory, overlapping ones) through the real `checkBoundary`: 0 differences in 61,899 violations and 21,546 thrown errors.
+
+**Checks with the patch, then reverted:** `check-boundary.test.ts` 74 of 74 (needs `node_modules/.bin` on PATH: one case spawns `vp`). `--strict --json` byte-identical on current main. 19.6 s before, 13.5 s after.
+
+**Delivery problem, not a fault:** open #1932 changes `check-boundary.ts` (hunks 237, 595, 672, 849, 901) and `check-boundary.test.ts`. Under the current rule that makes CI-3 report-only unless you decide that separate hunks are allowed. The patch's hunks at 627, 640, 703 and 711 lie close to #1932's at 595 and 672.
+
+## RT-6: STANDS WITH CHANGES. Give a time limit to the reads only. A decision must get none.
+
+**What happens when the client gives up on a decision while the server applies it.** Ran the saved server test on main 044fed1bf (real service, real Git push slowed by a hook, handler interrupted mid-push):
+
+> status 2.5 s after the client gave up: executing; remote has the commit: true; deciding again: "Publish request is already executing."; after restart recovery: published
+
+So a client time limit would not leave a decision that can be repeated. `Effect.timeout` aborts the fetch, the socket closes, `NodeHttpServer` interrupts the handler (`HttpRouter` makes routes interruptible unless told otherwise), the Git child goes on and lands the push, and nobody records it. The request shows "executing" until that server restarts (`reconcileInterrupted` runs only at start), and a takeover keeps its `preparing` fence. Today a slow push simply finishes. A limit that fires while the server works turns success into that state.
+
+**No safe number.** A decision waits for a one-at-a-time gate (`executeGate`), then runs up to four network Git steps of at most 60 s each, and the gate's holder may do the same first. Ten minutes would be longer than that, but browsers and operating systems give up on a dead socket on their own time scale anyway, so it buys nothing.
+
+**Is a second decision dangerous?** No. Anything but `pending` is refused (`decideOwnerRequest`, then `claimExecution`), so nothing is published twice.
+
+**Do:**
+- `listWorktreePublishRequests`: `(waitMs ?? 0) + 15 s`, as the server's own peer client does. This alone repairs the main fault: both loops (notices, Requests page) retry after 4 to 6 s, and the page then shows the true status of a request whose decision is stuck.
+- `getWorktreePublishPolicy`: 15 s. `getWorktreePublishRequest` runs a Git preflight with a 60 s network limit, so not under 90 s; 2 minutes is fine. Aborting any of these three changes nothing on the server.
+- `decide`, `updatePolicy`, `reclaimTakeover`: no limit. Reclaim has the same problem as decide.
+- Error code `network_error`, status 0. Then the finding's decision half stays open; say so in the pull request.
+
+**Strongest counter-argument: is it worth it at all?** It is low. When the network changes, browsers usually fail the open request themselves; the limit matters for a host that sleeps or a route that silently drops packets. It is small and matches every other caller, so yes.
+
+**New, found here (medium, server, not ours to fix without your word):** the same thing happens today without any client limit. Closing or reloading the Requests page while a publish is being pushed interrupts the handler and leaves the request "executing" until the server restarts. Cause: `apps/server/src/jones/worktreePublish/http.ts`, routes DECIDE, RECLAIM and PEER_RELEASE are registered without `{ uninterruptible: true }` (the option exists, `HttpRouter.ts:616`). One line per route; no open pull request changes `http.ts`, but the test file `WorktreePublish.test.ts` is in #1957 #1980 #1986 #2051 #2057 #2087 #2105. Proved at the service level by the test above; the HTTP step is from reading `NodeHttpServer.ts:383` and `HttpRouter.ts:269`. None of those pull requests makes the decision uninterruptible. If that is fixed, a decision limit becomes safe for new servers, never for old ones.
