@@ -113,6 +113,10 @@ export const GuestSubmitRequest = Schema.Struct({
       of reaching the new one. */
   shareId: GuestShareId,
   text: TrimmedString.check(Schema.isMaxLength(GUEST_MESSAGE_MAX_LENGTH)),
+  /** One for each message, however often the page has to send it. Absent from older pages. */
+  submissionId: Schema.optional(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/, { description: "an ID" })),
+  ),
 });
 export type GuestSubmitRequest = typeof GuestSubmitRequest.Type;
 
