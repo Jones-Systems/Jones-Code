@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   QUEUED_STEER_BATCH_CAPABILITY,
   QUEUED_STEER_BATCH_LIMITS,
 } from "@t3tools/contracts/jones/queuedSteerBatch";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2DispatchCommandError,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { v2Projection } from "../../state/orchestrationV2TestFixtures.ts";
 import { createQueuedSteerBatchSubmission, deriveQueuedSteerBatch } from "./queuedSteerBatch.ts";
 
@@ -337,4 +342,65 @@ describe("queued batch submission identity", () => {
     expect(allocate).toHaveBeenCalledTimes(1);
     expect(command.items).toHaveLength(22);
   });
+
+  it("sends the queue as it is now after the server rejected an earlier batch", async () => {
+    let id = 0;
+    const controller = createQueuedSteerBatchSubmission(() => CommandId.make(`batch-${++id}`));
+    const view = deriveQueuedSteerBatch(input())!;
+    const command = {
+      threadId: v2Projection.thread.id,
+      targetRunId: view.targetRunId!,
+      items: view.items,
+    };
+    const rejection = new OrchestrationV2DispatchCommandError({
+      commandId: CommandId.make("batch-1"),
+      commandType: "queued-message.promote-batch-to-steer",
+      message: "stale_or_edited: refresh the queue and retry its leading messages.",
+      deliveryEvidence: {
+        kind: "dispatch",
+        commandId: CommandId.make("batch-1"),
+        commandType: "queued-message.promote-batch-to-steer",
+        threadId: v2Projection.thread.id,
+        status: "rejected",
+      },
+    });
+    const dispatch = vi
+      .fn()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(rejection)))
+      .mockResolvedValueOnce({ _tag: "Success" });
+    expect(await controller.submit(command, dispatch)).toBe("rejected");
+    expect(controller.retry).toBeNull();
+
+    const current = { ...command, targetRunId: RunId.make("next"), items: command.items.slice(1) };
+    expect(await controller.submit(current, dispatch)).toBe("success");
+    expect(dispatch).toHaveBeenLastCalledWith({ ...current, commandId: "batch-2" });
+  });
+
+  it.each(["accepted", "unknown"] as const)(
+    "keeps a failed batch whose status is %s",
+    async (status) => {
+      const controller = createQueuedSteerBatchSubmission(() => CommandId.make("batch-1"));
+      const view = deriveQueuedSteerBatch(input())!;
+      const command = {
+        threadId: v2Projection.thread.id,
+        targetRunId: view.targetRunId!,
+        items: view.items,
+      };
+      const unproved = new OrchestrationV2DispatchCommandError({
+        commandId: CommandId.make("batch-1"),
+        commandType: "queued-message.promote-batch-to-steer",
+        message: "Failed to dispatch the batch.",
+        deliveryEvidence: {
+          kind: "dispatch",
+          commandId: CommandId.make("batch-1"),
+          commandType: "queued-message.promote-batch-to-steer",
+          threadId: v2Projection.thread.id,
+          status,
+        },
+      });
+      const dispatch = vi.fn().mockResolvedValueOnce(AsyncResult.failure(Cause.fail(unproved)));
+      expect(await controller.submit(command, dispatch)).toBe("failure");
+      expect(controller.retry).toEqual({ ...command, commandId: "batch-1" });
+    },
+  );
 });

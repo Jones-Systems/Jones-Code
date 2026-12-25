@@ -82,6 +82,7 @@ import {
   resolveProjectId,
   unavailable,
 } from "../../threadAccess.ts";
+import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -479,7 +480,17 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       input.delegatedFrom !== undefined,
     );
     if (!launched.replayed) yield* groupLaunchedThread(keyedCaller, launched.threadId);
-    return launched;
+    const { caller, scope } = keyedCaller;
+    const link = McpInvocationContext.threadLinkFor(scope, launched.threadId, input.title);
+    if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+      yield* notifyWhenLaunchEnds({
+        callerId: caller.id,
+        threadId: launched.threadId,
+        projectId: launched.projectId,
+        runId: launched.runId,
+        link,
+      });
+    return { ...launched, link };
   }
   const { runtimeMode, interactionMode, linkOrigin } = modes;
 
@@ -842,27 +853,68 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
 const handlers = (
   launchLanes: KeyedLock.KeyedLock<CommandId>,
 ): McpToolAccess.Handlers<typeof ProjectToolkit.tools> => ({
-  t3_thread_launch: McpToolAccess.startsOrContinuesThreads(
-    (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
-    (input, gate) =>
-      input.clientRequestId === undefined
-        ? launchThread(input, gate)
-        : Effect.gen(function* () {
-            const scope = yield* McpInvocationContext.McpInvocationContext;
-            const { commandId } = clientLaunchIds(
-              callerKeyNamespace(scope),
-              input.clientRequestId!,
-            );
-            // Replay the winner of a concurrent admission before looking at mutable usage.
-            return yield* launchLanes.withLock(commandId, launchThread(input, gate));
-          }),
-    // The launched thread carries the caller's link, if it has one.
-    "stamped",
-    (input) =>
-      input.accountRouting === undefined &&
-      (input.modelSelection === undefined || "instanceId" in input.modelSelection)
-        ? Effect.void
-        : Effect.fail(localAccountRoutingRequired()),
+  t3_thread_launch: McpToolAccess.afterForwarding(
+    McpToolAccess.startsOrContinuesThreads(
+      (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
+      (input, gate) =>
+        input.clientRequestId === undefined
+          ? launchThread(input, gate)
+          : Effect.gen(function* () {
+              const scope = yield* McpInvocationContext.McpInvocationContext;
+              const { commandId } = clientLaunchIds(
+                callerKeyNamespace(scope),
+                input.clientRequestId!,
+              );
+              // Replay the winner of a concurrent admission before looking at mutable usage.
+              return yield* launchLanes.withLock(commandId, launchThread(input, gate));
+            }),
+      // The launched thread carries the caller's link, if it has one.
+      "stamped",
+      (input) =>
+        input.accountRouting === undefined &&
+        (input.modelSelection === undefined || "instanceId" in input.modelSelection)
+          ? Effect.void
+          : Effect.fail(localAccountRoutingRequired()),
+    ),
+    (input, environmentId, launched) =>
+      Effect.gen(function* () {
+        const { scope, threads, caller } = yield* loadCaller();
+        const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+          yield* notifyWhenLaunchEnds(
+            {
+              callerId: caller.id,
+              threadId: launched.threadId,
+              projectId: launched.projectId,
+              runId: launched.runId,
+              link: launched.link,
+            },
+            environmentId,
+          );
+        // A task or a workflow step there belongs to its run here, not to a group.
+        if (
+          caller === undefined ||
+          Option.isNone(forwarding) ||
+          input.delegatedFrom !== undefined ||
+          input.workflowRun !== undefined
+        )
+          return launched;
+        // The machine there refuses while its Thread groups is off, and an older one has no such tool.
+        // Jones: its answer can take a minute, so the launch does not wait for it.
+        yield* SpawnGroup.groupSpawnedThread(
+          scope,
+          threads,
+          caller.id,
+          (group) =>
+            forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
+              threadId: launched.threadId,
+              action: "group",
+              group,
+            }),
+          `${environmentId}:${launched.threadId}`,
+        ).pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
+        return launched;
+      }).pipe(Effect.orElseSucceed(() => launched)),
   ),
   // Jones hook: capability checks precede every launch-state read or fence write.
   t3_thread_launch_lookup: McpToolAccess.reads((input) =>

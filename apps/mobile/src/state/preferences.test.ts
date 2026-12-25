@@ -35,7 +35,11 @@ vi.mock("../lib/runtime", async () => {
 import { createMobilePreferencesState } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";
 import * as MobilePreferences from "../persistence/mobile-preferences";
-import { MobileDatabase, type StoredPreferencesJson } from "../persistence/mobile-database";
+import {
+  MobileDatabase,
+  MobileDatabaseError,
+  type StoredPreferencesJson,
+} from "../persistence/mobile-database";
 import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
 
 function deferred<A>() {
@@ -408,6 +412,120 @@ describe("mobile preferences state", () => {
 
       unmountPreferences();
       registry.dispose();
+    }),
+  );
+});
+
+describe("while the saved preferences cannot be read", () => {
+  const settings = { baseFontSize: 17, codeWordBreak: true, navigationTabOrder: ["usage"] };
+
+  /** One phone's storage. Each `launch` is a new store over it. */
+  function makePhone() {
+    const secure = new Map<string, string>();
+    const phone = {
+      secure,
+      stored: undefined as StoredPreferencesJson | undefined,
+      loadFails: false,
+      saveFails: false,
+    };
+    const failWhen = (fails: boolean) =>
+      fails
+        ? Effect.fail(
+            new MobileDatabaseError({
+              operation: "load-preferences",
+              cause: new Error("database unavailable"),
+            }),
+          )
+        : Effect.void;
+    const storage = Layer.merge(
+      Layer.mock(MobileDatabase, {
+        loadPreferencesJson: Effect.suspend(() =>
+          Effect.as(failWhen(phone.loadFails), Option.fromUndefinedOr(phone.stored)),
+        ),
+        savePreferencesJson: (payload, updatedAt) =>
+          Effect.map(failWhen(phone.saveFails), () => {
+            phone.stored = { payload, updatedAt };
+          }),
+      }),
+      Layer.succeed(MobileSecureStorage, {
+        getItem: (key) => Effect.sync(() => secure.get(key) ?? null),
+        setItem: (key, value) => Effect.sync(() => void secure.set(key, value)),
+        removeItem: (key) => Effect.sync(() => void secure.delete(key)),
+      }),
+    );
+    const launch = <A, E>(run: Effect.Effect<A, E, MobilePreferences.MobilePreferencesStore>) =>
+      run.pipe(Effect.provide(MobilePreferences.layer.pipe(Layer.provide(storage))));
+    const setFailures = (load: boolean, save: boolean) => {
+      phone.loadFails = load;
+      phone.saveFails = save;
+    };
+    const setStored = (value: object) => {
+      phone.stored = { payload: JSON.stringify(value), updatedAt: 10 };
+    };
+    return { phone, launch, setFailures, setStored };
+  }
+  const load = Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) => store.load);
+  const save = (patch: Partial<MobilePreferences.Preferences>) =>
+    Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) => store.savePatch(patch));
+
+  it.effect("keeps every other setting once the database works again", () =>
+    Effect.gen(function* () {
+      const { phone, launch, setFailures, setStored } = makePhone();
+      setStored(settings);
+      setFailures(true, true);
+      yield* launch(save({ baseFontSize: 19 }));
+      const changes = { baseFontSize: 19, threadListSettledShelfExpanded: true };
+      yield* launch(save({ threadListSettledShelfExpanded: true }));
+      expect(yield* launch(load)).toEqual(changes);
+      setFailures(false, false);
+
+      expect(yield* launch(load)).toEqual({ ...settings, ...changes });
+      expect(JSON.parse(phone.stored?.payload ?? "")).toEqual({ ...settings, ...changes });
+      expect([...phone.secure.keys()]).toEqual([]);
+    }),
+  );
+
+  it.effect("does not replace them when only the read failed", () =>
+    Effect.gen(function* () {
+      const { phone, launch, setFailures, setStored } = makePhone();
+      setStored(settings);
+      yield* launch(
+        Effect.gen(function* () {
+          setFailures(true, false);
+          yield* save({ baseFontSize: 19 });
+          setFailures(false, false);
+          expect(yield* load).toEqual({ ...settings, baseFontSize: 19 });
+        }),
+      );
+      expect(JSON.parse(phone.stored?.payload ?? "")).toEqual({ ...settings, baseFontSize: 19 });
+    }),
+  );
+
+  it.effect("keeps a setting cleared", () =>
+    Effect.gen(function* () {
+      const { launch, setFailures, setStored } = makePhone();
+      const manualThreadOverride = {
+        environmentId: "synthetic-environment",
+        threadId: "synthetic-thread",
+        enabledAt: "2026-12-01T00:00:00.000Z",
+      };
+      setStored({ ...settings, manualThreadOverride });
+      expect(yield* launch(load)).toEqual({ ...settings, manualThreadOverride });
+      setFailures(true, true);
+      yield* launch(save({ manualThreadOverride: undefined }));
+      setFailures(false, false);
+      expect(yield* launch(load)).toEqual(settings);
+    }),
+  );
+
+  it.effect("merges changes into preferences an older app left in secure storage", () =>
+    Effect.gen(function* () {
+      const { phone, launch, setFailures } = makePhone();
+      phone.secure.set("t3code.preferences", JSON.stringify(settings));
+      setFailures(true, true);
+      yield* launch(save({ baseFontSize: 19 }));
+      setFailures(false, false);
+      expect(yield* launch(load)).toEqual({ ...settings, baseFontSize: 19 });
     }),
   );
 });

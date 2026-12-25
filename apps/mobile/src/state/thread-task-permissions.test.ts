@@ -231,6 +231,7 @@ vi.mock("./use-composer-drafts", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     composerDraftsAtom: Atom.make({}),
+    composerDraftsLoadedAtom: Atom.make(false),
     composerContextImportsAtom: Atom.make({}),
     getComposerDraftSnapshot: () => state.draft,
     sameComposerDraftState: (current: unknown, captured: unknown) => current === captured,
@@ -239,8 +240,9 @@ vi.mock("./use-composer-drafts", async () => {
     clearComposerDraftContent: state.clearDraft,
     clearComposerDraft: state.clearDraft,
     consumeSubmittedComposerModelPick: vi.fn(),
-    setComposerDraftText: (_key: string, text: string) => {
-      state.draft.text = text;
+    setComposerDraftText: (key: string, text: string) => {
+      // A question's own draft is not the thread draft these tests read.
+      if (!key.includes(":question-")) state.draft.text = text;
     },
     updateComposerDraftSettings: state.updateSettings,
     ensureComposerDraftsLoaded: () => {},

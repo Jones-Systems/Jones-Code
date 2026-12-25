@@ -9,9 +9,10 @@ import type {
   Page,
   ReviewClient,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ToastProvider } from "../../components/ui/toast";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { RemoteAdmissionNotifications } from "./RemoteAdmissionNotifications";
@@ -38,9 +39,10 @@ vi.mock("../../components/ui/toast", async (original) => ({
 }));
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
-  useThreadShell: () => null,
+  useThreadShell: () => threadShell,
   useProject: () => null,
 }));
+let threadShell: EnvironmentThreadShell | null = null;
 let extraEnvironments: Array<{
   environmentId: EnvironmentId;
   label: string;
@@ -76,6 +78,7 @@ vi.mock("./useAdmission", () => ({
 
 function setup(id: string) {
   vi.clearAllMocks();
+  threadShell = null;
   workstreamState = { assignmentsByThreadKey: new Map(), workstreams: [] };
   extraEnvironments = [];
   mocks.add.mockImplementation(() => `toast-${mocks.add.mock.calls.length}`);
@@ -178,13 +181,51 @@ async function dismissWhileHoveredAndFocused(button: HTMLButtonElement) {
   await act(() => button.click());
 }
 
+/** Only the fields that decide how the card describes the target thread. */
+function targetThread(status: "idle" | "running"): EnvironmentThreadShell {
+  return {
+    environmentId: receiver,
+    id: ThreadId.make("target-thread"),
+    title: "Tidy the release notes",
+    createdAt: "2026-10-24T11:55:00Z",
+    runtime: { status },
+    pendingBackgroundTasks: [],
+  } as unknown as EnvironmentThreadShell;
+}
+
+function sendRequest(item: Item, overrides: Partial<Item["record"]> = {}): Item {
+  return {
+    ...item,
+    threadId: "target-thread",
+    record: admissionFixture({
+      id: `${item.record.id}-send`,
+      ...overrides,
+      envelope: { ...item.record.envelope, operation: "t3_thread_send" },
+    }),
+  };
+}
+
+const buttonNamed = (root: ParentNode, name: string) =>
+  [...root.querySelectorAll("button")].find((button) => button.textContent === name);
+
+const heightOf = (element: Element | null) => element!.getBoundingClientRect().height;
+
+/** Lets this much time pass on the notice clocks. Call after `fakeTimers()`. */
+const pass = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
 it("renders a solo incoming approval with compact controls and exact-request link", async () => {
   const f = setup("review-notifications-incoming");
   await f.controller.load();
   await using _root = await render(<RemoteAdmissionNotifications />);
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  expect(screen.container.textContent).toContain("Approval requested");
+  expect(screen.container.textContent).toContain("Needs your approval to start");
+  expect(screen.container.textContent).toContain(
+    "Why you're being asked: Review the requested workspace change.",
+  );
   expect(screen.container.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
   expect(
     screen.container.querySelector('[aria-label="Open exact request"]')?.getAttribute("href"),
@@ -216,7 +257,7 @@ it("renders a solo incoming approval with compact controls and exact-request lin
     Math.abs(duration.getBoundingClientRect().height - approve.getBoundingClientRect().height),
     JSON.stringify(controlSizing),
   ).toBeLessThanOrEqual(1);
-  expect(screen.container.querySelector('[role="status"]')).toBeNull();
+  expect(screen.container.querySelector('[role="status"]')?.textContent).toBe("");
   await act(() =>
     [...screen.container.querySelectorAll("button")]
       .find((button) => button.textContent === "Approve")!
@@ -296,7 +337,7 @@ it("renders a compact solo created thread with short route, Unassigned workstrea
   };
   await deliverResults(f, [created]);
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  expect(screen.container.textContent).not.toContain("Remote thread started");
+  expect(screen.container.textContent).toContain("Started. No approval was needed.");
   expect(screen.container.textContent).not.toContain("T3 Code");
   expect(screen.container.textContent).not.toContain("MJones");
   expect(screen.container.textContent).not.toContain("Jones-Code");
@@ -556,7 +597,7 @@ it("removes incoming failures immediately and refills the stack when hover ends"
   expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
 });
 
-it("keeps a background-resolved incoming row pinned until both hover and focus leave", async () => {
+it("closes a request resolved elsewhere by itself, even while it is hovered and focused", async () => {
   const f = setup("review-notifications-background-resolution");
   await f.controller.load();
   await using _notifications = await render(<RemoteAdmissionNotifications />);
@@ -566,18 +607,14 @@ it("keeps a background-resolved incoming row pinned until both hover and focus l
   await userEvent.hover(title);
   await act(() => title.focus());
 
+  using _timers = fakeTimers();
   f.setRecords([]);
   await act(() => f.controller.load());
-  expect(screen.container.textContent).toContain("Request updated");
-  expect(screen.container.textContent).not.toContain("Approval requested");
   expect(screen.container.textContent).toContain("Resolved · open Request for outcome");
+  expect(buttonNamed(screen.container, "Approve")).toBeUndefined();
   expect(mocks.close).not.toHaveBeenCalled();
 
-  await userEvent.unhover(title);
-  expect(title.isConnected).toBe(true);
-  expect(mocks.close).not.toHaveBeenCalled();
-
-  await act(() => title.blur());
+  await pass(4_000);
   expect(title.isConnected).toBe(false);
   expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
 });
@@ -762,7 +799,7 @@ it("keeps Deny enabled when evaluator settings revision changed and recovers if 
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
 });
 
-it("shows live approval delivery outcome and clears the evaluator warning on a pinned Send message toast", async () => {
+it("replaces the controls with a short outcome and closes a decided card under the pointer", async () => {
   const f = setup("review-notifications-send-outcome");
   const sendItem: Item = {
     ...f.item,
@@ -806,7 +843,7 @@ it("shows live approval delivery outcome and clears the evaluator warning on a p
   // Solo evaluator failures use the toast corner close button rather than a duplicate inline X.
   expect(screen.container.querySelector('[aria-label="Dismiss request attention"]')).toBeNull();
   expect(screen.container.textContent).toContain(
-    "Evaluation did not complete. Open the request for recovery actions.",
+    "Why you're being asked: Screening did not finish, so this is not a finding about the request. Evaluator timed out",
   );
 
   const approve = [...screen.container.querySelectorAll("button")].find(
@@ -814,22 +851,36 @@ it("shows live approval delivery outcome and clears the evaluator warning on a p
   )!;
   await userEvent.hover(approve);
   await act(() => approve.focus());
+  using _timers = fakeTimers();
+  const undecidedHeight = heightOf(screen.container.querySelector("article"));
   await act(() => approve.click());
 
-  expect(screen.container.textContent).toContain("Awaiting confirmation");
-  expect(screen.container.textContent).not.toContain("Approval requested");
-  expect(screen.container.textContent).not.toContain("Evaluation did not complete");
-  expect(screen.container.textContent).not.toContain("Resolved · controls disabled");
+  // Approval is not delivery: nothing claims the message arrived until the receiver says so.
+  expect(screen.container.querySelector('[role="status"]')?.textContent).toBe(
+    "Approved: continuing",
+  );
+  expect(screen.container.textContent).not.toContain("Message delivered");
+  expect(screen.container.textContent).not.toContain("Needs your approval");
+  for (const name of ["Approve", "Deny"])
+    expect(buttonNamed(screen.container, name)).toBeUndefined();
+  expect(screen.container.querySelector('[aria-label="Duration"]')).toBeNull();
+  expect(heightOf(screen.container.querySelector("article"))).toBeGreaterThanOrEqual(
+    undecidedHeight,
+  );
+  // The clicked button is gone, so focus moves to the title rather than to the page.
+  expect(document.activeElement).toBe(screen.container.querySelector("article a"));
 
   await act(() =>
     f.deliver({ cursor: "after-send", revision: "snapshot-2", results: [delivered] }),
   );
-  await vi.waitFor(() => expect(screen.container.textContent).toContain("Message delivered"));
+  expect(screen.container.textContent).toContain("Message delivered");
   expect(screen.container.querySelector('[data-request-tone="success"]')?.textContent).toBe(
     "Message delivered",
   );
-  expect(screen.container.textContent).not.toContain("Evaluator timed out");
   expect(mocks.close).not.toHaveBeenCalled();
+  await pass(4_000);
+  expect(screen.container.querySelector("article")).toBeNull();
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
 });
 
 it("shows failed, unknown, and denied outcomes clearly without misstating multi-row counts", async () => {
@@ -886,6 +937,8 @@ it("shows failed, unknown, and denied outcomes clearly without misstating multi-
   )!;
   await userEvent.hover(firstApprove);
   await act(() => firstApprove.focus());
+  using _timers = fakeTimers();
+  const secondTop = rows()[1]!.getBoundingClientRect().top;
   await act(() => firstApprove.click());
 
   expect(screen.container.textContent).toContain("1 approval requested");
@@ -893,15 +946,29 @@ it("shows failed, unknown, and denied outcomes clearly without misstating multi-
     "Message not delivered",
   );
   expect(rows()[0]!.textContent).toContain("Target thread is archived.");
+  expect(secondTop).toBeLessThanOrEqual(rows()[1]!.getBoundingClientRect().top);
 
   const secondDeny = [...rows()[1]!.querySelectorAll("button")].find(
     (button) => button.textContent === "Deny",
   )!;
+  const secondHeight = heightOf(rows()[1]!);
   await act(() => secondDeny.click());
 
   expect(screen.container.textContent).toContain("Requests updated");
   expect(screen.container.textContent).not.toContain("0 approvals requested");
   expect(rows()[1]!.querySelector('[data-request-tone="neutral"]')?.textContent).toBe("Denied");
+  expect(heightOf(rows()[1]!)).toBeGreaterThanOrEqual(secondHeight);
+
+  await pass(60_000);
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.textContent).toContain("Message not delivered");
+  expect(mocks.close).not.toHaveBeenCalled();
+  await act(() =>
+    rows()[0]!
+      .querySelector<HTMLButtonElement>('[aria-label="Dismiss request attention"]')!
+      .click(),
+  );
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
 });
 
 it("keeps an unconfirmed lost decision marked unknown even if reload drops the row from held", async () => {
@@ -920,9 +987,218 @@ it("keeps an unconfirmed lost decision marked unknown even if reload drops the r
   )!;
   await userEvent.hover(approve);
   await act(() => approve.focus());
+  using _timers = fakeTimers();
+  const undecidedHeight = heightOf(screen.container.querySelector("article"));
   await act(() => approve.click());
+  await pass(60_000);
 
-  expect(screen.container.textContent).toContain("Outcome unknown");
+  expect(mocks.close).not.toHaveBeenCalled();
+  expect(buttonNamed(screen.container, "Approve")).toBeUndefined();
   expect(screen.container.textContent).toContain("Outcome unknown · do not resend");
+  expect(heightOf(screen.container.querySelector("article"))).toBeGreaterThanOrEqual(
+    undecidedHeight,
+  );
   expect(screen.container.textContent).not.toContain("Resolved · open Request for outcome");
+});
+
+it.each([
+  ["idle", "Paused: needs your approval to continue"],
+  ["running", "Needs your approval"],
+] as const)(
+  "describes a message to an %s thread truthfully, with its times",
+  async (status, title) => {
+    const f = setup(`review-notifications-existing-${status}`);
+    threadShell = targetThread(status);
+    f.setRecords([
+      {
+        ...sendRequest(f.item, { category: "out_of_scope", reason: "Managed access was revoked." }),
+        evaluator: {
+          verdict: "hold",
+          category: "risky",
+          reason: "It asks to restart a \u202eservice with **sudo**.",
+        },
+      },
+    ]);
+    await f.controller.load();
+    await using _root = await render(<RemoteAdmissionNotifications />);
+    await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+    await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+    expect(screen.container.querySelector("h3")?.textContent).toBe(title);
+    // At the usual card width, the Request link shares the thread title's line.
+    screen.container.style.width = "332px";
+    const [threadLink, requestLink] = screen.container.querySelectorAll("article a");
+    expect(requestLink!.getAttribute("aria-label")).toBe("Open exact request");
+    expect(requestLink!.getBoundingClientRect().top).toBe(threadLink!.getBoundingClientRect().top);
+    expect(screen.container.textContent).toContain("Tidy the release notes");
+    expect(screen.container.textContent).toMatch(/Started .*7:55 AM EDT·Asked .*8:00 AM EDT/);
+    const reason = screen.container.querySelector('[data-slot="approval-reason"]')!;
+    // The screening finding wins over the access reason and stays inert plain text.
+    expect(reason.textContent).toBe(
+      "Why you're being asked: It asks to restart a service with **sudo**.",
+    );
+    const message = screen.getByText("Read the synthetic workspace and explain the change.");
+    expect(
+      reason.compareDocumentPosition(message.element()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  },
+);
+
+it("says that a timed approval ended before what screening noticed, and still offers a duration", async () => {
+  const f = setup("review-notifications-approval-ended");
+  f.setRecords([
+    {
+      ...sendRequest(f.item, {
+        category: "out_of_scope",
+        reason: "The earlier timed approval for this thread has ended.",
+      }),
+      evaluator: { verdict: "hold", category: "out_of_scope", reason: "It edits another project." },
+    },
+  ]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.querySelector('[data-slot="approval-reason"]')?.textContent).toBe(
+    "Why you're being asked: The earlier timed approval for this thread has ended. It edits another project.",
+  );
+  expect(screen.container.querySelector('[aria-label="Duration"]')).not.toBeNull();
+});
+
+it("offers only this request when the receiver says it cannot be approved for a period", async () => {
+  const f = setup("review-notifications-once-only");
+  f.setRecords([{ ...f.item, grantEligible: false }]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.querySelector('[aria-label="Duration"]')).toBeNull();
+  expect(screen.container.textContent).toContain("This request only");
+  await act(() => buttonNamed(screen.container, "Approve")!.click());
+  expect(f.client.mutate).toHaveBeenCalledWith({
+    action: "decide",
+    input: {
+      id: f.item.record.id,
+      bindingDigest: f.item.record.bindingDigest,
+      decision: "approve",
+    },
+  });
+});
+
+it("raises a closed card again when an approved message later fails", async () => {
+  const f = setup("review-notifications-late-failure");
+  const request = sendRequest(f.item);
+  const approved: Item = {
+    ...request,
+    record: { ...request.record, status: "approved", updatedAt: "2026-11-17T13:01:00Z" },
+    outcome: "awaiting",
+  };
+  f.setRecords([request]);
+  f.client.mutate = vi.fn(async () => {
+    f.setRecords([]);
+    return { item: approved };
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(f.client.changes).toHaveBeenCalled());
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  using _timers = fakeTimers();
+  await act(() => buttonNamed(screen.container, "Approve")!.click());
+  await pass(4_000);
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+
+  await act(() =>
+    f.deliver({
+      cursor: "after-failure",
+      revision: "snapshot-3",
+      results: [
+        {
+          ...approved,
+          record: { ...approved.record, status: "dispatched", updatedAt: "2026-11-17T13:03:00Z" },
+          outcome: "failed",
+          dispatchResult: {
+            outcome: "failure",
+            reasonCode: "thread_archived",
+            errorCode: "thread_archived",
+            message: "Target thread is archived.",
+          },
+        },
+      ],
+    }),
+  );
+  await pass(0);
+  expect(mocks.add).toHaveBeenCalledTimes(2);
+  await using again = await render(<TooltipProvider>{body(1)}</TooltipProvider>);
+  expect(again.container.textContent).toContain("Message not delivered");
+  await pass(60_000);
+  expect(mocks.close).toHaveBeenCalledTimes(1);
+});
+
+it("closes a healthy start after eight seconds and never raises it again", async () => {
+  const f = setup("review-notifications-start-expires");
+  f.setRecords([]);
+  await f.controller.load();
+  await using root = await render(<RemoteAdmissionNotifications />);
+  const created = creationResult(f.item, "created");
+  await deliverResults(f, [created]);
+  using _timers = fakeTimers();
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  await pass(7_900);
+  expect(screen.container.querySelector("article")).not.toBeNull();
+  await pass(100);
+  expect(screen.container.querySelector("article")).toBeNull();
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+
+  // The same result arriving again, and a remount as after a reload, both stay quiet.
+  await act(() =>
+    f.deliver({ cursor: "again", revision: "snapshot-3", results: [{ ...created }] }),
+  );
+  await root.unmount();
+  await using _again = await render(<RemoteAdmissionNotifications />);
+  await pass(0);
+  expect(mocks.add).toHaveBeenCalledTimes(1);
+});
+
+it("holds a healthy start while it is focused", async () => {
+  const f = setup("review-notifications-start-paused");
+  f.setRecords([]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await deliverResults(f, [creationResult(f.item, "created")]);
+  using _timers = fakeTimers();
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  const title = screen.container.querySelector<HTMLAnchorElement>("article a")!;
+  await act(() => title.focus());
+  await pass(60_000);
+  expect(title.isConnected).toBe(true);
+  await act(() => title.blur());
+  await pass(8_000);
+  expect(title.isConnected).toBe(false);
+});
+
+it("lets healthy starts leave a mixed stack and keeps the unhealthy one until dismissed", async () => {
+  const f = setup("review-notifications-start-mixed");
+  f.setRecords([]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await deliverResults(f, [creationResult(f.item, "created"), creationResult(f.item, "unknown")]);
+  using _timers = fakeTimers();
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.querySelectorAll("article")).toHaveLength(2);
+  await pass(60_000);
+  expect(screen.container.querySelectorAll("article")).toHaveLength(1);
+  expect(screen.container.textContent).toContain("1 unconfirmed");
+  expect(mocks.close).not.toHaveBeenCalled();
+});
+
+it("does not say an approved launch needed no approval", async () => {
+  const f = setup("review-notifications-start-approved");
+  f.setRecords([]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  const created = creationResult(f.item, "created");
+  await deliverResults(f, [{ ...created, record: { ...created.record, resolvedBy: "owner" } }]);
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.textContent).toContain("Started after you approved it.");
+  expect(screen.container.textContent).not.toContain("No approval was needed");
 });
