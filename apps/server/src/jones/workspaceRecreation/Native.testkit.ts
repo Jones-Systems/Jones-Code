@@ -279,6 +279,68 @@ export const nativeCases: Record<string, () => Promise<void>> = {
         await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
         NodeAssert.equal(await exists(input.alternatePath), false);
       }),
+  "acknowledged recreation survives a new device number for the same checkout": () =>
+    fixture(async ({ repo, checkout, source, input }) => {
+      await g(repo, ["worktree", "remove", checkout]);
+      const result = await recreate(input);
+      await acknowledgeInvalidation(result);
+      const renumbered = (id: { path: string; dev: string; ino: string }) => ({
+        ...id,
+        dev: `${BigInt(id.dev) + 4n}`,
+      });
+      const physical = {
+        checkout: renumbered(result.physical!.checkout),
+        admin: renumbered(result.physical!.admin),
+        common: renumbered(result.physical!.common),
+      };
+      // The records predate a reboot after which the filesystem reports another st_dev.
+      const recorded = { ...result, physical };
+      await NodeFSP.writeFile(
+        NodePath.join(physical.admin.path, "workspace-recreation.json"),
+        canonical(recorded) + "\n",
+      );
+      const journal = JSON.parse(await NodeFSP.readFile(result.journal, "utf8"));
+      await NodeFSP.writeFile(result.journal, canonical({ ...journal, result: recorded }) + "\n");
+      NodeAssert.equal((await knownRecreation(repo, source.binding.path))?.path, checkout);
+    }),
+  "an unreadable neighbouring registration does not hide the missing checkout": () =>
+    fixture(async ({ repo, checkout, source }) => {
+      await NodeFSP.rm(checkout, { recursive: true });
+      // Git itself skips an entry whose worktree is still being added.
+      await NodeFSP.mkdir(NodePath.join(source.binding.git_common_dir, "worktrees", "adding"));
+      NodeAssert.equal((await missingSource(repo, checkout)).head, source.head);
+    }),
+  "recreation runs the filters in the user's Git settings as creating the checkout did": () =>
+    fixture(async ({ root, repo, checkout }) => {
+      const userConfig = NodePath.join(root, "gitconfig");
+      await NodeFSP.writeFile(
+        userConfig,
+        '[filter "large"]\n\tsmudge = sed s/pointer/content/\n\tclean = sed s/content/pointer/\n',
+      );
+      await NodeFSP.writeFile(NodePath.join(checkout, ".gitattributes"), "*.bin filter=large\n");
+      await NodeFSP.writeFile(NodePath.join(checkout, "asset.bin"), "pointer\n");
+      await g(checkout, ["add", "."]);
+      await commit(checkout, "filtered asset");
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = userConfig;
+      try {
+        await recreate({
+          cwd: repo,
+          source,
+          owner: "turn-j4",
+          alternatePath: NodePath.join(root, "alternate"),
+        });
+      } finally {
+        if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previous;
+      }
+      NodeAssert.equal(
+        await NodeFSP.readFile(NodePath.join(checkout, "asset.bin"), "utf8"),
+        "content\n",
+      );
+    }),
   "a renamed branch without invalidation acknowledgement keeps strict creation readback": () =>
     fixture(async ({ repo, checkout, input }) => {
       await NodeFSP.rm(checkout, { recursive: true });
@@ -500,6 +562,29 @@ export const nativeCases: Record<string, () => Promise<void>> = {
         await NodeFSP.readFile(NodePath.join(registered, "tracked"), "utf8"),
         "original thread work\n",
       );
+    }),
+  "a failure before the checkout is added lets a later turn recreate it": () =>
+    fixture(async ({ root, repo, checkout }) => {
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      const input = {
+        cwd: repo,
+        source,
+        owner: "turn-j4",
+        alternatePath: NodePath.join(root, "alternate"),
+      };
+      const refs = NodePath.join(
+        source.binding.git_common_dir,
+        "refs/jones/workspace-recreation",
+        sha256(source.id),
+      );
+      await NodeFSP.mkdir(refs, { recursive: true });
+      const busy = NodePath.join(refs, `${source.head}.lock`);
+      await NodeFSP.writeFile(busy, "");
+      await NodeAssert.rejects(recreate(input), held("unknown"));
+      NodeAssert.equal(await exists(checkout), false);
+      await NodeFSP.unlink(busy);
+      NodeAssert.equal((await recreate({ ...input, owner: "turn-j5" })).path, checkout);
     }),
   "an interrupted recreation intent fences later turns instead of creating another checkout": () =>
     fixture(async ({ repo, checkout, source, input }) => {

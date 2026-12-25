@@ -75,7 +75,8 @@ const make = Effect.gen(function* () {
     const project = yield* observation.directory(projectPath);
     const cwd = yield* observation.directory(cwdPath);
     const projectGit = yield* observation.git(project.realPath);
-    const git = yield* observation.git(cwd.realPath);
+    const git =
+      cwd.realPath === project.realPath ? projectGit : yield* observation.git(cwd.realPath);
     const root = git === null ? cwd : yield* observation.directory(git.root);
     if (
       git !== null &&

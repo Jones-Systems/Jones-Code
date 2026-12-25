@@ -273,6 +273,15 @@ export const make = Effect.gen(function* () {
           }),
       });
     }
+    // Advance first: a failure here leaves no checkout behind, and Git refuses a branch that is
+    // checked out elsewhere or would not fast-forward.
+    if (advance) {
+      yield* runGit(
+        cwd,
+        ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ".", `${requestedHead}:${ref}`],
+        "The restored branch could not be fast-forwarded.",
+      );
+    }
     yield* workflow
       .createWorktree({
         cwd,
@@ -298,17 +307,6 @@ export const make = Effect.gen(function* () {
             ),
         ),
       );
-    const observed = yield* branchHead(target, "HEAD");
-    if (observed !== (localHead ?? head)) {
-      return yield* new RecoveryFailure("The branch changed while its worktree was being created.");
-    }
-    if (advance) {
-      yield* runGit(
-        target,
-        ["merge", "--ff-only", "--", requestedHead],
-        "The restored branch could not be fast-forwarded.",
-      );
-    }
     const readback = yield* branchHead(target, "HEAD");
     const symbolic = yield* runGit(
       target,

@@ -195,7 +195,11 @@ export function makeRemoteFetchBinding(input: {
         ...selectors,
         ...overlay,
       });
-      if (pinned.exitCode !== 0 || pinned.stdout !== urlsResult.stdout) return null;
+      if (pinned.exitCode !== 0) return null;
+      // Before Git 2.46 an empty URL adds an entry instead of clearing the list, and fetch uses the
+      // first one: the configured URL. Callers bind again after the fetch, which catches a retarget.
+      if (pinned.stdout === `${urlsResult.stdout}\n${urlsResult.stdout}`) overlay = {};
+      else if (pinned.stdout !== urlsResult.stdout) return null;
       const configuredIdentity = yield* hash([identity, refspecs]);
       const assertDirectories = Effect.gen(function* () {
         const common = yield* directoryId(gitCommonDir);

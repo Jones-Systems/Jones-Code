@@ -96,36 +96,56 @@ const make = Effect.gen(function* () {
   return CheckoutTargetObservation.of({
     directory,
     git: Effect.fn("CheckoutTargetNode.git")(function* (cwd) {
-      const inside = yield* read(cwd, ["rev-parse", "--is-inside-work-tree"]);
-      if (inside.exitCode !== 0) {
+      const layout = yield* read(cwd, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--is-inside-work-tree",
+        "--show-toplevel",
+        "--git-common-dir",
+        "--absolute-git-dir",
+      ]);
+      if (layout.exitCode !== 0) {
         if (
-          inside.exitCode !== 128 ||
-          inside.stdout !== "" ||
-          inside.stdoutTruncated ||
-          inside.stderrTruncated ||
-          !inside.stderr.startsWith("fatal: not a git repository") ||
+          layout.exitCode !== 128 ||
+          layout.stdout !== "" ||
+          layout.stdoutTruncated ||
+          layout.stderrTruncated ||
+          !layout.stderr.startsWith("fatal: not a git repository") ||
           (yield* marker(cwd))
         )
           return yield* new CheckoutError({ reason: "unavailable" });
         // A failed probe without a repository marker is a non-Git workspace; bare repositories refuse below.
         return null;
       }
-      if (inside.stdout.trim() !== "true" || inside.stdoutTruncated || inside.stderrTruncated)
+      const [inside, topLevel, commonDirectory, gitDirectory, ...rest] = layout.stdout.split("\n");
+      // A newline in one of the paths would shift the others.
+      if (
+        inside !== "true" ||
+        !topLevel ||
+        !commonDirectory ||
+        !gitDirectory ||
+        rest.length !== 1 ||
+        layout.stdoutTruncated ||
+        layout.stderrTruncated
+      )
         return yield* new CheckoutError({ reason: "unavailable" });
-      const root = yield* directory(yield* checked(cwd, ["rev-parse", "--show-toplevel"]));
-      const common = yield* directory(
-        yield* checked(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      const [root, common, gitDir, symbolic, registrations, revision] = yield* Effect.all(
+        [
+          directory(topLevel),
+          directory(commonDirectory),
+          directory(gitDirectory),
+          read(cwd, ["symbolic-ref", "--quiet", "HEAD"]),
+          checked(cwd, ["worktree", "list", "--porcelain", "-z"]),
+          read(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]),
+        ],
+        { concurrency: "unbounded" },
       );
-      const gitDir = yield* directory(yield* checked(cwd, ["rev-parse", "--absolute-git-dir"]));
-      const symbolic = yield* read(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
       if (
         (symbolic.exitCode !== 0 && symbolic.exitCode !== 1) ||
         symbolic.stdoutTruncated ||
         symbolic.stderrTruncated
       )
         return yield* new CheckoutError({ reason: "unavailable" });
-      const registrations = yield* checked(cwd, ["worktree", "list", "--porcelain", "-z"]);
-      const revision = yield* read(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
       const head = revision.exitCode === 0 ? revision.stdout.trim() : undefined;
       if (
         revision.stdoutTruncated ||

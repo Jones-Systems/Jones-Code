@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
 import { canonical, exists, git, readBounded, sha256 } from "../workspaceRetirement/Filesystem.ts";
 import type { Binding } from "../workspaceRetirement/OutputAttestation.ts";
 
@@ -92,6 +93,20 @@ async function registrations(cwd: string): Promise<Registration[]> {
       };
     });
 }
+// Fills a checkout the way creating it did: with the user's own Git settings, so a filter such as
+// Git LFS runs, and without a deadline, which would strand a large checkout half written.
+const populate = (path: string) =>
+  new Promise<void>((resolve, reject) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"])
+      delete env[key];
+    NodeChildProcess.execFile(
+      "git",
+      ["-c", "core.hooksPath=/dev/null", "-C", path, "read-tree", "-mu", "HEAD"],
+      { env, maxBuffer: 32 * 1024 * 1024 },
+      (error) => (error ? reject(error) : resolve()),
+    );
+  });
 const oid = (head: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head);
 async function commit(cwd: string, ref: string) {
   try {
@@ -172,11 +187,9 @@ export async function missingSource(cwd: string, path: string): Promise<Recreati
   }
   for (const name of await NodeFSP.readdir(NodePath.join(common, "worktrees"))) {
     const admin = NodePath.join(common, "worktrees", name);
-    if (
-      (await readBounded(NodePath.join(admin, "gitdir"), 65536)).toString().trim() !==
-      NodePath.join(path, ".git")
-    )
-      continue;
+    // Git skips an entry without a readable gitdir, such as a worktree still being added.
+    const pointer = await readBounded(NodePath.join(admin, "gitdir"), 65536).catch(() => null);
+    if (pointer?.toString().trim() !== NodePath.join(path, ".git")) continue;
     const stat = await NodeFSP.lstat(admin);
     const log = (await readBounded(NodePath.join(admin, "logs/HEAD"), 4 * 1024 * 1024)).toString();
     const head = log.trim().split("\n").at(-1)?.split(" ")[1];
@@ -340,8 +353,12 @@ async function removeStale(input: Pick<RecreationInput, "source" | "owner" | "cw
     if (current === null) await git(cwd, ["update-ref", ref, head, "0".repeat(head.length)]);
     if ((await commit(cwd, ref)) !== head) throw hold("preservation ref readback unavailable");
   }
-  if (!(await (conformance ??= probeMissingRemoval())))
+  // Only a proved result is kept: a failed probe can be a full disk or a busy machine.
+  const proved = (conformance ??= probeMissingRemoval());
+  if (!(await proved.catch(() => false))) {
+    if (conformance === proved) conformance = undefined;
     throw hold("this Git has no proved exact missing-path removal support");
+  }
   const now = await NodeFSP.lstat(admin);
   const originalLogs = new Map(logs);
   logs.clear();
@@ -437,6 +454,12 @@ async function physicalIdentity(path: string): Promise<RecreationPhysicalIdentit
   };
 }
 
+// A reboot or remount can give the same filesystem another device number, so only path and inode count.
+const sameDirectories = (a: RecreationPhysicalIdentity, b: RecreationPhysicalIdentity) =>
+  (["checkout", "admin", "common"] as const).every(
+    (key) => a[key].path === b[key].path && a[key].ino === b[key].ino,
+  );
+
 async function createdReadback(
   cwd: string,
   result: RecreationResult,
@@ -463,8 +486,7 @@ async function createdReadback(
   }
   // Acknowledged completion follows this exact physical incarnation through HEAD and branch changes.
   const physical = await physicalIdentity(result.path);
-  if (result.physical !== undefined && canonical(physical) !== canonical(result.physical))
-    return null;
+  if (result.physical !== undefined && !sameDirectories(physical, result.physical)) return null;
   if (canonical(await readBreadcrumb(physical.admin.path)) !== canonical(result)) return null;
   if (canonical(await physicalIdentity(result.path)) !== canonical(physical)) return null;
   return result;
@@ -636,6 +658,7 @@ async function recreateNative(input: RecreationInput): Promise<RecreationResult>
   };
   await durableFile(journal, { state: "intent", source, owner, result }, !journalExists);
   await durableFile(NodePath.join(directory, `target-${sha256(saved)}.json`), source);
+  let adding = false;
   try {
     if (!(await exists(saved))) await removeStale(input);
     if (branch !== null && (await registrations(cwd)).some((r) => r.branch === branch))
@@ -653,6 +676,7 @@ async function recreateNative(input: RecreationInput): Promise<RecreationResult>
     )
       throw hold("unknown", "receipt has unsupported worktree configuration");
     // No reset, -B, --force, or branch creation. Detached add never attaches a moved branch.
+    adding = true;
     await git(cwd, [
       "worktree",
       "add",
@@ -676,7 +700,7 @@ async function recreateNative(input: RecreationInput): Promise<RecreationResult>
         true,
       );
     }
-    await git(path, ["-c", "advice.detachedHead=false", "read-tree", "-mu", "HEAD"]);
+    await populate(path);
     const reg = (await registrations(cwd)).find((r) => r.path === path);
     if (!reg || reg.head !== source.head || reg.branch !== branch)
       throw hold("unknown", "new checkout registration changed");
@@ -685,13 +709,15 @@ async function recreateNative(input: RecreationInput): Promise<RecreationResult>
     await durableFile(journal, { state: "created", source, owner, result: completed });
     return completed;
   } catch (cause) {
-    // These pre-add holds created no checkout. Preserved refs and exact stale removal remain recorded by this source journal.
-    if (
-      cause instanceof RecreationHold &&
-      ["branch_changed", "branch_in_use", "stale_registration"].includes(cause.reason)
-    ) {
-      await durableFile(journal, { state: "held", source, owner, result, reason: cause.reason });
-      throw cause;
+    // Before the add no checkout exists, so a later turn may try again. Preserved refs and exact stale removal remain recorded by this source journal.
+    const uncertainRemoval = cause instanceof RecreationHold && cause.reason === "unknown";
+    if (!adding && !uncertainRemoval) {
+      const failed =
+        cause instanceof RecreationHold
+          ? cause
+          : hold("unknown", "the checkout could not be prepared for recreation", cause);
+      await durableFile(journal, { state: "held", source, owner, result, reason: failed.reason });
+      throw failed;
     }
     throw hold("unknown", `recreation effect requires exact readback: ${journal}`, cause);
   }
