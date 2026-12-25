@@ -87,6 +87,8 @@ const fixture = new NodeAsyncHooks.AsyncLocalStorage<{
   stderr?: (line: string) => void;
   /** Runtimes answer after a minute, so a shorter limit on one has already run out. */
   coldStart?: boolean;
+  /** Receives a process that never answers, started in place of a runtime's check. */
+  silentCheck?: (child: NodeChildProcess.ChildProcess) => void;
   handoff?: {
     onMessage: (message: unknown) => void;
     arm: (callback: () => void) => NodeJS.Timeout | undefined;
@@ -140,13 +142,17 @@ aroundAll(async (runSuite) => {
   const execFileSpy = vi.spyOn(childProcess, "execFile").mockImplementation(((
     file: string,
     args: string[],
-    options: object,
+    options: NodeChildProcess.ExecFileOptions,
     done: () => void,
   ) => {
+    const scope = fixture.getStore();
+    if (scope?.silentCheck && "timeout" in options) {
+      const child = execFile(process.execPath, ["-e", "setInterval(() => {}, 1e6)"], options, done);
+      scope.silentCheck(child);
+      return child;
+    }
     const expired =
-      fixture.getStore()?.coldStart === true &&
-      "timeout" in options &&
-      Number(options.timeout) <= 60_000;
+      scope?.coldStart === true && "timeout" in options && Number(options.timeout) <= 60_000;
     return execFile(file, args, expired ? { ...options, timeout: 1 } : options, done);
   }) as typeof execFile);
   NodeModule.syncBuiltinESMExports();
@@ -2850,6 +2856,27 @@ async function assertRecoveryHoldsForAnotherWriter(
   assert.equal(readMarker(NodePath.join(generation, "database")), "before");
   for (const name of ["advanced-state", ".restore-pending", ".database-restore.json"])
     await NodeAssert.rejects(NodeFSP.lstat(NodePath.join(generation, name)), { code: "ENOENT" });
+  if (!ownerConflict) {
+    // A stop ends a check that never answers, long before the check's own limit.
+    const scope = fixture.getStore()!;
+    let check: NodeChildProcess.ChildProcess | undefined;
+    scope.silentCheck = (child) => {
+      check = child;
+    };
+    const stopped = new Launcher(base, held, { startupGateProtocol: 1 });
+    const running = stopped.run();
+    try {
+      await until(() => check !== undefined, "the previous runtime's check");
+      const stopping = stopped.stop("SIGTERM");
+      await until(() => check?.killed === true, "the stop to end the check");
+      await stopping;
+    } finally {
+      delete scope.silentCheck;
+      check?.kill();
+      await stopped.stop("SIGTERM");
+      await running;
+    }
+  }
   const restarted = new Launcher(base, held, {
     startupGateProtocol: 1,
     ...(ownerConflict ? { stateDirOwnerPollMs: 10 } : {}),
