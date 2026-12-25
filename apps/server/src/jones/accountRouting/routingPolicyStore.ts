@@ -12,6 +12,13 @@ import {
   makeJonesTablePresence,
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
+import {
+  namesAccount,
+  NO_ACCOUNT_LINKS,
+  relink,
+  relinkPolicy,
+  type AccountLinks,
+} from "./accountLinks.ts";
 import { makeClaudeBillingStore } from "./claudeBilling.ts";
 import { makeReactiveLimitStore, reconciledLimits } from "./reactiveAccountLimits.ts";
 import type { FamilyRoutingTraits } from "./policy.ts";
@@ -241,6 +248,8 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     readonly traits?: FamilyRoutingTraits;
     readonly billingObservations?: readonly BillingObservation[];
     readonly candidates: ReadonlyArray<RoutingCandidate>;
+    /** From an account's earlier key to the current one, which every candidate here already uses. */
+    readonly links?: AccountLinks;
     readonly preferredInstanceId?: ProviderInstanceId;
     readonly agentPinHint?: ProviderInstanceId;
   }) {
@@ -250,16 +259,25 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
       return yield* new InvalidRoutingPolicy({
         message: "The policy now honors the requested account. Retry the launch.",
       });
+    const links = input.links ?? NO_ACCOUNT_LINKS;
     const stored = yield* limits.read(input.family, now);
-    const active = reconciledLimits(stored, input.candidates, now);
-    for (const row of stored) if (!active.includes(row)) yield* limits.clear(row);
+    const activeLimits = (rows: typeof stored) =>
+      reconciledLimits(relink(links, rows), input.candidates, now);
+    for (const row of stored) if (activeLimits([row]).length === 0) yield* limits.clear(row);
     // Read and evaluate under the same transaction as the latch writes so concurrent
     // edits and admissions cannot commit results calculated for a different phase.
     const evaluation = evaluateRoutingPolicy({
       ...input,
-      limits: active,
-      ...(input.traits?.requiresPaidSafety ? { reportedBilling: yield* billing.read(now) } : {}),
-      ...(saved ? { policy: saved.policy, latches: yield* readLatches(input.family) } : {}),
+      limits: activeLimits(stored),
+      ...(input.traits?.requiresPaidSafety
+        ? { reportedBilling: yield* billing.read(now, links) }
+        : {}),
+      ...(saved
+        ? {
+            policy: relinkPolicy(links, saved.policy),
+            latches: relink(links, yield* readLatches(input.family)),
+          }
+        : {}),
       now,
     });
     if (!saved) return { ...evaluation, policyRevision: 0, familyEpoch: 0 };
@@ -272,10 +290,15 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
       evidence,
     } of evaluation.newLatches) {
       const evidenceJson = yield* encodeLatchEvidence({ reason, ...evidence });
-      yield* sql`INSERT INTO jones_account_routing_latches
+      // Save progress under the key the policy itself uses, which can be the earlier one.
+      const phase = saved.policy.rules.find(({ id }) => id === ruleId)?.phases[phaseIndex];
+      for (const key of phase?.accounts ?? []) {
+        if (!namesAccount(links, key, accountKey)) continue;
+        yield* sql`INSERT INTO jones_account_routing_latches
           (family, rule_id, phase_index, account_key, hit_at, evidence_json)
-          VALUES (${input.family}, ${ruleId}, ${phaseIndex}, ${accountKey}, ${hitAt},
-            ${evidenceJson})`;
+          VALUES (${input.family}, ${ruleId}, ${phaseIndex}, ${key}, ${hitAt},
+            ${evidenceJson}) ON CONFLICT DO NOTHING`;
+      }
     }
     const epoch =
       saved.policy.epoch +

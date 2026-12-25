@@ -48,6 +48,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import { claudeFleetSignInMessage } from "../jones/accountRouting/claudeFleetIdentity.ts";
 import type { ClaudeAuthReadiness } from "../jones/provider/claudeAuthReadiness.ts";
 import { claudeUsesApiKey } from "../jones/provider/claudeUsageProbe.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
@@ -1063,9 +1064,10 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         status: "error",
         auth: { status: "unauthenticated" },
         message:
-          configDir === undefined
+          claudeFleetSignInMessage(claudeSettings.binaryPath) ??
+          (configDir === undefined
             ? "Claude Code is not signed in. Sign in to Claude Code in this provider's settings, or run `claude auth login`, then try again."
-            : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") }),
+            : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") })),
       },
     });
   }

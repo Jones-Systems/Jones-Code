@@ -22,6 +22,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
+import { currentKey } from "./accountLinks.ts";
+import { candidateDrop } from "./accountObservation.ts";
 import { matchingLimit } from "./reactiveAccountLimits.ts";
 import {
   billingSnapshot,
@@ -73,10 +75,11 @@ function boundAccountStaleness(
     previewLimits,
     provenance,
   }: Effect.Success<ReturnType<typeof previewRoutingPolicy>>,
-  boundKey: string,
+  savedKey: string,
   { instanceId, model }: ModelSelection,
   stored: AccountRoutingProvenance | undefined,
 ): boolean | undefined {
+  const boundKey = currentKey(observed.links, savedKey);
   // Baseline preferences are built from completed probes. Only an explicit rule
   // can exclude a missing account by preferred-set membership alone.
   const member = evaluation.launchCandidates.find(
@@ -226,9 +229,11 @@ const make = Effect.gen(function* () {
       })();
       return { instanceId, accountKey: digest, reason };
     });
-    const candidateDrops = observed.candidateDrops.concat(
-      Array.from(evaluation.billingDrops, ([instanceId, reason]) => ({ instanceId, reason })),
-    );
+    const candidateDrops = observed.candidateDrops
+      .concat(
+        Array.from(evaluation.billingDrops, ([instanceId, reason]) => ({ instanceId, reason })),
+      )
+      .map(candidateDrop);
     return {
       ...provenance,
       ...(observed.family === "claudeAgent"
@@ -365,7 +370,9 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable));
         const now = yield* Clock.currentTimeMillis;
         issuedAt = now;
-        const reported = yield* store.billing.read(now).pipe(Effect.mapError(unavailable));
+        const reported = yield* store.billing
+          .read(now, observed.links)
+          .pipe(Effect.mapError(unavailable));
         const billing = billingSnapshot(observed.billingObservations, now, reported);
         if (
           observed.deadlineReached ||

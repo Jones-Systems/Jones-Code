@@ -749,6 +749,24 @@ describe("ClaudeAdapter MCP credential channel", () => {
     }),
   );
 
+  it.effect("asks for a retry, not a sign-in, when the account check ran out of time", () =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli();
+      const refusal = yield* openWith(cli, undefined, () =>
+        Effect.fail(
+          new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+            method: "verifyAutoAccount",
+            cause: "timeout",
+          }),
+        ),
+      ).pipe(Effect.flip);
+      assert.equal(refusal.nativeOutcome, "retired");
+      const failure = makeProviderFailure({ cause: refusal });
+      assert.isTrue(failure.retryable);
+      assert.match(failure.message, /too busy.*Retry the turn; nobody needs to sign in\./);
+    }),
+  );
+
   it.effect("reads Claude Auto allowance using only the producing SDK query's usage control", () =>
     Effect.gen(function* () {
       const usage = autoClaudeUsage(false);
@@ -1860,73 +1878,83 @@ describe("ClaudeAdapter background wake turns", () => {
       return saved;
     });
 
-    it.effect.each(["signed-in account", "fleet launcher"] as const)(
-      "learns extra usage from a pinned %s during and between turns",
-      (launcher) =>
-        Effect.gen(function* () {
-          const { home, environment, initialAccount, identity, path } = yield* boundClaudeHome;
-          yield* billingMigration;
-          const saved = yield* savedBillingReadings;
-          // Tests in this suite share one clock.
-          const start = yield* Clock.currentTimeMillis;
-          const store = (yield* availableRoutingPolicyStore)!;
-          const digest = accountIdentityDigest("claudeAgent", identity);
-          const fleet = vi
-            .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
-            .mockReturnValue(Effect.succeed({}));
-          yield* Effect.addFinalizer(() => Effect.sync(() => fleet.mockRestore()));
-          const harness = yield* makeWakeHarnessWithOptions({
-            environment,
-            // A setup token names no email, organization or plan.
-            initialAccount: launcher === "fleet launcher" ? {} : initialAccount,
-            settings: {
-              ...DEFAULT_CLAUDE_SETTINGS,
-              ...(launcher === "fleet launcher" && {
-                binaryPath: path.join(home, "claude-fleet-default"),
-              }),
-            },
-            usageAccess: Effect.succeed(true),
-          }).pipe(
-            Effect.provideService(HostProcess.Environment, environment),
-            Effect.provideService(HostProcess.HomeDirectory, home),
-          );
-          const report = (uuid: string, info: Partial<ClaudeSdk.SDKRateLimitInfo>) =>
-            harness.offerAndWait({
-              type: "rate_limit_event",
-              session_id: WAKE_NATIVE_SESSION,
-              uuid: `00000000-0000-4000-8000-000000000${uuid}`,
-              rate_limit_info: { status: "allowed", rateLimitType: "five_hour", ...info },
-            });
-          const turn = yield* turnFor(harness);
-          yield* harness.runtime.startTurn({
-            ...turn,
-            runtimePolicy: { ...turn.runtimePolicy, cwd: home },
+    it.effect.each([
+      "signed-in account",
+      "fleet launcher",
+      "fleet launcher without a local record",
+    ] as const)("learns extra usage from a pinned %s during and between turns", (launcher) =>
+      Effect.gen(function* () {
+        const bound = yield* boundClaudeHome;
+        const { home, environment, initialAccount, path } = bound;
+        const onFleet = launcher !== "signed-in account";
+        const emailDigest = ClaudeFleet.claudeEmailDigest(initialAccount.email);
+        let { identity } = bound;
+        if (launcher === "fleet launcher without a local record") {
+          identity = ClaudeFleet.claudeReceiptIdentity(emailDigest);
+          yield* (yield* FileSystem.FileSystem).remove(path.join(home, ".claude.json"));
+        }
+        yield* billingMigration;
+        const saved = yield* savedBillingReadings;
+        // Tests in this suite share one clock.
+        const start = yield* Clock.currentTimeMillis;
+        const store = (yield* availableRoutingPolicyStore)!;
+        const digest = accountIdentityDigest("claudeAgent", identity);
+        const fleet = vi
+          .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
+          .mockReturnValue(Effect.succeed({ identity: emailDigest }));
+        yield* Effect.addFinalizer(() => Effect.sync(() => fleet.mockRestore()));
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment,
+          // A setup token names no email, organization or plan.
+          initialAccount: onFleet ? {} : initialAccount,
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            ...(onFleet && {
+              binaryPath: path.join(home, "claude-fleet-default"),
+            }),
+          },
+          usageAccess: Effect.succeed(true),
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, environment),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+        const report = (uuid: string, info: Partial<ClaudeSdk.SDKRateLimitInfo>) =>
+          harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: `00000000-0000-4000-8000-000000000${uuid}`,
+            rate_limit_info: { status: "allowed", rateLimitType: "five_hour", ...info },
           });
-          yield* report("801", {
-            overageStatus: "rejected",
-            overageDisabledReason: "org_level_disabled",
-            isUsingOverage: false,
-          });
-          assert.deepEqual(yield* Queue.take(saved), {
-            accountKey: digest,
-            state: "off",
-            observedAt: start,
-          });
-          assert.deepEqual([...(yield* store.billing.read(start))], [[digest, "off"]]);
-          yield* harness.offerAndWait(turnOneResult);
-          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        const turn = yield* turnFor(harness);
+        yield* harness.runtime.startTurn({
+          ...turn,
+          runtimePolicy: { ...turn.runtimePolicy, cwd: home },
+        });
+        yield* report("801", {
+          overageStatus: "rejected",
+          overageDisabledReason: "org_level_disabled",
+          isUsingOverage: false,
+        });
+        assert.deepEqual(yield* Queue.take(saved), {
+          accountKey: digest,
+          state: "off",
+          observedAt: start,
+        });
+        assert.deepEqual([...(yield* store.billing.read(start))], [[digest, "off"]]);
+        yield* harness.offerAndWait(turnOneResult);
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
 
-          yield* TestClock.adjust("1 second");
-          yield* report("802", { overageStatus: "allowed", isUsingOverage: false });
-          assert.deepEqual(yield* Queue.take(saved), {
-            accountKey: digest,
-            state: "on",
-            observedAt: start + 1_000,
-          });
-          assert.deepEqual([...(yield* store.billing.read(start + 1_000))], [[digest, "on"]]);
-          // A fleet token cannot change while Claude runs. A login can, so it is read again.
-          assert.equal(fleet.mock.calls.length, launcher === "fleet launcher" ? 1 : 0);
-        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        yield* TestClock.adjust("1 second");
+        yield* report("802", { overageStatus: "allowed", isUsingOverage: false });
+        assert.deepEqual(yield* Queue.take(saved), {
+          accountKey: digest,
+          state: "on",
+          observedAt: start + 1_000,
+        });
+        assert.deepEqual([...(yield* store.billing.read(start + 1_000))], [[digest, "on"]]);
+        // A fleet token cannot change while Claude runs. A login can, so it is read again.
+        assert.equal(fleet.mock.calls.length, onFleet ? 1 : 0);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 
     it.effect.each([
@@ -1972,9 +2000,12 @@ describe("ClaudeAdapter background wake turns", () => {
           const now = yield* Clock.currentTimeMillis;
           const reset = DateTime.formatIso(DateTime.makeUnsafe(now + 60_000));
           const companionBinary = path.join(home, "claude-native");
-          const fleet = vi
-            .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
-            .mockReturnValue(Effect.succeed({ companionBinary }));
+          const fleet = vi.spyOn(ClaudeFleet, "readClaudeFleetIdentity").mockReturnValue(
+            Effect.succeed({
+              identity: ClaudeFleet.claudeEmailDigest(initialAccount.email),
+              companionBinary,
+            }),
+          );
           const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
             () =>
               ({
@@ -2124,6 +2155,84 @@ describe("ClaudeAdapter background wake turns", () => {
             assert.lengthOf(harness.processQueues, 1);
           }
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+
+    it.effect("keeps an Auto thread working when its account's local record appears later", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, environment, initialAccount, path } = yield* boundClaudeHome;
+        yield* billingMigration;
+        const store = (yield* availableRoutingPolicyStore)!;
+        const recordFile = path.join(home, ".claude.json");
+        const record = yield* fs.readFileString(recordFile);
+        yield* fs.remove(recordFile);
+        const emailDigest = ClaudeFleet.claudeEmailDigest(initialAccount.email);
+        const digest = accountIdentityDigest(
+          "claudeAgent",
+          ClaudeFleet.claudeReceiptIdentity(emailDigest),
+        );
+        const fleet = vi
+          .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
+          .mockReturnValue(Effect.succeed({ identity: emailDigest }));
+        yield* Effect.addFinalizer(() => Effect.sync(() => fleet.mockRestore()));
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment,
+          // A setup token names no email, organization or plan.
+          initialAccount: {},
+          reinitializeAccount: Effect.succeed({}),
+          readUsage: Effect.succeed({
+            rate_limits_available: false,
+            rate_limits: null,
+          } as unknown as ReturnType<typeof autoClaudeUsage>),
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            binaryPath: path.join(home, "claude-fleet-default"),
+          },
+          usageAccess: Effect.succeed(true),
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, environment),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+        const start = (ordinal: number) =>
+          turnFor(harness, ordinal).pipe(
+            Effect.flatMap((turn) =>
+              harness.runtime.startTurn({
+                ...turn,
+                runtimePolicy: { ...turn.runtimePolicy, cwd: home, autoAccountDigest: digest },
+              }),
+            ),
+          );
+        const finish = (uuid: string) =>
+          harness
+            .offerAndWait(makeResultFrame({ uuid, result: "Done" }))
+            .pipe(Effect.andThen(Queue.take(harness.terminalReceipts)));
+        const refused = (ordinal: number) =>
+          start(ordinal).pipe(
+            Effect.flip,
+            Effect.map((cause) => makeProviderFailure({ cause })),
+          );
+        yield* start(1);
+        yield* harness.offerAndWait(wakeTurnInit);
+        yield* finish("record-absent");
+
+        yield* fs.writeFileString(recordFile, record);
+        yield* start(2);
+        yield* finish("record-complete");
+        assert.lengthOf(harness.offeredMessages, 2);
+
+        // Saved while the record was missing, so it is still under the thread's own key.
+        const now = yield* Clock.currentTimeMillis;
+        yield* store.billing.record({ accountKey: digest, state: "on", observedAt: now });
+        assert.match((yield* refused(3)).message, /paid extra usage on/);
+
+        fleet.mockReturnValue(Effect.succeed("timeout"));
+        const late = yield* refused(4);
+        assert.isTrue(late.retryable);
+        assert.match(late.message, /nobody needs to sign in/);
+        fleet.mockReturnValue(Effect.undefined);
+        assert.match((yield* refused(5)).message, /Check the selected login/);
+        assert.lengthOf(harness.offeredMessages, 2);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 
     it.effect(
@@ -3389,9 +3498,11 @@ describe("ClaudeAdapter background wake turns", () => {
     const reportsForTurn = Effect.fnUntraced(function* (
       name: string,
       frames: ReadonlyArray<SDKMessage>,
+      settings = DEFAULT_CLAUDE_SETTINGS,
     ) {
       const reports: Array<ClaudeTurnAuthOutcome> = [];
       const harness = yield* makeWakeHarnessWithOptions({
+        settings,
         authReadiness: {
           report: (outcome) =>
             Effect.sync(() => {
@@ -3414,19 +3525,26 @@ describe("ClaudeAdapter background wake turns", () => {
       return { reports, terminal };
     });
 
-    it.effect("reports a turn that ended on an expired login", () =>
+    it.effect.each([
+      { binaryPath: "claude", signIn: "run `claude auth login`" },
+      { binaryPath: "/synthetic/claude-fleet-umich", signIn: "`auth-fleet login claude umich`" },
+    ])("reports a turn that ended on an expired login of $binaryPath", ({ binaryPath, signIn }) =>
       Effect.gen(function* () {
-        const { reports, terminal } = yield* reportsForTurn("expired", [
-          makeAssistantErrorFrame({
-            uuid: "00000000-0000-4000-8000-000000000a01",
-            error: "authentication_failed",
-          }),
-          makeResultFrame({
-            uuid: "00000000-0000-4000-8000-000000000a02",
-            result: "API Error: 401 Credentials expired.",
-            terminalReason: "api_error",
-          }),
-        ]);
+        const { reports, terminal } = yield* reportsForTurn(
+          "expired",
+          [
+            makeAssistantErrorFrame({
+              uuid: "00000000-0000-4000-8000-000000000a01",
+              error: "authentication_failed",
+            }),
+            makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000a02",
+              result: "API Error: 401 Credentials expired.",
+              terminalReason: "api_error",
+            }),
+          ],
+          { ...DEFAULT_CLAUDE_SETTINGS, binaryPath },
+        );
         assert.equal(terminal.status, "failed");
         assert.lengthOf(reports, 1);
         const [report] = reports;
@@ -3434,7 +3552,7 @@ describe("ClaudeAdapter background wake turns", () => {
         if (report?._tag !== "failed" || terminal.status !== "failed") return;
         // The readiness shows what the turn showed: the same sign-in guidance.
         assert.equal(report.message, terminal.failure.message);
-        assert.include(report.message, "run `claude auth login`");
+        assert.include(report.message, signIn);
       }).pipe(Effect.provide(authProviders)),
     );
 

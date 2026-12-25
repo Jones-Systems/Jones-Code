@@ -217,6 +217,8 @@ export const AccountRoutingPreview = Schema.Struct({
       Schema.Struct({
         instanceId: ProviderInstanceId,
         reason: AccountRoutingDropReason,
+        // Says more than `reason`, whose list is closed. Clients ignore a value they do not know.
+        detail: Schema.optionalKey(Schema.String),
       }),
     ),
   ),

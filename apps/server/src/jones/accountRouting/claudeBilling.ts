@@ -7,6 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/claudeEvaluatorLaunch.ts";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { NO_ACCOUNT_LINKS, relink } from "./accountLinks.ts";
 import { claudeFleetLauncherAlias } from "./claudeFleetIdentity.ts";
 import type { ReportedBilling } from "./policy.ts";
 
@@ -58,17 +59,31 @@ export interface ClaudeBillingReading {
 
 export type ReportedBillingByAccount = ReadonlyMap<AccountKey, ReportedBilling>;
 
+/** Whether a reading saved under one of an account's keys replaces one saved under another. */
+function supersedes(row: ClaudeBillingReading, other: ClaudeBillingReading, now: number) {
+  // A row dated after now predates a clock correction, so any other row replaces it.
+  if (row.observedAt > now !== other.observedAt > now) return other.observedAt > now;
+  return row.observedAt === other.observedAt
+    ? row.state !== "off"
+    : row.observedAt > other.observedAt;
+}
+
 /** The latest reading for each account on this server. Without the Jones table nothing is saved. */
 export function makeClaudeBillingStore(sql: SqlClient.SqlClient, tables: JonesTablePresence) {
   const available = tables("jones_claude_billing_readings");
 
   /** An off reading stands until a newer one. The others lapse, so a stale one cannot block. */
-  const read = Effect.fn("ClaudeBilling.read")(function* (now: number) {
+  const read = Effect.fn("ClaudeBilling.read")(function* (now: number, links = NO_ACCOUNT_LINKS) {
     if (!(yield* available)) return new Map() as ReportedBillingByAccount;
     const rows = yield* sql<ClaudeBillingReading>`SELECT account_key AS accountKey, state,
       observed_at AS observedAt FROM jones_claude_billing_readings`;
+    const latest = new Map<AccountKey, ClaudeBillingReading>();
+    for (const row of relink(links, rows)) {
+      const other = latest.get(row.accountKey);
+      if (other === undefined || supersedes(row, other, now)) latest.set(row.accountKey, row);
+    }
     return new Map(
-      rows
+      [...latest.values()]
         .filter(
           ({ state, observedAt }) =>
             // Either side of now, so a clock set back cannot drop or extend a veto.
