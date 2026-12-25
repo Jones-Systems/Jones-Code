@@ -1315,6 +1315,7 @@ const make = Effect.gen(function* () {
             branch: reserved.branch,
             handoffSha: reserved.handoffSha,
             releaseSha: reserved.releaseSha,
+            destinationFingerprint: request.destinationFingerprint,
             fastForward,
           }),
         catch: (cause) =>

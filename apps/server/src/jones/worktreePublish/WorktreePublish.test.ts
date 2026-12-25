@@ -693,6 +693,202 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
     },
   );
 
+  it.effect.each([
+    [
+      "switches to another branch",
+      "git switch -q other",
+      "The worktree has other checked out, not feat/reclaim-moved; skipped fast-forward.",
+    ],
+    [
+      "leaves every branch",
+      "git switch -q --detach",
+      "The worktree has a detached HEAD checked out, not feat/reclaim-moved; skipped fast-forward.",
+    ],
+    ["commits", "git commit -q --allow-empty -m mine", "skipped fast-forward."],
+    [
+      "edits a file",
+      "echo mine >> app.ts",
+      "Local worktree has uncommitted tracked edits; skipped fast-forward.",
+    ],
+    [
+      "starts a cherry-pick",
+      "git update-ref CHERRY_PICK_HEAD HEAD",
+      "Local worktree has an unfinished merge or cherry-pick; skipped fast-forward.",
+    ],
+  ] as const)("moves nothing when the owner %s during the fetch", ([action, command, warning]) => {
+    const branch = "feat/reclaim-moved";
+    const fx = setupRepoFixture(branch);
+    // The reclaim connects first to read the branch and then to fetch it. The owner's action lands
+    // in the middle of the fetch.
+    const reclaiming = NodePath.join(fx.tmpDir, "reclaiming");
+    connectThroughScript(
+      fx,
+      `[ ! -d '${reclaiming}' ] || mkdir '${reclaiming}/read' 2>/dev/null || (unset $(git rev-parse --local-env-vars) && cd '${fx.worktreeDir}' && ${command}) >&2`,
+    );
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
+      runGit(fx.worktreeDir, ["branch", "other"]);
+      NodeFS.mkdirSync(reclaiming);
+
+      const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
+        expectedGeneration: generation,
+        fastForward: true,
+      });
+
+      expect(reclaimed.fence.state).toBe("reclaimed");
+      expect(reclaimed.fastForwarded).toBe(false);
+      expect(reclaimed.localDiverged).toBe(action === "commits");
+      expect(reclaimed.warning).toContain(warning);
+      expect(runGit(fx.worktreeDir, ["rev-parse", "other"])).toBe(handoffSha);
+      expect(runGit(fx.worktreeDir, ["rev-parse", action === "commits" ? "HEAD^" : branch])).toBe(
+        handoffSha,
+      );
+      expect(runGit(fx.worktreeDir, ["show", "HEAD:app.ts"])).not.toContain("v = 3");
+      expect(NodeFS.readFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "utf8")).toBe(
+        `${runGit(fx.worktreeDir, ["show", `${handoffSha}:app.ts`])}\n${action === "edits a file" ? "mine\n" : ""}`,
+      );
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("keeps the worktree on its branch while that branch is moved", () => {
+    const branch = "feat/reclaim-locked";
+    const fx = setupRepoFixture(branch);
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { fenceId, handoffSha, releaseSha, generation } = yield* handOverAndRelease(fx, branch);
+      runGit(fx.worktreeDir, ["branch", "other"]);
+      // Git runs this hook once it is ready to move the branch. Newer versions also run it for a
+      // fetch that moves nothing.
+      const refused = NodePath.join(fx.tmpDir, "switch-refused");
+      NodeFS.writeFileSync(
+        NodePath.join(fx.repoDir, ".git", "hooks", "reference-transaction"),
+        `#!/bin/sh\n[ "$1" = prepared ] && grep -q ' refs/heads/${branch}$' || exit 0\nunset $(git rev-parse --local-env-vars)\ncd '${fx.worktreeDir}'\ngit -c core.hooksPath=/dev/null switch -q other || touch '${refused}'\n`,
+        { mode: 0o755 },
+      );
+
+      const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
+        expectedGeneration: generation,
+        fastForward: true,
+      });
+
+      expect(reclaimed).toMatchObject({ fastForwarded: true, warning: null });
+      expect(NodeFS.existsSync(refused)).toBe(true);
+      expect(runGit(fx.worktreeDir, ["symbolic-ref", "HEAD"])).toBe(`refs/heads/${branch}`);
+      expect(runGit(fx.worktreeDir, ["rev-parse", branch])).toBe(releaseSha);
+      expect(runGit(fx.worktreeDir, ["rev-parse", "other"])).toBe(handoffSha);
+      expect(runGit(fx.worktreeDir, ["status", "--porcelain"])).toBe("");
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("does not move the branch to a release that only another local branch has", () => {
+    const branch = "feat/reclaim-elsewhere";
+    const fx = setupRepoFixture(branch);
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
+      const tree = runGit(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
+      const releaseSha = runGit(fx.worktreeDir, [
+        "commit-tree",
+        tree,
+        "-p",
+        handoffSha,
+        "-m",
+        "never pushed",
+      ]);
+      runGit(fx.worktreeDir, ["branch", "other", releaseSha]);
+      yield* svc.releasePeerTakeover(fx.peer, requestId, {
+        releaseSha,
+        expectedGeneration: generation,
+      });
+
+      const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
+        expectedGeneration: generation + 1,
+        fastForward: true,
+      });
+
+      expect(reclaimed.fastForwarded).toBe(false);
+      expect(reclaimed.warning).toContain("is not on the pushed branch");
+      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect.each([
+    { handover: "went to another address", recorded: true },
+    { handover: "did not record its address", recorded: false },
+  ])("does not look for the release elsewhere when the handover $handover", ({ recorded }) => {
+    const branch = "feat/reclaim-other-address";
+    const fx = setupRepoFixture(branch);
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
+      if (recorded) {
+        // Only the fork has the released commit.
+        const fork = NodePath.join(fx.tmpDir, "fork.git");
+        runGit(fx.tmpDir, ["clone", "-q", "--bare", fx.remoteDir, fork]);
+        runGit(fx.remoteDir, ["update-ref", `refs/heads/${branch}`, handoffSha]);
+        runGit(fx.repoDir, ["remote", "set-url", "--push", "origin", fork]);
+      } else {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE jones_worktree_publish_requests
+          SET preflight_json = json_remove(preflight_json, '$.destinationFingerprint')
+          WHERE request_id = ${requestId}
+        `;
+      }
+
+      const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
+        expectedGeneration: generation,
+        fastForward: true,
+      });
+
+      expect(reclaimed).toMatchObject({
+        fence: { state: "reclaimed" },
+        fastForwarded: false,
+        warning: expect.stringContaining(
+          recorded ? "now pushes to another address" : "did not record which address",
+        ),
+      });
+      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("does not move the branch to a release that does not build on the handoff", () => {
+    const branch = "feat/reclaim-rewritten";
+    const fx = setupRepoFixture(branch);
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const handoffSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-takeover-rewritten");
+      const handedOver = yield* svc.decideOwnerRequest(requestId, {
+        decision: "hand_over",
+        expectedBindingDigest: preflight.bindingDigest,
+      });
+      const peerClone = NodePath.join(fx.tmpDir, "peer-rewrite");
+      runGit(fx.tmpDir, ["clone", "-q", "--branch", branch, fx.remoteDir, peerClone]);
+      runGit(peerClone, ["config", "user.name", "Mini Agent"]);
+      runGit(peerClone, ["config", "user.email", "mini@example.com"]);
+      runGit(peerClone, ["commit", "-q", "--amend", "-m", "rewritten"]);
+      runGit(peerClone, ["push", "-q", "--force", "origin", branch]);
+      const releaseSha = runGit(peerClone, ["rev-parse", "HEAD"]);
+      yield* svc.releasePeerTakeover(fx.peer, requestId, { releaseSha, expectedGeneration: 1 });
+
+      const reclaimed = yield* svc.reclaimOwnerTakeover(handedOver.item.result!.fenceId!, {
+        expectedGeneration: 2,
+        fastForward: true,
+      });
+
+      expect(reclaimed.fastForwarded).toBe(false);
+      expect(reclaimed.warning).toContain("does not build on the handoff");
+      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
   it.effect(
     "serializes a racing holder release and owner reclaim so exactly one wins and a losing reclaim changes no Git state",
     () => {

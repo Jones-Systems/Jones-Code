@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
 import * as DateTime from "effect/DateTime";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -1510,64 +1511,184 @@ export async function pushWipSnapshot(input: {
   });
 }
 
+async function readCommit(git: Git, root: string, revision: string): Promise<string | null> {
+  const found = (
+    await git.text(root, ["rev-parse", "--verify", "--quiet", `${revision}^{commit}`], {
+      allowMissing: true,
+      limit: 256,
+    })
+  ).trim();
+  return oid.test(found) ? found : null;
+}
+
+/**
+ * Moves the checked-out branch and its files from one commit to a later one. Git keeps HEAD and
+ * the branch locked from before `findObstacle` runs until the branch has moved, so a switch or a
+ * commit made meanwhile is refused instead of being moved along. Returns the obstacle, if any.
+ */
+async function moveCheckedOutBranch<Obstacle>(
+  root: string,
+  from: string,
+  to: string,
+  findObstacle: () => Promise<Obstacle | null>,
+): Promise<Obstacle | null> {
+  const child = NodeChildProcess.spawn(
+    "git",
+    ["--no-pager", "-C", root, "update-ref", "-m", "reclaim: Fast-forward", "--stdin"],
+    // Stopped with SIGTERM, on which Git removes its locks.
+    { env: { ...process.env, LC_ALL: "C" }, timeout: 3 * NETWORK_TIMEOUT_MS },
+  );
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (text: string) => {
+    stderr = (stderr + text).slice(0, 400);
+  });
+  child.stdin.on("error", () => undefined);
+  const closed = new Promise<void>((resolve) => {
+    child.once("error", () => resolve());
+    child.once("close", () => resolve());
+  });
+  // Ending the input without a commit drops the transaction and its locks.
+  const finish = () => {
+    child.stdin.end();
+    return closed;
+  };
+  const replies = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const ask = async (command: string) => {
+    child.stdin.write(`${command}\n`);
+    if ((await replies.next()).value === `${command}: ok`) return;
+    await finish();
+    throw new WorktreePublishGitError(
+      "git_command_failed",
+      stderr.trim() || "Git could not move the branch.",
+    );
+  };
+  try {
+    try {
+      await ask("start");
+      child.stdin.write(`update HEAD ${to} ${from}\n`);
+      await ask("prepare");
+    } catch (error) {
+      const obstacle = await findObstacle();
+      if (obstacle !== null) return obstacle;
+      throw error;
+    }
+    const obstacle = await findObstacle();
+    if (obstacle !== null) return obstacle;
+    // Otherwise a file that was only touched counts as edited.
+    await runNetworkGit(root, ["update-index", "-q", "--refresh"], { allowMissing: true });
+    // Refuses, before it writes anything, to replace an edited or untracked file.
+    await runNetworkGit(root, ["read-tree", "-m", "-u", from, to]);
+    await ask("commit");
+    return null;
+  } finally {
+    await finish();
+  }
+}
+
 export async function reclaimFastForwardLocalBranch(input: {
   readonly root: string;
   readonly branch: string;
   readonly handoffSha: string | null;
   readonly releaseSha: string | null;
+  /** Where the handover went; null when an older server did not record it. */
+  readonly destinationFingerprint: string | null;
   readonly fastForward: boolean;
 }): Promise<{
   readonly fastForwarded: boolean;
   readonly localDiverged: boolean;
   readonly warning: string | null;
 }> {
-  const controller = new AbortController();
-  const git = makeBoundedGit(performance.now() + 30_000, controller.signal, 15_000);
-  const headRaw = (
-    await git.text(input.root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
-      allowMissing: true,
-      limit: 256,
-    })
-  ).trim();
-  const currentHead = oid.test(headRaw) ? headRaw : null;
-  const localDiverged =
-    input.handoffSha !== null && currentHead !== null && currentHead !== input.handoffSha;
-
-  if (!input.fastForward || input.releaseSha === null) {
-    return {
-      fastForwarded: false,
-      localDiverged,
-      warning: localDiverged
-        ? `Local HEAD (${currentHead?.slice(0, 8)}) diverged from handoff commit (${input.handoffSha?.slice(0, 8)}); reconcile manually.`
-        : null,
-    };
-  }
-  if (localDiverged) {
-    return {
-      fastForwarded: false,
-      localDiverged: true,
-      warning: `Local HEAD (${currentHead?.slice(0, 8)}) diverged from handoff commit (${input.handoffSha?.slice(0, 8)}); skipped fast-forward.`,
-    };
-  }
-  const disclosure = await makeDisclosure(git, input.root, []);
-  const statusParsed = await readWorkingStatusBuckets(git, input.root, disclosure.excludes);
-  if (statusParsed.staged.length > 0 || statusParsed.unstaged.length > 0) {
-    return {
-      fastForwarded: false,
-      localDiverged: false,
-      warning: "Local worktree has uncommitted tracked edits; skipped fast-forward.",
-    };
-  }
-  const destination = await resolvePushRemote(git, input.root, input.branch);
-  await runNetworkGit(input.root, ["fetch", "--", DESTINATION, `refs/heads/${input.branch}`], {
-    destination,
-  });
-  await runNetworkGit(input.root, ["merge", "--ff-only", input.releaseSha]);
-  return {
-    fastForwarded: true,
+  const { root, branch, handoffSha, releaseSha } = input;
+  const fullRef = `refs/heads/${branch}`;
+  const openGit = () =>
+    makeBoundedGit(performance.now() + 30_000, new AbortController().signal, 15_000);
+  const skip = (reason: string) => ({
+    fastForwarded: false,
     localDiverged: false,
-    warning: null,
+    warning: `${reason}; skipped fast-forward.`,
+  });
+
+  const git = openGit();
+  const readDivergence = async (outcome: string) => {
+    const tip = await readCommit(git, root, fullRef);
+    return handoffSha === null || tip === null || tip === handoffSha
+      ? null
+      : {
+          fastForwarded: false,
+          localDiverged: true,
+          warning: `Local branch (${tip.slice(0, 8)}) diverged from handoff commit (${handoffSha.slice(0, 8)}); ${outcome}.`,
+        };
   };
+  if (!input.fastForward || releaseSha === null) {
+    return (
+      (await readDivergence("reconcile manually")) ?? {
+        fastForwarded: false,
+        localDiverged: false,
+        warning: null,
+      }
+    );
+  }
+  if (handoffSha === null) return skip("The handoff commit was not recorded");
+
+  // The checkout can have moved to other work since the handover, even at the handoff commit.
+  const findObstacle = async () => {
+    const git = openGit();
+    const diverged = await readDivergence("skipped fast-forward");
+    if (diverged !== null) return diverged;
+    const checkedOut = (
+      await git.text(root, ["symbolic-ref", "--quiet", "HEAD"], { allowMissing: true, limit: 4096 })
+    ).trim();
+    if (checkedOut !== fullRef) {
+      const current = checkedOut.replace(/^refs\/heads\//, "").slice(0, 160);
+      return skip(
+        `The worktree has ${current || "a detached HEAD"} checked out, not ${branch.slice(0, 160)}`,
+      );
+    }
+    for (const operation of ["MERGE_HEAD", "CHERRY_PICK_HEAD"]) {
+      if ((await readCommit(git, root, operation)) !== null) {
+        return skip("Local worktree has an unfinished merge or cherry-pick");
+      }
+    }
+    const disclosure = await makeDisclosure(git, root, []);
+    const status = await readWorkingStatusBuckets(git, root, disclosure.excludes);
+    return status.staged.length > 0 || status.unstaged.length > 0
+      ? skip("Local worktree has uncommitted tracked edits")
+      : null;
+  };
+
+  const early = await findObstacle();
+  if (early !== null) return early;
+  const destination = await resolvePushRemote(git, root, branch);
+  // Another repository can hold the released commit without the peer having pushed it here.
+  if (destination.fingerprint !== input.destinationFingerprint) {
+    return skip(
+      input.destinationFingerprint === null
+        ? "The handover did not record which address it was pushed to"
+        : `This branch now pushes to another address (${destination.remoteDisplay.slice(0, 160)}) than at the handover`,
+    );
+  }
+  const pushedTip = (await readDestinationHeads(root, destination)).heads.get(branch) ?? null;
+  await runNetworkGit(root, ["fetch", "--", DESTINATION, fullRef], { destination });
+  const fetched = openGit();
+  const contains = async (tip: string | null, sha: string) =>
+    tip !== null &&
+    (await readCommit(fetched, root, tip)) !== null &&
+    (await readCommit(fetched, root, sha)) !== null &&
+    (await fetched.text(root, ["rev-list", "-1", sha, `^${tip}`], { limit: 256 })).trim() === "";
+  // The commit can also be here because another local branch has it.
+  if (!(await contains(pushedTip, releaseSha))) {
+    return skip(`The released commit (${releaseSha.slice(0, 8)}) is not on the pushed branch`);
+  }
+  if (!(await contains(releaseSha, handoffSha))) {
+    return skip(`The released commit (${releaseSha.slice(0, 8)}) does not build on the handoff`);
+  }
+  return (
+    (await moveCheckedOutBranch(root, handoffSha, releaseSha, findObstacle)) ?? {
+      fastForwarded: true,
+      localDiverged: false,
+      warning: null,
+    }
+  );
 }
 
 export async function removeExactScratchPath(scratchPath: string): Promise<void> {
