@@ -14,12 +14,14 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -1093,5 +1095,73 @@ it.effect.each(["an earlier Stop", "later proof of closure", "neither"] as const
       if (proof === "neither") return;
       ended = true;
       yield* f.preparation.assertThreadOpen(f.target.threadId);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+/** A new server process over the same database: nothing held in memory carries over. */
+const afterServerRestart = Layer.build(Layer.fresh(RestartPreparation.layer)).pipe(
+  Effect.map(Context.get(RestartPreparation.RestartPreparation)),
+);
+
+const holdAtInterrupt = (f: Effect.Success<ReturnType<typeof fixture>>) =>
+  f.preparation
+    .run({
+      effect: f.effect,
+      interrupt: Effect.fail(
+        new RestartPreparation.RestartPreparationError({
+          threadId: f.target.threadId,
+          stage: "interrupt",
+          cause: "synthetic interrupt failure",
+        }),
+      ),
+      detach: Effect.die("a failed interrupt must not detach"),
+      start: Effect.die("the failed successor must not start"),
+    })
+    .pipe(Effect.flip);
+
+it.effect("a server restart keeps an interrupt hold, whatever startup recovery then writes", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    yield* holdAtInterrupt(f);
+    const second = { ...f, preparation: yield* afterServerRestart };
+    yield* assertHeld(second);
+    // Recovery closes the leftover turn without hearing from the old provider.
+    yield* f.completeOld;
+    yield* assertHeld(second);
+    yield* assertHeld({ ...f, preparation: yield* afterServerRestart });
+    yield* recordStop(f, "stop:exact", "stopped");
+    yield* second.preparation.assertThreadOpen(f.target.threadId);
+    yield* (yield* afterServerRestart).assertThreadOpen(f.target.threadId);
+    const sql = yield* SqlClient.SqlClient;
+    assert.deepEqual(yield* sql`SELECT * FROM jones_restart_holds`, []);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a turn that ended before the server restart leaves no hold behind", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    yield* holdAtInterrupt(f);
+    yield* f.completeOld;
+    yield* (yield* afterServerRestart).assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each([true, false])(
+  "a server that shuts down after its old runtime ended (%s) saves only an unproved hold",
+  (ended) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const server = yield* Scope.make();
+      const first = yield* afterServerRestart.pipe(Effect.provideService(Scope.Scope, server));
+      let proved = false;
+      yield* holdWithoutRetirement(
+        { ...f, preparation: first },
+        { proveWriterEnded: () => Effect.sync(() => proved) },
+      );
+      proved = ended;
+      yield* Scope.close(server, Exit.void);
+      const next = yield* afterServerRestart;
+      if (ended) yield* next.assertThreadOpen(f.target.threadId);
+      else yield* assertHeld({ ...f, preparation: next });
     }).pipe(Effect.provide(testLayer)),
 );

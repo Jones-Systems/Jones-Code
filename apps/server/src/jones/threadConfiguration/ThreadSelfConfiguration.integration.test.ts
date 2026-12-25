@@ -2187,6 +2187,59 @@ it.live.each([
     ),
 );
 
+it.live("a failed owner interrupt still prevents a second execution after a server restart", () =>
+  scenario(
+    "owner-interrupt-failure-server-restart",
+    true,
+    ({ threadId, state }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* Worker.OrchestrationEffectWorkerV2;
+        yield* Ref.update(state, (s) => ({ ...s, failInterrupt: true }));
+        const failed = yield* observeRun(threadId, 1, "failed");
+        yield* orchestrator
+          .dispatch({
+            ...messageCommand(threadId, "owner:interrupt-fails"),
+            modelSelection: replacement,
+            modelSelectionExplicit: true,
+            deliveryIntent: "auto" as const,
+          })
+          .pipe(withOwnerSelectionIngress);
+        yield* Fiber.join(failed);
+        yield* worker.drain();
+        assert.lengthOf((yield* Ref.get(state)).started, 1);
+      }),
+    { driver: "claude-code", compatible: false },
+    ({ threadId, state }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* Worker.OrchestrationEffectWorkerV2;
+        // The old turn never reported an ending, and the new server cannot observe its process.
+        const refused = yield* observeRun(threadId, 2, "failed");
+        const started = yield* observeRun(threadId, 2, "running");
+        yield* orchestrator
+          .dispatch({
+            ...messageCommand(threadId, "owner:sent-after-server-restart"),
+            modelSelection: {
+              ...initialSelection,
+              instanceId: ProviderInstanceId.make("target-provider"),
+            },
+            modelSelectionExplicit: true,
+            dispatchMode: { type: "start_immediately" },
+          })
+          .pipe(withOwnerSelectionIngress);
+        yield* Effect.raceFirst(Fiber.join(refused), Fiber.join(started));
+        yield* worker.drain();
+        assert.lengthOf((yield* Ref.get(state)).started, 1);
+        assert.isTrue(
+          (yield* orchestrator.getThreadProjection(threadId)).turnItems.some(
+            (item) => item.type === "error" && item.title === "Provider restart is held",
+          ),
+        );
+      }),
+  ),
+);
+
 it.live("P1 preparing same-instance owner selection reaches the first adapter invocation", () =>
   scenario(
     "owner-preparing-model",
