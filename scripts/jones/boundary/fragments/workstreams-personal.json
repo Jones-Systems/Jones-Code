@@ -91,6 +91,7 @@
     "apps/web/src/jones/workstreams/personalThreadReorder.test.ts",
     "apps/web/src/jones/workstreams/personalThreadReorder.ts",
     "apps/web/src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx",
+    "apps/web/src/jones/workstreams/settledThreadPlacement.ts",
     "apps/web/src/jones/workstreams/sidebarThreadDrop.ts",
     "apps/web/src/state/workstreamsPersonal.ts",
     "apps/web/src/test/reactElementTree.ts",
@@ -1056,6 +1057,10 @@
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/personalThreadPlacement.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/settledThreadPlacement.ts"
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",

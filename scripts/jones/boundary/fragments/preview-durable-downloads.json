@@ -1,0 +1,43 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "preview-durable-downloads",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/previewDownloads/saveDownload.ts",
+    "apps/server/src/jones/previewDownloads/tool.ts"
+  ],
+  "hookPaths": [
+    "apps/server/src/mcp/toolkits/preview/tools.ts",
+    "apps/server/src/orchestration-v2/StepRetention.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/handlers.ts",
+      "to": "packages/contracts/src/jones/previewDownloads.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/tools.ts",
+      "to": "apps/server/src/jones/previewDownloads/tool.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewDownloads/saveDownload.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "packages/contracts/src/jones/previewDownloads.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "apps/server/src/jones/previewDownloads/saveDownload.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "packages/contracts/src/jones/previewDownloads.ts"
+    },
+    {
+      "from": "packages/contracts/src/previewAutomation.ts",
+      "to": "packages/contracts/src/jones/previewDownloads.ts"
+    }
+  ]
+}

@@ -70,6 +70,7 @@ import { isManualPicker, RoutingThreadPicker, type RoutingPickerPage } from "./R
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
+import { OrchestratorKeyboardBackdrop } from "./OrchestratorKeyboardBackdrop";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
 import {
   OrchestratorTabSwipeExclusion,
@@ -637,6 +638,10 @@ export function MobileOrchestratorScreen() {
           onSelect={selectTab}
         />
       </View>
+      {/* An iPad keyboard can float or split, so its height does not mark a covered strip. */}
+      {composerVisible && Platform.OS === "ios" && !Platform.isPad ? (
+        <OrchestratorKeyboardBackdrop />
+      ) : null}
       {picker ? (
         <RoutingThreadPicker
           threads={threads.filter((thread) => permitted.has(thread.environmentId))}
@@ -673,10 +678,10 @@ export function MobileOrchestratorScreen() {
           onNew={() => setPicker(manualPicker ? "manual-project" : "dispatcher-project")}
           onManual={openManualPicker}
           onBack={() => setPicker(manualPicker ? "manual" : "dispatcher")}
-          onCreate={(project, settings) =>
+          onCreate={(project, settings, hostChoosesModel) =>
             void (manualPicker
               ? selection.createManualThread(project, settings)
-              : selection.create(project, settings))
+              : selection.create(project, settings, hostChoosesModel))
           }
           onRetrySelection={
             manualPicker ? selection.retryManualThreadCreation : selection.retrySelection

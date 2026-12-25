@@ -43,6 +43,11 @@ function utilizationHealth(percent: number): MetricHealth {
         : "healthy";
 }
 
+// Demand above the core count is expected on busy hosts, so CPU turns red only past double.
+function cpuLoadHealth(shownPercent: number): MetricHealth {
+  return shownPercent > 200 ? "critical" : shownPercent > 100 ? "warning" : "healthy";
+}
+
 function storageFreeHealth(
   id: HostStatus["id"],
   availableStorageBytes: number | undefined,
@@ -130,13 +135,15 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
   const roundedDemand = cpuDemandPercent === undefined ? undefined : Math.round(cpuDemandPercent);
   const overloadedDemand =
     cpuDemandPercent !== undefined && roundedDemand !== undefined && roundedDemand > 100;
-  const cpuHealth = utilizationHealth(overloadedDemand ? cpuDemandPercent : host.cpuUsagePercent);
   const storageHealth = storageFreeHealth(
     host.id,
     host.availableStorageBytes,
     host.totalStorageBytes,
   );
-  const cpu = `${overloadedDemand ? roundedDemand : roundedBusy}%`;
+  const shownCpuPercent = overloadedDemand ? roundedDemand : roundedBusy;
+  // From the rounded number, so the color never disagrees with the reading.
+  const cpuHealth = cpuLoadHealth(shownCpuPercent);
+  const cpu = `${shownCpuPercent}%`;
   const availableMemoryBytes = host.availableMemoryBytes;
   const formatGB = (bytes: number) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
   const coreUnit = host.logicalCpuCount === 1 ? "core" : "cores";
