@@ -714,6 +714,7 @@ function useSidebarThreads(input: {
   // Jones: the selected profile limits every section below; with All selected it changes nothing.
   const profileFilter = useSidebarProfileFilter({
     roster: unprofiledThreads,
+    currentRoster: scopedThreads,
     heldThreads: threads,
     excludedEnvironmentIds: input.excludedEnvironmentIds,
     workstreams: input.personalWorkstreams,
@@ -943,6 +944,7 @@ function useSidebarThreads(input: {
     showRecentThreads,
     showAllThreads,
     statusCounts,
+    currentThreadCount: profileFilter.currentThreadCount,
     workingShelfEnabled,
     searchableThreads: [
       ...pinnedThreads,
@@ -1836,6 +1838,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     showRecentThreads,
     showAllThreads,
     statusCounts,
+    currentThreadCount,
   } = useSidebarThreads({
     excludedEnvironmentIds: jonesExcludedEnvironmentIds,
     excludedEnvironmentKey: jonesExcludedEnvironmentKey,
@@ -4935,6 +4938,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         <SidebarChromeHeader
           isElectron={isElectron}
           statusCounts={statusCounts}
+          currentThreadCount={currentThreadCount}
           statusFilter={statusFilter}
           onCycleStatusFilter={cycleStatusFilter}
           onHideWorkingThreads={hideWorkingThreads}

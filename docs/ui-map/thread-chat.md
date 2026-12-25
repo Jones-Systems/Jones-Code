@@ -60,7 +60,9 @@ Known shared consumers:
   delegated tasks even when their parent is unavailable. The optional activity window
   in Settings → Jones Code limits status counts and positive selections to real
   message/run activity and includes read successful completions with reliable
-  completion times. All preserves the scoped roster; Hide working still removes
+  completion times. The first number in the pill is the total: every unsettled thread
+  in the current sidebar scope at any age, including idle and snoozed ones and forks, without
+  delegated work. The activity window never changes it. All preserves the scoped roster; Hide working still removes
   every working row. Current and legacy views expire rows within a minute. Existing user-input cards render the
   instruction, optional choices and open response for `t3_request_user_response`.
 - [RightPanelTabs](../../apps/web/src/components/RightPanelTabs.tsx) also serves
