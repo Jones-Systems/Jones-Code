@@ -1283,20 +1283,6 @@ it.effect("a held response arriving after cancellation withdraws its exact admis
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
-  Effect.gen(function* () {
-    const f = yield* fixture;
-    const intent = (yield* f.service.prepare(f.input))!;
-    const result = yield* f.service.send(intent, () =>
-      f.network({ ...f.sent, delivery: "steered", taskId: NodeId.make("untrusted-peer-task") }),
-    );
-    assert.isUndefined(result.taskId);
-    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
-    assert.isUndefined(f.tasks().find((task) => task.id === intent.taskId)?.remoteChild);
-    assert.deepEqual(f.tasks()[0], f.oldTask);
-  }).pipe(Effect.provide(layer)),
-);
-
 it.effect("a message that restarts the previous task's run there becomes a task of its own", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
@@ -1319,6 +1305,20 @@ it.effect("a message that restarts the previous task's run there becomes a task 
         f.sent.threadId,
       ),
     );
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const result = yield* f.service.send(intent, () =>
+      f.network({ ...f.sent, delivery: "steered", taskId: NodeId.make("untrusted-peer-task") }),
+    );
+    assert.isUndefined(result.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+    assert.isUndefined(f.tasks().find((task) => task.id === intent.taskId)?.remoteChild);
+    assert.deepEqual(f.tasks()[0], f.oldTask);
   }).pipe(Effect.provide(layer)),
 );
 
