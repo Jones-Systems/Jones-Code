@@ -738,11 +738,12 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       const svc = yield* WorktreePublish.WorktreePublish;
       const { fenceId, handoffSha, releaseSha, generation } = yield* handOverAndRelease(fx, branch);
       runGit(fx.worktreeDir, ["branch", "other"]);
-      // Git runs this hook once it is ready to move the branch.
+      // Git runs this hook once it is ready to move the branch. Newer versions also run it for a
+      // fetch that moves nothing.
       const refused = NodePath.join(fx.tmpDir, "switch-refused");
       NodeFS.writeFileSync(
         NodePath.join(fx.repoDir, ".git", "hooks", "reference-transaction"),
-        `#!/bin/sh\n[ "$1" = prepared ] || exit 0\nunset $(git rev-parse --local-env-vars)\ncd '${fx.worktreeDir}'\ngit -c core.hooksPath=/dev/null switch -q other || touch '${refused}'\n`,
+        `#!/bin/sh\n[ "$1" = prepared ] && grep -q ' refs/heads/${branch}$' || exit 0\nunset $(git rev-parse --local-env-vars)\ncd '${fx.worktreeDir}'\ngit -c core.hooksPath=/dev/null switch -q other || touch '${refused}'\n`,
         { mode: 0o755 },
       );
 
