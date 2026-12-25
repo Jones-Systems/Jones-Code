@@ -2346,6 +2346,26 @@ test("a swap that began on such a plan names a server that updated itself, and c
     }
 });
 
+test("on such a plan the old config does not hide that the launcher would start another version", async (t) => {
+  const { launcherGap } = F;
+  t.after(() => {
+    F.launcherGap = launcherGap;
+  });
+  F.launcherGap = () => undefined;
+  // Nothing about the files is recorded yet, so only what is installed can tell.
+  const f = await interrupted(t, at("before stop ran"), UNBOUND);
+  F.launcherGap = launcherGap;
+  f.installByHand("source");
+  f.restartHost();
+  f.updateItself("1.2.4");
+  f.goDown();
+  f.installByHand("source");
+  const refusal = await messageOf(f.engine.rollback(f.planPath));
+  assert.match(refusal, /what is installed now is not the previous release/);
+  assert.equal(f.running, null);
+  assertNothingLost(f);
+});
+
 test("a swap on such a plan that never stopped the server is closed, not continued", async (t) => {
   const { launcherGap } = F;
   t.after(() => {
