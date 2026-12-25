@@ -100,9 +100,8 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
       if (receipt === undefined) return false;
       const sent = attributedTaskSend(origin, projection, originalRunId, receipt.messageId);
       if (sent === undefined) return false;
-      // A provider that cannot take a message while it works restarts the turn for a steer too.
-      if (sent.attempt?.reason === "steering_restart") return { startAttemptId: sent.attempt.id };
       if (receipt.delivery !== "restarted") return true;
+      if (sent.attempt?.reason === "steering_restart") return { startAttemptId: sent.attempt.id };
       // Restart can create a new queued run. No in-place attempt exists in this case.
       return (
         sent.run.userMessageId === sent.message.id &&

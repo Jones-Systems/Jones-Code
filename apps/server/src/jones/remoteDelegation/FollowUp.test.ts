@@ -1283,17 +1283,27 @@ it.effect("a held response arriving after cancellation withdraws its exact admis
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each([
-  ["steered", "another run"],
-  ["steered", "the previous task's run"],
-  ["restarted", "the previous task's run"],
-] as const)("a message %s into %s there is followed as that run's task", ([delivery, joined]) =>
+it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
     const intent = (yield* f.service.prepare(f.input))!;
-    const runId = joined === "another run" ? f.sent.runId : f.oldTask.remoteChild!.runId!;
     const result = yield* f.service.send(intent, () =>
-      f.network({ ...f.sent, runId, delivery, taskId: NodeId.make("untrusted-peer-task") }),
+      f.network({ ...f.sent, delivery: "steered", taskId: NodeId.make("untrusted-peer-task") }),
+    );
+    assert.isUndefined(result.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+    assert.isUndefined(f.tasks().find((task) => task.id === intent.taskId)?.remoteChild);
+    assert.deepEqual(f.tasks()[0], f.oldTask);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a message that restarts the previous task's run there becomes a task of its own", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const runId = f.oldTask.remoteChild!.runId!;
+    const result = yield* f.service.send(intent, () =>
+      f.network({ ...f.sent, runId, delivery: "restarted" }),
     );
     assert.equal(result.taskId, intent.taskId);
     assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
@@ -1301,35 +1311,57 @@ it.effect.each([
     assert.isNull(task?.result);
     assert.equal(task?.remoteChild?.runId, runId);
     assert.deepEqual(f.tasks()[0], f.oldTask);
+    const { envelope } = intent;
     assert.isUndefined(
       yield* f.store.pendingForTarget(
-        intent.envelope.request.parentThreadId,
-        intent.envelope.environmentId,
+        envelope.request.parentThreadId,
+        envelope.environmentId,
         f.sent.threadId,
       ),
     );
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("a steer an earlier version already closed replays without a task", () =>
-  Effect.gen(function* () {
-    const f = yield* fixture;
-    const intent = (yield* f.service.prepare(f.input))!;
-    f.bindFailure(true);
-    yield* f.service
-      .send(intent, () =>
-        f.network({ ...f.sent, delivery: "steered", taskId: NodeId.make("untrusted-peer-task") }),
-      )
-      .pipe(Effect.result);
-    f.bindFailure(false);
-    yield* f.store.finish(intent.commandId, "denied");
-    const replay = yield* f.service.send((yield* f.store.get(intent.commandId))!, () =>
-      f.network(),
-    );
-    assert.equal(replay.delivery, "steered");
-    assert.isUndefined(replay.taskId);
-    assert.equal(f.counts().sends, 1);
-  }).pipe(Effect.provide(layer)),
+it.effect(
+  "a send whose link was replaced ends unconfirmed, is not resent, and frees the thread",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      const lost = new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Reply lost.",
+      });
+      yield* f.service
+        .send(intent, () => f.network().pipe(Effect.andThen(Effect.fail(lost))))
+        .pipe(Effect.result);
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+
+      f.replaceLink();
+      f.readCalls.length = 0;
+      yield* (yield* f.make()).start;
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+      const task = f.tasks().find(({ id }) => id === intent.taskId);
+      assert.equal(task?.status, "failed");
+      assert.include(task?.result, "unconfirmed");
+      assert.isUndefined(task?.remoteChild);
+      assert.isEmpty(f.readCalls);
+
+      // The same key stays refused, and a new message to that thread goes out.
+      const replay = yield* f.service.send(intent, () => f.network()).pipe(Effect.result);
+      assert.equal(replay._tag, "Failure");
+      assert.equal(f.counts().sends, 1);
+      const next = (yield* f.service.prepare({
+        ...f.input,
+        requestDigest: "b".repeat(64),
+        capture: {
+          ...f.input.capture,
+          arguments: { ...f.input.capture.arguments, clientRequestId: "after-linking-again" },
+        },
+      }))!;
+      assert.equal((yield* f.service.send(next, () => f.network())).taskId, next.taskId);
+      assert.equal(f.counts().sends, 2);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("an accepted historical run cannot be relabeled as the new follow-up", () =>

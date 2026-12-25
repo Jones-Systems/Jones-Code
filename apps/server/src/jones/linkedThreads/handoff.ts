@@ -162,14 +162,15 @@ const make = Effect.gen(function* () {
       sourceRefs: input.sourceRefs ?? [],
       offeredAt: DateTime.formatIso(yield* DateTime.now),
     };
-    if (destination !== null) {
-      // A retry must repeat its first message exactly, although a thread was renamed since.
-      const offered = yield* links
-        .findContinuation(actor, from, destination)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (offered?.handoff != null && offerContent(offered.handoff) === offerContent(handoff))
-        handoff = offered.handoff;
-    }
+    const offered =
+      destination === null
+        ? null
+        : yield* links
+            .findContinuation(actor, from, destination)
+            .pipe(Effect.orElseSucceed(() => null));
+    // A retry must repeat its first message exactly, although a thread was renamed since.
+    if (offered?.handoff != null && offerContent(offered.handoff) === offerContent(handoff))
+      handoff = offered.handoff;
     const initialText = renderThreadHandoff({ handoff, linkId: null, message: input.message });
     if (input.to.type === "portable")
       return {
@@ -297,7 +298,13 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.result);
       if (result._tag === "Failure") {
         const { code, remoteAdmission, message } = result.failure;
-        if (
+        // Only the latest handoff is kept, so an older key's own text cannot be repeated here.
+        const repeatsOlder = code === "request_conflict" && offered !== null;
+        if (repeatsOlder) {
+          delivery = "unknown";
+          detail =
+            "This key already named a handoff to that thread, and its text has changed since, so nothing new was sent. The first one may have arrived: read the thread, and use a new key to hand off something else.";
+        } else if (
           code === "request_conflict" ||
           (code === "remote_admission_denied" &&
             (remoteAdmission?.status === "denied" || remoteAdmission?.status === "cancelled"))
@@ -325,12 +332,12 @@ const make = Effect.gen(function* () {
             : "unknown";
           detail = "The receiver did not confirm message acceptance.";
         }
-        if (delivery === "rejected" || delivery === "not_sent")
+        if (delivery === "rejected" || delivery === "not_sent" || repeatsOlder)
           return {
             handoff,
             handoffText: initialText,
             destination,
-            link: null,
+            link: repeatsOlder ? offered : null,
             mirror: {
               state: remote ? "unavailable" : "local",
               environmentId: remote ? destinationEnvironmentId : null,

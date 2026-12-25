@@ -9,11 +9,12 @@ import {
   ProviderTurnId,
   RuntimeRequestId,
   RunId,
-  type ThreadId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -32,9 +33,11 @@ import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo } from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
@@ -394,6 +397,43 @@ it.effect("follows an open task again after the laptop restarts", () =>
       yield* after.remote.start();
       const task = yield* taskResult(after, delegated.taskId);
       expect(task).toMatchObject({ status: "completed", result: "Finished while you were away." });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a restart looks at many open tasks a few at a time", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const looks = yield* Queue.unbounded<void>();
+      const a = yield* makeLaptop(database, offers, undefined, Queue.offer(looks, undefined));
+      yield* seedParent(a);
+      yield* Effect.forEach(Array.from({ length: 10 }).keys(), (index) =>
+        a.orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make(`command:open-task:${index}`),
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Run the suite.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: ThreadId.make(`thread:box:${index}`),
+            label: "Box",
+          },
+        }),
+      );
+      yield* a.remote.start();
+      yield* Queue.takeN(looks, 8);
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
+      expect(yield* Queue.size(looks)).toBe(0);
+      yield* TestClock.adjust("1 second");
+      yield* Queue.takeN(looks, 2);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1419,112 +1459,86 @@ const turnThatTakesMessages = Effect.fnUntraced(function* (
   return { runId: run.id, finish };
 });
 
-it.effect.each(["its owner started", "an open follow-up started"] as const)(
-  "a message that joins a run %s there reports that run's end once",
-  (origin) =>
+it.effect("a task that a handoff bound to a run there is watched without being asked", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+      const first = yield* turnThatTakesMessages(a, remoteThreadId);
+      yield* first.finish("The slow suite passes too.");
+      yield* taskResult(a, started);
+      // A handoff sends through forwarding alone, so nothing asks for its task to be followed.
+      const { taskId } = yield* a.forwarding.call(
+        parentScope,
+        OrchestratorToolkit.tools.t3_thread_send,
+        box.environmentId,
+        {
+          threadId: remoteThreadId,
+          message: "Take over the release.",
+          clientRequestId: "handoff-to-the-box",
+        },
+      );
+      const turn = yield* turnThatTakesMessages(a, remoteThreadId);
+      yield* turn.finish("Released.");
+      expect(yield* taskResult(a, taskId!)).toMatchObject({
+        status: "completed",
+        result: "Released.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["the parent", "its owner"] as const)(
+  "a task whose run %s restarts there ends without the new answer",
+  (who) =>
     Effect.scoped(
       Effect.gen(function* () {
         const { a, started, remoteThreadId, send } = yield* followUpsBehindEachOther(false, true);
-        let turn = yield* turnThatTakesMessages(a, remoteThreadId);
-        if (origin === "its owner started") {
-          yield* turn.finish("The slow suite passes too.");
-          yield* taskResult(a, started);
+        const { runId } = yield* turnThatTakesMessages(a, remoteThreadId);
+        if (who === "the parent") {
+          const again = yield* send("Start over without the flaky test.", "restart");
+          const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+          // Its own answer needs the box's receipts, which ThreadLaunchService.test.ts covers.
+          expect(subagents.find((task) => task.id === again)).toMatchObject({
+            status: "running",
+            result: null,
+            remoteChild: { threadId: remoteThreadId, runId },
+          });
+        } else {
           yield* a.orchestrator.dispatch({
             type: "message.dispatch",
-            commandId: CommandId.make("command:owner-types-there"),
+            commandId: CommandId.make("command:owner-restarts-there"),
             createdBy: "user",
             creationSource: "web",
             threadId: remoteThreadId,
-            messageId: MessageId.make("message:owner-types-there"),
-            text: "Now publish the report.",
+            messageId: MessageId.make("message:owner-restarts-there"),
+            text: "Start over without the flaky test.",
             attachments: [],
-            dispatchMode: { type: "start_immediately" },
+            dispatchMode: { type: "restart_active", targetRunId: runId },
           });
-          turn = yield* turnThatTakesMessages(a, remoteThreadId);
         }
-        const joined = yield* send("Skip the flaky test.");
-        const task = Effect.map(
-          a.orchestrator.getThreadProjection(parentThreadId),
-          ({ subagents }) => subagents.find((candidate) => candidate.id === joined),
-        );
-        expect(yield* task).toMatchObject({
-          status: "running",
-          result: null,
-          remoteChild: { threadId: remoteThreadId, runId: turn.runId },
-        });
+        const restarted = yield* turnThatTakesMessages(a, remoteThreadId);
+        expect(restarted.runId).toBe(runId);
+        yield* restarted.finish("Published without the flaky test.");
 
-        yield* turn.finish("Published without the flaky test.");
-        expect(yield* taskResult(a, joined)).toMatchObject({
-          status: "completed",
-          result: "Published without the flaky test.",
+        expect(yield* taskResult(a, started)).toMatchObject({
+          status: "interrupted",
+          result: expect.stringMatching(/^\(Replaced: /),
+          remoteChild: { threadId: remoteThreadId, runId },
         });
-        if (origin === "an open follow-up started") {
-          expect(yield* taskResult(a, started)).toMatchObject({
-            status: "completed",
-            result: "Published without the flaky test.",
-          });
-        }
-        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
-        const told = parent.subagents.filter(
-          (candidate) =>
-            candidate.remoteChild?.runId === turn.runId &&
-            candidate.completionDelivery?.state !== "disposed",
-        );
-        expect(told).toHaveLength(1);
-        expect(parent.subagents.filter((candidate) => candidate.status === "cancelled")).toEqual(
-          [],
-        );
+        const { subagents, messages } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const told = [
+          ...subagents.map(({ result }) => result),
+          ...messages.map(({ text }) => text),
+        ];
+        expect(told.filter((text) => text?.includes("Published without"))).toEqual([]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each([
-  ["the parent", "completed"],
-  ["its owner", "interrupted"],
-] as const)("a run that %s restarts there still ends its task", ([who, status]) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { a, started, remoteThreadId, send } = yield* followUpsBehindEachOther(false, true);
-      const { runId } = yield* turnThatTakesMessages(a, remoteThreadId);
-      const tasks = [started];
-      if (who === "the parent") {
-        const again = yield* send("Start over without the flaky test.", "restart");
-        const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
-        // Its own answer needs the box's receipts, which ThreadLaunchService.test.ts covers.
-        expect(subagents.find((task) => task.id === again)).toMatchObject({
-          status: "running",
-          remoteChild: { threadId: remoteThreadId, runId },
-        });
-      } else {
-        yield* a.orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("command:owner-restarts-there"),
-          createdBy: "user",
-          creationSource: "web",
-          threadId: remoteThreadId,
-          messageId: MessageId.make("message:owner-restarts-there"),
-          text: "Start over without the flaky test.",
-          attachments: [],
-          dispatchMode: { type: "restart_active", targetRunId: runId },
-        });
-      }
-      const restarted = yield* turnThatTakesMessages(a, remoteThreadId);
-      expect(restarted.runId).toBe(runId);
-      if (who === "the parent") tasks.push(yield* send("And then publish."));
-
-      yield* restarted.finish("Published without the flaky test.");
-      for (const taskId of tasks) {
-        expect(yield* taskResult(a, taskId)).toMatchObject({
-          status,
-          result: "Published without the flaky test.",
-          remoteChild: { threadId: remoteThreadId, runId },
-        });
-      }
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("settling a thread there ends the task that still waited on its work", () =>
+  ["its work", false],
+  ["work its owner took over", true],
+] as const)("settling a thread there ends the task that still waited on %s", ([, tookOver]) =>
   Effect.scoped(
     Effect.gen(function* () {
       const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
@@ -1554,6 +1568,48 @@ it.effect("settling a thread there ends the task that still waited on its work",
         ],
       });
       yield* turn.finish("Two suites passed, one is still running.");
+      if (tookOver) {
+        // The task's own wake there, which the owner restarts with a message of their own.
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:wake-there"),
+          createdBy: "agent",
+          creationSource: "server",
+          threadId: remoteThreadId,
+          messageId: MessageId.make("message:wake-there"),
+          text: "Another suite finished.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const { messages } = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:wake-of-the-task"),
+              type: "message.updated",
+              threadId: remoteThreadId,
+              occurredAt: now,
+              payload: {
+                ...messages.find(({ id }) => id === "message:wake-there")!,
+                delegatedCompletion: { parentRunId: turn.runId, generation: 1, taskIds: [] },
+              },
+            },
+          ],
+        });
+        const { runId: targetRunId } = yield* turnThatTakesMessages(a, remoteThreadId);
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:owner-restarts-wake"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: remoteThreadId,
+          messageId: MessageId.make("message:owner-restarts-wake"),
+          text: "Never mind the suites. Draft my reply.",
+          attachments: [],
+          dispatchMode: { type: "restart_active", targetRunId },
+        });
+        yield* (yield* turnThatTakesMessages(a, remoteThreadId)).finish("The owner's own draft.");
+      }
       yield* a.orchestrator.dispatch({
         type: "thread.settle",
         commandId: CommandId.make("command:owner-settles-there"),

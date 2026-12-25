@@ -1911,14 +1911,13 @@ const make = Effect.gen(function* () {
       if (resultForRunId !== undefined) {
         const { resultRun, questions, acceptedSend } = yield* readNamedTask(
           {
-            state: (send) =>
-              orchestrator
-                .linkedDelegatedTaskState(input.threadId, resultForRunId, {
-                  selectResult,
-                  observeBlockingQuestions: true,
-                  send,
-                })
-                .pipe(Effect.mapError(loadError)),
+            state: orchestrator
+              .linkedDelegatedTaskState(input.threadId, resultForRunId, {
+                selectResult,
+                observeBlockingQuestions: true,
+                send: input.delegatedResultForSend,
+              })
+              .pipe(Effect.mapError(loadError)),
             read: (fields, filter) =>
               getProjectThreadRecords(input, fields, filter).pipe(Effect.mapError(loadError)),
           },

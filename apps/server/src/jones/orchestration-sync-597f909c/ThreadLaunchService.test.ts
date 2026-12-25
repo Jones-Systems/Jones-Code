@@ -523,7 +523,6 @@ const linkedLaunchStates = [
   "pruned-split",
   "replaced-follow-up",
   "in-place-restart-follow-up",
-  "in-place-steer-follow-up",
 ] as const;
 
 it.effect.each(linkedLaunchStates)(
@@ -591,7 +590,6 @@ it.effect.each(linkedLaunchStates)(
         state === "control-failed" ||
         state === "replaced-follow-up" ||
         state === "in-place-restart-follow-up" ||
-        state === "in-place-steer-follow-up" ||
         liveAfterFailure ||
         pruned;
       if (state === "pruned-split") yield* launches.launch(shell);
@@ -775,11 +773,7 @@ it.effect.each(linkedLaunchStates)(
           ),
           { state: "unknown", projectId },
         );
-        if (
-          state === "replaced-follow-up" ||
-          state === "in-place-restart-follow-up" ||
-          state === "in-place-steer-follow-up"
-        ) {
+        if (state === "replaced-follow-up" || state === "in-place-restart-follow-up") {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const before = yield* threads.getThreadProjection(threadId);
           const now = yield* DateTime.now;
@@ -796,9 +790,7 @@ it.effect.each(linkedLaunchStates)(
           const commandId = RemoteSendReceipts.commandIdFor(requestNamespace, clientRequestId);
           const requestDigest = "a".repeat(64);
           const threadCreatedAt = DateTime.formatIso(before.thread.createdAt);
-          const inPlace = state !== "replaced-follow-up";
-          // A provider that cannot take a message while it works restarts the turn for a steer.
-          const steered = state === "in-place-steer-follow-up";
+          const inPlace = state === "in-place-restart-follow-up";
           const capture: RemoteSendReceipts.SendCommitContext = {
             commandId,
             originNamespace: requestNamespace,
@@ -807,7 +799,7 @@ it.effect.each(linkedLaunchStates)(
             threadId,
             messageId,
             expectedThreadCreatedAt: threadCreatedAt,
-            mode: steered ? "auto" : inPlace ? "restart" : "separate_turn",
+            mode: inPlace ? "restart" : "separate_turn",
           };
           yield* threads
             .dispatch({
@@ -843,7 +835,7 @@ it.effect.each(linkedLaunchStates)(
                 messageId,
                 runId: run.id,
                 status: run.status,
-                delivery: steered ? "steered" : "restarted",
+                delivery: "restarted",
               }),
             );
             yield* projections.apply({
@@ -982,8 +974,9 @@ it.effect.each(linkedLaunchStates)(
           const ended = yield* Fiber.join(ending);
           assert.isFalse(ended.timedOut);
           assert.equal(ended.resultRun?.status, "interrupted");
-          assert.equal(ended.acceptedSend?.messageId, inPlace ? messageId : undefined);
-          assert.equal(ended.acceptedSend?.replyItemId, inPlace ? null : undefined);
+          if (inPlace) assert.equal(ended.acceptedSend?.messageId, messageId);
+          // Naming no reply keeps every parent from reading the replacement's answer.
+          assert.isNull(ended.acceptedSend?.replyItemId);
           yield* applyReplaced("", replacedRun);
           const input = {
             threadId,

@@ -10,6 +10,20 @@ import {
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import * as Effect from "effect/Effect";
 
+/** What a task reports when its run there ended without a reply of its own. */
+export const withoutReply = (
+  status: string,
+  acceptedSend: LinkedDelegatedSendResult | undefined,
+  restartedRun: boolean,
+) => {
+  if (acceptedSend === undefined || status !== "interrupted")
+    return "(The thread in the linked environment ended without a reply.)";
+  // The receiver names a send this task never asked about only when its run was replaced.
+  return restartedRun
+    ? "(The run in the linked environment was stopped or restarted there before it answered this task.)"
+    : "(Replaced: the run in the linked environment was restarted there with another message, so this task has no answer.)";
+};
+
 /**
  * The last reply `runId` gave on the task's thread there, which is its
  * result, read whole however long it is. A failed run prefers its error

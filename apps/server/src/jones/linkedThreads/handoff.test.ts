@@ -581,7 +581,10 @@ it.effect("a handoff retried after its thread was renamed is still the accepted 
     expect(retried.handoff).toEqual(lost.handoff);
 
     const edited = yield* handoffs.execute({ ...input, goal: "Another goal" }, gate);
-    expect(edited.delivery).toBe("rejected");
+    // The receiver may still hold this key's first handoff, so it is not reported as refused.
+    expect(edited.delivery).toBe("unknown");
+    expect(edited.detail).toContain("nothing new was sent");
+    expect(edited.link?.handoff).toEqual(lost.handoff);
     expect(edited.handoff.origin.title).toBe("Renamed since");
   }).pipe(Effect.provide(f.layer));
 });

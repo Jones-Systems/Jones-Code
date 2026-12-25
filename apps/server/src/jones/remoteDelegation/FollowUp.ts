@@ -76,7 +76,7 @@ export const invalidResultRequest = () =>
       "Follow-ups to a finished delegated child return a new task handle. Use task_status instead of awaitResult.",
   });
 type SendCapture = Store.FollowUpEnvelope["send"];
-/** This message has no task here, so the peer's task id has no local meaning. */
+/** A steered message started no delegated task here, so the peer's task id has no local meaning. */
 const withoutRemoteTask = ({
   taskId: _remoteTaskId,
   ...steered
@@ -158,10 +158,21 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(generation) || generation.value !== intent.envelope.linkGeneration)
       return yield* pending();
   });
+  // Using a link renews it in place. A removed or replaced one never comes back, and the
+  // receipt of what it sent goes with it.
+  const receiptLost = Effect.fn("RemoteFollowUp.receiptLost")(function* (
+    intent: Store.FollowUpIntent,
+  ) {
+    if (!intent.launchStarted || intent.launched !== null) return false;
+    const generation = yield* links
+      .currentGeneration(intent.envelope.environmentId)
+      .pipe(Effect.mapError(pending));
+    return Option.getOrUndefined(generation) !== intent.envelope.linkGeneration;
+  });
   const finishReservation = Effect.fn("RemoteFollowUp.finishReservation")(function* (
     intent: Store.FollowUpIntent,
     reason: string,
-    status: "cancelled" | "interrupted" = "cancelled",
+    status: "cancelled" | "interrupted" | "failed" = "cancelled",
   ) {
     const port = yield* owner();
     const task = yield* taskFor(intent);
@@ -186,22 +197,26 @@ export const make = Effect.gen(function* () {
           return yield* pending();
         const sent = current.launched;
         if (sent.threadId !== current.envelope.send.arguments.threadId) return yield* pending();
-        // Earlier versions closed a steered message's reservation, and its task, at once.
-        if (sent.delivery === "steered" && current.status === "denied")
+        if (sent.delivery === "steered") {
+          if (current.status === "pending")
+            yield* finishReservation(
+              current,
+              "The message steered an existing run; no new delegated task was started.",
+            );
           return withoutRemoteTask(sent);
-        // A steer or an in-place restart keeps the run it joined, which another task here may
-        // already follow. Every task on that run ends with its one answer.
-        const joined =
-          sent.delivery === "steered" ||
-          (sent.delivery === "restarted" && sent.status !== "queued");
-        if (!joined && sent.runId === current.envelope.previousRemoteRunId) return yield* pending();
+        }
+        // An in-place restart keeps the run's id, so the task it replaced still names that run.
+        // Each owns its own attempt there: the receipt tells their answers apart.
+        const inPlace = sent.delivery === "restarted" && sent.status !== "queued";
+        if (!inPlace && sent.runId === current.envelope.previousRemoteRunId)
+          return yield* pending();
         if (current.status !== "recorded") {
           if (current.status !== "pending") return yield* pending();
           const { subagents } = yield* threads
             .getThreadRecords(current.envelope.request.parentThreadId, ["subagents"])
             .pipe(Effect.mapError(pending));
           if (
-            !joined &&
+            !inPlace &&
             subagents.some(
               (task) =>
                 task.id !== current.taskId &&
@@ -238,7 +253,20 @@ export const make = Effect.gen(function* () {
         "This follow-up reservation was released or stopped; the original key cannot send again.",
       );
     if (!intent.launchStarted) return yield* pending();
-    yield* originalLink(intent);
+    if (yield* receiptLost(intent)) {
+      const { label, send, request } = intent.envelope;
+      const unconfirmed = `The link to ${label} was replaced before it confirmed this follow-up, so whether it arrived there is unconfirmed. It was not sent again. Read thread ${String(send.arguments.threadId)} there to check.`;
+      const port = yield* owner();
+      yield* port.inParentTransaction(
+        request.parentThreadId,
+        Effect.gen(function* () {
+          const current = yield* store.get(intent.commandId);
+          if (current?.status === "pending" && current.launched === null)
+            yield* finishReservation(current, unconfirmed, "failed");
+        }),
+      );
+      return yield* denied(unconfirmed);
+    }
     const capture = intent.envelope.send;
     const capabilities = yield* peers.call({
       environmentId: intent.envelope.environmentId,
@@ -700,7 +728,8 @@ export const make = Effect.gen(function* () {
     if (
       (yield* taskFor(intent))?.result != null &&
       intent.admission != null &&
-      intent.launched === null
+      intent.launched === null &&
+      !(yield* receiptLost(intent))
     ) {
       yield* originalLink(intent);
       const capture = intent.envelope.send;

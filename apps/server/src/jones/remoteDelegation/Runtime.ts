@@ -71,6 +71,8 @@ const PENDING_WAIT_MS = 15_000;
 const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
 /** A follower that hits this many defects in a row ends instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
+/** Open tasks looked at again each second after a start, so many links do not load it at once. */
+const STARTUP_FOLLOWERS_PER_SECOND = 8;
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 const missingTarget = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" || error.code === "run_not_found";
@@ -109,7 +111,7 @@ export const make = Effect.gen(function* () {
   const durableFollowUps = yield* DurableFollowUp.make;
   const lifecycle = yield* RemoteLifecycle.make(
     (parentThreadId, taskId) =>
-      followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers), Effect.asVoid),
+      watch(parentThreadId, taskId).pipe(Effect.forkIn(followers), Effect.asVoid),
     // Lookup reads projection evidence without the transcript import on management reads.
     projections.getThreadRecords,
   );
@@ -122,7 +124,7 @@ export const make = Effect.gen(function* () {
   ) => {
     // Reservation and exact binding already committed inside peer forwarding.
     if (scope.thread === undefined || sent.taskId === undefined) return Effect.succeed(sent);
-    return followOne(scope.thread.threadId, sent.taskId).pipe(
+    return watch(scope.thread.threadId, sent.taskId).pipe(
       Effect.forkIn(followers),
       Effect.as(sent),
     );
@@ -759,9 +761,6 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  /** A task's thread there that ended without a reply. */
-  const noReply = "(The thread in the linked environment ended without a reply.)";
-
   const followFailure = Effect.fn("RemoteDelegation.followFailure")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
@@ -949,6 +948,18 @@ export const make = Effect.gen(function* () {
             threadCreatedAt: restartedSend.envelope.targetCreatedAt,
           }
         : undefined;
+    // The receiver ties an accepted restart to the link that sent it, so once that link is
+    // replaced nothing can confirm the restart's own result. Asking would leave the task open.
+    if (sendProof !== undefined && generation !== binding.generation) {
+      yield* complete(
+        parentThreadId,
+        taskId,
+        "failed",
+        `The link to ${remote.label} was renewed after this follow-up restarted the run there, so its result cannot be confirmed here. Read thread ${remote.threadId} there for the answer.`,
+        "unconfirmed",
+      );
+      return false;
+    }
     const started = yield* Clock.currentTimeMillis;
     const outcome = yield* monitor(
       remote.environmentId,
@@ -975,23 +986,7 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.result, Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in outcome) return false;
-    if (outcome._tag === "Failure") {
-      // The receiver ties an accepted restart to the link that sent it, so a renewed link can
-      // never confirm that restart's own result. Asking again would leave the task open for good.
-      if (
-        sendProof !== undefined &&
-        generation !== binding.generation &&
-        outcome.failure.code === "request_conflict"
-      ) {
-        yield* complete(
-          parentThreadId,
-          taskId,
-          "failed",
-          `The link to ${remote.label} was renewed after this follow-up restarted the run there, so its result cannot be confirmed here. Read thread ${remote.threadId} there for the answer.`,
-          "unconfirmed",
-        );
-        return false;
-      }
+    if (outcome._tag === "Failure")
       return yield* followFailure(
         parentThreadId,
         taskId,
@@ -1000,7 +995,6 @@ export const make = Effect.gen(function* () {
         "wait",
         outcome.failure,
       );
-    }
     const waited = outcome.success;
     if (waited.threadId !== remote.threadId)
       return yield* new OrchestratorMcpFailure({
@@ -1126,7 +1120,7 @@ export const make = Effect.gen(function* () {
       generation,
     ).pipe(
       Effect.map((reply) => ({
-        text: `${reply.text ?? noReply}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
+        text: `${reply.text ?? FinalText.withoutReply(resultRun.status, acceptedSend, restartedSend !== undefined)}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
         executedModel: reply.executedModel,
       })),
       Effect.result,
@@ -1213,6 +1207,10 @@ export const make = Effect.gen(function* () {
         ),
       );
     });
+
+  /** `followOne` for a newly bound task, which needs no second look when it is already followed. */
+  const watch = (parentThreadId: ThreadId, taskId: NodeId) =>
+    Effect.suspend(() => (following.has(taskId) ? Effect.void : followOne(parentThreadId, taskId)));
 
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
@@ -1337,6 +1335,9 @@ export const make = Effect.gen(function* () {
                 Effect.forkIn(followers),
                 Effect.asVoid,
               );
+            // Covers a task no caller here follows, such as one a handoff bound.
+            if (task.result === null && task.remoteChild?.runId !== undefined)
+              return watch(event.threadId, task.id).pipe(Effect.forkIn(followers), Effect.asVoid);
             if (
               task.origin === "app_owned" &&
               task.driver === "remote" &&
@@ -1360,9 +1361,12 @@ export const make = Effect.gen(function* () {
             Effect.flatMap((open) =>
               Effect.forEach(
                 open,
-                ({ parentThreadId, taskId }) =>
-                  followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers)),
-                { concurrency: "unbounded", discard: true },
+                ({ parentThreadId, taskId }, index) =>
+                  followOne(parentThreadId, taskId).pipe(
+                    Effect.delay(Math.floor(index / STARTUP_FOLLOWERS_PER_SECOND) * 1_000),
+                    Effect.forkIn(followers),
+                  ),
+                { discard: true },
               ),
             ),
           ),
