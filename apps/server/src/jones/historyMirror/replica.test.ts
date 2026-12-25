@@ -560,11 +560,65 @@ describe("history mirror replica slices", () => {
     expect(replica.evictedWithoutRoom(remote, 1)).toEqual(new Set(["old", "middle", "new"]));
     expect(replica.evictedWithoutRoom(remote, full * 10)).toEqual(new Set());
     // Room for one: the newest comes back.
-    const room = (replica.liveBytes() + 200 * 1024) / 0.8;
+    const room = (replica.liveBytes() + 200 * 1024) / 0.9;
     expect(replica.evictedWithoutRoom(remote, room)).toEqual(new Set(["old", "middle"]));
     // A thread that changed since is wanted again, whatever the room.
     remote.set("old", "2026-01-09T00:00:00.000Z");
     expect(replica.evictedWithoutRoom(remote, 1)).toEqual(new Set(["middle", "new"]));
+    replica.close();
+  });
+
+  it("brings an evicted thread back to a copy between 80% and 90% full, and keeps it", () => {
+    const { replica } = Replica.open(stateDir(), source);
+    const text = "synthetic words ".repeat(3_000);
+    const active = Array.from({ length: 20 }, (_, index) =>
+      own(`active-${index}`, [item(0, `${index} ${text}`, "user")]),
+    );
+    const archived = own("archived", [item(0, "short", "user")], { archivedAt: date });
+    replica.applyPage(page([...active, archived]), date);
+    replica.evict(1);
+    expect(replica.thread("archived", [])).toBeNull();
+    const maxBytes = Math.floor(replica.liveBytes() / 0.85);
+    const remote = new Map([["archived", archived.updatedAt]]);
+    expect(replica.evictedWithoutRoom(remote, maxBytes)).toEqual(new Set());
+    replica.applyPage(page([archived]), date);
+    expect(replica.evict(maxBytes, [])).toMatchObject({ bodiesEvicted: 0, evictedThreadCount: 0 });
+    expect(replica.thread("archived", [])).not.toBeNull();
+    replica.close();
+  });
+
+  it("removes exactly the threads of excluded projects, whatever their project id is", () => {
+    const { replica } = Replica.open(stateDir(), source);
+    const projects = ["project-a", "project-b", "project-c", "none"];
+    replica.applyPage(
+      page(projects.map((id) => chat(id, "needle", { projectId: ProjectId.make(id) }))),
+      date,
+    );
+    // The schema forbids a thread without a project; one must still be judged as before.
+    withFile(replica.path, (db) => {
+      const { sql } = db
+        .prepare("SELECT sql FROM sqlite_schema WHERE name = 'mirror_threads'")
+        .get() as { sql: string };
+      db.exec(`ALTER TABLE mirror_threads RENAME TO before;
+        ${sql.replace("project_id TEXT NOT NULL", "project_id TEXT")};
+        INSERT INTO mirror_threads SELECT * FROM before;
+        DROP TABLE before;
+        UPDATE mirror_threads SET project_id = NULL WHERE thread_id = 'none'`);
+    });
+    const exclude = (excluded: ReadonlyArray<string | null>) => {
+      replica.applyPage(
+        page([], { excludedProjectIds: excluded as unknown as ReadonlyArray<ProjectId> }),
+        date,
+      );
+      return [...replica.inventory().keys()].toSorted();
+    };
+    const others = Array.from({ length: 500 }, (_, index) => `other-${index}`);
+    expect(exclude([])).toEqual(["none", "project-a", "project-b", "project-c"]);
+    expect(exclude([...others, null])).toEqual(["none", "project-a", "project-b", "project-c"]);
+    expect(exclude([...others, "project-b", null])).toEqual(["none", "project-a", "project-c"]);
+    expect(exclude(["project-c"])).toEqual(["none", "project-a"]);
+    expect(exclude([...others, "*"])).toEqual([]);
+    contents(replica);
     replica.close();
   });
 
@@ -645,7 +699,8 @@ describe("history mirror sync meter", () => {
     // An eviction keeps the deletes it makes, so the report shows what eviction cost.
     meter.block(() => meter.step("evict", () => meter.step("searchDeletes", () => busy(5))));
     meter.refetch("digest_mismatch");
-    meter.answered(100, 7);
+    meter.answered(100);
+    meter.waited(7);
     const report = meter.report("2026-01-01T00:00:00.000Z", "fresh");
     expect(report).toMatchObject({
       durationMs: 52,

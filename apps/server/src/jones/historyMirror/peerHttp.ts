@@ -1,4 +1,5 @@
 import { HistoryMirrorRefusal } from "@t3tools/contracts/jones/historyMirror";
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -13,6 +14,7 @@ import { LINK_EXPIRES_AT_HEADER } from "../../mcp/McpInvocationContext.ts";
 import type { PeerLinks, ResolvedPeerLink } from "../../peer/PeerLinks.ts";
 import { recordLinkRenewal } from "../peerTransport/linkRenewal.ts";
 
+const monotonicMs = Clock.monotonicTimeNanos.pipe(Effect.map((nanos) => Number(nanos) / 1e6));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 export type PeerPostOutcome<A> =
@@ -63,12 +65,19 @@ export const postPeer = <A>(
     readonly timeout: number;
     /** Replaces decoding the answer with `success` in one go. */
     readonly decode?: (text: string) => Effect.Effect<Option.Option<A>>;
-    /** The size of an accepted answer, and the time from sending the request to having all of it. */
-    readonly onAnswer?: (bytes: number, waitMs: number) => void;
+    /** Once per request, however it ends: the time until the whole answer was here, or none was. */
+    readonly onWait?: (ms: number) => void;
+    /** The size of an accepted answer. */
+    readonly onAnswer?: (bytes: number) => void;
   },
 ): Effect.Effect<PeerPostOutcome<A>> =>
-  Effect.suspend(() => {
-    const sentAt = performance.now();
+  Effect.flatMap(monotonicMs, (sentAt) => {
+    let waiting = true;
+    const waited = Effect.gen(function* () {
+      if (!waiting) return;
+      waiting = false;
+      options.onWait?.((yield* monotonicMs) - sentAt);
+    });
     return http
       .execute(
         HttpClientRequest.post(link.url + route).pipe(
@@ -84,8 +93,9 @@ export const postPeer = <A>(
         Effect.flatMap((response) =>
           Effect.gen(function* () {
             const text = yield* readBody(response.stream, options.maxBytes);
+            yield* waited;
             if (response.status === 200) {
-              options.onAnswer?.(Buffer.byteLength(text, "utf8"), performance.now() - sentAt);
+              options.onAnswer?.(Buffer.byteLength(text, "utf8"));
               const decoded =
                 options.decode === undefined
                   ? Schema.decodeOption(Schema.fromJsonString(success))(text)
@@ -121,6 +131,7 @@ export const postPeer = <A>(
         Effect.orElseSucceed(
           () => ({ _tag: "unreachable", message: "The peer could not be reached." }) as const,
         ),
+        Effect.ensuring(waited),
         Effect.tap((outcome) =>
           outcome._tag === "ok"
             ? recordLinkRenewal(links, link, outcome.linkExpiresAt)

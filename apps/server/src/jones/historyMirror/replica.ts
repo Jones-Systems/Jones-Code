@@ -121,6 +121,8 @@ const SLICE_MS = 20;
 const CHECKPOINT_BYTES = 2 * 1024 * 1024;
 const SEARCH_MAP_BATCH = 100;
 const VACUUM_PAGES = 32;
+/** Share of `maxBytes` past which a copy evicts. */
+const EVICT_ABOVE = 0.9;
 /** A thread's file size over its text: the text, its search copy and the search index. */
 const STORED_PER_TEXT_BYTE = 3;
 
@@ -1007,9 +1009,12 @@ export class Replica {
     if (excludedProjectIds.length === 0) return [];
     const doomed = this.#db
       .prepare(
-        `SELECT thread_id FROM mirror_threads t WHERE NOT (${NOT_EXCLUDED.replaceAll(":excluded", "?")})`,
+        // Not `NOT_EXCLUDED`, which reads the whole list again for every thread.
+        "SELECT thread_id FROM mirror_threads WHERE project_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM json_each(?) WHERE value = '*')",
       )
-      .all(exclusionJson(excludedProjectIds)) as Array<{ thread_id: string }>;
+      .all(exclusionJson(excludedProjectIds), exclusionJson(excludedProjectIds)) as Array<{
+      thread_id: string;
+    }>;
     this.#db
       .prepare(
         "DELETE FROM mirror_projects WHERE project_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM json_each(?) WHERE value = '*')",
@@ -1158,7 +1163,8 @@ export class Replica {
             ORDER BY updated_at DESC, thread_id`,
         )
         .all() as Array<{ thread_id: string; updated_at: string; bytes: number }>;
-      let room = maxBytes * 0.8 - this.liveBytes();
+      // Up to where eviction starts, not down to where it stops.
+      let room = maxBytes * EVICT_ABOVE - this.liveBytes();
       const leftOut = new Set<string>();
       for (const row of rows) {
         if (source.get(row.thread_id) !== row.updated_at) continue;
@@ -1209,7 +1215,7 @@ export class Replica {
     options: SliceOptions,
   ): Slices<{ bodiesEvicted: number; evicted: string[]; withinBudget: boolean }> {
     const { meter = new SyncMeter(), sliceMs = SLICE_MS } = options;
-    const high = maxBytes * 0.9;
+    const high = maxBytes * EVICT_ABOVE;
     const low = maxBytes * 0.8;
     const evicted: string[] = [];
     if (this.liveBytes() <= high) return { bodiesEvicted: 0, evicted, withinBudget: true };

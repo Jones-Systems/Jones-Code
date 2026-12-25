@@ -101,10 +101,15 @@ export class SyncMeter {
     }
   }
 
-  answered(bytes: number, waitMs: number) {
+  /** Time a request took to get its answer, or to end without one. */
+  waited(ms: number) {
+    this.waitMs += ms;
+  }
+
+  /** One accepted answer. */
+  answered(bytes: number) {
     this.responses++;
     this.responseBytes += bytes;
-    this.waitMs += waitMs;
   }
 
   /** The source's own figures; an older source sends none. */

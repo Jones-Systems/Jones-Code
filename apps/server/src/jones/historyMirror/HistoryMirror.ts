@@ -559,7 +559,8 @@ export const make = Effect.gen(function* () {
       const options = {
         maxBytes: HISTORY_MIRROR_LIMITS.syncResponseBytes,
         timeout: Duration.toMillis(PEER_TIMEOUT),
-        onAnswer: (bytes: number, waitMs: number) => meter.answered(bytes, waitMs),
+        onWait: (ms: number) => meter.waited(ms),
+        onAnswer: (bytes: number) => meter.answered(bytes),
       };
       const post: SyncSession["post"] = (route, body, schema) =>
         postPeer(http, links, link, route, body, schema, {

@@ -39,6 +39,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import { describe, expect } from "vite-plus/test";
@@ -62,6 +63,7 @@ import { makeHistoryMirrorControl } from "./controlStore.ts";
 import * as HistoryMirror from "./HistoryMirror.ts";
 import { routeLayer } from "./http.ts";
 import { isMirrorReadTool, routeRead } from "./mcp.ts";
+import { postPeer } from "./peerHttp.ts";
 import { replicaPath } from "./replica.ts";
 import * as Signals from "./signals.ts";
 import { inventoryDigest } from "./sourceExport.ts";
@@ -1676,6 +1678,94 @@ describe("thread history mirror across synthetic environments", () => {
         messagesWritten: 1,
       });
       expect(report).not.toHaveProperty("sourceExportMs");
+    }),
+  );
+
+  it.effect("counts the wait for a late refusal and for a peer that never answers", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const gate = Promise.withResolvers<Response>();
+      let asked = false;
+      const answerWith = (answer: Promise<Response>) =>
+        network.handlers.set(laptop.origin, () => {
+          asked = true;
+          return answer;
+        });
+      const lastSync = subscription(mirror, laptop).pipe(Effect.map((row) => row?.lastSync));
+
+      answerWith(gate.promise);
+      const refused = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => asked, "first request");
+      yield* TestClock.adjust("5 seconds");
+      gate.resolve(Response.json({ code: "busy", message: "Synthetic refusal." }, { status: 503 }));
+      expect(yield* Fiber.join(refused)).toBe("error");
+      expect(yield* lastSync).toMatchObject({ waitMs: 5000, responses: 0, responseBytes: 0 });
+
+      asked = false;
+      answerWith(new Promise(() => {}));
+      const timedOut = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => asked, "second request");
+      yield* TestClock.adjust("60 seconds");
+      expect(yield* Fiber.join(timedOut)).toBe("offline_source");
+      expect(yield* lastSync).toMatchObject({ waitMs: 60_000, responses: 0, responseBytes: 0 });
+    }),
+  );
+
+  it.effect("stops the wait when the answer arrives, and counts a failed connection once", () =>
+    Effect.gen(function* () {
+      const waits: Array<number> = [];
+      const sizes: Array<number> = [];
+      /** Ends the request with `end` after two seconds. */
+      const post = (end: (answer: PromiseWithResolvers<Response>) => void) => {
+        const answer = Promise.withResolvers<Response>();
+        const fetch: typeof globalThis.fetch = () => answer.promise;
+        return Effect.gen(function* () {
+          const http = yield* HttpClient.HttpClient;
+          const posting = yield* Effect.forkChild(
+            postPeer(
+              http,
+              { recordExpiry: () => Effect.void },
+              {
+                link: {} as never,
+                generation: "generation",
+                url: "https://laptop.invalid",
+                token: "synthetic",
+              },
+              HISTORY_MIRROR_SYNC_ROUTE,
+              {},
+              Schema.String,
+              {
+                maxBytes: 1024,
+                timeout: 60_000,
+                decode: () => Effect.sleep("3 seconds").pipe(Effect.as(Option.some("decoded"))),
+                onWait: (ms) => void waits.push(ms),
+                onAnswer: (bytes) => void sizes.push(bytes),
+              },
+            ),
+          );
+          for (let step = 0; step < 6; step++) {
+            if (step === 2) end(answer);
+            for (let turn = 0; turn < 20; turn++) yield* settle;
+            yield* TestClock.adjust("1 second");
+          }
+          return (yield* Fiber.join(posting))._tag;
+        }).pipe(
+          Effect.provide(
+            FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch))),
+          ),
+        );
+      };
+      expect(yield* post((answer) => answer.resolve(new Response("12345")))).toBe("ok");
+      expect(waits).toEqual([2000]);
+      expect(sizes).toEqual([5]);
+      expect(yield* post((answer) => answer.reject(new TypeError("fetch failed")))).toBe(
+        "unreachable",
+      );
+      expect(waits).toEqual([2000, 2000]);
+      expect(sizes).toEqual([5]);
     }),
   );
 
