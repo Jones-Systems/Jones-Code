@@ -693,12 +693,17 @@ type SecondaryFixture = {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly threads: readonly FakeThread[];
+  /** Its own agents; without them, those of the primary. */
+  readonly providers?: ReadonlyArray<unknown>;
+  /** Answers to RPCs that only this one gets. */
+  readonly client?: Readonly<Record<string, unknown>>;
 };
 let secondaryFixture: SecondaryFixture | undefined;
 
 function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease["session"] {
   const config = {
     ...serverConfig(),
+    ...(fixture.providers ? { providers: makeServerConfig(fixture.providers).providers } : {}),
     environment: {
       ...serverConfig().environment,
       environmentId: fixture.environmentId,
@@ -712,6 +717,7 @@ function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease
       subscribe([{ version: 1 as const, type: "snapshot" as const, config }]),
     client: {
       ...session.client,
+      ...fixture.client,
       [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
         subscribe<OrchestrationV2ShellStreamItem>([
           {
