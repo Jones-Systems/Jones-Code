@@ -108,7 +108,7 @@ function message(routingId: string): QueuedThreadMessage {
     commandId: CommandId.make(routingId),
     createdAt: "2026-12-05T17:24:00Z",
     attachments: [image],
-    text: orchestratorRequest(followUp, routingId, undefined, answer),
+    text: orchestratorRequest(followUp, routingId, answer),
     fromOrchestrator: true,
     dispatchMode: "queue",
   };
