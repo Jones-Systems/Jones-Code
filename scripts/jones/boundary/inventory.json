@@ -662,6 +662,8 @@
     "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/workMode/settingsWriteDenied.ts": "jones-owned",
     "apps/mobile/src/state/use-selected-thread-git-actions.ts": "accepted-shared",
+    "packages/shared/src/jones/providerInstanceOrder.ts": "jones-owned",
+    "packages/shared/src/jones/providerInstanceOrder.test.ts": "jones-owned",
     "packages/shared/src/jones/repoFreshnessCadence.ts": "jones-owned",
     "packages/shared/src/jones/repoFreshnessCadence.test.ts": "jones-owned",
     "apps/mobile-nitro/src/state/composerDrafts.ts": "accepted-shared",
@@ -2126,6 +2128,7 @@
     "apps/web/src/jones/presentationOrder/environmentOrder.ts": "jones-owned",
     "apps/web/src/jones/presentationOrder/projectOrder.test.ts": "jones-owned",
     "apps/web/src/jones/presentationOrder/projectOrder.ts": "jones-owned",
+    "apps/web/src/jones/pullRequestReads/PullRequestCodeTab.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/pullRequestReads/useLiveRefresh.test.ts": "jones-owned",
     "apps/web/src/jones/questionAnswer/ComposerPendingUserInputPanel.permissions.browser.test.tsx": "jones-owned",
@@ -3989,6 +3992,7 @@
     "apps/server/src/provider/CodexDeveloperInstructions.ts": "hook",
     "apps/mobile/package.json": "hook",
     "apps/server/src/orchestration-v2/LiveStreamBudget.ts": "hook",
+    "apps/web/src/components/pullRequest/PullRequestCodeTab.tsx": "hook",
     "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx": "hook",
     "apps/mobile/src/features/threads/PendingApprovalCard.tsx": "hook",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx": "hook",
@@ -5661,6 +5665,10 @@
     {
       "from": "apps/web/src/components/sidebar/useUpdateEverything.ts",
       "to": "apps/web/src/jones/updates/providerRunOutcomes.ts"
+    },
+    {
+      "from": "packages/shared/src/serverSettings.ts",
+      "to": "packages/shared/src/jones/providerInstanceOrder.ts"
     },
     {
       "from": "packages/shared/src/serverSettings.ts",

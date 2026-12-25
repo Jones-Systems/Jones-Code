@@ -86,6 +86,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
+import { requestConfirmDialog } from "~/confirmDialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
@@ -590,7 +591,22 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
         protocol: publishProtocol,
       });
       // A dismissed attempt must not leak its outcome into the next opening.
-      if (opening !== openingRef.current) return;
+      if (opening !== openingRef.current) {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Action failed`,
+              description:
+                thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+                gt`An error occurred.`,
+              timeout: resolveGitActionResultToastTiming("error").timeout,
+              data: { threadRef: props.threadRef },
+            }),
+          );
+        }
+        return;
+      }
 
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
@@ -1062,6 +1078,14 @@ function CheckoutGitActionsControl({
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const mountedRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a toast can outlive this control; its actions need to know whether it is still shown
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
@@ -1289,15 +1313,28 @@ function CheckoutGitActionsControl({
       ) {
         return false;
       }
-      setPendingDefaultBranchAction({
-        action,
-        branchName: actionBranch,
-        includesCommit,
-        ...(commitMessage ? { commitMessage } : {}),
-        ...(onConfirmed ? { onConfirmed } : {}),
-        ...(filePaths ? { filePaths } : {}),
-      });
-      return false;
+      if (mountedRef.current) {
+        setPendingDefaultBranchAction({
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          ...(commitMessage ? { commitMessage } : {}),
+          ...(onConfirmed ? { onConfirmed } : {}),
+          ...(filePaths ? { filePaths } : {}),
+        });
+        return false;
+      }
+      // A result pop-up outlives this control, whose own question nobody would see any more.
+      const { title, continueLabel } = resolveDefaultBranchActionDialogCopy(
+        {
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          terminology: changeRequestTerminology,
+        },
+        messages,
+      );
+      if (!(await requestConfirmDialog(`${title}\n${continueLabel}`))) return false;
     }
     onConfirmed?.();
     setInlineSuccess(null);

@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { memo } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -20,7 +21,7 @@ type GitActionInput = {
   action: string;
   expectedBranch?: string;
 };
-type Toast = { actionProps?: { onClick: () => void } };
+type Toast = { type?: string; description?: unknown; actionProps?: { onClick: () => void } };
 
 const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
@@ -39,6 +40,8 @@ const state = vi.hoisted(() => ({
   workingTreeRoot: undefined as string | undefined,
   files: [{ path: "file.ts", insertions: 1, deletions: 0 }],
   editorOpens: [] as { environmentId: string; input: { cwd: string; editor: string } }[],
+  providers: [] as unknown[],
+  publishAnswer: Promise.resolve() as Promise<unknown>,
 }));
 
 vi.mock(import("~/state/session"), async (original) => {
@@ -66,7 +69,7 @@ vi.mock(import("~/state/query"), async (original) => {
     if (atom === null) return { data: null };
     return {
       data: {
-        sourceControlProviders: [],
+        sourceControlProviders: state.providers,
         isRepo: true,
         refName: state.branch,
         isDefaultRef: state.isDefaultRef,
@@ -134,6 +137,11 @@ vi.mock(import("~/state/server"), async (original) => {
 vi.mock(import("~/state/sourceControlActions"), async (original) => ({
   ...(await original()),
   useSourceControlActionRunning: () => false,
+  useSourceControlPublishRepositoryAction: (() => ({
+    isAllowed: true,
+    isPending: false,
+    run: () => state.publishAnswer,
+  })) as never,
   useGitStackedAction: ((scope: { cwd: string | null }) => ({
     run: async (input: GitActionInput) => {
       state.actions.push({ scope, input });
@@ -180,6 +188,7 @@ vi.mock(import("~/components/ui/toast"), async (original) => {
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { sourceControlEnvironment } from "~/state/sourceControl";
+import { ConfirmDialogHost } from "../../components/ConfirmDialogHost";
 import GitActionsControl from "../../components/GitActionsControl";
 
 const MemoGitActionsControl = memo(GitActionsControl);
@@ -220,6 +229,8 @@ function setup(): Disposable {
   state.workingTreeRoot = undefined;
   state.files = [{ path: "file.ts", insertions: 1, deletions: 0 }];
   state.editorOpens = [];
+  state.providers = [];
+  state.publishAnswer = Promise.resolve();
   useComposerDraftStore.setState({
     getDraftSession: () => state.draft as never,
     getDraftThread: () => state.draft as never,
@@ -366,6 +377,94 @@ describe("Follow-ups after a commit", () => {
     expect(commits()).toBe(1);
     expect(followUps()).toEqual([]);
   });
+});
+
+describe("A follow-up to the default branch from an earlier visit", () => {
+  // Commits on main, opens another thread and comes back, which replaces the control.
+  async function comeBack(screen: Awaited<ReturnType<typeof renderUi>>) {
+    await openCommitDialog();
+    await userEvent.click(button("Commit"));
+    await vi.waitFor(() => expect(state.toasts.some((toast) => toast.actionProps)).toBe(true));
+    const { onClick } = state.toasts.find((toast) => toast.actionProps)!.actionProps!;
+    const show = (thread: string, cwd: string) =>
+      screen.rerender(
+        <>
+          {control(thread, cwd)}
+          <ConfirmDialogHost />
+        </>,
+      );
+    await show("second", "/second");
+    await show("thread", "/repo");
+    await act(async () => onClick());
+  }
+
+  it("still asks, and runs once confirmed", async () => {
+    using _state = setup();
+    state.isDefaultRef = true;
+    await using screen = await renderControl();
+    await comeBack(screen);
+
+    await expect.element(page.getByRole("alertdialog")).toBeVisible();
+    expect(commits()).toBe(1);
+    await userEvent.click(button("Confirm"));
+
+    await vi.waitFor(() => expect(commits()).toBe(2));
+    expect(state.actions[1]).toMatchObject({
+      scope: { cwd: "/repo" },
+      input: { action: "commit_push_pr", expectedBranch: "main" },
+    });
+  });
+
+  it("runs nothing when the question is cancelled", async () => {
+    using _state = setup();
+    state.isDefaultRef = true;
+    await using screen = await renderControl();
+    await comeBack(screen);
+
+    await userEvent.click(button("Cancel"));
+
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    expect(commits()).toBe(1);
+  });
+});
+
+it("says that publishing failed after its dialog was closed", async () => {
+  using _state = setup();
+  state.hasPrimaryRemote = false;
+  state.providers = [
+    {
+      kind: "github",
+      label: "GitHub",
+      status: "available",
+      auth: {
+        status: "authenticated",
+        account: Option.some("ada"),
+        host: Option.none(),
+        detail: Option.none(),
+      },
+    },
+  ];
+  const answer = Promise.withResolvers<unknown>();
+  state.publishAnswer = answer.promise;
+  await using _screen = await renderControl();
+  await userEvent.click(button("Git action options"));
+  await userEvent.click(page.getByRole("menuitem", { name: "Publish repository..." }));
+  const dialog = page.getByRole("dialog", { name: "Publish repository" });
+  await userEvent.click(dialog.getByRole("button", { name: "Next" }));
+  await userEvent.fill(dialog.getByRole("textbox").first(), "ada/engine");
+  await userEvent.click(dialog.getByRole("button", { name: "Publish", exact: true }));
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  await act(async () =>
+    answer.resolve(AsyncResult.failure(Cause.fail(new Error("The name is taken.")))),
+  );
+
+  await vi.waitFor(() =>
+    expect(state.toasts).toContainEqual(
+      expect.objectContaining({ type: "error", description: "The name is taken." }),
+    ),
+  );
 });
 
 describe("Source-control discovery for publishing", () => {

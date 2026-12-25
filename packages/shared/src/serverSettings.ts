@@ -35,6 +35,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
+import { withProviderInstanceOrder } from "./jones/providerInstanceOrder.ts";
 import { withRepoFreshnessCadence } from "./jones/repoFreshnessCadence.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
@@ -440,6 +441,7 @@ export function applyServerSettingsPatch(
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
+    setProviderInstanceOrder,
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -625,6 +627,14 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
+      : {}),
+    ...(setProviderInstanceOrder !== undefined
+      ? {
+          providerInstances: withProviderInstanceOrder(
+            patch.providerInstances ?? current.providerInstances,
+            setProviderInstanceOrder,
+          ),
+        }
       : {}),
     // A set layout replaces the old one whole, so `{}` restores the stock layout.
     ...(patch.defaultSidebarRowLayout !== undefined

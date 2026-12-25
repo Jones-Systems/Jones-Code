@@ -1308,9 +1308,10 @@
         "apps/web/src/jones/settings/providerOrder.test.ts",
         "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
         "packages/client-runtime/src/state/serverConfigProjection.test.ts",
+        "packages/shared/src/jones/providerInstanceOrder.test.ts",
         "apps/mobile/src/jones/modelOptions/providerOptions.test.ts"
       ],
-      "scope": "Settings drag and keyboard reordering moves custom provider instances within their driver while pinning defaults and preserving configuration values. A small panel hook mounts Jones-owned sortable rows. The accepted shared projection edit compares key order while reusing unchanged children; its existing integration tests cover live and reconnect order updates without duplicating projection machinery. Web and desktop share the renderer and persist through the existing settings patch without schema changes."
+      "scope": "Settings drag and keyboard reordering moves custom provider instances within their driver while pinning defaults and preserving configuration values. A small panel hook mounts Jones-owned sortable rows. The accepted shared projection edit compares key order while reusing unchanged children; its existing integration tests cover live and reconnect order updates without duplicating projection machinery. Web and desktop share the renderer and persist through the settings patch. A drag sends only the new order (setProviderInstanceOrder in contracts settings.ts), which the shared serverSettings.ts applies to the server's own list, so an account changed elsewhere is kept. An older server drops that key or refuses it; the client then sends the whole list."
     },
     {
       "id": "provider-restart-identity",
@@ -2345,6 +2346,7 @@
         "packages/client-runtime/src/state/pullRequests.test.ts",
         "apps/web/src/jones/pullRequestReads/useLiveRefresh.test.ts",
         "apps/web/src/state/query.test.ts",
+        "apps/web/src/jones/pullRequestReads/PullRequestCodeTab.browser.test.tsx",
         "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx",
         "apps/web/src/jones/pullRequestReads/PullRequestReadPauseBanner.test.tsx",
         "packages/source-control-github/src/jones/qualifiedHeadDiscovery.test.ts",
@@ -2352,7 +2354,7 @@
         "packages/client-runtime/src/jones/pullRequestReadCompatibility.test.ts",
         "apps/server/src/vcs/GitVcsDriver.test.ts"
       ],
-      "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
+      "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Unsent line comment text in the Code tab stays with its file when a push or another view closes the composer. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
     },
     {
       "id": "ordinary-checkout-lifecycle",

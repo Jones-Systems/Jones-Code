@@ -8,6 +8,13 @@ import {
   defaultInstanceIdForDriver,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts/providerInstance";
+import {
+  AuthSettingsWriteScope,
+  authScopeRequiredResponse,
+  EnvironmentAuthorizationError,
+} from "@t3tools/contracts/auth";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
@@ -19,6 +26,8 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 
 const state = vi.hoisted(() => ({
   instances: {} as Readonly<Record<string, ProviderInstanceConfig>>,
+  /** The server's own list, which may be newer than the one on screen. */
+  saved: {} as Readonly<Record<string, ProviderInstanceConfig>>,
   canManage: true,
   persist: vi.fn(),
   toast: vi.fn(),
@@ -39,6 +48,21 @@ vi.mock("~/components/ui/toast", async (original) => ({
   ...(await original<typeof import("~/components/ui/toast")>()),
   toastManager: { add: state.toast },
 }));
+
+type Save = { readonly input: { readonly patch: ServerSettingsPatch } };
+async function saveOnServer({ input }: Save) {
+  const next = applyServerSettingsPatch(
+    { ...DEFAULT_SERVER_SETTINGS, providerInstances: state.saved },
+    input.patch,
+  );
+  state.saved = next.providerInstances;
+  return AsyncResult.success(next);
+}
+/** A server from before the order-only change drops the key it does not know. */
+const saveOnOlderServer = ({ input: { patch } }: Save) => {
+  const { setProviderInstanceOrder: _unknown, ...known } = patch;
+  return saveOnServer({ input: { patch: known } });
+};
 
 const driver = ProviderDriverKind.make("codex");
 const defaultId = defaultInstanceIdForDriver(driver);
@@ -76,7 +100,8 @@ async function setupTest(modal = false): Promise<AsyncDisposable> {
       claude: { driver: ProviderDriverKind.make("claudeAgent"), displayName: "Claude" },
     };
     state.canManage = true;
-    state.persist.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    state.saved = state.instances;
+    state.persist.mockReset().mockImplementation(saveOnServer);
     state.toast.mockReset();
     selected = "";
     ownedContainer = container = document.createElement("div");
@@ -156,18 +181,63 @@ it("reorders with the keyboard while keeping default and other types pinned", as
   expect(container.querySelector('[aria-label="Reorder Claude"]')).toBeNull();
   await moveMalcolm();
   expect(state.persist).toHaveBeenCalledTimes(1);
-  expect(Object.keys(state.persist.mock.calls[0]![0].input.patch.providerInstances)).toEqual([
-    defaultId,
-    "jace",
-    "malcolm",
-    "wallace",
-    "claude",
-  ]);
+  expect(state.persist.mock.calls[0]![0].input.patch).toEqual({
+    setProviderInstanceOrder: ["jace", "malcolm", "wallace"],
+  });
   expect(order()).toEqual([defaultId, "jace", "malcolm", "wallace", "claude"]);
   state.instances = { ...state.instances };
   await render();
   expect(order()).toEqual([defaultId, "malcolm", "jace", "wallace", "claude"]);
 });
+
+it("keeps an account that was added elsewhere while the list was on screen", async () => {
+  await using _fixture = await setupTest();
+  await render();
+  state.saved = { ...state.saved, added: { driver, displayName: "Added elsewhere" } };
+
+  await moveMalcolm();
+
+  await vi.waitFor(() =>
+    expect(Object.keys(state.saved)).toEqual([
+      defaultId,
+      "jace",
+      "malcolm",
+      "wallace",
+      "claude",
+      "added",
+    ]),
+  );
+});
+
+it.each(["drops the order", "asks for the settings permission"])(
+  "saves the whole list on an older server that %s",
+  async (answer) => {
+    await using _fixture = await setupTest();
+    state.persist.mockImplementation(saveOnOlderServer);
+    if (answer === "asks for the settings permission") {
+      state.persist.mockResolvedValueOnce(
+        AsyncResult.failure(
+          Cause.fail(
+            new EnvironmentAuthorizationError({
+              message: "Missing settings:write.",
+              ...authScopeRequiredResponse(AuthSettingsWriteScope),
+            }),
+          ),
+        ),
+      );
+    }
+    await render();
+
+    await moveMalcolm();
+
+    await vi.waitFor(() =>
+      expect(Object.keys(state.saved)).toEqual([defaultId, "jace", "malcolm", "wallace", "claude"]),
+    );
+    expect(state.persist).toHaveBeenCalledTimes(2);
+    expect(state.toast).not.toHaveBeenCalled();
+    expect(order()[1]).toBe("jace");
+  },
+);
 
 it("reorders and cancels inside the actual Settings modal without closing it", async () => {
   await using _fixture = await setupTest(true);
@@ -197,13 +267,9 @@ it("reorders and cancels inside the actual Settings modal without closing it", a
   );
   await userEvent.keyboard(" ");
   expect(state.persist).toHaveBeenCalledTimes(1);
-  expect(Object.keys(state.persist.mock.calls[0]![0].input.patch.providerInstances)).toEqual([
-    defaultId,
-    "jace",
-    "malcolm",
-    "wallace",
-    "claude",
-  ]);
+  expect(state.persist.mock.calls[0]![0].input.patch).toEqual({
+    setProviderInstanceOrder: ["jace", "malcolm", "wallace"],
+  });
   expect(modal()).not.toBeNull();
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(modal()).toBeNull());
