@@ -289,7 +289,11 @@ export interface EventSinkV2Shape {
     threadId: ThreadId,
     target: DeletionWorktreeRemovalTargetV1,
   ) => Effect.Effect<
-    { readonly start: DeletionWorktreeRemovalStartV1; readonly ordinal: number } | null,
+    {
+      readonly start: DeletionWorktreeRemovalStartV1;
+      readonly ordinal: number;
+      readonly completed?: true;
+    } | null,
     EventSinkV2Error
   >;
   readonly startDeletionWorktreeRemoval?: (input: DeletionAdmissionInput) => Effect.Effect<

@@ -1569,6 +1569,8 @@ const make = Effect.gen(function* () {
             force: false,
           });
           if (original !== null) {
+            // A proven removal is final; observing it again only appends permanent rows.
+            if (original.completed) return;
             // An issued start survives crashes, policy changes and path absence.
             // Recovery observes its original operation and never invokes removal.
             yield* deletionRemoval.observe(original.start.effectId);

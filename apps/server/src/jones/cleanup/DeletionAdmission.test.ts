@@ -1,4 +1,5 @@
 import { RetirementReservationOwner } from "../workspaceRetirement/Receipts.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, it } from "@effect/vitest";
 import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -12,7 +13,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
+import * as EventStore from "../../orchestration-v2/EventStore.ts";
+import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMaintenance.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   nativeCreationCanonicalJson,
   nativeCreationSha256,
@@ -700,5 +705,89 @@ it.effect("an original deletion event pruned after the start permit refuses reva
       .revalidate(admitted.start, admitted.ordinal, input.currentRules, input.currentLive)
       .pipe(Effect.flip);
     assert.strictEqual(denial.reason, "original_deletion_event_changed");
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("the purge's rewritten stream head cannot hide the original deletion event", () =>
+  Effect.gen(function* () {
+    const { owner, sql } = yield* setup;
+    // Releasing a live session on deletion appends events without a command ID. The purge
+    // that follows turns the newest one into a second thread.deleted event.
+    yield* insertTestEvent({
+      sequence: 3,
+      eventId: "event:session-released",
+      streamId: threadId,
+      type: "provider-session.detached",
+    });
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    yield* maintenance.purgeDeletedThread(threadId);
+    assert.deepStrictEqual(
+      yield* sql`SELECT sequence,event_type,command_id FROM orchestration_events ORDER BY sequence`,
+      [
+        { sequence: 1, event_type: "thread.created", command_id: null },
+        { sequence: 2, event_type: "thread.deleted", command_id: commandId },
+        { sequence: 3, event_type: "thread.deleted", command_id: null },
+      ],
+    );
+    assert.strictEqual((yield* owner.start(input)).status, "start_now");
+  }).pipe(
+    Effect.provide(
+      ProjectionMaintenance.layer.pipe(
+        Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provideMerge(Receipts.layer),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(NodePath.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect("a pruned deletion event cannot keep a removed worktree reserved", () =>
+  Effect.gen(function* () {
+    const { owner, sql } = yield* setup;
+    const first = yield* owner.start(input);
+    yield* owner.revalidate(first.start, 0, input.currentRules, input.currentLive);
+    const before: DeletionWorktreeRemovalObservationV1["before"] = {
+      registration: {
+        status: "complete",
+        projectRoot: target.projectRoot,
+        gitCommonDirectory: "/synthetic/common",
+        entries: [
+          { path: target.path, head: "a".repeat(40), branch: "refs/heads/original", bare: false },
+        ],
+      },
+      filesystem: { status: "present", path: target.path },
+    };
+    const unknown: DeletionWorktreeRemovalObservationV1 = {
+      version: 1,
+      start: first.start,
+      startOrdinal: 0,
+      operation: { kind: "executed", completion: "exited", exitCode: 128 },
+      before,
+      after: before,
+      observedAt: DateTime.formatIso(yield* DateTime.now),
+    };
+    yield* owner.qualify(unknown);
+    yield* insertTestEvent({
+      sequence: 3,
+      eventId: "event:session-released",
+      streamId: threadId,
+      type: "provider-session.detached",
+    });
+    assert.deepStrictEqual(yield* pruneEventLogLikeUpstream(2), [2]);
+    const absence = {
+      registration: { ...before.registration, entries: [] },
+      filesystem: { status: "absent" as const, path: target.path },
+    };
+    yield* owner.qualify({
+      ...unknown,
+      operation: { kind: "reconciled", completion: "unknown" },
+      before: absence,
+      after: absence,
+    });
+    assert.deepStrictEqual(yield* sql`SELECT state FROM jones_deletion_worktree_admissions`, [
+      { state: "completed" },
+    ]);
   }).pipe(Effect.provide(testLayer)),
 );

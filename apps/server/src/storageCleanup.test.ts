@@ -2401,6 +2401,14 @@ describe("deleted thread worktrees", () => {
             deletionRefusals: [],
             qualifiedDeletions: 1,
           });
+          // A removal already proved complete needs no further Git readback or journal row.
+          yield* fixture.service.runNow;
+          yield* fixture.service.runNow;
+          expect(fixture.deletionEvidence()).toEqual({
+            worktreeRemovalCalls: 1,
+            deletionRefusals: [],
+            qualifiedDeletions: 1,
+          });
         }
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );

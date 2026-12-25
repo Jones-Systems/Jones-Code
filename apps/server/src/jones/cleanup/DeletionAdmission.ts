@@ -168,6 +168,9 @@ export const makeDeletionAdmission = Effect.gen(function* () {
   });
   const validateBinding = Effect.fn("DeletionAdmission.validateBinding")(function* (
     binding: Binding,
+    // Qualification only records a readback. The saved binding holds the deletion event's
+    // bytes, which the event pruner drops and the deleted-thread purge retitles.
+    recordingOnly = false,
   ) {
     const target = binding.target;
     if (
@@ -209,9 +212,10 @@ export const makeDeletionAdmission = Effect.gen(function* () {
       readonly command_id: string | null;
     }>`SELECT payload_json,command_id FROM orchestration_events WHERE event_id=${binding.deletionEventId} AND sequence=${binding.deletionSequence} AND stream_id=${binding.threadId} AND application_event_version=2 AND aggregate_kind='thread' AND event_type='thread.deleted'`;
     if (
-      deletion.length !== 1 ||
-      deletion[0]!.command_id !== binding.commandId ||
-      deletion[0]!.payload_json !== binding.deletionPayload
+      !recordingOnly &&
+      (deletion.length !== 1 ||
+        deletion[0]!.command_id !== binding.commandId ||
+        deletion[0]!.payload_json !== binding.deletionPayload)
     )
       return yield* failure("original_deletion_event_changed");
     const receipt = Option.getOrNull(yield* receipts.getByCommandId(binding.commandId));
@@ -314,12 +318,14 @@ export const makeDeletionAdmission = Effect.gen(function* () {
   const readBinding = Effect.fn("DeletionAdmission.readBinding")(function* (
     input: DeletionAdmissionInput,
   ) {
+    // The deleted-thread purge turns the stream's newest event into a second thread.deleted.
+    // Only the event the delete command wrote carries a command ID.
     const deletions = yield* sql<{
       readonly event_id: string;
       readonly sequence: number;
       readonly command_id: string | null;
       readonly payload_json: string;
-    }>`SELECT event_id,sequence,command_id,payload_json FROM orchestration_events WHERE stream_id=${input.threadId} AND application_event_version=2 AND aggregate_kind='thread' AND event_type='thread.deleted' ORDER BY sequence DESC LIMIT 1`;
+    }>`SELECT event_id,sequence,command_id,payload_json FROM orchestration_events WHERE stream_id=${input.threadId} AND application_event_version=2 AND aggregate_kind='thread' AND event_type='thread.deleted' AND command_id IS NOT NULL ORDER BY sequence DESC LIMIT 1`;
     const births = yield* sql<{
       readonly event_id: string;
       readonly sequence: number;
@@ -443,7 +449,11 @@ export const makeDeletionAdmission = Effect.gen(function* () {
         !same(original.binding.target, target)
       )
         return yield* failure("another_original_worktree_operation_retained");
-      return { start: original.start, ordinal: 0 };
+      return {
+        start: original.start,
+        ordinal: 0,
+        ...(original.state === "completed" ? { completed: true as const } : {}),
+      };
     },
     Effect.mapError((cause) =>
       isDeletionAdmissionError(cause)
@@ -596,7 +606,7 @@ export const makeDeletionAdmission = Effect.gen(function* () {
             DateTime.toEpochMillis(observedAt.value) < DateTime.toEpochMillis(startTime.value)
           )
             return yield* failure("observation_original_operation_mismatch");
-          yield* validateBinding(original.binding);
+          yield* validateBinding(original.binding, true);
           const target = original.binding.target;
           if (isWitnessBinding(original.binding)) {
             const physical = original.binding.groupWitness.physical;

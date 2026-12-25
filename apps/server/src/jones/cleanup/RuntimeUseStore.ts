@@ -23,6 +23,13 @@ const rowSchema = Schema.Struct({
   last_ordinal: Schema.Int,
   retirement_json: Schema.NullOr(Schema.String),
 });
+interface RuntimeUseEventRow {
+  readonly ordinal: number;
+  readonly action: string;
+  readonly binding_sha256: string;
+  readonly evidence_json: string;
+  readonly evidence_sha256: string;
+}
 const decodeRow = Schema.decodeUnknownEffect(rowSchema, { onExcessProperty: "error" });
 const parseJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const fail = (reason: string) => Effect.fail(new RuntimeUseError({ reason }));
@@ -32,12 +39,12 @@ const isProducer = Schema.is(RuntimeUseProducer);
 // capability. Its production caller must retain the original live authority.
 export const makeRuntimeUseStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const read = Effect.fn("RuntimeUseStore.read")(function* (useId: string) {
-    const rows =
-      yield* sql`SELECT use_id,binding_json,binding_sha256,state,last_ordinal,retirement_json
-      FROM jones_workspace_runtime_uses WHERE use_id=${useId}`;
-    if (rows.length === 0) return null;
-    const row = yield* decodeRow(rows[0]);
+  const decodeRecord = Effect.fnUntraced(function* (
+    stored: unknown,
+    events: ReadonlyArray<RuntimeUseEventRow>,
+  ) {
+    const row = yield* decodeRow(stored);
+    const useId = row.use_id;
     const binding = yield* decodeRuntimeUseBinding(yield* parseJson(row.binding_json));
     if (
       binding.useId !== row.use_id ||
@@ -45,14 +52,6 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
       canonical(binding) !== row.binding_json
     )
       return yield* fail("runtime_use_binding_corrupt");
-    const events = yield* sql<{
-      readonly ordinal: number;
-      readonly action: string;
-      readonly binding_sha256: string;
-      readonly evidence_json: string;
-      readonly evidence_sha256: string;
-    }>`SELECT ordinal,action,binding_sha256,evidence_json,evidence_sha256
-      FROM jones_workspace_runtime_use_events WHERE use_id=${useId} ORDER BY ordinal`;
     if (events.length !== row.last_ordinal + 1)
       return yield* fail("runtime_use_history_incomplete");
     const producers: RuntimeUseProducer[] = [];
@@ -161,6 +160,17 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
       nativeBindings,
       retirement,
     };
+  });
+  const read = Effect.fn("RuntimeUseStore.read")(function* (useId: string) {
+    const rows =
+      yield* sql`SELECT use_id,binding_json,binding_sha256,state,last_ordinal,retirement_json
+      FROM jones_workspace_runtime_uses WHERE use_id=${useId}`;
+    if (rows.length === 0) return null;
+    return yield* decodeRecord(
+      rows[0],
+      yield* sql<RuntimeUseEventRow>`SELECT ordinal,action,binding_sha256,evidence_json,evidence_sha256
+      FROM jones_workspace_runtime_use_events WHERE use_id=${useId} ORDER BY ordinal`,
+    );
   }, Effect.mapError(runtimeUseError));
 
   const reserve = Effect.fn("RuntimeUseStore.reserve")(function* (input: unknown) {
@@ -267,16 +277,16 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
     // not disappear from admission simply because its state text says retired.
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const ids = yield* sql<{
+        const rows = yield* sql<{
           readonly use_id: string;
-        }>`SELECT use_id FROM jones_workspace_runtime_uses ORDER BY use_id`;
-        return yield* Effect.forEach(ids, ({ use_id }) =>
-          read(use_id).pipe(
-            Effect.filterOrFail(
-              (record) => record !== null,
-              () => new RuntimeUseError({ reason: "runtime_use_inventory_changed" }),
-            ),
-          ),
+        }>`SELECT use_id,binding_json,binding_sha256,state,last_ordinal,retirement_json
+          FROM jones_workspace_runtime_uses ORDER BY use_id`;
+        const events = yield* sql<RuntimeUseEventRow & { readonly use_id: string }>`
+          SELECT use_id,ordinal,action,binding_sha256,evidence_json,evidence_sha256
+          FROM jones_workspace_runtime_use_events ORDER BY use_id,ordinal`;
+        const history = Map.groupBy(events, (event) => event.use_id);
+        return yield* Effect.forEach(rows, (row) =>
+          decodeRecord(row, history.get(row.use_id) ?? []),
         );
       }),
     );
