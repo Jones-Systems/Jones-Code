@@ -11,6 +11,11 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import {
+  removeCaptureRecord,
+  resetCaptureRecordsForTests,
+  startCaptureRecord,
+} from "./captureRecords";
+import {
   bindQuestionMarks,
   pruneQuestionMarks,
   removeQuestionMarks,
@@ -139,7 +144,8 @@ interface SuperwhisperState {
   armsById: ArmsById;
   armIdByTargetKey: Record<string, string>;
   lastAutoSentRecording: SuperwhisperAutoSendRecord | null;
-  refreshStatus(bridge: DesktopSuperwhisperBridge, isActive?: () => boolean): Promise<void>;
+  /** Resolves to false when a later read replaced this one. */
+  refreshStatus(bridge: DesktopSuperwhisperBridge, isActive?: () => boolean): Promise<boolean>;
   reconcile: (() => void) | null;
   setStatus(status: SuperwhisperStatus, before?: ArmsById, snapshotStartSeq?: number): void;
   upsertArm(arm: SuperwhisperArmStatus, snapshot?: boolean): void;
@@ -205,11 +211,17 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
           return state;
       }
       const armsById = { ...state.armsById, [arm.armId]: arm };
-      if (currentId !== undefined && currentId !== arm.armId) delete armsById[currentId];
+      if (currentId !== undefined && currentId !== arm.armId) {
+        delete armsById[currentId];
+        removeCaptureRecord(currentId);
+      }
       return { armsById, armIdByTargetKey: { ...state.armIdByTargetKey, [key]: arm.armId } };
     });
     const key = getSuperwhisperTargetKey(arm.target);
-    if (get().armIdByTargetKey[key] === arm.armId) bindQuestionMarks(key, arm.armId);
+    if (get().armIdByTargetKey[key] === arm.armId) {
+      bindQuestionMarks(key, arm.armId);
+      startCaptureRecord(arm);
+    }
   }
 
   return {
@@ -233,9 +245,9 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
       // Only the latest outstanding read needs to compare against intervening events.
       lastLiveEventSeqByArmId.clear();
       const status = await bridge.getStatus();
-      if (latestRead === read && (!isActive || isActive())) {
-        get().setStatus(status, before, snapshotStartSeq);
-      }
+      if (latestRead !== read || (isActive && !isActive())) return false;
+      get().setStatus(status, before, snapshotStartSeq);
+      return true;
     },
     setStatus: (
       { supported, root, activeArms, questionTargets = false },
@@ -332,6 +344,8 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
         return { armsById, armIdByTargetKey };
       });
       removeQuestionMarks(armId);
+      // A desktop that is quitting already reports no captures. The next start tells about it.
+      if (reason !== "missing") removeCaptureRecord(armId);
     },
     reset: () => {
       latestRead = undefined;
@@ -352,6 +366,7 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
         }
       }
       resetQuestionMarksForTests();
+      resetCaptureRecordsForTests();
       get().reset();
       set({ pendingByTarget: {}, lastAutoSentRecording: null });
     },

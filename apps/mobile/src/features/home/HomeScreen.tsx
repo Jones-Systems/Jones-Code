@@ -14,7 +14,7 @@ import { useActiveNewTask } from "../../state/active-new-task";
 import { useMobileWorkstreams } from "../workstreams/useWorkstreams";
 import {
   projectMobileWorkstreamList,
-  mobileWorkstreamMoveDestination,
+  useMobileWorkstreamMove,
 } from "../workstreams/listProjection";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -606,15 +606,11 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
-  const moveWithinWorkstream = (
-    thread: EnvironmentThreadShell,
-    direction: ThreadMoveDestination,
-  ) => {
-    const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
-      : direction;
-    if (target !== null) handleMoveThread(thread, target);
-  };
+  const moveWithinWorkstream = useMobileWorkstreamMove(
+    workstreams.enabled,
+    threadListItems,
+    handleMoveThread,
+  );
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
   );

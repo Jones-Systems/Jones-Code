@@ -161,28 +161,19 @@ it("moves a thread past its present neighbor after the one between them settled"
   );
   const key = (item: EnvironmentThreadShell) => JSON.stringify([item.environmentId, item.id]);
   const reorderable = new Set([environmentId]);
-  const project = (shown: readonly EnvironmentThreadShell[]) =>
-    projectMobileWorkstreamList(
-      buildThreadListRowItems({
-        ...buildThreadListItems({
-          threads: shown,
-          environmentId: null,
-          searchQuery: "",
-          now: "2026-06-02T00:00:00.000Z",
-        }),
-        pendingTasks: [],
-        pinReorderEnvironmentIds: reorderable,
-        activeReorderEnvironmentIds: reorderable,
-      }),
-      {
-        enabled: true,
-        groups: [
-          { key: "group", name: "Group", color: "#123456", threadKeys: new Set(threads.map(key)) },
-        ],
-        collapsedKeys: new Set(),
-        secondaryLabelsByKey: new Map(),
-      },
-    );
+  const threadKeys = new Set(threads.map(key));
+  const groups = [{ key: "group", name: "Group", color: "#123456", threadKeys }];
+  const labels = { collapsedKeys: new Set<string>(), secondaryLabelsByKey: new Map() };
+  const list = { environmentId: null, searchQuery: "", now: "2026-06-02T00:00:00.000Z" };
+  const project = (shown: readonly EnvironmentThreadShell[]) => {
+    const rows = buildThreadListRowItems({
+      ...buildThreadListItems({ ...list, threads: shown }),
+      pendingTasks: [],
+      pinReorderEnvironmentIds: reorderable,
+      activeReorderEnvironmentIds: reorderable,
+    });
+    return projectMobileWorkstreamList(rows, { enabled: true, groups, ...labels });
+  };
   const moveThread = vi.fn();
   function List({ rows }: { rows: readonly ThreadListRowItem[] }) {
     const move = useMobileWorkstreamMove(true, rows, moveThread);

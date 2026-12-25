@@ -1,10 +1,12 @@
 /* oxlint-disable t3code/no-untranslated-copy -- test-only button text */
+import { RouterContextProvider } from "@tanstack/react-router";
 import type { DesktopSuperwhisperBridge } from "@t3tools/contracts/jones/superwhisper";
 import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useState, type ReactNode } from "react";
 import { expect, vi } from "vite-plus/test";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import * as fake from "../../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../../test/render";
 import {
@@ -13,6 +15,7 @@ import {
   path,
   threadWithQuestions,
 } from "../questionAnswer/questionAppFixtures";
+import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { armFixture, bridgeFixture } from "./superwhisperTestFixtures";
 
@@ -119,6 +122,36 @@ function ClickCounter() {
   );
 }
 
+const desktopShell = (superwhisper: DesktopSuperwhisperBridge) =>
+  stubGlobal("desktopBridge", {
+    getLocalEnvironmentEnabled: () => true,
+    getLocalEnvironmentBootstraps: () => [],
+    getWindowZoomFactor: () => 1,
+    onMenuAction: () => () => {},
+    superwhisper,
+  });
+
+/** One run of the whole app, whose desktop connects once the app is up. */
+export async function startApp(
+  threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>],
+  desktop = bridgeFixture({ questionTargets: true }),
+) {
+  await using stack = new AsyncDisposableStack();
+  const { router } = stack.use(await openThreads(threads));
+  stack.use(desktopShell(desktop.bridge));
+  await visible(messages(threads[0]));
+  const recorder = (
+    <AppAtomRegistryProvider>
+      <RouterContextProvider router={router}>
+        <SuperwhisperCoordinator />
+      </RouterContextProvider>
+    </AppAtomRegistryProvider>
+  );
+  stack.use(await render(recorder, { router: false }));
+  const resources = stack.move();
+  return { ...desktop, router, [Symbol.asyncDispose]: () => resources.disposeAsync() };
+}
+
 /** The whole app on the first thread, on a desktop with the recorder. */
 export async function openRecording(
   threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>],
@@ -133,15 +166,7 @@ export async function openRecording(
   stack.defer(() => useSuperwhisperStore.getState().resetForTests());
   const { router } = stack.use(await openThreads(threads));
   // Added once the app is up, since a desktop shell provides far more than the recorder.
-  stack.use(
-    stubGlobal("desktopBridge", {
-      getLocalEnvironmentEnabled: () => true,
-      getLocalEnvironmentBootstraps: () => [],
-      getWindowZoomFactor: () => 1,
-      onMenuAction: () => () => {},
-      superwhisper: { ...bridge, ...(detect ? { detectRecording: detect } : {}) },
-    }),
-  );
+  stack.use(desktopShell({ ...bridge, ...(detect ? { detectRecording: detect } : {}) }));
   await act(() => useSuperwhisperStore.setState({ supported: true, questionTargets: true }));
   await visible(messages(thread));
   const target = (id: string) => ({

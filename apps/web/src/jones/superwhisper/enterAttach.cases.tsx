@@ -2,16 +2,19 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
 import { act } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import * as enter from "./enterAppFixtures";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import { armFixture } from "./superwhisperTestFixtures";
+import { armFixture, deliveryFixture } from "./superwhisperTestFixtures";
 
 const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
-const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, visible } = enter;
+const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, startApp, visible } = enter;
 const blur = () => act(() => (document.activeElement as HTMLElement).blur());
 const choiceOnly = (multiSelect: boolean) =>
   makeQuestion(1, { allowCustomAnswer: false, multiSelect });
@@ -94,10 +97,11 @@ it.each([
     await app.open(second);
     await enter.atResume();
     await enter.expectEnter(app, ["thread", second.id]);
-    // The first thread takes no other capture either.
+    // The first thread takes no other capture either, and says so once it has its recording.
     await app.open(app.thread);
     await onMessages(app);
-    await enter.expectEnter(app, ["thread", second.id]);
+    const notice = /^This thread already has a recording\./;
+    await enter.expectEnter(app, ["thread", second.id], stage === "waits" ? {} : { notice });
   },
 );
 
@@ -193,3 +197,85 @@ it.each<[string, boolean, enter.Go, enter.Go, string[], string?]>([
   await vi.waitFor(() => expect(enter.state()).toEqual({ ...before, shown, notices }));
   expect(detect).toHaveBeenCalledOnce();
 });
+
+/** Superwhisper stays connected through whole runs of the app, which share only its storage. */
+function freshRecorder(): Disposable {
+  const reset = () => useSuperwhisperStore.getState().resetForTests();
+  reset();
+  return { [Symbol.dispose]: reset };
+}
+const dismiss = () => click(button("Dismiss notification"));
+
+it("after a restart, the thread that was waiting says its recording was not attached", async () => {
+  using _recorder = freshRecorder();
+  const [thread, idle] = [newThread(), newThread()];
+  const lost = text(/^Jones Code closed before the transcript arrived\./);
+  {
+    await using _run = await startApp([thread]);
+    await click(button("Consume Superwhisper recording"));
+    await visible(enter.waiting());
+  }
+  // Until it is dismissed, the notice also survives another restart.
+  for (const _restart of [1, 2]) {
+    await using run = await startApp([idle, thread]);
+    await visible(lost);
+    await visible(text("Superwhisper recording not attached"));
+    if (_restart === 1) continue;
+    await click(button(thread.title).last());
+    await visible(enter.messages(thread));
+    expect(run.router.state.location.pathname).toContain(thread.id);
+    await dismiss();
+    await expect.element(lost).not.toBeInTheDocument();
+  }
+  await using _run = await startApp([thread]);
+  await enter.settle();
+  await expect.element(lost).not.toBeInTheDocument();
+});
+
+it.each([
+  ["archived", "Superwhisper recording kept in draft", /^This thread is archived, .* Unarchive it/],
+  [
+    "deleted",
+    "Couldn't send Superwhisper recording",
+    /^This thread was deleted\..*in Superwhisper/,
+  ],
+] as const)(
+  "a transcript for a thread that was %s says where it went",
+  async (removal, title, where) => {
+    using _recorder = freshRecorder();
+    const removed = newThread();
+    const questioned = newThread(single(1));
+    const ref = scopeThreadRef(ENVIRONMENT_ID, removed.id);
+    await using run = await startApp([
+      newThread(),
+      { ...removed, [removal]: true },
+      { ...questioned, [removal]: true },
+    ]);
+    const shared = { environmentId: ENVIRONMENT_ID, label: removed.title };
+    const targets = [
+      { kind: "thread", threadId: removed.id, ...shared },
+      { kind: "question", threadId: questioned.id, requestId: "r", questionId: "q-1", ...shared },
+    ] as const;
+    for (const target of targets) {
+      const delivery = {
+        ...deliveryFixture(target, `${removal}-${target.kind}`),
+        armId: target.kind,
+      };
+      await act(() =>
+        run.emit({ type: "delivery-ready", delivery: { ...delivery, folderId: target.kind } }),
+      );
+      await visible(text(title));
+      await visible(text(where));
+      await visible(text(removed.title));
+      await vi.waitFor(() => expect(run.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
+      run.bridge.acknowledgeDelivery.mockClear();
+      const draft = useComposerDraftStore
+        .getState()
+        .getComposerDraft({ ...ref, threadId: ThreadId.make(target.threadId) });
+      expect(draft?.prompt).toBe(removal === "archived" ? delivery.text : undefined);
+      await dismiss();
+      await expect.element(text(where)).not.toBeInTheDocument();
+    }
+    expect(enter.sent()).toEqual([]);
+  },
+);
