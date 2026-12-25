@@ -1889,7 +1889,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
       NodeFS.writeFileSync(
         NodePath.join(folder, "pre-push"),
         `#!/bin/sh
-{ printf '%s\\n' "$#" "$1" "$2"; git remote; git config core.hooksPath; cut -d' ' -f3; } >> '${seen}'
+{ printf '%s\\n' "$0" "$#" "$1" "$2" "$(pwd)"; env | grep '^GIT_' | sort; git remote; git config core.hooksPath; cat; echo; } >> '${seen}'
 echo "words from the hook"
 [ "$1" ${refuses ? "!=" : "="} origin ]
 `,
@@ -1901,12 +1901,53 @@ echo "words from the hook"
         const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-hook-name");
         expect(attempt.status).toBe(refuses ? "failed" : "published");
         expect(remoteBranchSha(fx.remoteDir, branch) !== null).toBe(!refuses);
-        expect(NodeFS.readFileSync(seen, "utf8")).toBe(
-          `2\norigin\n${url}\norigin\n${own ? `${hooks}\n` : ""}refs/heads/${branch}\n`,
+        const forJones = NodeFS.readFileSync(seen, "utf8");
+        expect(forJones).toContain(`\n2\norigin\n${url}\n`);
+        expect(attempt.failure?.message ?? "words from the hook").toContain("words from the hook");
+
+        // Exactly what the hook gets from an ordinary push of the same commit by name.
+        if (!refuses) runGit(fx.remoteDir, ["update-ref", "-d", `refs/heads/${branch}`]);
+        const sha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+        NodeFS.rmSync(seen);
+        NodeChildProcess.spawnSync(
+          "git",
+          ["--no-pager", "-C", fx.worktreeDir, "push", "origin", `${sha}:refs/heads/${branch}`],
+          { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
         );
+        expect(forJones).toBe(NodeFS.readFileSync(seen, "utf8"));
       }).pipe(Effect.provide(fx.layer));
     },
   );
+
+  it.effect("lets the hook read a snapshot, and keeps the address out of a silent refusal", () => {
+    const fx = setupRepoFixture("feat/hook-snapshot");
+    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
+    const read = NodePath.join(fx.tmpDir, "hook-read");
+    const hook = NodePath.join(fx.repoDir, ".git", "hooks", "pre-push");
+    NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+    NodeFS.writeFileSync(
+      hook,
+      `#!/bin/sh\nread -r _ sha _\ngit show "$sha:app.ts" > '${read}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-hook-wip", "commits_and_wip");
+      const refused = yield* Effect.flip(
+        svc.decideOwnerRequest(requestId, {
+          decision: "push_wip_snapshot",
+          expectedBindingDigest: preflight.bindingDigest,
+        }),
+      );
+      expect(NodeFS.readFileSync(read, "utf8")).toBe("export const v = 'wip';\n");
+      expect(refused.message).toContain("did not allow the push, so nothing was sent.");
+      expect(refused.message).not.toContain(fx.remoteDir);
+      expect((yield* svc.getPeerStatus(fx.peer, requestId)).status).toBe("failed");
+      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
+    }).pipe(Effect.provide(fx.layer));
+  });
 
   it.effect("still warns about other commits when the result could not be saved", () => {
     const branch = "feat/unsaved-warning";
@@ -2658,42 +2699,68 @@ describe("WorktreePublishService remote chosen outside the repository", () => {
     },
   );
 
+  // Each hook refuses a push to origin.
   it.effect.each([
-    { situation: "the server's own settings choose the hook folder", prepared: true },
-    { situation: "the hook cannot be prepared", prepared: false },
-  ])("refuses a push that the owner's hook refuses when $situation", ({ prepared }) => {
-    const branch = "feat/refused-elsewhere";
-    const fx = setupRepoFixture(branch);
-    const hooks = prepared
-      ? NodePath.join(fx.tmpDir, "hooks")
-      : NodePath.join(fx.repoDir, ".git", "hooks");
-    NodeFS.mkdirSync(hooks, { recursive: true });
-    const ran = NodePath.join(fx.tmpDir, "hook-ran");
-    NodeFS.writeFileSync(
-      NodePath.join(hooks, "pre-push"),
-      `#!/bin/sh\ngit config core.hooksPath >> '${ran}'\n[ "$1" != origin ]\n`,
-      { mode: 0o755 },
-    );
-    testFixture.getStore()!.cleanups.push(() => vi.unstubAllEnvs());
+    { situation: "the server's own settings choose the hook folder", sent: false },
+    { situation: "the temporary folder is a relative path", sent: false },
+    { situation: "the temporary folder is missing", sent: false },
+    { situation: "the hook's interpreter is missing", sent: false },
+    { situation: "the hook is not executable", sent: true },
+    { situation: "Git is too old to run the hook", sent: false },
+    { situation: "Git is too old, and there is no hook", sent: true },
+  ] as const)(
+    "lets Git's own rules decide about the hook when $situation",
+    ({ situation, sent }) => {
+      const branch = "feat/refused-elsewhere";
+      const fx = setupRepoFixture(branch);
+      const chosen = situation === "the server's own settings choose the hook folder";
+      const hooks = chosen
+        ? NodePath.join(fx.tmpDir, "hooks")
+        : NodePath.join(fx.repoDir, ".git", "hooks");
+      NodeFS.mkdirSync(hooks, { recursive: true });
+      if (situation !== "Git is too old, and there is no hook") {
+        const shell = situation === "the hook's interpreter is missing" ? "/missing/sh" : "/bin/sh";
+        NodeFS.writeFileSync(NodePath.join(hooks, "pre-push"), `#!${shell}\n[ "$1" != origin ]\n`, {
+          mode: situation === "the hook is not executable" ? 0o644 : 0o755,
+        });
+      }
+      const changeEnvironment = () => {
+        if (chosen) vi.stubEnv("GIT_CONFIG_PARAMETERS", `'core.hooksPath=${hooks}'`);
+        if (situation.startsWith("the temporary folder")) {
+          const folder = NodePath.join(fx.tmpDir, "temporary");
+          const relative = situation === "the temporary folder is a relative path";
+          if (relative) NodeFS.mkdirSync(folder);
+          vi.stubEnv("TMPDIR", relative ? NodePath.relative(process.cwd(), folder) : folder);
+        }
+        if (situation.startsWith("Git is too old")) {
+          const old = NodePath.join(fx.tmpDir, "old-git");
+          const git = NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+          NodeFS.mkdirSync(old);
+          NodeFS.writeFileSync(
+            NodePath.join(old, "git"),
+            `#!/bin/sh
+for last; do :; done
+if [ "$last" = version ]; then echo "git version 2.39.5"; exit; fi
+exec '${git}' "$@"
+`,
+            { mode: 0o755 },
+          );
+          vi.stubEnv("PATH", `${old}:${process.env.PATH}`);
+        }
+      };
+      testFixture.getStore()!.cleanups.push(() => vi.unstubAllEnvs());
 
-    return Effect.gen(function* () {
-      yield* fx.seed;
-      const { failure, status } = yield* attemptBranchPublish(
-        fx,
-        "hand_over",
-        "req-refused-elsewhere",
-        Effect.sync(() =>
-          prepared
-            ? vi.stubEnv("GIT_CONFIG_PARAMETERS", `'core.hooksPath=${hooks}'`)
-            : vi.stubEnv("TMPDIR", NodePath.join(fx.tmpDir, "missing")),
-        ),
-      );
-      expect(failure).not.toBeNull();
-      expect(status).toBe("failed");
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
-      expect(NodeFS.existsSync(ran) && NodeFS.readFileSync(ran, "utf8")).toBe(
-        prepared && `${hooks}\n`,
-      );
-    }).pipe(Effect.provide(fx.layer));
-  });
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const { status } = yield* attemptBranchPublish(
+          fx,
+          "hand_over",
+          "req-refused-elsewhere",
+          Effect.sync(changeEnvironment),
+        );
+        expect(status).toBe(sent ? "published" : "failed");
+        expect(remoteBranchSha(fx.remoteDir, branch) !== null).toBe(sent);
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
 });

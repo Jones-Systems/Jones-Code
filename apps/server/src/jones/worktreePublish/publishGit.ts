@@ -126,8 +126,6 @@ function destinationEnv(remote: string, { url }: PushDestination): NodeJS.Proces
 interface NetworkGitOptions {
   /** What DESTINATION stands for in the arguments. */
   readonly destination?: PushDestination;
-  /** Replaces the owner's hook folder, only with one from withNamedPushHook. */
-  readonly hooksPath?: string;
   readonly alternateObjectDir?: string;
   readonly timeoutMs?: number;
   readonly allowMissing?: boolean;
@@ -164,8 +162,6 @@ function runNetworkGit(
         "--no-optional-locks",
         "-C",
         cwd,
-        // On the command line, because that wins over every setting this server was started with.
-        ...(options.hooksPath === undefined ? [] : ["-c", `core.hooksPath=${options.hooksPath}`]),
         ...args.map((arg) => (arg === DESTINATION ? remote : arg)),
       ],
       {
@@ -192,59 +188,79 @@ function runNetworkGit(
   });
 }
 
-const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+/** The first Git whose `hook run` can hand a hook its input. */
+const HOOK_INPUT_VERSION = [2, 40] as const;
 
 /**
- * The owner's pre-push hook can decide by remote name, and a pinned push uses a made-up one. This
- * gives `push` a hook folder whose pre-push runs the owner's hook with the configured name and
- * without the settings of the pinned push. Undefined when the owner has no hook that Git would run.
+ * Runs the pre-push hook with the remote's own name, because a pinned push uses a made-up one. Any
+ * failure stops the publication, so no problem can skip the hook. True when Git did this: the push
+ * must not run the hook again. A Git too old for it publishes only a checkout without a hook.
  */
-async function withNamedPushHook<A>(
-  root: string,
-  remoteName: string,
-  push: (hooksPath: string | undefined) => Promise<A>,
-): Promise<A> {
-  const { stdout } = await runNetworkGit(root, ["rev-parse", "--git-path", "hooks/pre-push"]);
-  // Used as Git gives it, relative to the checkout: tidying the path could lead past a link.
-  const hook = stdout.replace(/\r?\n$/, "");
-  const runnable = await NodeFSP.access(
-    NodePath.isAbsolute(hook) ? hook : `${root}/${hook}`,
-    NodeFSP.constants.X_OK,
-  ).then(
-    () => true,
-    () => false,
-  );
-  if (!runnable) return push(undefined);
-  const restored = ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"].map((name) => {
-    const value = process.env[name];
-    return value === undefined ? `unset ${name}` : `export ${name}=${shellQuote(value)}`;
-  });
+async function runPushHook(
+  commit: ReviewedCommit,
+  alternateObjectDir: string | undefined,
+): Promise<boolean> {
+  const { root, destination, sha, fullRef, expectedTip } = commit;
+  const refuse = (message: string): never => {
+    throw new WorktreePublishGitError("git_command_failed", message);
+  };
+  const version = /(\d+)\.(\d+)/.exec((await runNetworkGit(root, ["version"])).stdout);
+  const [major, minor] = [Number(version?.[1] ?? 0), Number(version?.[2] ?? 0)];
+  if (
+    major < HOOK_INPUT_VERSION[0] ||
+    (major === HOOK_INPUT_VERSION[0] && minor < HOOK_INPUT_VERSION[1])
+  ) {
+    const { stdout } = await runNetworkGit(root, ["rev-parse", "--git-path", "hooks/pre-push"]);
+    const hook = stdout.replace(/\r?\n$/, "");
+    await NodeFSP.access(
+      NodePath.isAbsolute(hook) ? hook : `${root}/${hook}`,
+      NodeFSP.constants.X_OK,
+    ).then(
+      () =>
+        refuse(
+          `This checkout has a pre-push hook, which needs Git ${HOOK_INPUT_VERSION.join(".")} or later here. Nothing was sent.`,
+        ),
+      () => undefined,
+    );
+    return false;
+  }
+  const unprepared = "This checkout's pre-push hook could not be prepared, so nothing was sent.";
   let folder: string | undefined;
   try {
-    try {
-      folder = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-publish-hook-"));
-      const wrapper = NodePath.join(folder, "pre-push");
-      await NodeFSP.writeFile(
-        wrapper,
-        [
-          "#!/bin/sh",
-          "shift",
-          ...restored,
-          // Standard output carries Git's report, which a hook's own words would hide.
-          `exec ${shellQuote(hook)} ${shellQuote(remoteName)} "$@" >&2`,
-          "",
-        ].join("\n"),
-        { mode: 0o700 },
+    // Absolute, because Git reads the path from the checkout and not from this server's folder.
+    folder = await NodeFSP.mkdtemp(
+      NodePath.join(NodePath.resolve(NodeOS.tmpdir()), "jones-publish-hook-"),
+    ).catch(() => refuse(unprepared));
+    const input = NodePath.join(folder, "input");
+    // One line per branch, as gitHooks(5) describes it.
+    await NodeFSP.writeFile(
+      input,
+      `${sha} ${sha} ${fullRef} ${expectedTip ?? "0".repeat(sha.length)}\n`,
+    ).catch(() => refuse(unprepared));
+    await runNetworkGit(
+      root,
+      [
+        "hook",
+        "run",
+        "--ignore-missing",
+        `--to-stdin=${input}`,
+        "pre-push",
+        "--",
+        destination.remoteName,
+        destination.url,
+      ],
+      alternateObjectDir === undefined ? {} : { alternateObjectDir },
+    ).catch((cause: WorktreePublishGitError) => {
+      // Never the error's own message: without output it is the whole command, address included.
+      const said = (cause.exit?.stderr ?? "")
+        .replaceAll(destination.url, destination.remoteDisplay)
+        .trim()
+        .slice(0, 300);
+      return refuse(
+        `This checkout's pre-push hook did not allow the push, so nothing was sent${said === "" ? "." : `: ${said}`}`,
       );
-      // Git skips a hook it cannot run, for example in a temporary folder that forbids programs.
-      await NodeFSP.access(wrapper, NodeFSP.constants.X_OK);
-    } catch {
-      throw new WorktreePublishGitError(
-        "git_command_failed",
-        "This checkout's pre-push hook could not be prepared, so nothing was sent.",
-      );
-    }
-    return await push(folder);
+    });
+    return true;
   } finally {
     if (folder !== undefined) {
       await NodeFSP.rm(folder, { recursive: true, force: true }).catch(() => undefined);
@@ -1200,8 +1216,7 @@ const NEVER_CONNECTED =
  */
 const pushWasRefused = (failure: WorktreePublishGitError, fullRef: string) =>
   /^!\t.*\t\[(?:remote )?rejected\]/.test(pushReport(failure, fullRef) ?? "") ||
-  (failure.exit?.stdout === "" &&
-    (failure.exit.code === 1 || NEVER_CONNECTED.test(failure.exit.stderr)));
+  (failure.exit?.stdout === "" && NEVER_CONNECTED.test(failure.exit.stderr));
 
 /**
  * Sends one commit to one branch, once, and returns when a read shows it there. The push carries
@@ -1237,28 +1252,24 @@ async function sendCommit(
       "Another branch of the remote changed, so more commits would be sent than the review showed. Refresh and review again.",
     );
   }
-  const failure = await withNamedPushHook(root, destination.remoteName, (hooksPath) =>
-    runNetworkGit(
-      root,
-      [
-        "push",
-        "--porcelain",
-        "--no-follow-tags",
-        "--no-recurse-submodules",
-        `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
-        "--",
-        DESTINATION,
-        `${sha}:${fullRef}`,
-      ],
-      {
-        destination,
-        ...(hooksPath === undefined ? {} : { hooksPath }),
-        ...(alternateObjectDir === undefined ? {} : { alternateObjectDir }),
-      },
-    ).then(
-      () => null,
-      (cause: WorktreePublishGitError) => cause,
-    ),
+  const hookRan = await runPushHook(commit, alternateObjectDir);
+  const failure = await runNetworkGit(
+    root,
+    [
+      "push",
+      ...(hookRan ? ["--no-verify"] : []),
+      "--porcelain",
+      "--no-follow-tags",
+      "--no-recurse-submodules",
+      `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
+      "--",
+      DESTINATION,
+      `${sha}:${fullRef}`,
+    ],
+    { destination, ...(alternateObjectDir === undefined ? {} : { alternateObjectDir }) },
+  ).then(
+    () => null,
+    (cause: WorktreePublishGitError) => cause,
   );
   // This read can prove that the commit arrived, but not that it never will.
   const sent = await readSentCommit(git, commit).catch(() => null);
