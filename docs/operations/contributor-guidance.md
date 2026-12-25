@@ -753,6 +753,9 @@ and the native jobs. All of these must hold, or main runs full qualification:
 - a pull request run that selected only part of the Linux suites replays only
   when its base commit passed `Check` on main.
 
+A run that selected every suite needs no qualified base, but it may have tested
+only some packages, so main still runs the affected-package batch in Test.
+
 `linux_changes` reports the decision as `main_tree_replay` and logs the pull
 request, run and tree. `Check` accepts a skipped full suite on a push only when
 that output is `true`; any other event, or an unclear value, fails. A
