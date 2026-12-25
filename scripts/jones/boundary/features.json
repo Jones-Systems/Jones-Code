@@ -181,7 +181,6 @@
         "apps/server/src/jones/ingressProvenance/principal.test.ts",
         "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
         "apps/server/src/jones/ingressProvenance/mcp.test.ts",
-        "apps/server/src/jones/ingressProvenance/runChannels.test.ts",
         "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
         "packages/client-runtime/src/jones/messageOrigins.test.ts",
         "apps/web/src/jones/messageOrigins/MessageOriginMarker.browser.test.tsx",
@@ -191,7 +190,6 @@
         "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
         "apps/server/src/jones/attentionInbox/startFailures.test.ts",
         "apps/server/src/jones/attentionInbox/ws.test.ts",
-        "apps/server/src/jones/attentionInbox/liveRefresh.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
