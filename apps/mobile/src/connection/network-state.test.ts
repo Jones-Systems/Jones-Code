@@ -34,39 +34,18 @@ function makeDeferredRead(): DeferredRead {
   return { promise, resolve, reject };
 }
 
-function makeListeners<A>() {
-  const active = new Set<(value: A) => void>();
-  const listeners = {
-    active,
-    added: 0,
-    removed: 0,
-    emit: (value: A) => {
-      for (const listener of Array.from(active)) listener(value);
-    },
-    subscribe: (listener: (value: A) => void) => {
-      listeners.added += 1;
-      active.add(listener);
-      let removed = false;
-      return {
-        remove: () => {
-          if (removed) return;
-          removed = true;
-          listeners.removed += 1;
-          active.delete(listener);
-        },
-      };
-    },
-  };
-  return listeners;
-}
-
 function makeFakeNetworkAdapter() {
   const reads: Array<DeferredRead> = [];
   let readCalls = 0;
   let nextSyncError: Error | null = null;
 
-  const network = makeListeners<Network.NetworkState>();
-  const appState = makeListeners<AppStateStatus>();
+  const networkListeners = new Set<(state: Network.NetworkState) => void>();
+  let networkSubscriptionsAdded = 0;
+  let networkSubscriptionsRemoved = 0;
+
+  const appStateListeners = new Set<(state: AppStateStatus) => void>();
+  let appStateSubscriptionsAdded = 0;
+  let appStateSubscriptionsRemoved = 0;
 
   const adapter: MobileNetworkAdapter = {
     getNetworkState: () => {
@@ -80,8 +59,32 @@ function makeFakeNetworkAdapter() {
       reads.push(deferred);
       return deferred.promise;
     },
-    addNetworkStateListener: network.subscribe,
-    addAppStateListener: appState.subscribe,
+    addNetworkStateListener: (listener) => {
+      networkSubscriptionsAdded += 1;
+      networkListeners.add(listener);
+      let removed = false;
+      return {
+        remove: () => {
+          if (removed) return;
+          removed = true;
+          networkSubscriptionsRemoved += 1;
+          networkListeners.delete(listener);
+        },
+      };
+    },
+    addAppStateListener: (listener) => {
+      appStateSubscriptionsAdded += 1;
+      appStateListeners.add(listener);
+      let removed = false;
+      return {
+        remove: () => {
+          if (removed) return;
+          removed = true;
+          appStateSubscriptionsRemoved += 1;
+          appStateListeners.delete(listener);
+        },
+      };
+    },
   };
 
   return {
@@ -91,40 +94,38 @@ function makeFakeNetworkAdapter() {
       return readCalls;
     },
     get activeNetworkListeners() {
-      return network.active.size;
+      return networkListeners.size;
     },
     get networkSubscriptionsAdded() {
-      return network.added;
+      return networkSubscriptionsAdded;
     },
     get networkSubscriptionsRemoved() {
-      return network.removed;
+      return networkSubscriptionsRemoved;
     },
     get activeAppStateListeners() {
-      return appState.active.size;
+      return appStateListeners.size;
     },
     get appStateSubscriptionsAdded() {
-      return appState.added;
+      return appStateSubscriptionsAdded;
     },
     get appStateSubscriptionsRemoved() {
-      return appState.removed;
+      return appStateSubscriptionsRemoved;
     },
     throwSynchronouslyOnNextRead(error: Error) {
       nextSyncError = error;
     },
-    emitNetworkState: network.emit,
-    emitAppState: appState.emit,
+    emitNetworkState(state: Network.NetworkState) {
+      for (const listener of Array.from(networkListeners)) {
+        listener(state);
+      }
+    },
+    emitAppState(state: AppStateStatus) {
+      for (const listener of Array.from(appStateListeners)) {
+        listener(state);
+      }
+    },
   };
 }
-
-const setup = Effect.gen(function* () {
-  const fake = makeFakeNetworkAdapter();
-  const mobileNetwork = createMobileNetworkState(fake.adapter);
-  const connectivity = yield* Connectivity.Connectivity.pipe(
-    Effect.provide(mobileNetwork.layerConnectivity),
-  );
-  const forkStatus = connectivity.status.pipe(Effect.forkChild({ startImmediately: true }));
-  return { fake, mobileNetwork, connectivity, forkStatus };
-});
 
 function collectStream<A>(stream: Stream.Stream<A>) {
   return Effect.gen(function* () {
@@ -144,21 +145,32 @@ function collectStream<A>(stream: Stream.Stream<A>) {
 describe("createMobileNetworkState", () => {
   it.effect("coalesces simultaneous status reads and fetches fresh state after settle", () =>
     Effect.gen(function* () {
-      const { fake, forkStatus } = yield* setup;
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
 
-      const singleFiber = yield* forkStatus;
+      const connectivity = yield* Connectivity.Connectivity.pipe(
+        Effect.provide(mobileNetwork.layerConnectivity),
+      );
+
+      const singleFiber = yield* connectivity.status.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
       expect(fake.readCalls).toBe(1);
       fake.reads[0]!.resolve({ isConnected: true, type: WIFI });
       expect(yield* Fiber.join(singleFiber)).toBe("online");
 
-      const batchFibers = yield* Effect.forEach(Array.from({ length: 12 }), () => forkStatus);
+      const batchFibers = yield* Effect.forEach(Array.from({ length: 12 }), () =>
+        connectivity.status.pipe(Effect.forkChild({ startImmediately: true })),
+      );
       expect(fake.readCalls).toBe(2);
       fake.reads[1]!.resolve({ isConnected: false, type: NONE });
       expect(yield* Effect.forEach(batchFibers, Fiber.join)).toEqual(
         Array.from({ length: 12 }, () => "offline" as const),
       );
 
-      const afterSettleFiber = yield* forkStatus;
+      const afterSettleFiber = yield* connectivity.status.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
       expect(fake.readCalls).toBe(3);
       fake.reads[2]!.resolve({ isConnected: true, type: CELLULAR });
       expect(yield* Fiber.join(afterSettleFiber)).toBe("online");
@@ -168,16 +180,25 @@ describe("createMobileNetworkState", () => {
 
   it.effect("recovers cleanly after async rejection and synchronous throw", () =>
     Effect.gen(function* () {
-      const { fake, connectivity, forkStatus } = yield* setup;
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
 
-      const failedFibers = yield* Effect.forEach(Array.from({ length: 6 }), () => forkStatus);
+      const connectivity = yield* Connectivity.Connectivity.pipe(
+        Effect.provide(mobileNetwork.layerConnectivity),
+      );
+
+      const failedFibers = yield* Effect.forEach(Array.from({ length: 6 }), () =>
+        connectivity.status.pipe(Effect.forkChild({ startImmediately: true })),
+      );
       expect(fake.readCalls).toBe(1);
       fake.reads[0]!.reject(new Error("native path monitor timeout"));
       expect(yield* Effect.forEach(failedFibers, Fiber.join)).toEqual(
         Array.from({ length: 6 }, () => "unknown" as const),
       );
 
-      const recoveredFiber = yield* forkStatus;
+      const recoveredFiber = yield* connectivity.status.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
       expect(fake.readCalls).toBe(2);
       fake.reads[1]!.resolve({ isConnected: true, type: WIFI });
       expect(yield* Fiber.join(recoveredFiber)).toBe("online");
@@ -186,7 +207,9 @@ describe("createMobileNetworkState", () => {
       expect(yield* connectivity.status).toBe("unknown");
       expect(fake.readCalls).toBe(3);
 
-      const afterSyncThrowFiber = yield* forkStatus;
+      const afterSyncThrowFiber = yield* connectivity.status.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
       expect(fake.readCalls).toBe(4);
       fake.reads[2]!.resolve({ isConnected: false, type: NONE });
       expect(yield* Fiber.join(afterSyncThrowFiber)).toBe("offline");
@@ -198,7 +221,12 @@ describe("createMobileNetworkState", () => {
     "shares one native read across 14 foreground subscribers and 12 status reads on warm resume",
     () =>
       Effect.gen(function* () {
-        const { fake, connectivity, forkStatus } = yield* setup;
+        const fake = makeFakeNetworkAdapter();
+        const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+        const connectivity = yield* Connectivity.Connectivity.pipe(
+          Effect.provide(mobileNetwork.layerConnectivity),
+        );
 
         const subscribers = yield* Effect.forEach(Array.from({ length: 14 }), () =>
           collectStream(connectivity.changes),
@@ -209,7 +237,9 @@ describe("createMobileNetworkState", () => {
         expect(fake.readCalls).toBe(0);
 
         fake.emitAppState("active");
-        const statusFibers = yield* Effect.forEach(Array.from({ length: 12 }), () => forkStatus);
+        const statusFibers = yield* Effect.forEach(Array.from({ length: 12 }), () =>
+          connectivity.status.pipe(Effect.forkChild({ startImmediately: true })),
+        );
 
         expect(fake.readCalls).toBe(1);
 
@@ -223,12 +253,14 @@ describe("createMobileNetworkState", () => {
 
         // Also coalesce when status reads start before the foreground listener runs.
         fake.emitAppState("background");
-        const laterFibers = yield* Effect.forEach(Array.from({ length: 12 }), () => forkStatus);
+        const reverseStatusFibers = yield* Effect.forEach(Array.from({ length: 12 }), () =>
+          connectivity.status.pipe(Effect.forkChild({ startImmediately: true })),
+        );
         fake.emitAppState("active");
         expect(fake.readCalls).toBe(2);
 
         fake.reads[1]!.resolve({ isConnected: false, type: NONE });
-        expect(yield* Effect.forEach(laterFibers, Fiber.join)).toEqual(
+        expect(yield* Effect.forEach(reverseStatusFibers, Fiber.join)).toEqual(
           Array.from({ length: 12 }, () => "offline" as const),
         );
         expect(
@@ -245,18 +277,27 @@ describe("createMobileNetworkState", () => {
     "lets a newer live network event win over older pending foreground and status reads",
     () =>
       Effect.gen(function* () {
-        const { fake, connectivity, forkStatus } = yield* setup;
+        const fake = makeFakeNetworkAdapter();
+        const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+        const connectivity = yield* Connectivity.Connectivity.pipe(
+          Effect.provide(mobileNetwork.layerConnectivity),
+        );
 
         const subscriber = yield* collectStream(connectivity.changes);
 
         fake.emitAppState("active");
-        const olderStatusFiber = yield* forkStatus;
+        const olderStatusFiber = yield* connectivity.status.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
         expect(fake.readCalls).toBe(1);
 
         fake.emitNetworkState({ isConnected: false, type: NONE });
         expect(yield* Queue.take(subscriber.queue)).toBe("offline");
 
-        const freshStatusFiber = yield* forkStatus;
+        const freshStatusFiber = yield* connectivity.status.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
         expect(fake.readCalls).toBe(2);
 
         fake.reads[0]!.resolve({ isConnected: true, type: WIFI });
@@ -274,7 +315,12 @@ describe("createMobileNetworkState", () => {
 
   it.effect("drops stale pre-background foreground reads when a newer foreground read runs", () =>
     Effect.gen(function* () {
-      const { fake, connectivity } = yield* setup;
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+      const connectivity = yield* Connectivity.Connectivity.pipe(
+        Effect.provide(mobileNetwork.layerConnectivity),
+      );
 
       const subscriber = yield* collectStream(connectivity.changes);
 
@@ -341,7 +387,12 @@ describe("createMobileNetworkState", () => {
     "invalidates pre-background reads for path-only and subscriberless callers without foreground reads",
     () =>
       Effect.gen(function* () {
-        const { fake, mobileNetwork, forkStatus } = yield* setup;
+        const fake = makeFakeNetworkAdapter();
+        const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+        const connectivity = yield* Connectivity.Connectivity.pipe(
+          Effect.provide(mobileNetwork.layerConnectivity),
+        );
 
         const pathSub = yield* collectStream(mobileNetwork.networkPathChanges);
         expect(fake.readCalls).toBe(1);
@@ -353,7 +404,9 @@ describe("createMobileNetworkState", () => {
         fake.emitAppState("active");
         expect(fake.readCalls).toBe(1);
 
-        const foregroundStatusFiber = yield* forkStatus;
+        const foregroundStatusFiber = yield* connectivity.status.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
         expect(fake.readCalls).toBe(2);
         expect(fake.activeAppStateListeners).toBe(1);
 
@@ -374,7 +427,9 @@ describe("createMobileNetworkState", () => {
         expect(fake.activeNetworkListeners).toBe(0);
         expect(fake.activeAppStateListeners).toBe(0);
 
-        const preBackgroundFiber = yield* forkStatus;
+        const preBackgroundFiber = yield* connectivity.status.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
         expect(fake.readCalls).toBe(3);
         expect(fake.activeAppStateListeners).toBe(1);
 
@@ -384,7 +439,9 @@ describe("createMobileNetworkState", () => {
         fake.emitAppState("active");
         expect(fake.readCalls).toBe(3);
 
-        const postForegroundFiber = yield* forkStatus;
+        const postForegroundFiber = yield* connectivity.status.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
         expect(fake.readCalls).toBe(4);
         expect(fake.activeAppStateListeners).toBe(1);
 
@@ -426,7 +483,12 @@ describe("createMobileNetworkState", () => {
 
   it.effect("tears down native listeners as subscribers close and re-attaches cleanly", () =>
     Effect.gen(function* () {
-      const { fake, mobileNetwork, connectivity } = yield* setup;
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+      const connectivity = yield* Connectivity.Connectivity.pipe(
+        Effect.provide(mobileNetwork.layerConnectivity),
+      );
 
       const firstStatus = yield* collectStream(connectivity.changes);
       const secondStatus = yield* collectStream(connectivity.changes);
