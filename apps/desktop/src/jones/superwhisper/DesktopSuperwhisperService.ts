@@ -14,6 +14,7 @@ import {
   type SuperwhisperCancelRequest,
   type SuperwhisperCancelResult,
   type SuperwhisperDeliveryPayload,
+  type SuperwhisperModeProfile,
   type SuperwhisperRecordingCheck,
   type SuperwhisperRootResolution,
   type SuperwhisperSetRootOverrideRequest,
@@ -41,7 +42,10 @@ import {
   readPathStats,
   readRecordingFiles,
   sameFile,
+  sameStatTuple,
+  statTuple,
   trimmedString,
+  type StatTuple,
 } from "./metaParser.ts";
 import {
   delaysImportUntilMs,
@@ -107,6 +111,14 @@ interface RecordingFolder {
   readonly id: string;
   readonly stats: NodeFS.Stats;
   readonly files: Awaited<ReturnType<typeof readRecordingFiles>>;
+  /** Folder stat tuple when before/after lstat stayed unchanged during observation. */
+  readonly folderStat: StatTuple | null;
+}
+interface VerifiedBoundSnapshot {
+  readonly folderStat: StatTuple;
+  readonly metaStat: StatTuple | "missing";
+  readonly wavStat: StatTuple | "missing";
+  readonly files: RecordingFolder["files"];
 }
 interface Binding {
   readonly id: string;
@@ -122,11 +134,31 @@ interface Binding {
   lastMetaSha256: string | null;
   lastWavFingerprint: string;
   stability: { readonly fingerprint: string; readonly sinceMs: number } | null;
+  /** Last stat-verified file snapshot so unchanged 4 Hz polls skip re-reading/hashing. */
+  lastSnapshot: VerifiedBoundSnapshot | null;
 }
 interface RecentFolder extends RecordingActivity, RetryCandidate {
   readonly folder: RecordingFolder;
   /** Jarvis imports nothing before this time because of this recording. */
   readonly delaysImportUntilMs: number;
+}
+interface ModeHintsSnapshot {
+  readonly hints: ReadonlyMap<string, boolean>;
+  readonly version: number;
+}
+interface CachedModeHints {
+  readonly dirStat: StatTuple;
+  readonly files: ReadonlyArray<{ readonly name: string; readonly stat: StatTuple }>;
+  readonly snapshot: ModeHintsSnapshot;
+}
+interface CachedFinishedFolder {
+  readonly folderStat: StatTuple;
+  readonly metaStat: StatTuple;
+  readonly wavStat: StatTuple | "missing";
+  readonly folder: RecordingFolder;
+  readonly modeProfile: SuperwhisperModeProfile;
+  readonly modeHintsVersion: number | null;
+  readonly recentFolder: RecentFolder;
 }
 interface FinishedRecording {
   readonly metaSha256: string;
@@ -146,14 +178,13 @@ interface RetryWait {
   /** Null until Jarvis was going to make one. */
   lastExpectedAtMs: number | null;
   idleSinceMs: number | null;
-  /** Finished folders are not read again. */
-  readonly finishedFolders: Map<string, RecentFolder>;
   retry: Binding | null;
 }
 interface Arm {
   status: SuperwhisperArmStatus;
   readonly root: RecordingRoot;
   readonly modeHints: ReadonlyMap<string, boolean>;
+  readonly modeHintsVersion: number;
   /** When the start timeout began. Null while another capture keeps Superwhisper busy. */
   startClockMs: number | null;
   /** Its last recording failed at once, so the owner starts another right away or not at all. */
@@ -175,6 +206,9 @@ interface Arm {
 
 const ROOT_UNAVAILABLE = "The Superwhisper recordings folder became unavailable.";
 const FOLDER_CLOCK_SKEW_MS = 300_000;
+const MAX_FINISHED_FOLDER_CACHE_ENTRIES = 256;
+const MAX_MODE_HINTS_CACHE_ENTRIES = 16;
+const EMPTY_MODE_HINTS: ModeHintsSnapshot = { hints: new Map(), version: 0 };
 // Scans run four times a second, so a longer gap means the computer slept or the app was stopped.
 const MAX_SCAN_GAP_MS = 5_000;
 const READ_ATTEMPTS = 3;
@@ -260,9 +294,129 @@ async function isEmptyDirectory(directory: string): Promise<boolean> {
   }
 }
 
+class BoundedLruCache<K, V> {
+  private readonly entries = new Map<K, V>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number) {
+    this.maxEntries = maxEntries;
+  }
+
+  get(key: K): V | undefined {
+    const value = this.entries.get(key);
+    if (value === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    return value;
+  }
+
+  set(key: K, value: V): void {
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  delete(key: K): void {
+    this.entries.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
+async function matchesCachedFileStat(
+  filePath: string,
+  expected: StatTuple | "missing",
+): Promise<boolean> {
+  const current = await readPathStats(filePath);
+  if (expected === "missing") return current.kind === "missing";
+  return (
+    current.kind === "ready" && current.stats.isFile() && sameStatTuple(expected, current.stats)
+  );
+}
+
+async function snapshotModeFiles(
+  directory: string,
+): Promise<ReadonlyArray<{ readonly name: string; readonly stat: StatTuple }> | null> {
+  let names: string[];
+  try {
+    names = (await NodeFSP.readdir(directory)).filter((name) => name.endsWith(".json")).sort();
+  } catch {
+    return null;
+  }
+  const results = await Promise.all(
+    names.map(async (name) => {
+      const fileStats = await readPathStats(NodePath.join(directory, name));
+      if (fileStats.kind !== "ready" || !fileStats.stats.isFile()) return null;
+      return { name, stat: statTuple(fileStats.stats) };
+    }),
+  );
+  if (results.some((entry) => entry === null)) return null;
+  return results as ReadonlyArray<{ readonly name: string; readonly stat: StatTuple }>;
+}
+
+function sameModeFiles(
+  left: ReadonlyArray<{ readonly name: string; readonly stat: StatTuple }>,
+  right: ReadonlyArray<{ readonly name: string; readonly stat: StatTuple }>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.name !== b.name || !sameStatTuple(a.stat, b.stat)) return false;
+  }
+  return true;
+}
+
+function buildRecentFolder(
+  folder: RecordingFolder,
+  options: Parameters<typeof assessRecording>[1],
+): RecentFolder | null {
+  const { id, files, stats } = folder;
+  const result = assessRecording(files, options);
+  const phase = recordingPhase(result);
+  if (phase === null) return null;
+  const createdAtMs = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
+  const importHeldUntilMs = delaysImportUntilMs(result, stats.mtimeMs);
+  return {
+    id,
+    folder,
+    phase,
+    createdAtMs,
+    lastWriteAtMs: Math.max(createdAtMs, files.wavStats?.mtimeMs ?? 0, files.metaMtimeMs ?? 0),
+    imported: isImportedRecording(folder),
+    audioMs: files.audioMs,
+    audioBytes: files.wavStats?.size ?? null,
+    finishedAtMs: phase === "finished" || importHeldUntilMs === 0 ? files.metaMtimeMs : null,
+    delaysImportUntilMs: importHeldUntilMs,
+  };
+}
+
+function toVerifiedBoundSnapshot(folder: RecordingFolder): VerifiedBoundSnapshot | null {
+  const { files, folderStat } = folder;
+  if (
+    folderStat === null ||
+    files.bothMissing ||
+    files.hasInvalidRecordingFile ||
+    !files.hasRecordingFiles ||
+    files.kind === "transient" ||
+    files.kind === "invalid"
+  ) {
+    return null;
+  }
+  const metaStat = files.kind === "ready" ? files.metaStat : "missing";
+  if (metaStat === null || files.wavStat === null) return null;
+  return { folderStat, metaStat, wavStat: files.wavStat, files };
+}
+
 type FolderObservation =
   | { readonly kind: "ready"; readonly folder: RecordingFolder }
-  | { readonly kind: "missing" | "invalid" | "transient" | "old" };
+  | { readonly kind: "missing" | "invalid" | "transient" | "old" | "older" | "root-invalid" };
 
 async function observeFolder(
   root: RecordingRoot,
@@ -272,10 +426,15 @@ async function observeFolder(
     readonly newFolder?: boolean;
     readonly provisional?: boolean;
     readonly cutoffMs?: number;
+    readonly minCreatedAtMs?: number;
   },
 ): Promise<FolderObservation> {
   const rootState = await readDirectory(root);
-  if (rootState !== "ready") return { kind: rootState };
+  if (rootState !== "ready") {
+    return {
+      kind: rootState === "invalid" || rootState === "missing" ? "root-invalid" : rootState,
+    };
+  }
   const directory = NodePath.join(root.dir, id);
   const before = await readPathStats(directory);
   if (before.kind !== "ready")
@@ -289,6 +448,10 @@ async function observeFolder(
   const { birthtimeMs, mtimeMs } = before.stats;
   if (options?.cutoffMs !== undefined && Math.max(birthtimeMs, mtimeMs) < options.cutoffMs) {
     return { kind: "old" };
+  }
+  const createdAtMs = birthtimeMs > 0 ? birthtimeMs : mtimeMs;
+  if (options?.minCreatedAtMs !== undefined && createdAtMs < options.minCreatedAtMs) {
+    return { kind: "older" };
   }
   const files = await readRecordingFiles(directory);
   if (
@@ -304,11 +467,82 @@ async function observeFolder(
   if (after.kind !== "ready") return { kind: after.kind === "invalid" ? "transient" : after.kind };
   if (!sameFile(before.stats, after.stats)) return { kind: "invalid" };
   const finalRootState = await readDirectory(root);
-  if (finalRootState !== "ready") return { kind: finalRootState };
-  return { kind: "ready", folder: { id, stats: before.stats, files } };
+  if (finalRootState !== "ready") {
+    return {
+      kind:
+        finalRootState === "invalid" || finalRootState === "missing"
+          ? "root-invalid"
+          : finalRootState,
+    };
+  }
+  const beforeTuple = statTuple(before.stats);
+  const folderStat = sameStatTuple(beforeTuple, after.stats) ? beforeTuple : null;
+  return { kind: "ready", folder: { id, stats: before.stats, files, folderStat } };
 }
 
-function newBinding({ id, stats, files }: RecordingFolder, now: number): Binding {
+async function observeBoundFolder(
+  root: RecordingRoot,
+  binding: Binding,
+  provisional: boolean,
+): Promise<FolderObservation> {
+  const snapshot = binding.lastSnapshot;
+  if (snapshot !== null && !provisional) {
+    const rootState = await readDirectory(root);
+    if (rootState !== "ready") {
+      binding.lastSnapshot = null;
+      return {
+        kind: rootState === "invalid" || rootState === "missing" ? "root-invalid" : rootState,
+      };
+    }
+    const directory = NodePath.join(root.dir, binding.id);
+    const before = await readPathStats(directory);
+    if (before.kind !== "ready") {
+      binding.lastSnapshot = null;
+      return { kind: before.kind === "invalid" ? "transient" : before.kind };
+    }
+    if (!before.stats.isDirectory() || !sameFile(before.stats, binding.stats)) {
+      binding.lastSnapshot = null;
+      return { kind: "invalid" };
+    }
+    if (sameStatTuple(snapshot.folderStat, before.stats)) {
+      const [metaOk, wavOk] = await Promise.all([
+        matchesCachedFileStat(NodePath.join(directory, "meta.json"), snapshot.metaStat),
+        matchesCachedFileStat(NodePath.join(directory, "output.wav"), snapshot.wavStat),
+      ]);
+      if (metaOk && wavOk) {
+        const after = await readPathStats(directory);
+        if (
+          after.kind === "ready" &&
+          after.stats.isDirectory() &&
+          sameStatTuple(snapshot.folderStat, after.stats) &&
+          (await readDirectory(root)) === "ready"
+        ) {
+          return {
+            kind: "ready",
+            folder: {
+              id: binding.id,
+              stats: before.stats,
+              files: snapshot.files,
+              folderStat: snapshot.folderStat,
+            },
+          };
+        }
+      }
+    }
+    binding.lastSnapshot = null;
+  }
+
+  const observed = await observeFolder(root, binding.id, {
+    boundTo: binding.stats,
+    provisional,
+  });
+  binding.lastSnapshot =
+    observed.kind === "ready" ? toVerifiedBoundSnapshot(observed.folder) : null;
+  return observed;
+}
+
+function newBinding(folder: RecordingFolder, now: number): Binding {
+  const { id, stats, files } = folder;
   return {
     id,
     stats,
@@ -321,6 +555,7 @@ function newBinding({ id, stats, files }: RecordingFolder, now: number): Binding
     lastMetaSha256: null,
     lastWavFingerprint: wavFingerprint(null),
     stability: null,
+    lastSnapshot: toVerifiedBoundSnapshot(folder),
   };
 }
 
@@ -412,6 +647,13 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     const pendingDeliveries = new Map<string, SuperwhisperDeliveryPayload>();
     const deliveredKeys = new Set<string>();
     const watchers = new Map<string, { close(): void } | null>();
+    const finishedFolderCache = new BoundedLruCache<string, CachedFinishedFolder>(
+      MAX_FINISHED_FOLDER_CACHE_ENTRIES,
+    );
+    const modeHintsCache = new BoundedLruCache<string, CachedModeHints>(
+      MAX_MODE_HINTS_CACHE_ENTRIES,
+    );
+    let modeHintsVersion = 0;
     let timer: ReturnType<typeof setInterval> | undefined;
     let awakeMs = 0;
     let lastReadMs = nowMonotonicMs();
@@ -641,59 +883,327 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       return now - binding.stability.sinceMs >= stabilityMs;
     }
 
+    const getModeHints = async (recordingsDir: string): Promise<ModeHintsSnapshot> => {
+      const directory = NodePath.resolve(recordingsDir, "..", "modes");
+      const beforeDir = await readPathStats(directory);
+      if (beforeDir.kind !== "ready" || !beforeDir.stats.isDirectory()) {
+        modeHintsCache.delete(directory);
+        return EMPTY_MODE_HINTS;
+      }
+      const beforeDirTuple = statTuple(beforeDir.stats);
+      const beforeFiles = await snapshotModeFiles(directory);
+      const cached = modeHintsCache.get(directory);
+      if (
+        cached !== undefined &&
+        beforeFiles !== null &&
+        sameStatTuple(cached.dirStat, beforeDirTuple) &&
+        sameModeFiles(cached.files, beforeFiles)
+      ) {
+        const afterDir = await readPathStats(directory);
+        if (
+          afterDir.kind === "ready" &&
+          afterDir.stats.isDirectory() &&
+          sameStatTuple(cached.dirStat, afterDir.stats)
+        ) {
+          return cached.snapshot;
+        }
+      }
+
+      modeHintsCache.delete(directory);
+      const hints = await readSuperwhisperModeHints(recordingsDir);
+      const snapshot: ModeHintsSnapshot = { hints, version: ++modeHintsVersion };
+      if (beforeFiles !== null) {
+        const [afterDir, afterFiles] = await Promise.all([
+          readPathStats(directory),
+          snapshotModeFiles(directory),
+        ]);
+        if (
+          afterDir.kind === "ready" &&
+          afterDir.stats.isDirectory() &&
+          sameStatTuple(beforeDirTuple, afterDir.stats) &&
+          afterFiles !== null &&
+          sameModeFiles(beforeFiles, afterFiles)
+        ) {
+          modeHintsCache.set(directory, {
+            dirStat: beforeDirTuple,
+            files: beforeFiles,
+            snapshot,
+          });
+        }
+      }
+      return snapshot;
+    };
+
+    type RecentFolderObservation =
+      | { readonly kind: "ready"; readonly recent: RecentFolder }
+      | { readonly kind: "skip" | "root-invalid" };
+
+    const observeRecentFolder = async (
+      root: RecordingRoot,
+      id: string,
+      options: Parameters<typeof assessRecording>[1],
+      hintsVersion: number | null,
+      bounds: { readonly cutoffMs: number; readonly minCreatedAtMs?: number },
+    ): Promise<RecentFolderObservation> => {
+      const directory = NodePath.join(root.dir, id);
+      const cached = finishedFolderCache.get(directory);
+      if (cached !== undefined) {
+        const rootState = await readDirectory(root);
+        if (rootState === "invalid" || rootState === "missing") {
+          finishedFolderCache.delete(directory);
+          return { kind: "root-invalid" };
+        }
+        if (rootState === "ready") {
+          const before = await readPathStats(directory);
+          if (before.kind === "ready" && before.stats.isDirectory()) {
+            const { birthtimeMs, mtimeMs } = before.stats;
+            if (Math.max(birthtimeMs, mtimeMs) < bounds.cutoffMs) {
+              return { kind: "skip" };
+            }
+            const createdAtMs = birthtimeMs > 0 ? birthtimeMs : mtimeMs;
+            if (bounds.minCreatedAtMs !== undefined && createdAtMs < bounds.minCreatedAtMs) {
+              return { kind: "skip" };
+            }
+            if (sameStatTuple(cached.folderStat, before.stats)) {
+              const [metaOk, wavOk] = await Promise.all([
+                matchesCachedFileStat(NodePath.join(directory, "meta.json"), cached.metaStat),
+                matchesCachedFileStat(NodePath.join(directory, "output.wav"), cached.wavStat),
+              ]);
+              if (metaOk && wavOk) {
+                const after = await readPathStats(directory);
+                const finalRootState = await readDirectory(root);
+                if (finalRootState === "invalid" || finalRootState === "missing") {
+                  finishedFolderCache.delete(directory);
+                  return { kind: "root-invalid" };
+                }
+                if (
+                  finalRootState === "ready" &&
+                  after.kind === "ready" &&
+                  after.stats.isDirectory() &&
+                  sameStatTuple(cached.folderStat, after.stats)
+                ) {
+                  const recent =
+                    cached.modeProfile === options.modeProfile &&
+                    hintsVersion !== null &&
+                    cached.modeHintsVersion === hintsVersion
+                      ? cached.recentFolder
+                      : buildRecentFolder(cached.folder, options);
+                  return recent === null ? { kind: "skip" } : { kind: "ready", recent };
+                }
+              }
+            }
+          }
+        }
+        finishedFolderCache.delete(directory);
+      }
+
+      let observed = await observeFolder(root, id, {
+        newFolder: true,
+        cutoffMs: bounds.cutoffMs,
+        ...(bounds.minCreatedAtMs === undefined ? {} : { minCreatedAtMs: bounds.minCreatedAtMs }),
+      });
+      for (let attempt = 1; observed.kind === "transient" && attempt < READ_ATTEMPTS; attempt++) {
+        observed = await observeFolder(root, id, {
+          newFolder: true,
+          cutoffMs: bounds.cutoffMs,
+          ...(bounds.minCreatedAtMs === undefined ? {} : { minCreatedAtMs: bounds.minCreatedAtMs }),
+        });
+      }
+      if (observed.kind === "root-invalid") return { kind: "root-invalid" };
+      if (observed.kind !== "ready") return { kind: "skip" };
+      const recent = buildRecentFolder(observed.folder, options);
+      if (recent === null) return { kind: "skip" };
+      const { folderStat, files } = observed.folder;
+      if (
+        recent.phase === "finished" &&
+        folderStat !== null &&
+        files.metaStat !== null &&
+        files.metaStat !== "missing" &&
+        files.wavStat !== null
+      ) {
+        finishedFolderCache.set(directory, {
+          folderStat,
+          metaStat: files.metaStat,
+          wavStat: files.wavStat,
+          folder: observed.folder,
+          modeProfile: options.modeProfile,
+          modeHintsVersion: hintsVersion,
+          recentFolder: recent,
+        });
+      }
+      return { kind: "ready", recent };
+    };
+
+    const sortRecentCandidates = Effect.fnUntraced(function* (
+      root: RecordingRoot,
+      recentIds: ReadonlyArray<string>,
+      cutoffMs: number,
+    ) {
+      const candidates: Array<{
+        readonly id: string;
+        readonly upperBoundMs: number;
+        readonly knownCreatedAtMs?: number;
+      }> = [];
+      const nonNumericIds: string[] = [];
+      for (const id of recentIds) {
+        const timestamp = folderTimestampMs(id);
+        if (timestamp !== null) {
+          candidates.push({ id, upperBoundMs: timestamp + FOLDER_CLOCK_SKEW_MS });
+        } else {
+          nonNumericIds.push(id);
+        }
+      }
+      if (nonNumericIds.length > 0) {
+        yield* Effect.forEach(
+          nonNumericIds,
+          Effect.fnUntraced(function* (id: string) {
+            const found = yield* Effect.promise(() => readPathStats(NodePath.join(root.dir, id)));
+            if (found.kind === "transient") {
+              candidates.push({ id, upperBoundMs: Number.POSITIVE_INFINITY });
+              return;
+            }
+            if (found.kind !== "ready" || !found.stats.isDirectory()) return;
+            if (Math.max(found.stats.birthtimeMs, found.stats.mtimeMs) < cutoffMs) return;
+            const knownCreatedAtMs =
+              found.stats.birthtimeMs > 0 ? found.stats.birthtimeMs : undefined;
+            const upperBoundMs = knownCreatedAtMs ?? Number.POSITIVE_INFINITY;
+            candidates.push({
+              id,
+              upperBoundMs,
+              ...(knownCreatedAtMs === undefined ? {} : { knownCreatedAtMs }),
+            });
+          }),
+          { concurrency: 8, discard: true },
+        );
+      }
+      candidates.sort((left, right) =>
+        left.upperBoundMs === right.upperBoundMs
+          ? right.id.localeCompare(left.id)
+          : right.upperBoundMs - left.upperBoundMs,
+      );
+      return candidates;
+    });
+
+    /**
+     * Reads folders needed for `prepareArm`: once a newest non-imported, non-empty recording is
+     * known, strictly older folders can only affect `prepareArm` if they are empty (`bothMissing`),
+     * so checking `lstat` on `meta.json`/`output.wav` skips reading/hashing older finished folders.
+     */
+    const readArmBaselineFolders = Effect.fnUntraced(function* (
+      root: RecordingRoot,
+      ids: ReadonlyArray<string>,
+      options: Parameters<typeof assessRecording>[1],
+      hintsVersion: number | null,
+    ) {
+      const cutoffMs = Date.parse(nowWallIso()) - lookbackMs;
+      const recentIds = ids.filter((id) => !isArchivedFolder(id, cutoffMs));
+      if (recentIds.length === 0) return [] as RecentFolder[];
+      const candidates = yield* sortRecentCandidates(root, recentIds, cutoffMs);
+      const folders: RecentFolder[] = [];
+      let newestNonEmptyMs = Number.NEGATIVE_INFINITY;
+      let index = 0;
+      let batchNumber = 0;
+
+      const isOlderNonEmptyOrOld = async (
+        candidate: (typeof candidates)[number],
+        thresholdMs: number,
+      ): Promise<boolean> => {
+        const directory = NodePath.join(root.dir, candidate.id);
+        let createdAtMs = candidate.knownCreatedAtMs;
+        if (createdAtMs === undefined) {
+          const found = await readPathStats(directory);
+          if (found.kind === "ready" && found.stats.isDirectory()) {
+            if (Math.max(found.stats.birthtimeMs, found.stats.mtimeMs) < cutoffMs) return true;
+            createdAtMs =
+              found.stats.birthtimeMs > 0 ? found.stats.birthtimeMs : found.stats.mtimeMs;
+          } else if (found.kind !== "transient") {
+            return true;
+          }
+        }
+        if (createdAtMs === undefined || createdAtMs >= thresholdMs) return false;
+        const meta = await readPathStats(NodePath.join(directory, "meta.json"));
+        if (meta.kind === "ready") return true;
+        if (meta.kind === "missing") {
+          const wav = await readPathStats(NodePath.join(directory, "output.wav"));
+          if (wav.kind === "ready") return true;
+        }
+        return false;
+      };
+
+      while (index < candidates.length) {
+        const currentThresholdMs = newestNonEmptyMs;
+        if (currentThresholdMs > candidates[index]!.upperBoundMs) {
+          // Every remaining candidate is strictly older than `newestNonEmptyMs`; only empty
+          // (`bothMissing`) folders still matter for `prepareArm`.
+          const remaining = candidates.slice(index);
+          yield* Effect.forEach(
+            remaining,
+            Effect.fnUntraced(function* (candidate) {
+              if (
+                yield* Effect.promise(() => isOlderNonEmptyOrOld(candidate, currentThresholdMs))
+              ) {
+                return;
+              }
+              const outcome = yield* Effect.promise(() =>
+                observeRecentFolder(root, candidate.id, options, hintsVersion, { cutoffMs }),
+              );
+              if (outcome.kind === "ready") folders.push(outcome.recent);
+            }),
+            { concurrency: 8, discard: true },
+          );
+          break;
+        }
+
+        const batchLimit = batchNumber < 2 ? 1 : 4;
+        const batch = candidates.slice(index, index + batchLimit);
+        index += batch.length;
+        batchNumber += 1;
+        const outcomes = yield* Effect.forEach(
+          batch,
+          Effect.fnUntraced(function* (candidate) {
+            if (
+              currentThresholdMs !== Number.NEGATIVE_INFINITY &&
+              (yield* Effect.promise(() => isOlderNonEmptyOrOld(candidate, currentThresholdMs)))
+            ) {
+              return { kind: "skip" as const };
+            }
+            return yield* Effect.promise(() =>
+              observeRecentFolder(root, candidate.id, options, hintsVersion, { cutoffMs }),
+            );
+          }),
+          { concurrency: batch.length },
+        );
+        for (const outcome of outcomes) {
+          if (outcome.kind !== "ready") continue;
+          const folder = outcome.recent;
+          folders.push(folder);
+          if (
+            !folder.imported &&
+            folder.phase !== "empty" &&
+            folder.createdAtMs > newestNonEmptyMs
+          ) {
+            newestNonEmptyMs = folder.createdAtMs;
+          }
+        }
+      }
+      return folders;
+    });
+
     const readRecentFolders = Effect.fnUntraced(function* (
       root: RecordingRoot,
       ids: ReadonlyArray<string>,
       options: Parameters<typeof assessRecording>[1],
-      finishedFolders = new Map<string, RecentFolder>(),
+      hintsVersion: number | null = null,
     ) {
       const cutoffMs = Date.parse(nowWallIso()) - lookbackMs;
       const folders: RecentFolder[] = [];
       yield* Effect.forEach(
         ids.filter((id) => !isArchivedFolder(id, cutoffMs)),
         Effect.fnUntraced(function* (id: string) {
-          const known = finishedFolders.get(id);
-          if (known) {
-            folders.push(known);
-            return;
-          }
-          const observe = Effect.promise(() =>
-            observeFolder(root, id, { newFolder: true, cutoffMs }),
+          const outcome = yield* Effect.promise(() =>
+            observeRecentFolder(root, id, options, hintsVersion, { cutoffMs }),
           );
-          let observed = yield* observe;
-          for (
-            let attempt = 1;
-            observed.kind === "transient" && attempt < READ_ATTEMPTS;
-            attempt++
-          ) {
-            observed = yield* observe;
-          }
-          if (observed.kind !== "ready") return;
-          const { files, stats } = observed.folder;
-          const result = assessRecording(files, options);
-          const phase = recordingPhase(result);
-          if (phase === null) return;
-          const createdAtMs = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
-          const importHeldUntilMs = delaysImportUntilMs(result, stats.mtimeMs);
-          const folder: RecentFolder = {
-            id,
-            folder: observed.folder,
-            phase,
-            createdAtMs,
-            lastWriteAtMs: Math.max(
-              createdAtMs,
-              files.wavStats?.mtimeMs ?? 0,
-              files.metaMtimeMs ?? 0,
-            ),
-            imported: isImportedRecording(observed.folder),
-            audioMs: files.audioMs,
-            audioBytes: files.wavStats?.size ?? null,
-            finishedAtMs:
-              phase === "finished" || importHeldUntilMs === 0 ? files.metaMtimeMs : null,
-            delaysImportUntilMs: importHeldUntilMs,
-          };
-          folders.push(folder);
-          if (phase === "finished") finishedFolders.set(id, folder);
+          if (outcome.kind === "ready") folders.push(outcome.recent);
         }),
         { concurrency: 8, discard: true },
       );
@@ -714,7 +1224,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         arm.root,
         ids,
         { modeProfile: "auto", modeHints: arm.modeHints },
-        wait.finishedFolders,
+        arm.modeHintsVersion,
       );
       const match = findRetry(wait.source, folders);
       if (match === "ambiguous") {
@@ -740,10 +1250,13 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         return;
       }
 
-      const observed = yield* Effect.promise(() =>
-        observeFolder(arm.root, retry.id, { boundTo: retry.stats }),
-      );
-      if (observed.kind === "missing" || observed.kind === "invalid") return yield* sendFirst;
+      const observed = yield* Effect.promise(() => observeBoundFolder(arm.root, retry, false));
+      if (
+        observed.kind === "missing" ||
+        observed.kind === "invalid" ||
+        observed.kind === "root-invalid"
+      )
+        return yield* sendFirst;
       if (observed.kind === "ready") {
         const { files } = observed.folder;
         if (files.wavObserved && files.wavStats?.size !== wait.source.audioBytes) {
@@ -825,10 +1338,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
 
     const scanBound = Effect.fnUntraced(function* (arm: Arm, binding: Binding) {
       const observed = yield* Effect.promise(() =>
-        observeFolder(arm.root, binding.id, {
-          boundTo: binding.stats,
-          provisional: !binding.hasObservedRecordingFiles,
-        }),
+        observeBoundFolder(arm.root, binding, !binding.hasObservedRecordingFiles),
       );
       const now = nowAwakeMs();
       if (observed.kind === "missing" && !binding.hasObservedRecordingFiles) {
@@ -836,7 +1346,11 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         if (emptyMs > STRAY_FOLDER_MS) return yield* expireCancelled(arm);
         return yield* releaseBinding(arm, binding);
       }
-      if (observed.kind === "missing" || observed.kind === "invalid") {
+      if (
+        observed.kind === "missing" ||
+        observed.kind === "invalid" ||
+        observed.kind === "root-invalid"
+      ) {
         return yield* finish(
           arm,
           "held",
@@ -905,7 +1419,6 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 sinceMs: now,
                 lastExpectedAtMs: null,
                 idleSinceMs: null,
-                finishedFolders: new Map(),
                 retry: null,
               };
               return yield* scanRetry(arm, binding, arm.retryWait);
@@ -1077,6 +1590,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         claimedFolders.clear();
         pendingDeliveries.clear();
         deliveredKeys.clear();
+        finishedFolderCache.clear();
+        modeHintsCache.clear();
         syncWatchers();
       }).pipe(Effect.andThen(Effect.promise(() => consumedLedger.flush()))),
     );
@@ -1111,10 +1626,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const root = { dir, stats: stats.stats };
       const ids = yield* Effect.promise(() => listFolders(root));
       if (ids === null) return ROOT_UNAVAILABLE;
-      const modeHints = yield* Effect.promise(() => readSuperwhisperModeHints(dir));
+      const { hints: modeHints, version: modeHintsVersion } = yield* Effect.promise(() =>
+        getModeHints(dir),
+      );
       const armedAtMs = Date.parse(status.armedAt);
       const options = { modeProfile: status.modeProfile, modeHints };
-      const folders = (yield* readRecentFolders(root, ids, options))
+      const folders = (yield* readArmBaselineFolders(root, ids, options, modeHintsVersion))
         .filter(({ imported }) => !imported)
         .map((folder) => {
           // Finished while this arm was being set up, so it was still running when it was pressed.
@@ -1168,7 +1685,16 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           if (isActive(running, wallNow)) beforeImport = { importId: newest.id, id };
         }
       }
-      return { root, modeHints, passed, beforeImport, paused, liveFolder, isElsewhere };
+      return {
+        root,
+        modeHints,
+        modeHintsVersion,
+        passed,
+        beforeImport,
+        paused,
+        liveFolder,
+        isElsewhere,
+      };
     });
 
     // Skips the mutex: an arm can hold it for its whole setup, and this only reads.
@@ -1180,14 +1706,59 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const stats = yield* Effect.promise(() => readPathStats(dir));
       if (stats.kind !== "ready" || !stats.stats.isDirectory()) return none;
       const root = { dir, stats: stats.stats };
-      const modeHints = yield* Effect.promise(() => readSuperwhisperModeHints(dir));
       const ids = (yield* Effect.promise(() => listFolders(root))) ?? [];
-      const folders = yield* readRecentFolders(root, ids, { modeProfile: "auto", modeHints });
       const wallNow = Date.parse(nowWallIso());
-      const newest = newestRecording(
-        folders.filter(({ imported }) => !imported),
-        wallNow,
+      const cutoffMs = wallNow - lookbackMs;
+      const recentIds = ids.filter((id) => !isArchivedFolder(id, cutoffMs));
+      if (recentIds.length === 0) return none;
+
+      const { hints: modeHints, version: modeHintsVersion } = yield* Effect.promise(() =>
+        getModeHints(dir),
       );
+      const options = { modeProfile: "auto" as const, modeHints };
+      const candidates = yield* sortRecentCandidates(root, recentIds, cutoffMs);
+
+      let newest: RecentFolder | null = null;
+      let index = 0;
+      let batchNumber = 0;
+      while (index < candidates.length) {
+        const nextCandidate = candidates[index]!;
+        if (newest !== null && newest.createdAtMs > nextCandidate.upperBoundMs) break;
+        const batchLimit = batchNumber < 2 ? 1 : 4;
+        const batch: Array<{ readonly id: string; readonly upperBoundMs: number }> = [];
+        while (index < candidates.length && batch.length < batchLimit) {
+          const candidate = candidates[index]!;
+          if (newest !== null && newest.createdAtMs > candidate.upperBoundMs) break;
+          batch.push(candidate);
+          index += 1;
+        }
+        if (batch.length === 0) break;
+        batchNumber += 1;
+        const currentNewest: RecentFolder | null = newest;
+        const minCreatedAtMs: number | undefined = currentNewest?.createdAtMs;
+        const observedBatch: ReadonlyArray<RecentFolderObservation> = yield* Effect.forEach(
+          batch,
+          (candidate) =>
+            Effect.promise(() =>
+              observeRecentFolder(root, candidate.id, options, modeHintsVersion, {
+                cutoffMs,
+                ...(minCreatedAtMs === undefined ? {} : { minCreatedAtMs }),
+              }),
+            ),
+          { concurrency: batch.length },
+        );
+        for (const outcome of observedBatch) {
+          if (outcome.kind === "root-invalid") return none;
+          if (outcome.kind !== "ready") continue;
+          const folder = outcome.recent;
+          if (folder.imported) continue;
+          const isStray = folder.phase === "empty" && !isActive(folder, wallNow);
+          if (!isStray && folder.createdAtMs > (newest?.createdAtMs ?? Number.NEGATIVE_INFINITY)) {
+            newest = folder;
+          }
+        }
+      }
+
       if (newest === null || !isActive(newest, wallNow) || isUsedUp(root, newest.folder))
         return none;
       const { files } = newest.folder;
@@ -1260,11 +1831,21 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           return ended;
         }
 
-        const { root, modeHints, passed, beforeImport, paused, liveFolder, isElsewhere } = prepared;
+        const {
+          root,
+          modeHints,
+          modeHintsVersion,
+          passed,
+          beforeImport,
+          paused,
+          liveFolder,
+          isElsewhere,
+        } = prepared;
         const arm: Arm = {
           status,
           root,
           modeHints,
+          modeHintsVersion,
           startClockMs: pressedAtMs,
           failed: false,
           passed,
