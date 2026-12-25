@@ -673,10 +673,10 @@ export function MobileOrchestratorScreen() {
           onNew={() => setPicker(manualPicker ? "manual-project" : "dispatcher-project")}
           onManual={openManualPicker}
           onBack={() => setPicker(manualPicker ? "manual" : "dispatcher")}
-          onCreate={(project, settings) =>
+          onCreate={(project, settings, hostChoosesModel) =>
             void (manualPicker
               ? selection.createManualThread(project, settings)
-              : selection.create(project, settings))
+              : selection.create(project, settings, hostChoosesModel))
           }
           onRetrySelection={
             manualPicker ? selection.retryManualThreadCreation : selection.retrySelection

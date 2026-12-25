@@ -143,6 +143,7 @@ const mocks = vi.hoisted(() => ({
   savePreferences: vi.fn(),
   bindSlot: vi.fn(),
   rotateSlot: vi.fn(),
+  hostChoosesModel: false,
   dispatcherUnavailable: false,
   manualOverride: undefined as Preferences["manualThreadOverride"],
   failoverOrder: undefined as Preferences["dispatcherFailoverOrder"],
@@ -981,6 +982,7 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
         modelSelection: typeof thread.modelSelection;
         runtimeMode: "approval-required";
       },
+      hostChoosesModel: boolean,
     ) => void;
   }) => (
     <button
@@ -988,6 +990,7 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
         onCreate(
           { environmentId: target.environmentId, id: ProjectId.make("project-1") },
           { modelSelection: thread.modelSelection, runtimeMode: "approval-required" },
+          mocks.hostChoosesModel,
         )
       }
     >
@@ -1039,6 +1042,7 @@ beforeEach(() => {
   mocks.savedTarget = target;
   mocks.manualOverride = undefined;
   mocks.failoverOrder = undefined;
+  mocks.hostChoosesModel = false;
   mocks.dispatcherUnavailable = false;
   mocks.bindSlot.mockReset();
   mocks.rotateSlot.mockReset();
@@ -3792,4 +3796,23 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.create.mock.calls[1]).toEqual(mocks.create.mock.calls[0]);
     expect(mocks.savedTarget).toEqual(newTarget);
   });
+
+  it.each([true, false])(
+    "leaves the model to a host with a Dispatcher default: %s",
+    async (hostChoosesModel) => {
+      mocks.hostChoosesModel = hostChoosesModel;
+      mocks.dispatcherSlot = readySlot;
+      mocks.rotateSlot.mockResolvedValue(AsyncResult.success(readySlot));
+      using screen = mountScreen();
+      await act(async () =>
+        button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+      );
+      act(() => button(screen.container, "Start new Dispatcher thread")!.click());
+      await act(async () => button(screen.container, "Create dispatcher")!.click());
+      expect(mocks.rotateSlot).toHaveBeenCalledOnce();
+      const { input } = mocks.rotateSlot.mock.calls[0]![0];
+      expect(input).toMatchObject({ projectId: "project-1", expectedRevision: 1 });
+      expect(input.modelSelection).toEqual(hostChoosesModel ? undefined : thread.modelSelection);
+    },
+  );
 });

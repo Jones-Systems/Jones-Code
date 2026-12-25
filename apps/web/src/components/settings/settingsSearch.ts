@@ -336,6 +336,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "dispatcher-default-model",
+    title: msg("Default Dispatcher model"),
+    to: "/settings/jones-code",
+    searchTerms: [msg("new dispatcher rotation provider account reasoning effort fast speed")],
+    environmentOnly: true,
+  },
+  {
     id: "prompts-default-stage",
     title: "Default prompt view",
     to: "/settings/jones-code",

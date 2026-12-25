@@ -47,6 +47,7 @@ import { OrchestrationEventStore } from "../../persistence/OrchestrationEventSto
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as Dispatcher from "./DispatcherSlotService.ts";
 import { dispatcherDigest, RotationCommit, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
@@ -816,6 +817,214 @@ it.effect("aborts thread creation and slot acceptance when the writer preconditi
     assert.equal((yield* dispatcher.get).binding?.threadId, threadId);
   }).pipe(Effect.provide(layer)),
 );
+
+describe("Dispatcher default model", () => {
+  const otherId = ProviderInstanceId.make("codex_work");
+  const preferred: ModelSelection = {
+    instanceId: otherId,
+    model: "gpt-preferred",
+    options: [
+      { id: "reasoningEffort", value: "high" },
+      { id: "serviceTier", value: "priority" },
+    ],
+  };
+  const provider = (id: ProviderInstanceId, extra: Partial<ServerProvider> = {}) =>
+    ({
+      instanceId: id,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      models: [],
+      ...extra,
+    }) as unknown as ServerProvider;
+  /** The bound Dispatcher runs `selection`; the default lives on the `codex_work` instance. */
+  const withDefault = (
+    dispatcherDefaultModelSelection: ModelSelection | null,
+    catalog: ReadonlyArray<ServerProvider>,
+    orchestrator: Layer.Layer<OrchestratorV2, never, OrchestratorV2> = Layer.effect(
+      OrchestratorV2,
+      OrchestratorV2,
+    ),
+  ) =>
+    Dispatcher.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          faultyReads,
+          faultyFeeds,
+          projectEventFeed,
+          orchestrator,
+          Providers.layer(catalog),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [otherId]: { driver: ProviderDriverKind.make("codex"), enabled: true, config: {} },
+            },
+            dispatcherDefaultModelSelection,
+          }),
+        ),
+      ),
+      Layer.provideMerge(Layer.mergeAll(dependencies, faults)),
+    );
+  const rotatedModel = Effect.fn("test.rotatedModel")(function* (modelSelection?: ModelSelection) {
+    const dispatcher = yield* bindDispatcher(null);
+    // Binding keeps the bound thread's own model.
+    const projections = yield* ProjectionStoreV2;
+    assert.deepEqual((yield* projections.getThread(threadId)).modelSelection, selection);
+    const rotated = yield* dispatcher.rotate({
+      clientRequestId: "rotate-default-model",
+      ...(modelSelection ? { modelSelection } : {}),
+    });
+    return (yield* projections.getThread(rotated.binding!.threadId)).modelSelection;
+  });
+  const both = [provider(instanceId), provider(otherId)];
+
+  it.effect("copies the previous Dispatcher while no default is set", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), selection);
+    }).pipe(Effect.provide(withDefault(null, both))),
+  );
+
+  it.effect("replaces a previous Dispatcher that ran another model", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), preferred);
+    }).pipe(Effect.provide(withDefault(preferred, both))),
+  );
+
+  it.effect("gives way to a model the caller names", () =>
+    Effect.gen(function* () {
+      const named = { ...selection, model: "gpt-named" };
+      assert.deepEqual(yield* rotatedModel(named), named);
+    }).pipe(Effect.provide(withDefault(preferred, both))),
+  );
+
+  it.effect.each<[string, Partial<ServerProvider> | null]>([
+    ["disabled", { enabled: false }],
+    ["signed out", { auth: { status: "unauthenticated" } }],
+    ["missing", null],
+  ])("falls back to the previous Dispatcher's model when its provider is %s", ([, extra]) =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), selection);
+    }).pipe(
+      Effect.provide(
+        withDefault(preferred, [
+          provider(instanceId),
+          ...(extra ? [provider(otherId, extra)] : []),
+        ]),
+      ),
+    ),
+  );
+
+  it.effect("skips a previous Dispatcher on the same unavailable provider", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* rotatedModel(), { instanceId: otherId, model: "gpt-other" });
+    }).pipe(
+      Effect.provide(
+        withDefault({ ...preferred, instanceId }, [
+          provider(instanceId, { enabled: false }),
+          provider(otherId, { models: [{ slug: "gpt-other" }] as never }),
+        ]),
+      ),
+    ),
+  );
+
+  const completeRun = Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const run: OrchestrationV2Run = {
+      id: RunId.make("default-model-completed"),
+      threadId,
+      ordinal: 1,
+      providerInstanceId: instanceId,
+      modelSelection: selection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("default-model-message"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    yield* (yield* EventSinkV2).write({
+      events: [
+        {
+          type: "run.created",
+          id: EventId.make("default-model-run"),
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: run,
+        },
+      ],
+    });
+  });
+  const autoRotatedModel = Effect.gen(function* () {
+    const dispatcher = yield* bindDispatcher(null);
+    yield* completeRun;
+    yield* TestClock.adjust("24 hours");
+    yield* dispatcher.autoRotateIfDue;
+    const { binding } = yield* dispatcher.get;
+    const thread = yield* (yield* ProjectionStoreV2).getThread(binding!.threadId);
+    return { rotated: thread.id !== threadId, model: thread.modelSelection };
+  });
+
+  const signedOut = { auth: { status: "unauthenticated" } } as const;
+  it.effect.each([
+    { name: "uses the default", catalog: both, rotated: true, model: preferred },
+    {
+      name: "needs only the default's provider, not the previous one's",
+      catalog: [provider(instanceId, { enabled: false }), provider(otherId)],
+      rotated: true,
+      model: preferred,
+    },
+    {
+      name: "keeps the previous model when the default's provider is signed out",
+      catalog: [provider(instanceId), provider(otherId, signedOut)],
+      rotated: true,
+      model: selection,
+    },
+    {
+      name: "waits while neither provider is ready",
+      catalog: [provider(instanceId, { enabled: false }), provider(otherId, signedOut)],
+      rotated: false,
+      model: selection,
+    },
+  ])("automatic rotation $name", ({ catalog, rotated, model }) =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* autoRotatedModel, { rotated, model });
+    }).pipe(Effect.provide(withDefault(preferred, catalog))),
+  );
+
+  /** Edits the bound thread's model after the rotation was planned, just before it commits. */
+  const editSourceFirst = Layer.effect(
+    OrchestratorV2,
+    Effect.map(OrchestratorV2, (real) => ({
+      ...real,
+      dispatch: (command: Parameters<typeof real.dispatch>[0]) =>
+        real
+          .dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("edit-source-before-commit"),
+            threadId,
+            modelSelection: { ...selection, model: "gpt-edited" },
+          })
+          .pipe(Effect.andThen(real.dispatch(command))),
+    })),
+  );
+  it.effect("automatic rotation stops when the source thread changes before the commit", () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* bindDispatcher(null);
+      const projections = yield* ProjectionStoreV2;
+      yield* completeRun;
+      yield* TestClock.adjust("24 hours");
+      yield* dispatcher.autoRotateIfDue;
+      const { binding, revision } = yield* dispatcher.get;
+      assert.equal(revision, 1);
+      assert.equal(binding?.threadId, threadId);
+      assert.equal((yield* projections.getThread(threadId)).modelSelection.model, "gpt-edited");
+    }).pipe(Effect.provide(withDefault(preferred, both, editSourceFirst))),
+  );
+});
 
 describe("Dispatcher rotation eligibility", () => {
   const age = 86_400_000;
