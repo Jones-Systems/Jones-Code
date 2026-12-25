@@ -188,6 +188,8 @@ interface HeldWake {
   readonly endedWatch?: ThreadPullRequestWatch;
   readonly wake: Wake;
   readonly reason?: WatchEndReason;
+  /** Jones: runs once the wake is stored. */
+  readonly stored?: () => void;
 }
 
 const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
@@ -572,6 +574,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   const sendOne = (item: HeldWake) =>
     record(item.target, item.next, item.wake, item.endedWatch).pipe(
+      Effect.tap(() => Effect.sync(() => item.stored?.())),
       Effect.tap(() => woke(item.target)),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
       Effect.catchCause((cause) => {
@@ -616,6 +619,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         messageId: MessageId.make(`message:pr-watch:${uuid}`),
       },
     });
+    for (const item of items) item.stored?.();
     yield* Effect.forEach(
       items,
       (item) =>
@@ -1167,6 +1171,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             retryAt: due.retryAt,
             now,
           }),
+          stored: () => rateLimitNotices.told(group.key, watchKey(target)),
         });
       }
     }

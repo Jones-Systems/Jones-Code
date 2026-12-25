@@ -113,6 +113,11 @@ const layerHarness = Layer.suspend(() => {
   ).pipe(Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)));
 });
 
+/** Runs before each command the reactor sends; a failure here is the store refusing the command. */
+type BeforeDispatch = (
+  command: Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>[0],
+) => Effect.Effect<void>;
+
 export interface LoggedLine {
   readonly level: string;
   readonly message: string;
@@ -123,7 +128,10 @@ export interface LoggedLine {
  * Watches on real orchestration state, read by a real reactor from a host the test controls. The
  * reactor is built but not started, so a test can start it in a scope it closes itself.
  */
-const makeHarness = Effect.fnUntraced(function* (host: Partial<Source>) {
+const makeHarness = Effect.fnUntraced(function* (
+  host: Partial<Source>,
+  beforeDispatch: BeforeDispatch,
+) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const at = DateTime.formatIso(DateTime.makeUnsafe(0));
@@ -244,7 +252,13 @@ const makeHarness = Effect.fnUntraced(function* (host: Partial<Source>) {
     changes: () => Effect.succeed(Stream.never),
     withSharedProjectReads: (effect) => effect,
     ...host,
-  });
+  }).pipe(
+    Effect.provideService(Orchestrator.OrchestratorV2, {
+      ...orchestrator,
+      dispatch: (command) =>
+        beforeDispatch(command).pipe(Effect.andThen(orchestrator.dispatch(command))),
+    }),
+  );
   return {
     reactor,
     createThread,
@@ -282,10 +296,11 @@ export type CapturedLogs = ReturnType<typeof captureLogs>;
 export const withWatches = <A, E, R>(
   host: Partial<Source>,
   use: (harness: WatchHarness, logs: CapturedLogs) => Effect.Effect<A, E, R>,
+  beforeDispatch: BeforeDispatch = () => Effect.void,
 ) =>
   Effect.suspend(() => {
     const logs = captureLogs();
-    return makeHarness(host).pipe(
+    return makeHarness(host, beforeDispatch).pipe(
       Effect.flatMap((harness) => use(harness, logs)),
       Effect.scoped,
       Effect.provide(Layer.merge(layerHarness, logs.layer)),

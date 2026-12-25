@@ -35,6 +35,17 @@ const unreachable = new PullRequestOperationError({
   }),
 });
 
+const rateLimited = new PullRequestOperationError({
+  operation: "detail",
+  detail: "rate limited",
+  cause: new PullRequestProviderError({
+    provider: SourceControlProviderKind.make("github"),
+    operation: "detail",
+    reason: "rate-limited",
+    detail: "rate limited",
+  }),
+});
+
 describe("the pull request watch loop on real orchestration state", () => {
   it.effect("keeps sweeping and wakes the thread after a host read is interrupted", () =>
     Effect.suspend(() => {
@@ -290,6 +301,48 @@ describe("the pull request watch loop on real orchestration state", () => {
           }),
       );
     }),
+  );
+
+  it.effect(
+    "tells a thread its watch is delayed even when the first notice could not be stored",
+    () =>
+      Effect.suspend(() => {
+        let paused = false;
+        let refused = 0;
+        return withWatches(
+          {
+            detail: ({ number }) =>
+              Effect.suspend(() =>
+                paused
+                  ? Effect.fail(rateLimited)
+                  : Effect.succeed(pullRequestDetail(number, "pending")),
+              ),
+          },
+          ({ reactor, createThread, watch, linkOf, wakes }) =>
+            Effect.gen(function* () {
+              const thread = yield* createThread("delayed-watch");
+              yield* watch(thread, 1);
+              yield* reactor.start();
+              yield* pass(6);
+              paused = true;
+              yield* pass(60);
+
+              assert.strictEqual(refused, 1);
+              assert.deepEqual(summaries(yield* wakes(thread)), [
+                "#1: watch delayed by host rate limit",
+              ]);
+              assert.isDefined((yield* linkOf(thread, 1))?.watch);
+            }),
+          (command) =>
+            Effect.suspend(() => {
+              if (command.type !== "thread.pull-request-watch.sync" || command.wake === undefined)
+                return Effect.void;
+              if (refused > 0) return Effect.void;
+              refused += 1;
+              return Effect.die(new Error("database is locked"));
+            }),
+        );
+      }),
   );
 
   it.effect("closing the scope stops everything without a restart or a warning", () =>

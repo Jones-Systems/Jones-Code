@@ -43,7 +43,7 @@ export function makeRateLimitNotices(noticeAfterMs = RATE_LIMIT_NOTICE_AFTER_MS)
     resumed(groupKey: string): void {
       pauses.delete(groupKey);
     },
-    /** The watches of a group not yet told about a pause old enough to report; marks them told. */
+    /** The watches of a group not yet told about a pause old enough to report. */
     due(
       groupKey: string,
       watchKeys: ReadonlyArray<string>,
@@ -59,8 +59,11 @@ export function makeRateLimitNotices(noticeAfterMs = RATE_LIMIT_NOTICE_AFTER_MS)
       if (pause === undefined || now - pause.since < noticeAfterMs) return undefined;
       const watches = new Set(watchKeys.filter((key) => !pause.told.has(key)));
       if (watches.size === 0) return undefined;
-      for (const key of watches) pause.told.add(key);
       return { since: pause.since, retryAt: pause.retryAt, watches };
+    },
+    /** Call once the notice is stored; one that failed to store is due again on the next pass. */
+    told(groupKey: string, watchKey: string): void {
+      pauses.get(groupKey)?.told.add(watchKey);
     },
     retain(present: { readonly has: (groupKey: string) => boolean }): void {
       for (const key of pauses.keys()) if (!present.has(key)) pauses.delete(key);
