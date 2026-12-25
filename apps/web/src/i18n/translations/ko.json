@@ -12067,6 +12067,8 @@
   "664d3a8667e7e79a": "Thread position may not have been saved",
   "22eb8a6f89a6141a": "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
   "06cd944b2a06c3e7": "The drop position may not have been saved. Refresh before retrying.",
+  "f91cc4ebe37d678b": "Workstream을 지정했지만 스레드 고정을 해제하지 못했습니다. 다시 해제해 보세요.",
+  "46cb40d9704bd501": "Workstream을 지정했지만 스레드 정리를 취소하지 못했습니다. 다시 취소해 보세요.",
   "14be7655fad5a9c3": ["Completed ", ["completed"], " of ", ["count"], " thread moves"],
   "ac00aa69a55fc1d7": "Check the Workstream and try again for any remaining threads.",
   "04c743e3235073e7": "쓰기 가능한 환경에서 연결된 프로젝트를 여세요.",

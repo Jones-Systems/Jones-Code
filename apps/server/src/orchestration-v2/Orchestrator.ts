@@ -22679,12 +22679,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const limitedRun = { ...childRun, status: outcome };
       const delivered = subagentResultForRun(childProjection, limitedRun);
+      const limitedFailure = latestRootProviderFailure(limitedRun, childProjection.turnItems);
       // A limited child the server resumes itself must not tell its parent to resend.
       const result = {
         ...delivered,
         text: limitedChildResultText({
           text: delivered.text,
-          failure: latestRootProviderFailure(limitedRun, childProjection.turnItems),
+          failure: limitedFailure,
           runId: childRun.id,
           runEndedAtMs: DateTime.toEpochMillis(childRun.completedAt ?? childRun.requestedAt),
           // A cosmetic note must not abort result delivery; without settings, leave the text alone.
@@ -22700,6 +22701,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             parentTask.thread.settledOverride === "settled" ||
             parentTask.thread.archivedAt !== null ||
             parentTask.thread.deletedAt !== null,
+          hasPendingRequest:
+            limitedFailure?.class === "usage_limit" &&
+            (yield* projectionStore.getThreadRecords(childThreadId, ["runtimeRequests"], {
+              runtimeRequestStatuses: ["pending"],
+            })).runtimeRequests.length > 0,
           recovery: childControls.thread.limitRecovery,
         }),
       };

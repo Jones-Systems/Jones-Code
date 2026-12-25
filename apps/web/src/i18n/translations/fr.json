@@ -12879,6 +12879,8 @@
   "664d3a8667e7e79a": "Thread position may not have been saved",
   "22eb8a6f89a6141a": "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
   "06cd944b2a06c3e7": "The drop position may not have been saved. Refresh before retrying.",
+  "f91cc4ebe37d678b": "Workstream attribué, mais le fil n’a pas pu être désépinglé. Réessayez de le désépingler.",
+  "46cb40d9704bd501": "Workstream attribué, mais le fil n’a pas pu être rouvert. Réessayez de le rouvrir.",
   "14be7655fad5a9c3": ["Completed ", ["completed"], " of ", ["count"], " thread moves"],
   "ac00aa69a55fc1d7": "Check the Workstream and try again for any remaining threads.",
   "04c743e3235073e7": "Ouvrez le projet lié dans un environnement accessible en écriture.",
