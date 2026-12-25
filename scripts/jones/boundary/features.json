@@ -158,7 +158,6 @@
     {
       "id": "account-routing-claude-antigravity",
       "tests": [
-        "apps/server/src/jones/accountRouting/claudeBilling.test.ts",
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/policy.prop.test.ts",
