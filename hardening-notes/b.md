@@ -46,3 +46,15 @@ xhigh
 ## Report-only items: none is free (openprs, 25 Dec)
 
 - WEB-2 personalNotifications.tsx: #1993 (lines 202+; #2100 no longer listed). WEB-5 settlementNotifications/controller.ts: #2054. MOB-1 DispatcherFailureRecovery.tsx: #1943 #2087 #2105. MOB-3 MobileOrchestratorScreen.tsx: #1993 #2103. MOB-4 HomeScreen.tsx: #2027 #2105.
+
+# Second round: bounded sweep (PAUSED for the SH-1 cross-check)
+
+Branch `cloud/harden-20261225-jace-jones-code-clients-b-sweep` in /home/user/wt/b, from origin/main 54eda066fb, no changes yet.
+
+Read in full so far: updates/{JonesBuildStatus,ExactSourceUpdateAction,ProductionExactSourceUpdateAction,JonesUpdateControls,JonesSidebarProviderUpdatePill,DesktopBackgroundPreparation,clientUpdateBanner,installedSourceObservation,disclosure,ProviderUpdateNotice,providerUpdateController,useProviderUpdates,providerUpdateNoticeStore,providerRunOutcomes}; installStatus/{execution,executionJournal,connectionHost,webReviewAuthority,useInstallPlan,InstallStatusPoller,bulkUpdates,checkFeedback,Elapsed,InstallStatusPage,InstallStatusSidebar,migrationLimit,MigrationLimitInput,panelUi,production}; client-runtime updates/executor.ts. In part: providerUpdateObservation (1-80), actionJournal (1-420), productionReview.browser.test.
+
+Candidates, NOT proved yet, both in `apps/web/src/jones/updates/JonesUpdateControls.tsx` (free, not in #2105):
+- C1: `run()` calls `showOperationFeedback(result.message, ...)` for an ACCEPTED download or install too, so "Operation <id>: running." / "Request accepted. ..." is drawn as a red alert, first in the status line, until the next request. Messages of a native plan hand-off ("handled") are useful and must stay visible, but not as an error. Test place: productionReview.browser.test.tsx.
+- C2: "Read operation status" says nothing when the read fails: `readUnresolvedJonesExecution` returns silently on "stop" (no read right, timeout, wrong receipt); only a journal or native error reaches the catch. Check in `run()` relies on the silent return, so tell the button only.
+
+Next: entrypoints, actions, services, InstallPlanController, ManualInstallClosure, finishPlan, recoveryReview, InstallStatusPanel; then remoteAdmission, workQueue, ThreadChecklistRow after 200, mobile-nitro Jones parts.

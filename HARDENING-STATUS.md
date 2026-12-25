@@ -52,9 +52,17 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 
 ## In progress
 
-- A: one bounded sweep of client-runtime, shared and contracts parts not read before.
+- SH-1 (medium, found by A, fix ready, waits for B's second check): `packages/shared/src/jones/jonesActions.ts`
+  `observe()` ~850-854. While `main` is ahead and nothing newer than the installed build is ready, every update check
+  reads each older successful run from GitHub again, only to drop it. Replaying the real Linux list: 221 requests for the
+  first check and 112 for each later one; with the fix 113 and 4. Hosts that are not enrolled followers check every
+  4 minutes, the desktop hourly. Patch with test: `hardening-notes/SH-1.patch`. The lead read it: listed runs are already
+  checked as `main` builds before that line, the run is still read before a build is chosen, and the server and desktop
+  keep one client for their lifetime. If it stands it goes to #2119 as one more commit.
 - B: one bounded sweep of web installer/update status, Requests pages, work queue, mobile checklist row, mobile-nitro.
-- Lead: watches CI of #2113, #2114, #2119 and #2123. A further proven fix goes as one extra push to #2119 or #2123, or
-  into the report.
-- Read by the lead with nothing more worth fixing: web usage, fleetUpdates, historyMirror settings and state,
-  worktreePublish settings and api, storageCleanupResults.
+- Lead: watches CI of #2113, #2114, #2119 and #2123.
+- Read with nothing more worth fixing. Lead: web usage, fleetUpdates, historyMirror settings and state, worktreePublish
+  settings and api, storageCleanupResults; `scripts/jones/tsrs` (typecheck wrapper, locks, build info, config inputs),
+  incremental typecheck, `publish-ui-variation.ts`; the free unread files of `packages/shared/src/jones`. A:
+  client-runtime installPlan, updates, designRequests, voice-review and 15 Jones contract files in full.
+- Not read: `scripts/jones/pr-visuals`, about 45 Jones contract files (35 of them read in part).

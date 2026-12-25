@@ -40,3 +40,32 @@ xhigh
 - Strict boundary 0, test budget 0 and 0, whole `packages/client-runtime` suite: 346 files, 3476 passed, 1 skipped (a/final-client-runtime.txt). Lint and format of all changed files clean, typecheck 0.
 
 All five items done. Worktree clean, no background job, nothing pushed.
+
+# Second assignment: one sweep of the unread shared areas (no commit made)
+
+## SH-1 (medium, fix ready, HELD for B): an update check re-reads every older build, every time
+- Where: `packages/shared/src/jones/jonesActions.ts`, `observe()`, between the `listed.head_sha === input.installedSource` skip (line 850) and the run read (line 854).
+- State: no exact target is asked for, main is ahead, and nothing newer than the installed build is ready yet (building, cancelled or failed). The check then walks all listed runs (up to 3 pages of 50). Each older successful run costs one run read, then the remembered ancestry says "behind" and it is dropped. The ancestry is remembered, the run read is not.
+- Who: a service host that is NOT enrolled as a follower (15 s after start, then 4 min after each check ends, `apps/server/src/jones/updates/service.ts:1443-1451`), and the desktop app (hourly, `DesktopUpdates.ts:85`). NOT affected: enrolled followers, they ask for their laptop's exact build (`JonesUpdater.ts:580-586`), so the list is filtered by commit.
+- Measured, real list of the Linux workflow replayed through the client (a/sweep/real.mjs, real-before.txt, real-after.txt): before 221 requests for the first check, 112 for each later one. After: 113, then 4.
+- Estimate, not measured on a host: one real run read took 0.53 s here (one sample), so about 1 min per check and roughly 1,300 requests an hour per service host, against GitHub's 5,000 an hour for a user. The mac workflow lists three event types and was not measured.
+- User sees: "checking" for about a minute instead of seconds, during which the desktop refuses other update actions; with several such hosts on one account, checks that end as rate-limited.
+- Proof: new test "reads no run whose source the installed build already contains" in `jonesActions.test.ts`. Before: 1 failed, 227 passed (a/sweep/actions-before.txt). After: 232 passed in 2 files (a/sweep/actions-after.txt).
+- Patch with test: a/sweep/actions-older-runs.diff, applies on a661da17d2. Checks on the patched tree, then reverted: format, lint, shared typecheck, strict boundary, test caps all 0 (a/sweep/actions-checks.txt).
+- #2105 does not change the file (same fault there). No open PR changes it or its test.
+- For B to attack: (1) a run listed as success whose own page now shows a failure is no longer counted in the check's evidence when it is older than the installed build; (2) the ancestry memory holds 256 pairs, first in first out; a mac with three event types can list more than that; (3) one ancestry request now comes before the run read, so an error there is reported for that step.
+
+## Dropped
+- `validateReceipt` against later launcher results: unconfirmed/unreadable are only codes on an unfinished phase, a later real result is accepted. Its `later` map covers every move the server ledger makes.
+- packetV1 on huge pasted text: 16 MB base64 and 12 MB Markdown, at most 24 ms, no overflow.
+- Stage attempts left by a crash: swept by the desktop. 1000-transaction bound in nativeWriterFence: the helper's retention removes old ones.
+- nativeWriterFence `initializeLease`, lease without witness file: already handled in #1979 and #2105. A hard crash between the two writes may still leave it; read only, not proved. Report only, file is in #1979, #2074, #2105.
+- `linkedSendReceipt.ts` new required `notice`: built on the answering server and only encoded as a tool result, never decoded from a peer or storage.
+- `routingIndex.ts` environmentId is optional. `jarvisStatus.ts`: an unknown delivery code drops only the last delivery, not the status.
+- `authoredContextHandoff.ts` limits (1600, 32): the writer enforces the same limits first.
+- Closed value lists that could only fail on a future value: no such value exists, speculative.
+
+## Read
+- In full: client-runtime installPlan `model`, `stages`, `presentation`, `diagnosticReport`, `progress`; updates `executor`, `installEligibility`, `targetStatus`; designRequests `packetV1`, `route`; `voice-review.ts`. shared `jonesActions`, `jonesActionsStage`, `nativeWriterFence`. contracts: `tolerantDecode`, `ingressProvenance`, `deliveryEvidence`, `providerRuntimeIdentity`, `authoredContextHandoff`, `guardedThreadSettlement`, `activeThreadExpectedPosition`, `devicePresentation`, `installCopies`, `settlementJournal`, `shellDestinationFence`, `sidebarProfiles`, `threadAttention`, `uiVariations`, `userResponseRequest`.
+- In part, only what changed since 2026-11-15: contracts `clientLaunch`, `jonesOperations`, `jonesUpdates`, `linkedThreads`, `queuedSteerBatch`, `remoteAdmissionHttp`, fleetUpdates host and http, `remoteTaskObservation`, `threadContentEvidence`, `threadSelfConfiguration`, `workQueueMetadata`, `workspaceRecreation`, `workspaceRetirement`, `workstreamsPersonal`, `workstreamsPersonalRpc`, `installPlan` (first 330 lines of the change), `environmentHttpGroups`, `organizationMetadata`, and the files added since then (attentionInbox, historyMirror, jonesUpdateDiagnostics, linkedSendReceipt, requestManagement, routingIndex, settingsHealth, superwhisper, threadChecklist and its ordering, workstreamsPersonalHttp, accountRouting, hostStartAdmission, dispatcher, jarvisStatus, repoFreshness, workspaceInspection, remoteAdmissionReview).
+- Not read: every other file in `packages/contracts/src/jones` (for example goalContinuity, progressTripwire, desktopThreadMonitor, fleetCheckpoint, threadWait, slotPool, settlementRestore, threadGoal, taskRoster, taskContinuation, dispatcherRpc, repoFreshnessRpc, threadChecklistRpc), and other `packages/shared/src/jones` files.
