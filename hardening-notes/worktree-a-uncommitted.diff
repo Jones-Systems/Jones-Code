@@ -1,11 +1,12 @@
 diff --git a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
-index 8276a27436..23dac23c93 100644
+index 8276a27436..0b8f520f49 100644
 --- a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
 +++ b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
-@@ -286,6 +286,16 @@ export function DispatcherFailureRecovery(
+@@ -286,6 +286,17 @@ export function DispatcherFailureRecovery(
    );
  }
  
++/** Its run completed and its saved record holds nothing left to show or retry. */
 +function isFinishedRecovery(record: DispatcherRecovery) {
 +  return (
 +    record.terminalStatus === "completed" &&
@@ -19,33 +20,87 @@ index 8276a27436..23dac23c93 100644
  function DispatcherScopeRequests({
    candidates,
    projection,
-@@ -337,7 +347,15 @@ function DispatcherScopeRequests({
+@@ -311,6 +322,11 @@ function DispatcherScopeRequests({
+ }) {
+   const environmentId = receipt?.thread.environmentId;
+   const threadId = receipt?.thread.id;
++  const [cardsWithErrors, setCardsWithErrors] = useState<ReadonlySet<string>>(() => new Set());
++  const keepCard = useCallback(
++    (key: string) => setCardsWithErrors((keys) => (keys.has(key) ? keys : new Set(keys).add(key))),
++    [],
++  );
+   const groups = new Map<string, ReactNode[]>();
+   for (const answer of answers) {
+     groups.set(answerNoticeKey(answer), [
+@@ -337,12 +353,23 @@ function DispatcherScopeRequests({
    for (const record of records) {
      const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
      claimed.add(key);
 -    if (!record.dismissed) {
-+    // A finished request with nothing in view to change it has nothing to draw or restore.
-+    const settled =
++    const recoveryKey = dispatcherRecoveryKey(record);
++    // A finished request draws nothing until loaded work concerns it, such as a later run routing it.
++    const idle =
 +      isFinishedRecovery(record) &&
++      !cardsWithErrors.has(recoveryKey) &&
 +      projection !== undefined &&
 +      projection.thread.id === record.threadId &&
 +      !receiptVisibility(key).showReceipts &&
 +      observeDispatcherRequest(record, projection) === null &&
 +      dispatcherRoutingCalls(record, projection).length === 0;
-+    if (!record.dismissed && !settled) {
++    if (!record.dismissed && !idle) {
        addDispatcher(
          key,
          <DispatcherFailureCard
-@@ -549,6 +567,7 @@ function DispatcherFailureCard({
+-          key={dispatcherRecoveryKey(record)}
++          key={recoveryKey}
+           record={record}
++          onError={keepCard}
+           {...actions}
+           {...receiptVisibility(key)}
+           receipt={receipt}
+@@ -386,9 +413,11 @@ function DispatcherFailureCard({
+   suppressPresentation,
+   answered,
+   showReceipts,
++  onError,
+   ...actions
+ }: RecoveryActions & {
+   readonly record: DispatcherRecovery;
++  readonly onError: (key: string) => void;
+   readonly receipt: DispatcherReceiptProps | undefined;
+   readonly suppressPresentation: boolean;
+   readonly answered: boolean;
+@@ -544,11 +573,13 @@ function DispatcherFailureCard({
+ 
+   // An accepted request can outlive the bounded snapshot window while mobile is away.
+   const checkedHistory = useRef(false);
++  const settled = isFinishedRecovery(record) && attention === undefined;
+   const restoreEarlier = useEffectEvent(checkRouting);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the original accepted message and run after a bounded snapshot
    useEffect(() => {
      if (
        runId ||
-+      isFinishedRecovery(record) ||
++      settled ||
        state.status !== "live" ||
        !state.history.hasMoreHistory ||
        state.history.loading ||
+@@ -557,7 +588,13 @@ function DispatcherFailureCard({
+       return;
+     checkedHistory.current = true;
+     void restoreEarlier();
+-  }, [runId, state.status, state.history.hasMoreHistory, state.history.loading]);
++  }, [runId, settled, state.status, state.history.hasMoreHistory, state.history.loading]);
++
++  const hasError = storageError || historyError || retryError !== null;
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the list keeps a card that shows an error of its own
++  useEffect(() => {
++    if (hasError) onError(key);
++  }, [hasError, key, onError]);
+ 
+   const failureMessage = failure?.message;
+   const failed = failure !== undefined;
 diff --git a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
-index 6e0882437a..36b447f652 100644
+index 6e0882437a..a939da8ee2 100644
 --- a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
 +++ b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
 @@ -28,6 +28,8 @@ import type { StoredPreferencesJson } from "../../persistence/mobile-database";
@@ -162,7 +217,7 @@ index 6e0882437a..36b447f652 100644
    await renderStatus();
  }
  
-@@ -925,4 +972,108 @@ describe("Orchestrator answer and dispatcher status", () => {
+@@ -925,4 +972,113 @@ describe("Orchestrator answer and dispatcher status", () => {
        expect.objectContaining({ ...dispatcher, requestId: "request-id" }),
      );
    });
@@ -243,13 +298,18 @@ index 6e0882437a..36b447f652 100644
 +      await open(finished);
 +      expect(container.textContent).toBe("");
 +      const output = { structuredContent: refusal, isError: true };
-+      projection = {
-+        ...outOfView,
-+        turnItems: [{ ...routedItem, runId: later.id, output: output as never }],
-+      };
++      const turnItems = [{ ...routedItem, runId: later.id, output: output as never }];
++      projection = { ...outOfView, turnItems };
 +      await showRecovery();
 +      expect(container.textContent).toContain("Dispatcher routing blocked");
 +      expect(container.textContent).toContain(offered);
++      // The original run is loaded to save the notice, which then outlives the refusal in view.
++      expect(mocks.loadHistory).toHaveBeenCalledOnce();
++      projection = { ...completed, runs: [...completed.runs, later], turnItems };
++      await showRecovery();
++      projection = outOfView;
++      await showRecovery();
++      expect(container.textContent).toContain("Dispatcher routing blocked");
 +    });
 +
 +    it("keeps a card with an unconfirmed retry or an unsaved result", async () => {

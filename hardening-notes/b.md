@@ -47,7 +47,7 @@ xhigh
 
 - WEB-2 personalNotifications.tsx: #1993 (lines 202+; #2100 no longer listed). WEB-5 settlementNotifications/controller.ts: #2054. MOB-1 DispatcherFailureRecovery.tsx: #1943 #2087 #2105. MOB-3 MobileOrchestratorScreen.tsx: #1993 #2103. MOB-4 HomeScreen.tsx: #2027 #2105.
 
-# Second round: bounded sweep (PAUSED for the SH-1 cross-check)
+# Second round: bounded sweep (FINISHED, one pass)
 
 Branch `cloud/harden-20261225-jace-jones-code-clients-b-sweep` in /home/user/wt/b, from origin/main 54eda066fb, no changes yet.
 
@@ -82,3 +82,11 @@ apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx:133 setDraftText(""
 ThreadChecklistRow.tsx (openChecklist / targetChecklistId near the end of ThreadChecklistRow): when the open checklist is deleted elsewhere the sheet stays open as an empty "Checklist"; targetChecklistId becomes null, so Add sends no checklistId and the item goes to the thread's first checklist, while the sheet goes on saying "No checklist items yet." Proof: same files (M2). Small fix: close the sheet when openChecklistId is not "" and no longer listed.
 
 mobile-nitro: Jones changes read as a diff against the merged upstream commit ba148309d8 (nitro src/jones in full). Nothing else found.
+
+### Dropped after a check
+- UnifiedQueuePage.tsx PromptSourceDiscovery: after a failed re-check the Sources popup still says "Prompt review: Ready", but the page itself says "Recent voice prompts are unavailable." The failure is shown (b/wq/recheck.txt).
+- InstallPlanController.tsx wake(): a background read error stays in the panel after a later good pass, but the desktop requests are typed as never failing; no realistic trigger found.
+- InstallStatusPanel.tsx migration limit draft is tied to the plan revision: by design (a reviewed value never follows another plan).
+
+### Final checks for the three sweep commits (6cfb05f4bd, 2d51a6ef26, 50e201840a)
+remoteAdmission browser tests 12 files / 196 passed (b/ra/browser-after.txt); unit tests of remoteAdmission, installStatus, updates 18 files / 419 passed (b/unit-final.txt); fmt 0, lint 0, web typecheck 0, strict boundary 0, caps 10/0. All 10 files unchanged on main 3f4d686a53 and in #2105; merges cleanly with main, #2105 and the clients web branch.

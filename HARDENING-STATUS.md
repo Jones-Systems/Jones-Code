@@ -64,6 +64,8 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 - Local branch, not pushed yet (patches below hold the same commits): WEB-2 (notice buttons reload the app), WEB-6 (linked
   threads panel redraws), and from the last sweep: accepted update requests shown as errors, an unconfirmed decision that
   never cleared, the next checklist item wiped while one is added. 120 tests in 7 files and the web typecheck pass.
+- Agent B is finished (sweep done, nothing more to fix; not read: most markup of `InstallStatusPanel.tsx` 1300-2895).
+- Combined local branch: format, lint, strict boundary and test caps pass too.
 - MOB-1: agent A applies `doubt-MOB1-variant.diff` after checking it against "Send again" from #2087.
 - New, report only: R-2 `packages/client-runtime/src/jones/remoteAdmission/controller.ts:867` (`denyOlderThan` says nothing
   when a page read fails, #2092). K-2 `apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx:133` (next item wiped
