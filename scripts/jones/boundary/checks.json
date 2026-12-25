@@ -8435,12 +8435,14 @@
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/providerRetirement/RetirementLedger.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/pairingExchange.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/web/src/components/ChatView.browser.test.tsx"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts apps/server/src/jones/orchestration/RestartPreparation.test.ts apps/server/src/jones/orchestration/ControlAdmission.test.ts apps/server/src/jones/providerRetirement/RetirementLedger.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts apps/server/src/jones/persistence/Migrations.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts apps/server/src/jones/orchestration/RestartPreparation.test.ts apps/server/src/jones/orchestration/ControlAdmission.test.ts apps/server/src/jones/providerRetirement/RetirementLedger.test.ts apps/server/src/jones/ingressProvenance/principal.test.ts apps/server/src/jones/pairingExchange.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts apps/server/src/jones/persistence/Migrations.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/components/ChatView.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
