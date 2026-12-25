@@ -1223,6 +1223,14 @@ async function writeScratchCommit(
   return commit;
 }
 
+interface WipSnapshot {
+  readonly fullRef: string;
+  readonly stagedCommit: string;
+  readonly workingCommit: string;
+  readonly omissionCounts: WorktreePublishOmissionCount[];
+  readonly includedUntrackedCount: number;
+}
+
 export async function pushWipSnapshot(input: {
   readonly requestId: string;
   readonly root: string;
@@ -1234,13 +1242,9 @@ export async function pushWipSnapshot(input: {
   readonly pinnedHeadSha: string;
   readonly approvedUntrackedPaths: readonly string[];
   readonly expectedFileStats: ReadonlyMap<string, string>;
-}): Promise<{
-  readonly fullRef: string;
-  readonly stagedCommit: string;
-  readonly workingCommit: string;
-  readonly omissionCounts: WorktreePublishOmissionCount[];
-  readonly includedUntrackedCount: number;
-}> {
+  /** Records the finished snapshot. It is sent only once this has succeeded. */
+  readonly beforePush: (snapshot: WipSnapshot) => Promise<void>;
+}): Promise<WipSnapshot> {
   const controller = new AbortController();
   const git = makeBoundedGit(performance.now() + 120_000, controller.signal, 45_000);
   const fullRef = sanitizeTransferBranchSlug(input.branch, input.requestId);
@@ -1559,6 +1563,15 @@ export async function pushWipSnapshot(input: {
         `Jones WIP snapshot (working tree) from ${input.branch}`,
       );
 
+      const built: WipSnapshot = {
+        fullRef,
+        stagedCommit,
+        workingCommit,
+        omissionCounts: [...omissionMap.entries()].map(([reason, count]) => ({ reason, count })),
+        includedUntrackedCount,
+      };
+      await input.beforePush(built);
+
       // Push workingCommit from source worktree with GIT_ALTERNATE_OBJECT_DIRECTORIES pointing to scratch bare repo.
       // The commit disappears with the scratch repository, so no local reference may record it.
       const pushFailure = await runNetworkGit(
@@ -1578,32 +1591,29 @@ export async function pushWipSnapshot(input: {
         },
       ).then(
         () => null,
-        (failure: unknown) => ({ failure }),
+        (failure: WorktreePublishGitError) => failure,
       );
 
-      // One read decides: a lost answer can hide a stored snapshot. If the read fails too, Git's own
-      // answer to the push stands.
+      // One read decides: a lost answer can hide a stored snapshot. If the read fails too, only
+      // Git's own success can stand.
       const stored = await readRemoteRefOid(input.root, input.destination, fullRef).catch(
         () => undefined,
       );
-      if (stored !== workingCommit && (stored !== undefined || pushFailure !== null)) {
-        if (pushFailure !== null) throw pushFailure.failure;
+      if (stored === workingCommit || (stored === undefined && pushFailure === null)) return built;
+      if (pushFailure === null) {
         throw new WorktreePublishGitError(
           "push_verification_failed",
           `Transfer ref '${fullRef}' did not match expected snapshot commit after push.`,
         );
       }
-
-      const omissionCounts: WorktreePublishOmissionCount[] = [...omissionMap.entries()].map(
-        ([reason, count]) => ({ reason, count }),
-      );
-      return {
-        fullRef,
-        stagedCommit,
-        workingCommit,
-        omissionCounts,
-        includedUntrackedCount,
-      };
+      if (stored === undefined || (stored === null && pushFailure.timedOut)) {
+        throw new WorktreePublishGitError(
+          "push_outcome_unknown",
+          `The snapshot push failed, and the remote could not confirm that nothing arrived: ${pushFailure.message}`,
+          { remoteOutcome: "unknown" },
+        );
+      }
+      throw pushFailure;
     },
   );
 

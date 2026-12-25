@@ -29,10 +29,13 @@ const stringArrayJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const projectIdArrayJson = Schema.fromJsonString(Schema.Array(ProjectId));
 const preflightJson = Schema.fromJsonString(WorktreePublishPreflight);
 // Kept beside the claimed preflight and read only by recovery; clients never see it.
-const claimedDestination = { destinationFingerprint: Schema.optionalKey(Schema.String) };
-const claimedDestinationJson = Schema.fromJsonString(Schema.Struct(claimedDestination));
+const executionEvidence = {
+  destinationFingerprint: Schema.optionalKey(Schema.String),
+  sentSnapshot: Schema.optionalKey(WorktreePublishResult),
+};
+const executionEvidenceJson = Schema.fromJsonString(Schema.Struct(executionEvidence));
 const claimedPreflightJson = Schema.fromJsonString(
-  Schema.Struct({ ...WorktreePublishPreflight.fields, ...claimedDestination }),
+  Schema.Struct({ ...WorktreePublishPreflight.fields, ...executionEvidence }),
 );
 const resultJson = Schema.fromJsonString(WorktreePublishResult);
 
@@ -43,7 +46,7 @@ const encodeProjectIds = Schema.encodeSync(projectIdArrayJson);
 const decodePreflight = Schema.decodeUnknownSync(preflightJson);
 const encodePreflight = Schema.encodeSync(preflightJson);
 const encodeClaimedPreflight = Schema.encodeSync(claimedPreflightJson);
-const decodeClaimedDestination = Schema.decodeUnknownSync(claimedDestinationJson);
+const decodeExecutionEvidence = Schema.decodeUnknownSync(executionEvidenceJson);
 const decodeResult = Schema.decodeUnknownSync(resultJson);
 const encodeResult = Schema.encodeSync(resultJson);
 
@@ -136,6 +139,8 @@ export interface StoredWorktreePublishRequest {
   readonly scratchPath: string | null;
   /** The repository an execution pushes to; null before one starts, and for older executions. */
   readonly destinationFingerprint: string | null;
+  /** The result of a snapshot push, saved right before it is sent; null when none was sent. */
+  readonly sentSnapshot: WorktreePublishResult | null;
 }
 
 function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
@@ -172,16 +177,15 @@ function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
     expiresAt: row.expires_at,
     terminalAt: row.terminal_at,
   };
+  const evidence = row.preflight_json === null ? {} : decodeExecutionEvidence(row.preflight_json);
   return {
     item,
     idempotencyKey: row.idempotency_key,
     requestDigest: row.request_digest,
     policyRevision: row.policy_revision,
     scratchPath: row.scratch_path,
-    destinationFingerprint:
-      row.preflight_json === null
-        ? null
-        : (decodeClaimedDestination(row.preflight_json).destinationFingerprint ?? null),
+    destinationFingerprint: evidence.destinationFingerprint ?? null,
+    sentSnapshot: evidence.sentSnapshot ?? null,
   };
 }
 
@@ -611,6 +615,18 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return outcome;
   });
 
+  const recordSentSnapshot = Effect.fn("WorktreePublishStore.recordSentSnapshot")(
+    function* (input: { readonly requestId: string; readonly result: WorktreePublishResult }) {
+      yield* sql`
+        UPDATE jones_worktree_publish_requests
+        SET preflight_json = json_set(
+          preflight_json, '$.sentSnapshot', json(${encodeResult(input.result)})
+        )
+        WHERE request_id = ${input.requestId} AND status = 'executing'
+      `;
+    },
+  );
+
   const markPublished = Effect.fn("WorktreePublishStore.markPublished")(function* (input: {
     readonly requestId: string;
     readonly result: WorktreePublishResult;
@@ -887,6 +903,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     insertRequest,
     savePreflight,
     claimExecution,
+    recordSentSnapshot,
     markPublished,
     markFailed,
     finalizeFailedExecution,

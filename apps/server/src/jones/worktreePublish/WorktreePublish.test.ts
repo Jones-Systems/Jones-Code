@@ -1696,6 +1696,106 @@ exec sh -c "$command"
     }).pipe(Effect.provide(fx.layer));
   });
 
+  it.effect("recovers a snapshot that arrived just before the server stopped", () => {
+    const fx = setupRepoFixture("feat/snapshot-crash");
+    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-crash", "commits_and_wip");
+      // The outcome cannot be written, as when the server stops right after the push.
+      yield* sql`
+        CREATE TRIGGER test_stop_before_outcome BEFORE UPDATE ON jones_worktree_publish_requests
+        WHEN NEW.status = 'published'
+        BEGIN SELECT RAISE(ABORT, 'injected stop'); END
+      `;
+      const decided = yield* Effect.result(
+        svc.decideOwnerRequest(requestId, {
+          decision: "push_wip_snapshot",
+          expectedBindingDigest: preflight.bindingDigest,
+        }),
+      );
+      expect(decided._tag).toBe("Failure");
+      yield* sql`DROP TRIGGER test_stop_before_outcome`;
+
+      const restoreRemote = takeRemoteOffline(fx);
+      expect((yield* Effect.result(svc.reconcileInterrupted()))._tag).toBe("Failure");
+      expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+      restoreRemote();
+
+      yield* svc.reconcileInterrupted();
+      const recovered = yield* svc.getOwnerRequest(requestId);
+      expect(recovered.status).toBe("published");
+      const { ref, sha, stagedCommit, mode } = recovered.result!;
+      expect(mode).toBe("wip_snapshot");
+      expect(remoteBranchSha(fx.remoteDir, ref.slice("refs/heads/".length))).toBe(sha);
+      expect(runGit(fx.remoteDir, ["rev-parse", `${sha}^`])).toBe(stagedCommit);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect(
+    "keeps a snapshot open when neither the push nor a read says whether it arrived",
+    () => {
+      const fx = setupRepoFixture("feat/snapshot-unknown");
+      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
+      const offline = `${fx.remoteDir}.offline`;
+      // The remote stores the snapshot, then cannot be reached any more.
+      installRemoteHook(fx, "post-receive", `mv '${fx.remoteDir}' '${offline}'\nkill -9 $PPID`);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const { requestId, preflight } = yield* reviewSnapshot(
+          fx,
+          "req-unknown",
+          "commits_and_wip",
+        );
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "push_wip_snapshot",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+
+        NodeFS.renameSync(offline, fx.remoteDir);
+        yield* svc.reconcileInterrupted();
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("published");
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect("fails a snapshot that the server stopped before sending", () => {
+    const fx = setupRepoFixture("feat/snapshot-unsent");
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const store = makeWorktreePublishStore(yield* SqlClient.SqlClient);
+      const { requestId, preflight } = yield* reviewSnapshot(fx, "req-unsent", "commits_and_wip");
+      yield* store.claimExecution({
+        requestId,
+        decision: "push_wip_snapshot",
+        decidedBy: "owner",
+        policyRevision: 0,
+        approvedUntrackedPaths: [],
+        preflight,
+        destinationFingerprint: pushUrlFingerprint(fx.remoteDir),
+        fence: null,
+      });
+      takeRemoteOffline(fx);
+
+      yield* svc.reconcileInterrupted();
+      expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
+        status: "failed",
+        failureCode: "interrupted_during_publish",
+      });
+    }).pipe(Effect.provide(fx.layer));
+  });
+
   it.effect("rejects a snapshot reference that holds another commit after a lost answer", () => {
     const fx = setupRepoFixture("feat/substituted-snapshot");
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");

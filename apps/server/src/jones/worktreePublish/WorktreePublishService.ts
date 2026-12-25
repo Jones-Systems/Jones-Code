@@ -210,6 +210,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const store = makeWorktreePublishStore(sql);
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const executeGate = yield* Semaphore.make(1);
   // Serializes the fence generation transitions that race each other: a holder's
   // release and an owner reclaim's validate-and-reserve step. The generation
@@ -662,7 +663,8 @@ const make = Effect.gen(function* () {
             Effect.tryPromise({
               try: async (): Promise<WorktreePublishResult> => {
                 if (input.decision === "push_wip_snapshot") {
-                  const wip = await pushWipSnapshot({
+                  let result: WorktreePublishResult | undefined;
+                  await pushWipSnapshot({
                     requestId: latest.item.requestId,
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
@@ -672,25 +674,32 @@ const make = Effect.gen(function* () {
                     pinnedHeadSha: preflight.headSha!,
                     approvedUntrackedPaths: validatedUntracked,
                     expectedFileStats: inspection.fileStatFingerprints,
+                    // Recovery needs it when this server stops before the push is recorded.
+                    beforePush: (wip) => {
+                      result = {
+                        repository: destination.repositoryFingerprint,
+                        remoteName: destination.remoteName,
+                        remoteDisplay: destination.remoteDisplay,
+                        ref: wip.fullRef,
+                        branch: preflight.branch!,
+                        sha: wip.workingCommit,
+                        baseCommit: preflight.headSha!,
+                        stagedCommit: wip.stagedCommit,
+                        workingCommit: wip.workingCommit,
+                        mode: "wip_snapshot",
+                        ownership: "origin",
+                        omissionCounts: wip.omissionCounts,
+                        includedUntrackedCount: wip.includedUntrackedCount,
+                        publishedAt,
+                        fenceId: null,
+                        fenceGeneration: null,
+                      };
+                      return runPromise(
+                        store.recordSentSnapshot({ requestId: latest.item.requestId, result }),
+                      );
+                    },
                   });
-                  return {
-                    repository: destination.repositoryFingerprint,
-                    remoteName: destination.remoteName,
-                    remoteDisplay: destination.remoteDisplay,
-                    ref: wip.fullRef,
-                    branch: preflight.branch!,
-                    sha: wip.workingCommit,
-                    baseCommit: preflight.headSha!,
-                    stagedCommit: wip.stagedCommit,
-                    workingCommit: wip.workingCommit,
-                    mode: "wip_snapshot",
-                    ownership: "origin",
-                    omissionCounts: wip.omissionCounts,
-                    includedUntrackedCount: wip.includedUntrackedCount,
-                    publishedAt,
-                    fenceId: null,
-                    fenceGeneration: null,
-                  };
+                  return result!;
                 }
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
@@ -721,24 +730,24 @@ const make = Effect.gen(function* () {
                   fenceGeneration: null,
                 };
               },
-              // An unexpected failure cannot say whether the push was sent.
+              // An unexpected failure cannot say whether a branch was sent. A snapshot push reports
+              // that itself; anything else went wrong before it.
               catch: (cause) =>
                 cause instanceof WorktreePublishGitError
                   ? cause
                   : new WorktreePublishGitError(
                       "git_push_failed",
                       cause instanceof Error ? cause.message : "Git push failed.",
-                      { remoteOutcome: "unknown" },
+                      { remoteOutcome: publishesBranch ? "unknown" : "unchanged" },
                     ),
             }),
           );
 
           if (pushAttempt._tag === "Failure") {
             const gitErr = pushAttempt.failure;
-            // A branch push that may have reached the remote stays executing with its fence,
-            // so restart recovery can read the remote and settle it. A WIP transfer ref has no
-            // such recovery; its failure is settled now.
-            if (publishesBranch && gitErr.remoteOutcome === "unknown") {
+            // A push that may have reached the remote stays executing with its fence, so restart
+            // recovery can read the remote and settle it.
+            if (gitErr.remoteOutcome === "unknown") {
               yield* Effect.logWarning("WorktreePublish push outcome is unknown", {
                 requestId: latest.item.requestId,
                 code: gitErr.code,
@@ -1315,10 +1324,16 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.ignore);
       }
       const fence = yield* store.findFenceByRequestId(requestId).pipe(Effect.mapError(mapSqlError));
-      // Reconcile clean branch push if remote already has the pinned commit
+      const { sentSnapshot } = stored;
+      // An execution records its destination first and a snapshot right before sending it.
+      const sentNothing =
+        stored.item.decision === "push_wip_snapshot" &&
+        stored.destinationFingerprint !== null &&
+        sentSnapshot === null;
+      // Settle the push if the remote already has the branch's pinned commit or the snapshot.
       const pf = stored.item.preflight;
       if (
-        (stored.item.decision === "push_branch" || stored.item.decision === "hand_over") &&
+        !sentNothing &&
         pf !== null &&
         pf.remoteName !== null &&
         pf.branch !== null &&
@@ -1340,14 +1355,20 @@ const make = Effect.gen(function* () {
             root: resolved.checkout.root,
             remoteName: pf.remoteName!,
             destinationFingerprint: stored.destinationFingerprint,
-            fullRef: `refs/heads/${pf.branch!}`,
-            expectedSha: pf.headSha!,
+            fullRef: sentSnapshot?.ref ?? `refs/heads/${pf.branch!}`,
+            expectedSha: sentSnapshot?.sha ?? pf.headSha!,
           }),
         );
         if (remote === "unknown") {
           return yield* remoteUnknown(
             "the remote branch could not be read, or nothing proves the remote still pushes where it did.",
           );
+        }
+        if (remote === "matches" && sentSnapshot !== null) {
+          yield* store
+            .markPublished({ requestId, result: sentSnapshot })
+            .pipe(Effect.mapError(mapSqlError));
+          return;
         }
         if (remote === "matches") {
           // A takeover counts as transferred only with its own fence verifiably held at
@@ -1409,8 +1430,8 @@ const make = Effect.gen(function* () {
           return;
         }
       }
-      // The remote is readable and lacks the pinned commit, or the request did not push a
-      // branch: abort any preparing fence and fail the request together.
+      // The remote is readable and lacks the commit, or nothing was sent: abort any preparing
+      // fence and fail the request together.
       yield* store
         .finalizeFailedExecution({
           requestId,
