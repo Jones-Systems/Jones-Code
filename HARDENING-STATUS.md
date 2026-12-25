@@ -3,6 +3,20 @@
 Working notes for the overseer. This branch never gets a pull request. Newest section first.
 The first run's notes stay on `cloud/harden-20261225-jones-code-remote-paused`; IDs such as A-G1 come from there.
 
+## 2026-12-25, all four pull requests open
+
+- **#2125 (launcher)** holds L-1, B-B1, B-B2, C-F2, C-F4 and a new one, PF-1. Agent B tried to break the first three commits and they held: 90 aimed copies of a 240 MB database left 32 torn with the old code and none with the new.
+- **PF-1 (new, medium, fixed in #2125):** `retainHandoff` in `launcherPointer.ts` and `durableCreate` in `qualifiedRuntime.ts` left half a receipt under its final name after a full disk. Half a handoff receipt stopped the service on every start. The lead re-ran both new tests: they fail with `main`'s code and pass with the fix.
+- **Left out, safe today:** a `-wal` or `-shm` file that disappears just before it is copied stops the update before its trial. Install still allows 30 seconds in the launcher (`serviceLauncher.ts:252`) and in the client (`serviceLauncherClient.ts:595`); both would have to change together.
+- All four branches merge together cleanly. The strict boundary check and the test budget pass on that merge.
+
+| Pull request | Branch topic           | Holds                                       | State      |
+| ------------ | ---------------------- | ------------------------------------------- | ---------- |
+| #2117        | `mac-server-slots`     | C-F1                                        | CI running |
+| #2120        | `startup-notice`       | A-G1                                        | CI running |
+| #2121        | `laptop-updates`       | D-P2, D-P4, D-P3 (small part), switch, D-P1 | CI running |
+| #2125        | `launcher-slow-starts` | L-1, B-B1, B-B2, C-F2, C-F4, PF-1           | CI running |
+
 ## 2026-12-25, launcher fixes ready, last sweep done
 
 - **C-F2 and C-F4 confirmed and fixed** on the launcher branch, with L-1, B-B1 and B-B2. The lead re-ran its three test files: 9 fail with `main`'s code, 142 pass with the fixes. Agent B is checking the first three commits before the pull request opens.
