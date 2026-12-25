@@ -3524,7 +3524,7 @@ it.effect.each(["original", "replacement"] as const)(
         expect(waits[0]).toMatchObject({
           threadId: delegated.remoteChild.threadId,
           runId: boxRunId,
-          timeoutMs: 50_000,
+          timeoutMs: 45_000,
         });
         if (link === "original") {
           yield* Deferred.await(thread.interruptedOnce).pipe(Effect.timeout(Duration.seconds(8)));

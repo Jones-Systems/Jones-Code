@@ -31,14 +31,19 @@ import * as Tool from "effect/ai/Tool";
 
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { readCaller, validateThreadWaitTimeoutMs } from "../mcp/threadAccess.ts";
+import {
+  MAX_WAIT_TIMEOUT_MS as THREAD_WAIT_LIMIT_MS,
+  readCaller,
+  validateThreadWaitTimeoutMs,
+} from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 // Match local waits: return before MCP client timeouts and T3 Connect's ~100 s idle drop.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const MAX_WAIT_TIMEOUT_MS = 60 * 60 * 1_000;
-const FORWARDED_WAIT_CHUNK_MS = 45_000;
+/** The longest wait sent in one call. A caller that polls should ask for this much per round. */
+export const FORWARDED_WAIT_CHUNK_MS = THREAD_WAIT_LIMIT_MS;
 
 type Scope = McpInvocationContext.McpInvocationScope;
 
@@ -199,6 +204,11 @@ const make = Effect.gen(function* () {
         {},
         true,
         generation,
+        undefined,
+        undefined,
+        undefined,
+        // Followers ask before every wait, and a peer's features change only when it restarts.
+        true,
       );
       if (
         input.remoteTaskSend !== undefined &&
