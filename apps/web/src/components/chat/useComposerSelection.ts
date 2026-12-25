@@ -71,8 +71,8 @@ interface ComposerSelectionInput {
     SetStateAction<Record<string, boolean>>
   >;
   readonly scheduleComposerFocus: () => void;
-  /** Told of every account picked in the model picker, also when it was already selected. */
-  readonly onAccountPicked: () => void;
+  /** Told of every account picked in the model picker, with the selection shown if it is the same. */
+  readonly onAccountPicked: (shown?: ModelSelection) => void;
 }
 
 /**
@@ -233,7 +233,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         shownSelection.model === resolvedModel)
     ) {
       // Re-picking the shown model keeps its options and saves it again if that save failed.
-      if (resolvedModel) onAccountPicked();
+      if (resolvedModel) onAccountPicked(shownSelection);
       if (resolvedModel && !isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;

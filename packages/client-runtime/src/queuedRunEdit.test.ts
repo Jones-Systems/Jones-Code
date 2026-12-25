@@ -75,12 +75,39 @@ describe("queuedEditBasedOn", () => {
     updatedAt: DateTime.makeUnsafe(at),
   });
 
+  const base = version("sent", 1);
+  const newer = version("sent", 2);
+  const shows = (account: string, message: typeof base | undefined = newer) => ({
+    message,
+    modelSelection: on(account),
+  });
+
   it("counts an account move as seen, but not another person's text", () => {
-    const base = version("sent", 1);
-    expect(queuedEditBasedOn(base, version("sent", 2))).toEqual(DateTime.makeUnsafe(2));
-    expect(queuedEditBasedOn(base, version("changed elsewhere", 2))).toEqual(base.updatedAt);
-    expect(queuedEditBasedOn(base, undefined)).toEqual(base.updatedAt);
-    expect(queuedEditBasedOn(undefined, base)).toBeUndefined();
+    const edit = { base, modelSelection: on("next") };
+    expect(queuedEditBasedOn(edit, shows("next"))).toEqual(newer.updatedAt);
+    expect(queuedEditBasedOn(edit, shows("next", version("changed elsewhere", 2)))).toEqual(
+      base.updatedAt,
+    );
+    expect(queuedEditBasedOn(edit, { message: undefined, modelSelection: undefined })).toEqual(
+      base.updatedAt,
+    );
+    expect(queuedEditBasedOn({ modelSelection: on("next") }, shows("next"))).toBeUndefined();
+  });
+
+  it("does not count an account saved elsewhere that this edit never took over", () => {
+    // Two edits are open. C is saved in the other one; this one already picked D.
+    expect(queuedEditBasedOn({ base, modelSelection: on("A") }, shows("C"))).toEqual(
+      base.updatedAt,
+    );
+    // The message followed the thread, and got its own account elsewhere.
+    const follows = { base, followsThreadSelection: true, modelSelection: on("A") };
+    expect(queuedEditBasedOn(follows, shows("C"))).toEqual(base.updatedAt);
+    expect(
+      queuedEditBasedOn(follows, {
+        message: { ...newer, followsThreadSelection: true },
+        modelSelection: on("C"),
+      }),
+    ).toEqual(newer.updatedAt);
   });
 });
 

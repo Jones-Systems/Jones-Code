@@ -686,15 +686,20 @@ export function useThreadComposerState(input: {
       draftAttachments: draft.attachments,
       uploaded: prepared.value.attachments,
     });
-    const latestMessage = () =>
-      appAtomRegistry
-        .get(
-          environmentThreadDetails.quietThreadAtom({
-            environmentId: thread.environmentId,
-            threadId: thread.id,
-          }),
-        )
-        ?.projection.messages.find((message) => message.id === edit.messageId);
+    const latestVersion = () => {
+      const projection = appAtomRegistry.get(
+        environmentThreadDetails.quietThreadAtom({
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+        }),
+      )?.projection;
+      const message = projection?.messages.find((message) => message.id === edit.messageId);
+      const run = projection?.runs.find((run) => run.id === edit.runId);
+      return {
+        message,
+        basedOnUpdatedAt: queuedEditBasedOn(edit, { message, modelSelection: run?.modelSelection }),
+      };
+    };
     const result = await editQueuedRun({
       environmentId: thread.environmentId,
       input: {
@@ -707,7 +712,7 @@ export function useThreadComposerState(input: {
         ...(edit.accountPicked || !edit.followsThreadSelection
           ? { modelSelectionExplicit: edit.accountPicked === true }
           : {}),
-        basedOnUpdatedAt: queuedEditBasedOn(edit.base, latestMessage()),
+        basedOnUpdatedAt: latestVersion().basedOnUpdatedAt,
         edit: {
           messageId: edit.messageId,
           attachments: payload.attachments,
@@ -720,11 +725,9 @@ export function useThreadComposerState(input: {
     if (result._tag !== "Success") {
       // The run left the queue during the save; its exit already told the composer what happened.
       if (!finishSave(false)) return;
-      const latest = latestMessage();
+      const { message: latest, basedOnUpdatedAt } = latestVersion();
       const changed =
-        edit.base !== undefined &&
-        latest !== undefined &&
-        queuedEditBasedOn(edit.base, latest) !== latest.updatedAt;
+        edit.base !== undefined && latest !== undefined && basedOnUpdatedAt !== latest.updatedAt;
       rebaseQueuedRunEdit(threadKey, latest);
       Dialog.alert(
         resolve(msg("Could not save the queued message")),

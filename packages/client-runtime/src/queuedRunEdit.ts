@@ -81,16 +81,33 @@ const sameMessage = (left: QueuedEditBase, right: QueuedEditBase) =>
   left.attachments.every((attachment, index) => attachment.id === right.attachments[index]?.id);
 
 /**
- * The version a save is based on. An open edit already follows an account move, so a newer version
- * with the same content was seen; one with other content was not, and the server refuses the save.
+ * The version a save is based on. A newer version was seen only when its content is the same and
+ * the edit already took over its account and options. Any other newer version was not, and the
+ * server refuses the save.
  */
 export function queuedEditBasedOn(
-  base: QueuedEditBase | undefined,
-  current: QueuedEditBase | undefined,
+  edit: {
+    readonly base?: QueuedEditBase | undefined;
+    readonly followsThreadSelection?: boolean | undefined;
+    /** The message's selection as this edit last took it over. */
+    readonly modelSelection?: ModelSelection | undefined;
+  },
+  current: {
+    readonly message:
+      | (QueuedEditBase & { readonly followsThreadSelection?: boolean | undefined })
+      | undefined;
+    readonly modelSelection: ModelSelection | undefined;
+  },
 ): DateTime.Utc | undefined {
-  return base !== undefined && current !== undefined && sameMessage(base, current)
-    ? current.updatedAt
-    : base?.updatedAt;
+  const { base } = edit;
+  const { message } = current;
+  if (base === undefined || message === undefined || !sameMessage(base, message))
+    return base?.updatedAt;
+  const follows = edit.followsThreadSelection === true;
+  return follows === (message.followsThreadSelection === true) &&
+    (follows || Equal.equals(edit.modelSelection, current.modelSelection))
+    ? message.updatedAt
+    : base.updatedAt;
 }
 
 /**

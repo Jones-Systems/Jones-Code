@@ -66,11 +66,18 @@ export const make = (sql: SqlClient.SqlClient) => {
       WHERE message_id = ${messageId} AND thread_id = ${threadId}`;
     return row?.choice;
   });
-  /** A forgotten choice is unknown again, which never moves a message. */
+  /** Forgets old choices, except of messages that still wait in the queue or as an unread steer. */
   const prune = Effect.gen(function* () {
     if (!(yield* present)) return;
     const before = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { days: 30 }));
-    yield* sql`DELETE FROM jones_message_account_choices WHERE updated_at < ${before}`;
+    yield* sql`DELETE FROM jones_message_account_choices AS choice WHERE choice.updated_at < ${before}
+      AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = choice.thread_id AND run.status = 'queued'
+          AND json_extract(run.payload_json, '$.userMessageId') = choice.message_id)
+      AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        WHERE item.thread_id = choice.thread_id AND item.type = 'user_message'
+          AND item.status = 'pending'
+          AND json_extract(item.payload_json, '$.messageId') = choice.message_id)`;
   });
   return { set, get, prune };
 };

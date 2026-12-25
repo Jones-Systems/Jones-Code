@@ -171,10 +171,13 @@ it("keeps a queued edit's model pick in its own draft", async () => {
   );
   const pick = page.getByRole("button", { name: "Pick the model" });
   await pick.click();
-  expect(onAccountPicked).toHaveBeenCalledTimes(1);
+  expect(onAccountPicked).toHaveBeenCalledExactlyOnceWith();
   // Picking what is already selected is a choice too.
   await pick.click();
   expect(onAccountPicked).toHaveBeenCalledTimes(2);
+  expect(onAccountPicked).toHaveBeenLastCalledWith(
+    expect.objectContaining({ model: "auto-smart" }),
+  );
   const store = useComposerDraftStore.getState();
   expect(store.getComposerDraft(draftTarget)?.modelSelectionByProvider[cursor]?.model).toBe(
     "auto-smart",

@@ -482,9 +482,11 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       return requested;
     const continued = yield* continuedSelection(source);
     if (continued === null) return requested;
-    // The owner may have picked another account for the thread since the move.
-    return continued.instanceId === thread.modelSelection.instanceId
-      ? continued
+    // The owner may have picked another account for the thread since the move. Only the account
+    // changes, so an edited model or option stays, unless that pick also changed the model.
+    const { instanceId, model } = thread.modelSelection;
+    return continued.instanceId === instanceId || model === requested.model
+      ? { ...requested, instanceId }
       : thread.modelSelection;
   });
   const editedSelection = Effect.fn("CodexFailover.editedSelection")(function* (
@@ -549,15 +551,19 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
     before: Projection,
   ) {
     const live = yield* admission(before, step.savedSelection, step.continuationSelection);
-    const markers = yield* store.listInheritedQueuedRuns(step.threadId);
+    const markers = new Map(
+      (yield* store.listInheritedQueuedRuns(step.threadId)).map((row) => [row.runId, row]),
+    );
+    const messages = new Map(before.messages.map((row) => [row.id, row]));
     const chainSteps = yield* store.listChainSteps(step.chainRootRunId);
     const origin = before.runs.find((run) => run.id === step.originRunId)!;
     const followers: Follower[] = [];
     for (const run of before.runs) {
-      const marker = markers.find((row) => row.runId === run.id) ?? null;
-      const queuedMessage = before.messages.find((row) => row.id === run.userMessageId);
+      const marker = run.status === "queued" ? markers.get(run.id) : undefined;
+      if (marker === undefined) continue;
+      const queuedMessage = messages.get(run.userMessageId);
       const effectiveSelection =
-        (yield* store.getQueuedOverride(run.id)) ??
+        marker.overrideSelection ??
         (queuedMessage?.notification?.source.kind === "monitor" &&
         !isBufferedProviderNotification(queuedMessage)
           ? before.thread.modelSelection
@@ -569,7 +575,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
           chainRootRunId: step.chainRootRunId,
           origin,
           previousStep:
-            chainSteps.find((prior) => prior.switchCommandId === marker?.overrideSwitchCommandId) ??
+            chainSteps.find((prior) => prior.switchCommandId === marker.overrideSwitchCommandId) ??
             null,
         },
         threadId: step.threadId,
@@ -585,22 +591,44 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
   });
   /**
    * Saves what an edit says about the account. A pick takes the message off failover for good. Any
-   * other edit keeps the account, so the stored target takes the edited model and options. An edit
-   * from an older client says nothing, and leaves both as they are.
+   * other edit keeps the account, so the stored target takes the edited model and options. An older
+   * client does not say, so naming another account than the message shows is a pick, and naming the
+   * same one leaves both as they are.
    */
   const editContext = (edit: QueuedEdit): CodexFailoverCommitContext | undefined => {
-    if (edit.modelSelectionExplicit === undefined) return undefined;
+    const named = edit.modelSelection;
+    let picked = edit.modelSelectionExplicit === true;
+    if (edit.modelSelectionExplicit === undefined && named === undefined) return undefined;
     return {
+      ...(edit.modelSelectionExplicit !== undefined || named === undefined
+        ? {}
+        : {
+            revalidate: Effect.fn("CodexFailover.compareOlderEdit")(function* (envelope: Envelope) {
+              const before = yield* projections.getThreadRecords(edit.threadId, [
+                "runs",
+                "messages",
+              ]);
+              const run = before.runs.find((row) => row.id === edit.runId);
+              const message = before.messages.find((row) => row.id === run?.userMessageId);
+              const shown =
+                message?.followsThreadSelection === true
+                  ? before.thread.modelSelection
+                  : run?.modelSelection;
+              picked = shown !== undefined && shown.instanceId !== named.instanceId;
+              return envelope.events;
+            }, Effect.mapError(unavailable)),
+          }),
       accept: Effect.fn("CodexFailover.acceptQueuedEdit")(function* (envelope: Envelope) {
         const { runs } = yield* projections.getThreadRecords(edit.threadId, ["runs"], {
           runIds: [edit.runId],
         });
         const run = runs[0];
         if (run === undefined) return;
-        if (edit.modelSelectionExplicit === true) {
+        if (picked) {
           yield* store.deleteQueuedRuns([edit.runId]);
           return yield* choices.set(edit.threadId, run.userMessageId, "picked");
         }
+        if (edit.modelSelectionExplicit === undefined) return;
         const marker = (yield* store.listInheritedQueuedRuns(edit.threadId)).find(
           (row) => row.runId === edit.runId,
         );
@@ -723,8 +751,6 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
           }
           if (!isContinuation && sent !== undefined && leavesMessageWaiting(envelope.events))
             yield* choices.set(message.threadId, message.messageId, sent);
-          const choice = sent ?? (yield* choices.get(message.threadId, message.messageId));
-          if (choice !== "inherited") return;
           const queuedEvents = envelope.events.filter(
             (event) => event.type === "run.created" && event.payload.status === "queued",
           );
@@ -739,6 +765,13 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
               event.payload.status !== "queued"
             )
               continue;
+            // A returned batch creates one run per message, and each message has its own choice.
+            const { userMessageId } = event.payload;
+            const choice =
+              userMessageId === message.messageId && sent !== undefined
+                ? sent
+                : yield* choices.get(message.threadId, userMessageId);
+            if (choice !== "inherited") continue;
             if (
               !providerThreads.some(
                 (row) =>

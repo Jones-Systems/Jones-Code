@@ -128,10 +128,21 @@ interface QueuedRunEditContent {
   readonly replyTo?: ResponseContextRecord | null;
 }
 
-const queuedMessage = (environmentId: EnvironmentId, edit: EditingQueuedRun) =>
-  appAtomRegistry
-    .get(environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edit.threadId }))
-    ?.projection.messages.find((message) => message.id === edit.messageId);
+/** The edited message as the server shows it now, and the version a save of this edit is based on. */
+const queuedVersion = (environmentId: EnvironmentId, edit: EditingQueuedRun) => {
+  const projection = appAtomRegistry.get(
+    environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edit.threadId }),
+  )?.projection;
+  const message = projection?.messages.find((message) => message.id === edit.messageId);
+  const basedOnUpdatedAt = queuedEditBasedOn(
+    { ...edit, modelSelection: edit.originalModelSelection },
+    {
+      message,
+      modelSelection: projection?.runs.find((run) => run.id === edit.runId)?.modelSelection,
+    },
+  );
+  return { message, basedOnUpdatedAt };
+};
 
 const isDraftOwnedRecord = (record: ComposerContextRecord) =>
   record.kind === "thread" || record.kind === "workstream" || record.kind === "environment";
@@ -208,7 +219,7 @@ async function submitQueuedRunEdit(input: {
           attachmentId: uploads[editing.existingAttachments.length + index]?.id ?? attachment.id,
         })),
       })?.records ?? [];
-    const basedOnUpdatedAt = queuedEditBasedOn(editing.base, queuedMessage(environmentId, editing));
+    const { basedOnUpdatedAt } = queuedVersion(environmentId, editing);
     const result = await input.editQueuedRun({
       environmentId,
       input: {
@@ -238,8 +249,8 @@ async function submitQueuedRunEdit(input: {
       },
     });
     if (result._tag !== "Failure") return null;
-    const latest = queuedMessage(environmentId, editing);
-    return editing.base && latest && queuedEditBasedOn(editing.base, latest) !== latest.updatedAt
+    const latest = queuedVersion(environmentId, editing);
+    return editing.base && latest.message && latest.basedOnUpdatedAt !== latest.message.updatedAt
       ? m(msg("This message changed while you were editing it. Review it and save again."))
       : m(msg("Could not save the edited queued message."));
   } catch (error) {
@@ -623,10 +634,18 @@ export function useQueuedRunEdit(input: {
     });
   });
 
-  /** The person picked an account for the open edit, even the one it already had. */
-  const markAccountPicked = useStableCallback(() =>
-    queuedRunEdits.update(editKey, (edit) => ({ ...edit, accountPicked: true })),
-  );
+  /**
+   * The person picked an account for the open edit. `shown` is the selection when they picked the one
+   * it already had; a message that only followed the thread then saves it as its own.
+   */
+  const markAccountPicked = useStableCallback((shown?: ModelSelection) => {
+    if (queuedRunEdits.get(editKey) === null) return;
+    queuedRunEdits.update(editKey, (edit) => ({ ...edit, accountPicked: true }));
+    if (shown !== undefined)
+      useComposerDraftStore
+        .getState()
+        .setModelSelection(draftTarget, shown, { explicit: true, replaceOptions: true });
+  });
 
   // The same move as the queued row's "Send now" while a turn runs.
   const steerSavedRun = async (edited: EditingQueuedRun) => {
@@ -748,7 +767,7 @@ export function useQueuedRunEdit(input: {
     }
     if (error !== null) {
       // The person was just told to review the message, so their next save is based on it.
-      const latest = queuedMessage(environmentId, editing);
+      const { message: latest } = queuedVersion(environmentId, editing);
       if (editing.base && latest)
         queuedRunEdits.update(editKey, (edit) => ({ ...edit, base: latest }));
       return;

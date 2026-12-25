@@ -1515,15 +1515,16 @@ describe("messages waiting when Codex moves to another account", () => {
     seen: OrchestrationV2ThreadProjection,
     commandId: string,
     changes: Pick<Edit, "modelSelection" | "modelSelectionExplicit">,
+    marker = "SYNTHETIC_QUEUED",
     text = "SYNTHETIC_EDITED",
   ) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const message = seen.messages.find((row) => row.id === "SYNTHETIC_QUEUED")!;
+    const message = seen.messages.find((row) => row.id === marker)!;
     yield* orchestrator.dispatch({
       type: "queued-run.edit",
       commandId: CommandId.make(commandId),
       threadId,
-      runId: runOf(seen, "SYNTHETIC_QUEUED")!.id,
+      runId: runOf(seen, marker)!.id,
       text,
       ...(changes.modelSelectionExplicit === undefined
         ? {}
@@ -1561,9 +1562,14 @@ describe("messages waiting when Codex moves to another account", () => {
     ],
     ["changing only the text keeps the new account", {}, selectionOn("C")],
     [
-      "an older client's save keeps the new account",
-      { modelSelection: selectionOn("A") },
+      "an older client's save keeps the new account it shows",
+      { modelSelection: fewerOptions("C") },
       selectionOn("C"),
+    ],
+    [
+      "an older client naming another account is honoured",
+      { modelSelection: selectionOn("D") },
+      selectionOn("D"),
     ],
   ];
   it.live.each(edits)("%s for a queued message, across a restart", ([_title, changes, expected]) =>
@@ -1639,28 +1645,56 @@ describe("messages waiting when Codex moves to another account", () => {
     }).pipe(provideFailoverTest),
   );
 
-  it.live("an account shown from before an upgrade can be picked again", () =>
+  // Some clients send the thread's account along with a message whose account nobody picked.
+  const queueWithAccount = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:SYNTHETIC_QUEUED"),
+      threadId,
+      messageId: MessageId.make("SYNTHETIC_QUEUED"),
+      text: "SYNTHETIC_QUEUED",
+      modelSelection: selectionOn("A"),
+      modelSelectionExplicit: false,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: queued,
+    });
+  });
+  /** As an older server left it: the message shows A, and C is stored beside it. */
+  const showOldAccount = Effect.fn("showOldAccount")(function* (
+    projection: OrchestrationV2ThreadProjection,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json,
+      '$.modelSelection', json(${JSON.stringify(selectionOn("A"))}),
+      '$.providerInstanceId', ${selectionOn("A").instanceId})
+      WHERE run_id = ${runOf(projection, "SYNTHETIC_QUEUED")!.id}`;
+    const older = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(runOf(older, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("A"));
+    return older;
+  });
+  it.live.each([
+    ["can be picked again", true, "A"],
+    ["is no pick when an older client saves it unchanged", undefined, "C"],
+  ] as const)("an account shown from before an upgrade %s", ([, modelSelectionExplicit, account]) =>
     Effect.gen(function* () {
-      const server = yield* makeServer("queued-upgrade", holdingC);
-      const shown = yield* server.run(
+      const server = yield* makeServer(`queued-upgrade-${account}`, {
+        ...holdingC,
+        A: "--hold-marker SYNTHETIC_ORIGINAL",
+      });
+      yield* server.run(
         Effect.gen(function* () {
           yield* send("SYNTHETIC_ORIGINAL");
-          const { projection } = yield* moveToC(server, queueOne);
-          // As an older server left it: the message shows A, and C is stored beside it.
-          yield* edit(projection, "older-client", { modelSelection: selectionOn("A") });
-          const older = yield* awaitThread(
-            (current) =>
-              runOf(current, "SYNTHETIC_QUEUED")?.modelSelection.instanceId ===
-              selectionOn("A").instanceId,
-          );
-          yield* edit(older, "owner-edit", {
+          const { projection } = yield* moveToC(server, queueWithAccount);
+          yield* edit(yield* showOldAccount(projection), "owner-edit", {
             modelSelection: selectionOn("A"),
-            modelSelectionExplicit: true,
+            ...(modelSelectionExplicit === undefined ? {} : { modelSelectionExplicit }),
           });
-          return older;
         }),
       );
-      assert.deepEqual(runOf(shown, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("A"));
       yield* server.run(
         Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1669,10 +1703,148 @@ describe("messages waiting when Codex moves to another account", () => {
             commandId: CommandId.make("owner-resume"),
             threadId,
           });
-          yield* awaitHeldOn("A");
+          yield* awaitThread(
+            (current) =>
+              !["queued", "starting", "running"].includes(
+                runOf(current, "SYNTHETIC_QUEUED")?.status ?? "",
+              ),
+          );
         }),
       );
-      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), ["A"]);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), [account]);
+    }).pipe(provideFailoverTest),
+  );
+
+  /** The owner's "Send now" for these queued messages, once Codex on A has answered the offer. */
+  const sendNow = Effect.fn("sendNow")(function* (...markers: ReadonlyArray<string>) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+    const items = markers.map((marker) => ({
+      queuedRunId: runOf(projection, marker)!.id,
+      messageId: MessageId.make(marker),
+      messageUpdatedAt: DateTime.formatIso(
+        projection.messages.find((message) => message.id === marker)!.updatedAt,
+      ),
+    }));
+    const target = {
+      commandId: CommandId.make("owner-send-now"),
+      threadId,
+      targetRunId: run.id,
+    };
+    yield* orchestrator.dispatch(
+      items.length === 1
+        ? {
+            ...target,
+            type: "queued-message.promote-to-steer",
+            queuedRunId: items[0]!.queuedRunId,
+          }
+        : { ...target, type: "queued-message.promote-batch-to-steer", items },
+    );
+    const turn = projection.providerTurns.find(
+      (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+    )!;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const effectType = items.length === 1 ? "steer" : "steer-batch";
+    yield* outbox.awaitSettled(`effect:owner-send-now:provider-turn.${effectType}:${turn.id}`);
+  });
+
+  it.live.each([
+    ["inherited", "picked"],
+    ["picked", "inherited"],
+  ] as const)("a refused batch keeps each message's own choice (%s, then %s)", (order) =>
+    Effect.gen(function* () {
+      // B is unavailable, so the thread goes A, B, C.
+      const server = yield* makeServer(`batch-${order[0]}`, {
+        A: "--hold --steer refuse",
+        C: "--hold-marker SYNTHETIC_CONTINUATION",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(
+            server,
+            Effect.gen(function* () {
+              for (const choice of order)
+                yield* send(`SYNTHETIC_${choice.toUpperCase()}`, { dispatchMode: queued });
+              yield* edit(
+                (yield* awaitHeldOn("A")).projection,
+                "owner-edit",
+                { modelSelection: selectionOn("B"), modelSelectionExplicit: true },
+                "SYNTHETIC_PICKED",
+              );
+              yield* sendNow(...order.map((choice) => `SYNTHETIC_${choice.toUpperCase()}`));
+            }),
+          );
+          const returned = order.map((choice) =>
+            runOf(projection, `SYNTHETIC_${choice.toUpperCase()}`),
+          );
+          assert.deepEqual(
+            returned.map((run) => ({ status: run?.status, on: run?.modelSelection })),
+            order.map((choice) => ({
+              status: "queued" as const,
+              on: selectionOn(choice === "picked" ? "B" : "C"),
+            })),
+          );
+        }),
+      );
+      assert.equal((yield* server.traces).filter((row) => row.method === "turn/steer").length, 1);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["an account an older client picked", { modelSelection: selectionOn("D") }, selectionOn("D")],
+    [
+      "edited options, on the new account",
+      { modelSelection: fewerOptions("A"), modelSelectionExplicit: false },
+      fewerOptions("C"),
+    ],
+  ] as const)(
+    "a queued message edited, sent now and never read returns with %s",
+    ([, changes, expected]) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer("edited-returned", holdingC);
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { projection } = yield* moveToC(
+              server,
+              Effect.gen(function* () {
+                yield* queueOne;
+                yield* edit((yield* awaitHeldOn("A")).projection, "owner-edit", changes);
+                yield* sendNow("SYNTHETIC_QUEUED");
+              }),
+            );
+            const returned = runOf(projection, "SYNTHETIC_QUEUED");
+            assert.equal(returned?.status, "queued");
+            assert.deepEqual(returned?.modelSelection, expected);
+          }),
+        );
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("the choice of a message that waits is never forgotten, however old", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("choice-prune", { A: "--hold" });
+      const choices = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{ readonly id: string; readonly choice: string }>`
+          SELECT message_id AS id, choice FROM jones_message_account_choices ORDER BY message_id`;
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* awaitHeldOn("A");
+          yield* queueOne;
+          yield* sql`INSERT INTO jones_message_account_choices
+            (message_id, thread_id, choice, updated_at)
+            VALUES ('SYNTHETIC_GONE', ${threadId}, 'inherited', '')`;
+          yield* sql`UPDATE jones_message_account_choices SET updated_at = '2020-01-01T00:00:00.000Z'`;
+        }),
+      );
+      assert.deepEqual(yield* server.run(choices), [
+        { id: "SYNTHETIC_QUEUED", choice: "inherited" },
+      ]);
     }).pipe(provideFailoverTest),
   );
 

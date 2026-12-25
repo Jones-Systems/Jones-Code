@@ -809,13 +809,41 @@ it.each(["nothing", "an option", "the same account"])(
       expect.objectContaining({
         input: expect.objectContaining({
           modelSelectionExplicit: picked,
-          basedOnUpdatedAt: DateTime.makeUnsafe(2),
+          // Over a pick, the new account was not taken over, so the server asks for a review.
+          basedOnUpdatedAt: DateTime.makeUnsafe(picked ? 1 : 2),
         }),
       }),
     );
     appAtomRegistry.set(mocks.threadMessages(runsKey(THREAD_A)), []);
   },
 );
+
+it("saves the account picked again for a message that only followed the thread", async () => {
+  const { hook } = setup();
+  mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+  const message = {
+    id: MessageId.make("message-1"),
+    text: "original",
+    attachments: [],
+    followsThreadSelection: true,
+    updatedAt: DateTime.makeUnsafe(1),
+  };
+  await using _screen = await render(view(THREAD_A, "queued", hook, [message]));
+  await beginChangedEdit(hook);
+  const target = requireHook(hook).draftTarget;
+  const shown = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  await act(() => requireHook(hook).markAccountPicked(shown));
+  const draft = useComposerDraftStore.getState().getComposerDraft(target);
+  expect(draft?.modelSelectionByProvider[draft.activeProvider!]).toMatchObject(shown);
+  await act(() =>
+    requireHook(hook).saveEdit({ ...savedContent("changed"), modelSelection: shown }, () => {}),
+  );
+  expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ modelSelection: shown, modelSelectionExplicit: true }),
+    }),
+  );
+});
 
 it("a save over text changed elsewhere is refused once, then goes through after a review", async () => {
   const { hook } = setup();
