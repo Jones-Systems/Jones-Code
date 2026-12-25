@@ -169,6 +169,14 @@ export function resetCreditChoices(
   ];
 }
 
+/** @public Jones: what a person reads when `isResetStillOffered` is false. */
+export const resetChangedText = (resolve: M = mSource): string =>
+  resolve(
+    msg(
+      "This changed since you were asked, so nothing was used. Look at your limits again before you use a reset.",
+    ),
+  );
+
 /**
  * `full` reads "resets in 2h 5m", `in` reads "in 2h 5m", `refill` reads "↻ 2h 5m".
  * @public

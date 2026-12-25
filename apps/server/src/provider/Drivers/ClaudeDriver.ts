@@ -389,7 +389,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       onChanged: fullProbe.invalidate.pipe(Effect.andThen(snapshot.refresh), Effect.ignore),
     });
 
-    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (creditId) =>
+    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (
+      creditId,
+      binding,
+    ) =>
       resetCreditCoordinator.resets
         .use({
           ...resetRecords,
@@ -398,6 +401,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
           usageAccess,
           requested: creditId,
+          binding,
           refresh: (outcome) =>
             ResetCreditCoordinator.refreshAfterRedemption({
               outcome,

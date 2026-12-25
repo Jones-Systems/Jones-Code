@@ -851,7 +851,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       );
       yield* fs.writeFileString(
         path.join(fixtures.claudeHomePath, ".claude.json"),
-        '{"oauthAccount":{"organizationUuid":"fake-org","emailAddress":"test@example.com"}}',
+        '{"oauthAccount":{"organizationUuid":"fake-org","accountUuid":"fake-person","emailAddress":"test@example.com"}}',
       );
       const client = HttpClient.make((request) =>
         Effect.gen(function* () {
@@ -939,7 +939,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       const before = yield* instance!.snapshot.refresh;
       expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
       expect(before.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
-      const outcome = yield* instance!.consumeResetCredit!(undefined).pipe(Effect.result);
+      const outcome = yield* instance!.consumeResetCredit!(
+        undefined,
+        before.usageLimits?.resetCredits?.binding,
+      ).pipe(Effect.result);
       const after = yield* instance!.snapshot.getSnapshot;
       expect(outcome).toMatchObject({ _tag: "Success", success: "reset" });
       expect(after.usageLimits?.windows[0]?.usedPercent).toBe(0);
@@ -966,8 +969,16 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
           expect(before.usageLimits?.resetCredits?.availableCount).toBe(1);
           expect(before.usageLimits?.resetCredits?.unconfirmed).toBeUndefined();
-          const failure = yield* instance!.consumeResetCredit!("grant_a").pipe(Effect.flip);
-          expect(failure.detail).toContain("Claude did not confirm it");
+          const seen = before.usageLimits?.resetCredits?.binding;
+          expect(seen).toBeDefined();
+          const use = (binding: string | undefined) =>
+            Effect.map(
+              Effect.flip(instance!.consumeResetCredit!("grant_a", binding)),
+              ({ detail }) => detail,
+            );
+          expect(yield* use(undefined)).toContain("so nothing was used now");
+          expect(yield* use(seen)).toContain("Claude did not confirm it");
+          expect(yield* use(seen)).toContain("This changed since your limits were shown");
 
           for (const status of [
             yield* instance!.snapshot.getSnapshot,

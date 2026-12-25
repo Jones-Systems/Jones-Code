@@ -18,6 +18,7 @@
     "apps/web/src/components/usage/UsageLimitsPooled.tsx",
     "apps/mobile/src/features/threads/ComposerUsageLimits.tsx",
     "apps/mobile/src/features/usage/UsageLimitsPooled.tsx",
+    "apps/mobile/src/features/usage/UsageLimitsSection.tsx",
     "apps/mobile-nitro/src/features/thread/ComposerUsageLimits.tsx",
     "apps/mobile-nitro/src/features/usage/UsageAccountScreen.tsx",
     "apps/mobile-nitro/src/features/usage/UsageLimits.tsx"
