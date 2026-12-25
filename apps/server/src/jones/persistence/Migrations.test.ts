@@ -537,6 +537,7 @@ it.effect(
           [202, "SidebarProfiles"],
           [205, "RemoteDelegationKeyIndexes"],
           [206, "DispatcherRecoveries"],
+          [207, "DispatcherRuns"],
           [208, "ScheduledTaskMainStatus"],
         ],
       );
@@ -824,6 +825,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [202, "SidebarProfiles"],
       [205, "RemoteDelegationKeyIndexes"],
       [206, "DispatcherRecoveries"],
+      [207, "DispatcherRuns"],
       [208, "ScheduledTaskMainStatus"],
     ]);
     const proofs = yield* sql<{

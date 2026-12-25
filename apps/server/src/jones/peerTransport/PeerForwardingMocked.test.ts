@@ -369,6 +369,7 @@ const fixtureDispatcher = (host: string) => {
       const requests = new Map<string, DispatcherSlotState>();
       return DispatcherSlotService.of({
         get: Ref.get(current),
+        readRuns: () => Effect.succeed([]),
         observeDegradation: () => Effect.void,
         observeRuns: Effect.void,
         autoRotateIfDue: Effect.void,
@@ -656,6 +657,11 @@ it.effect("reads and rotates Dispatcher locally and on a versioned linked host",
       expect(replay.structuredContent).toEqual(peer.structuredContent);
       const read = yield* a.callAsClient("t3_dispatcher_get", { environmentId: box.environmentId });
       expect(read.structuredContent).toEqual(peer.structuredContent);
+      const withRuns = yield* a.callAsClient("t3_dispatcher_get", {
+        environmentId: box.environmentId,
+        runs: 5,
+      });
+      expect(withRuns.structuredContent).toMatchObject({ revision: 1, runs: [] });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

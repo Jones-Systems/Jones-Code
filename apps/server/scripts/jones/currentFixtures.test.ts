@@ -303,6 +303,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 202, name: "SidebarProfiles" },
           { id: 205, name: "RemoteDelegationKeyIndexes" },
           { id: 206, name: "DispatcherRecoveries" },
+          { id: 207, name: "DispatcherRuns" },
           { id: 208, name: "ScheduledTaskMainStatus" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
