@@ -1077,6 +1077,20 @@ const make = Effect.gen(function* () {
           detail: `Tracked repository ${folder.name} has uncommitted changes that a move would leave behind. Commit and push them there, then move again.`,
         });
       }
+      // Nothing can be pushed without a remote, so that must not refuse every move.
+      if ((yield* out(folder.path, ["remote"])) === "") return;
+      const unpushed = yield* git(
+        folder.path,
+        ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"],
+        // A repository without a commit has none to leave behind.
+        { allowNonZeroExit: true },
+      );
+      if (unpushed.exitCode === 0 && unpushed.stdout.trim() !== "") {
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail: `Tracked repository ${folder.name} has commits that are not pushed, which a move would leave behind. Push them there, then move again.`,
+        });
+      }
     },
   );
 
