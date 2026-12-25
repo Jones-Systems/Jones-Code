@@ -1,30 +1,102 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   mobileDispatcherRequestPrefix,
   readMobileDispatcherEnvelope,
 } from "@t3tools/contracts/jones/dispatcher";
 import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { isOwnerMessageEvidence } from "../../threadTitle/evidence.ts";
 import { agentMessageBody } from "../agentMessageHeader.ts";
 
-export const readThreadMetadata = Effect.fn("RoutingIndex.readThreadMetadata")(
-  (sql: SqlClient.SqlClient, ids: ReadonlyArray<ThreadId>) =>
-    sql<{
-      threadId: ThreadId;
-      branch: string | null;
-      projectTitle: string | null;
-      workstreamId: string | null;
-    }>`
-      SELECT t.thread_id AS threadId, json_extract(t.payload_json, '$.branch') AS branch,
-        p.title AS projectTitle, a.workstream_id AS workstreamId
-      FROM json_each(${encodeJson(ids)}) AS selected
-      CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = selected.value
-      LEFT JOIN projection_projects p ON p.project_id = t.project_id AND p.deleted_at IS NULL
-      LEFT JOIN jones_personal_workstream_assignments a ON a.thread_id = t.thread_id
-    `,
+export interface RoutingIndexThreadRow {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly branch: string | null;
+  readonly projectTitle: string | null;
+  readonly workstreamId: string | null;
+  readonly settled: boolean;
+}
+
+export interface RoutingIndexThreadsQueryInput {
+  readonly projectId?: ProjectId | undefined;
+  readonly includeSettled: boolean;
+  readonly excludeThreadIds: ReadonlyArray<ThreadId>;
+}
+
+/**
+ * Single-query active listed-thread read for `t3_routing_index`: filters archived/deleted,
+ * subagents/side-chats/workflow-steps/delegated threads, caller/Dispatcher threads, and
+ * optionally settled threads, joins project and workstream metadata once, and returns rows in
+ * recency order (`updated_at DESC, thread_id ASC`).
+ */
+export const routingIndexThreadsQuery = (
+  sql: SqlClient.SqlClient,
+  input: RoutingIndexThreadsQueryInput,
+) => sql<{
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly branch: string | null;
+  readonly projectTitle: string | null;
+  readonly workstreamId: string | null;
+  readonly settled: number;
+}>`
+  SELECT
+    t.thread_id AS threadId,
+    t.project_id AS projectId,
+    t.title AS title,
+    t.updated_at AS updatedAt,
+    CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.branch') END AS branch,
+    p.title AS projectTitle,
+    a.workstream_id AS workstreamId,
+    (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.settledOverride') END IS 'settled') AS settled
+  FROM orchestration_v2_projection_threads t
+  LEFT JOIN projection_projects p
+    ON p.project_id = t.project_id AND p.deleted_at IS NULL
+  LEFT JOIN jones_personal_workstream_assignments a
+    ON a.thread_id = t.thread_id
+  WHERE t.deleted_at IS NULL
+    AND t.archived_at IS NULL
+    ${input.projectId === undefined ? sql`` : sql`AND t.project_id = ${input.projectId}`}
+    AND substr(t.thread_id, 1, 11) <> 'dispatcher:'
+    ${input.excludeThreadIds.length === 0 ? sql`` : sql`AND t.thread_id NOT IN ${sql.in(input.excludeThreadIds)}`}
+    AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.relationshipToParent') END IS NOT 'subagent'
+    AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.sideChat') END IS NOT 1
+    AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.workflowStep') END IS NOT 1
+    AND (
+      CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.delegatedFrom.environmentId') END IS NULL
+      OR CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.delegatedFrom.threadId') END IS NULL
+    )
+    ${
+      input.includeSettled
+        ? sql``
+        : sql`AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.settledOverride') END IS NOT 'settled'`
+    }
+  ORDER BY t.updated_at DESC, t.thread_id ASC
+`;
+
+export const readRoutingIndexThreads = Effect.fn("RoutingIndex.readRoutingIndexThreads")(
+  (sql: SqlClient.SqlClient, input: RoutingIndexThreadsQueryInput) =>
+    routingIndexThreadsQuery(sql, input).pipe(
+      Effect.map((rows) =>
+        rows.map((row): RoutingIndexThreadRow => ({
+          threadId: row.threadId,
+          projectId: row.projectId,
+          title: row.title,
+          updatedAt: DateTime.formatIso(DateTime.makeUnsafe(row.updatedAt)),
+          branch: row.branch,
+          projectTitle: row.projectTitle,
+          workstreamId: row.workstreamId,
+          settled: row.settled === 1,
+        })),
+      ),
+    ),
 );
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

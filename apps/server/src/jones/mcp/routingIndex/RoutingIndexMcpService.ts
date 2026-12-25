@@ -12,7 +12,12 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import { readSlot } from "../../dispatcher/slotStore.ts";
 import * as Workstreams from "../../workstreams/personal/service.ts";
 import { byRecency, matchesWorkstream, rankThreads, type RoutingCandidate } from "./ranking.ts";
-import { LOOKUP_THREADS, readLookupText, readOwnerExcerpts, readThreadMetadata } from "./reads.ts";
+import {
+  LOOKUP_THREADS,
+  readLookupText,
+  readOwnerExcerpts,
+  readRoutingIndexThreads,
+} from "./reads.ts";
 
 class RoutingIndexError extends Schema.TaggedError<RoutingIndexError>()("RoutingIndexError", {
   cause: Schema.Defect(),
@@ -33,6 +38,30 @@ export class RoutingIndexMcpService extends Context.Service<
   }
 >()("t3/jones/mcp/routingIndex/RoutingIndexMcpService") {}
 
+const isOrderedByRecency = (candidates: ReadonlyArray<RoutingCandidate>): boolean => {
+  for (let i = 1; i < candidates.length; i++) {
+    if (byRecency(candidates[i - 1]!, candidates[i]!) > 0) return false;
+  }
+  return true;
+};
+
+const selectLookupThreadIds = (filtered: ReadonlyArray<RoutingCandidate>): Array<ThreadId> => {
+  const ids: Array<ThreadId> = [];
+  for (const thread of filtered) {
+    if (!thread.settled) {
+      ids.push(thread.threadId);
+      if (ids.length >= LOOKUP_THREADS) return ids;
+    }
+  }
+  for (const thread of filtered) {
+    if (thread.settled) {
+      ids.push(thread.threadId);
+      if (ids.length >= LOOKUP_THREADS) return ids;
+    }
+  }
+  return ids;
+};
+
 const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagement.ThreadManagementService;
   const workstreams = yield* Workstreams.PersonalWorkstreams;
@@ -41,44 +70,42 @@ const make = Effect.gen(function* () {
     function* (input: RoutingIndexInput, callingThreadId?: ThreadId) {
       const query = input.query?.normalize("NFKC").trim();
       const slot = yield* readSlot().pipe(Effect.provideService(SqlClient.SqlClient, sql));
-      const callers = new Set([callingThreadId, slot.binding?.threadId, slot.previousThreadId]);
-      // Settled threads answer a search, but would bury the open ones in a plain listing.
-      const cohort = (yield* threadManagement.listProjectThreads({
-        projectId: input.projectId,
-        includeSubagents: false,
-      })).filter(
-        (thread) =>
-          !callers.has(thread.id) &&
-          !thread.id.startsWith("dispatcher:") &&
-          (query || thread.settledOverride !== "settled"),
+      const excludeThreadIds = Array.from(
+        new Set(
+          [callingThreadId, slot.binding?.threadId, slot.previousThreadId].filter(
+            (id): id is ThreadId => id !== undefined,
+          ),
+        ),
       );
+      // Settled threads answer a search, but would bury the open ones in a plain listing.
+      const rows = yield* readRoutingIndexThreads(sql, {
+        projectId: input.projectId,
+        includeSettled: Boolean(query),
+        excludeThreadIds,
+      });
       const definitions = (yield* workstreams.readDefinitions()).filter(
         (w) => w.deletedAt === null,
       );
       const definitionsById = new Map(definitions.map((w) => [w.id, w]));
-      const metadata = new Map(
-        (yield* readThreadMetadata(
-          sql,
-          cohort.map(({ id }) => id),
-        )).map((row) => [row.threadId, row]),
-      );
-      const candidates = cohort.map((thread): RoutingCandidate => {
-        const row = metadata.get(thread.id);
-        const workstream = row?.workstreamId ? definitionsById.get(row.workstreamId) : undefined;
+      const rawCandidates = rows.map((row): RoutingCandidate => {
+        const workstream = row.workstreamId ? definitionsById.get(row.workstreamId) : undefined;
         return {
-          threadId: thread.id,
-          projectId: thread.projectId,
-          title: thread.title,
-          updatedAt: DateTime.formatIso(thread.updatedAt),
-          branch: row?.branch ?? null,
-          projectTitle: row?.projectTitle ?? null,
+          threadId: row.threadId,
+          projectId: row.projectId,
+          title: row.title,
+          updatedAt: row.updatedAt,
+          branch: row.branch,
+          projectTitle: row.projectTitle,
           workstreamId: workstream?.id ?? null,
           workstreamName: workstream?.name ?? null,
           workstreamDescription: workstream?.description ?? null,
-          settled: thread.settledOverride === "settled",
+          settled: row.settled,
           lookupText: null,
         };
       });
+      const candidates = isOrderedByRecency(rawCandidates)
+        ? rawCandidates
+        : rawCandidates.toSorted(byRecency);
       const directory = new Map(
         definitions
           .filter((w) => w.lifecycle === "active")
@@ -93,7 +120,7 @@ const make = Effect.gen(function* () {
             },
           ]),
       );
-      for (const candidate of candidates.toSorted(byRecency)) {
+      for (const candidate of candidates) {
         if (candidate.settled) continue;
         const entry =
           candidate.workstreamId === null ? undefined : directory.get(candidate.workstreamId);
@@ -110,24 +137,29 @@ const make = Effect.gen(function* () {
           (input.workstreamId === undefined || thread.workstreamId === input.workstreamId) &&
           DateTime.toEpochMillis(DateTime.makeUnsafe(thread.updatedAt)) >= since,
       );
-      const lookupText = query
-        ? yield* readLookupText(
-            sql,
-            filtered
-              .toSorted((a, b) => Number(a.settled) - Number(b.settled) || byRecency(a, b))
-              .slice(0, LOOKUP_THREADS)
-              .map((thread) => thread.threadId),
+      const { page, truncated } = query
+        ? rankThreads(
+            yield* readLookupText(sql, selectLookupThreadIds(filtered)).pipe(
+              Effect.map((lookupText) =>
+                filtered.map((thread) => ({
+                  ...thread,
+                  lookupText: lookupText.get(thread.threadId) ?? null,
+                })),
+              ),
+            ),
+            input,
           )
-        : null;
-      const { page, truncated } = rankThreads(
-        lookupText === null
-          ? filtered
-          : filtered.map((thread) => ({
-              ...thread,
-              lookupText: lookupText.get(thread.threadId) ?? null,
-            })),
-        input,
-      );
+        : (() => {
+            const limit = input.limit ?? 8;
+            return {
+              page: filtered.slice(0, limit).map((candidate) => ({
+                candidate,
+                score: 0,
+                matchReason: "recent" as const,
+              })),
+              truncated: filtered.length > limit,
+            };
+          })();
       const threadIds = page.map(({ candidate }) => candidate.threadId);
       const excerpts = yield* readOwnerExcerpts(sql, threadIds);
       const snapshot =

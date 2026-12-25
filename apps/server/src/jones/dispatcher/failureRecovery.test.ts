@@ -867,6 +867,50 @@ it.effect("recovers and delivers when run records cannot be written", () =>
   }).pipe(Effect.provide(layer())),
 );
 
+it.effect(
+  "preserves per-run cross-thread allowlist precision while hoisting the cross-thread check",
+  () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* setup;
+      yield* createThread(peerId);
+      // First failed run sends a message to peerId -> must be held as may_have_acted.
+      yield* ask("first-acted", "Route to peer");
+      yield* (yield* OrchestratorV2).dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:peer-during-first"),
+        threadId: peerId,
+        senderThreadId: threadId,
+        messageId: MessageId.make("peer-during-first"),
+        text: "Forwarded work",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        dispatchMode: { type: "start_immediately" },
+      });
+      const firstRunId = yield* failRun(threadId);
+      // Advance clock so the second failed run starts strictly after the cross-thread send and does nothing.
+      yield* TestClock.adjust("5 seconds");
+      yield* ask("second-clean", "Follow up cleanly");
+      yield* failRun(threadId);
+      yield* TestClock.adjust("10 seconds");
+      yield* dispatcher.autoRotateIfDue;
+
+      const slot = yield* dispatcher.get;
+      const replacement = slot.binding!.threadId;
+      assert.notEqual(replacement, threadId);
+      assert.deepEqual(
+        (yield* messagesOn(replacement)).map(({ text }) => text),
+        ["Follow up cleanly"],
+      );
+      assert.lengthOf(slot.heldRequests ?? [], 1);
+      assert.deepInclude(slot.heldRequests![0], {
+        threadId,
+        runId: firstRunId,
+        reason: "may_have_acted",
+      });
+    }).pipe(Effect.provide(layer())),
+);
+
 const DAY_MS = 86_400_000;
 const driver = ProviderDriverKind.make("codex");
 const failed = ProviderInstanceId.make("codex");

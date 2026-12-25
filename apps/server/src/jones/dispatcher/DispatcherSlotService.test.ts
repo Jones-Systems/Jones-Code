@@ -705,6 +705,89 @@ it.effect("pushes checkout loss and restoration, and the bound project's deletio
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "shares one ref-counted watcher across subscribers and observeDegradation without extra healthy ticks",
+  () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* bindDispatcher(null);
+      const injected = yield* Faults;
+      const updates1 = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+      const updates2 = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+      const sub1 = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates1, state)),
+        Effect.forkScoped,
+      );
+      const first1 = yield* Queue.take(updates1);
+      assert.strictEqual(first1.status, "ready");
+      assert.strictEqual(yield* Queue.take(injected.openedFeeds), 1);
+
+      const readsAfterFirst = yield* Ref.get(injected.allowedReads);
+      const sub2 = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates2, state)),
+        Effect.forkScoped,
+      );
+      assert.deepEqual(yield* Queue.take(updates2), first1);
+      const degraded = yield* dispatcher
+        .observeDegradation(EnvironmentId.make("shared-host"), () => Effect.succeed(false))
+        .pipe(Effect.forkScoped);
+      yield* TestClock.adjust("1 second");
+      // Joining an already-running watcher opens no extra feeds and triggers no extra reads.
+      assert.strictEqual(yield* Ref.get(injected.threadFeeds), 1);
+      assert.strictEqual(yield* Ref.get(injected.allowedReads), readsAfterFirst);
+
+      // One 30s tick performs exactly one shared checkout read when healthy (no duplicate observeDegradation get).
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual(yield* Ref.get(injected.allowedReads), readsAfterFirst + 1);
+
+      // A live update fans out to all active subscribers.
+      const orchestrator = yield* OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("shared-watcher-edit"),
+        threadId,
+        modelSelection: { ...selection, model: "gpt-shared" },
+      });
+      assert.strictEqual((yield* Queue.take(updates1)).modelSummary?.model, "gpt-shared");
+      assert.strictEqual((yield* Queue.take(updates2)).modelSummary?.model, "gpt-shared");
+
+      // Releasing all consumers shuts down the shared watcher; the next subscriber opens a fresh feed.
+      yield* Fiber.interrupt(sub1);
+      yield* Fiber.interrupt(sub2);
+      yield* Fiber.interrupt(degraded);
+      const sub3 = yield* dispatcher.subscribe.pipe(
+        Stream.runForEach((state) => Queue.offer(updates1, state)),
+        Effect.forkScoped,
+      );
+      assert.strictEqual((yield* Queue.take(updates1)).modelSummary?.model, "gpt-shared");
+      assert.strictEqual(yield* Queue.take(injected.openedFeeds), 2);
+      yield* Fiber.interrupt(sub3);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "retries degradation publication on the 30s timer using latest observed state without extra reads",
+  () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* bindDispatcher(process.cwd() + "/__missing_degraded_checkout__");
+      const injected = yield* Faults;
+      const attempts = yield* Queue.unbounded<number>();
+      let count = 0;
+      const observer = yield* dispatcher
+        .observeDegradation(EnvironmentId.make("degraded-host"), () =>
+          Queue.offer(attempts, ++count).pipe(Effect.as(false)),
+        )
+        .pipe(Effect.forkScoped);
+      assert.strictEqual(yield* Queue.take(attempts), 1);
+      assert.strictEqual(yield* Queue.take(injected.openedFeeds), 1);
+      const readsAfterInitial = yield* Ref.get(injected.allowedReads);
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual(yield* Queue.take(attempts), 2);
+      // Only the shared watcher's single 30s checkout check runs; observeDegradation does not add a second get.
+      assert.strictEqual(yield* Ref.get(injected.allowedReads), readsAfterInitial + 1);
+      yield* Fiber.interrupt(observer);
+    }).pipe(Effect.provide(layer)),
+);
+
 const completedRun = (ordinal: number, at: DateTime.Utc): OrchestrationV2Run => ({
   id: RunId.make("dispatcher-run-" + ordinal),
   threadId,

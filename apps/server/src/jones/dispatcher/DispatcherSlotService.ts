@@ -14,7 +14,9 @@ import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPo
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -23,6 +25,8 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
@@ -734,73 +738,172 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const subscribe = Stream.unwrap(
-    Effect.gen(function* () {
-      const bound = yield* PubSub.subscribe(bindings);
-      const resynced = yield* Queue.sliding<void>(1);
-      const first = yield* read;
-      // The feed filters read the latest binding while reads replace it.
-      const latest = yield* Ref.make(first);
-      const boundTo = Effect.map(Ref.get(latest), (state) => state.binding);
-      const threadEvents = yield* reconnecting(
-        "thread event",
-        resynced,
-        Effect.map(events.latestSequence(), (afterSequence) =>
-          events
-            .stream({ afterSequence, bounded: true })
-            .pipe(
-              Stream.filterEffect(({ event, commandId }) =>
-                Effect.map(
-                  boundTo,
-                  (binding) =>
-                    (event.type === "thread.created" &&
-                      commandId?.startsWith(ROTATION_COMMAND_PREFIX) === true) ||
-                    (event.threadId === binding?.threadId &&
-                      (event.type.startsWith("thread.") ||
-                        event.type.startsWith("run.") ||
-                        event.type === "runtime-request.updated" ||
-                        event.type === "provider-thread.updated")),
+  type SlotWatcherEvent =
+    | { readonly _tag: "state"; readonly state: DispatcherSlotState }
+    | { readonly _tag: "failed"; readonly error: DispatcherSlotError };
+
+  interface SlotWatcher {
+    readonly scope: Scope.Closeable;
+    readonly initial: Deferred.Deferred<DispatcherSlotState, DispatcherSlotError>;
+    readonly latest: Ref.Ref<DispatcherSlotState | null>;
+    readonly failed: Ref.Ref<DispatcherSlotError | null>;
+    readonly updates: PubSub.PubSub<SlotWatcherEvent>;
+    subscribers: number;
+  }
+
+  const watcherLock = yield* Semaphore.make(1);
+  let activeWatcher: SlotWatcher | null = null;
+
+  const failWatcher = (watcher: SlotWatcher, error: DispatcherSlotError) =>
+    Effect.uninterruptible(
+      Effect.gen(function* () {
+        yield* Ref.set(watcher.failed, error);
+        yield* Deferred.fail(watcher.initial, error);
+        yield* PubSub.publish(watcher.updates, { _tag: "failed", error });
+        yield* Effect.sync(() => {
+          if (activeWatcher === watcher) activeWatcher = null;
+        });
+      }),
+    );
+
+  const runWatcher = (watcher: SlotWatcher) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const bound = yield* PubSub.subscribe(bindings);
+        const resynced = yield* Queue.sliding<void>(1);
+        const first = yield* read;
+        yield* Ref.set(watcher.latest, first);
+        yield* Deferred.succeed(watcher.initial, first);
+        // The feed filters read the latest binding while reads replace it.
+        const boundTo = Effect.map(Ref.get(watcher.latest), (state) => state?.binding ?? null);
+        const threadEvents = yield* reconnecting(
+          "thread event",
+          resynced,
+          Effect.map(events.latestSequence(), (afterSequence) =>
+            events
+              .stream({ afterSequence, bounded: true })
+              .pipe(
+                Stream.filterEffect(({ event, commandId }) =>
+                  Effect.map(
+                    boundTo,
+                    (binding) =>
+                      (event.type === "thread.created" &&
+                        commandId?.startsWith(ROTATION_COMMAND_PREFIX) === true) ||
+                      (event.threadId === binding?.threadId &&
+                        (event.type.startsWith("thread.") ||
+                          event.type.startsWith("run.") ||
+                          event.type === "runtime-request.updated" ||
+                          event.type === "provider-thread.updated")),
+                  ),
                 ),
               ),
-            ),
-        ),
-      );
-      // Deleting the bound project, or moving its root, changes checkout availability.
-      const projectEvents = yield* reconnecting(
-        "project event",
-        resynced,
-        Effect.map(applicationEvents.latestApplicationSequence, (afterSequence) =>
-          applicationEvents
-            .streamProjectedApplicationEvents({
-              afterSequence,
-              project: (event) => ({ sequence: event.sequence, projectId: changedProject(event) }),
-              filter: (event) => changedProject(event) !== undefined,
-            })
-            .pipe(
-              Stream.filterEffect(({ projectId }) =>
-                Effect.map(boundTo, (binding) => projectId === binding?.projectId),
+          ),
+        );
+        // Deleting the bound project, or moving its root, changes checkout availability.
+        const projectEvents = yield* reconnecting(
+          "project event",
+          resynced,
+          Effect.map(applicationEvents.latestApplicationSequence, (afterSequence) =>
+            applicationEvents
+              .streamProjectedApplicationEvents({
+                afterSequence,
+                project: (event) => ({
+                  sequence: event.sequence,
+                  projectId: changedProject(event),
+                }),
+                filter: (event) => changedProject(event) !== undefined,
+              })
+              .pipe(
+                Stream.filterEffect(({ projectId }) =>
+                  Effect.map(boundTo, (binding) => projectId === binding?.projectId),
+                ),
               ),
-            ),
-        ),
-      );
-      const wakes = Stream.mergeAll(
-        [
-          Stream.fromSubscription(bound),
-          Stream.fromQueue(resynced),
-          threadEvents,
-          projectEvents,
-          Stream.tick(CHECK_INTERVAL),
-        ],
-        { concurrency: "unbounded" },
-      );
-      return Stream.concat(
-        Stream.succeed(first),
-        wakes.pipe(
+          ),
+        );
+        const wakes = Stream.mergeAll(
+          [
+            Stream.fromSubscription(bound),
+            Stream.fromQueue(resynced),
+            threadEvents,
+            projectEvents,
+            Stream.tick(CHECK_INTERVAL).pipe(Stream.drop(1)),
+          ],
+          { concurrency: "unbounded" },
+        );
+        yield* wakes.pipe(
           // Wakes during a read collapse into one more read.
           Stream.buffer({ capacity: 1, strategy: "sliding" }),
           Stream.mapEffect(() => read),
+          Stream.runForEach((next) =>
+            Effect.flatMap(
+              Ref.modify(watcher.latest, (current) =>
+                current !== null && sameState(next, current) ? [false, current] : [true, next],
+              ),
+              (changed) =>
+                changed
+                  ? PubSub.publish(watcher.updates, { _tag: "state", state: next })
+                  : Effect.void,
+            ),
+          ),
+        );
+      }),
+    ).pipe(Effect.catch((error) => failWatcher(watcher, storageError(error))));
+
+  const acquireWatcher = Effect.acquireRelease(
+    watcherLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (activeWatcher !== null && (yield* Ref.get(activeWatcher.failed)) === null) {
+          activeWatcher.subscribers++;
+          return activeWatcher;
+        }
+        const scope = yield* Scope.make();
+        const watcher: SlotWatcher = {
+          scope,
+          initial: yield* Deferred.make<DispatcherSlotState, DispatcherSlotError>(),
+          latest: yield* Ref.make<DispatcherSlotState | null>(null),
+          failed: yield* Ref.make<DispatcherSlotError | null>(null),
+          updates: yield* PubSub.sliding<SlotWatcherEvent>(64),
+          subscribers: 1,
+        };
+        activeWatcher = watcher;
+        yield* Effect.forkIn(runWatcher(watcher), scope);
+        return watcher;
+      }),
+    ),
+    (watcher) =>
+      watcherLock
+        .withPermits(1)(
+          Effect.sync(() => {
+            watcher.subscribers--;
+            if (watcher.subscribers > 0) return false;
+            if (activeWatcher === watcher) activeWatcher = null;
+            return true;
+          }),
+        )
+        .pipe(
+          Effect.flatMap((shouldClose) =>
+            shouldClose ? Scope.close(watcher.scope, Exit.void) : Effect.void,
+          ),
+        ),
+  );
+
+  const subscribe = Stream.unwrap(
+    Effect.gen(function* () {
+      const watcher = yield* acquireWatcher;
+      // Subscribe before reading initial/latest so no transition is missed.
+      const subscription = yield* PubSub.subscribe(watcher.updates);
+      const first = (yield* Ref.get(watcher.latest)) ?? (yield* Deferred.await(watcher.initial));
+      const failed = yield* Ref.get(watcher.failed);
+      if (failed !== null) return yield* failed;
+      const lastEmitted = yield* Ref.make(first);
+      return Stream.concat(
+        Stream.succeed(first),
+        Stream.fromSubscription(subscription).pipe(
+          Stream.mapEffect((event) =>
+            event._tag === "failed" ? Effect.fail(event.error) : Effect.succeed(event.state),
+          ),
           Stream.filterEffect((next) =>
-            Ref.modify(latest, (current) =>
+            Ref.modify(lastEmitted, (current) =>
               sameState(next, current) ? [false, current] : [true, next],
             ),
           ),
@@ -814,10 +917,21 @@ const make = Effect.gen(function* () {
     publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
   ) {
     // The subscription reports each change, including checkout loss. The timer retries
-    // publication while a degradation is still current.
-    return Stream.merge(
-      subscribe,
-      Stream.tick("30 seconds").pipe(Stream.mapEffect(() => get)),
+    // publication using the latest observed state only while a degradation is current.
+    return Stream.unwrap(
+      Effect.map(Ref.make<DispatcherSlotState | null>(null), (latest) =>
+        Stream.merge(
+          subscribe.pipe(Stream.tap((state) => Ref.set(latest, state))),
+          Stream.tick(CHECK_INTERVAL).pipe(
+            Stream.drop(1),
+            Stream.mapEffect(() => Ref.get(latest)),
+            Stream.filter(
+              (state): state is DispatcherSlotState =>
+                state !== null && dispatcherDegradationsFromSlot(state).length > 0,
+            ),
+          ),
+        ),
+      ),
     ).pipe(
       Stream.runForEach((state) =>
         Effect.gen(function* () {

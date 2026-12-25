@@ -27,7 +27,7 @@ import * as Workstreams from "../../workstreams/personal/service.ts";
 import * as RoutingIndex from "./RoutingIndexMcpService.ts";
 import { requireSettledSearch, RoutingIndexHandlersLive } from "./handlers.ts";
 import { rankThreads, type RoutingCandidate } from "./ranking.ts";
-import { lookupTextBatch, ownerMessageBatch } from "./reads.ts";
+import { lookupTextBatch, ownerMessageBatch, routingIndexThreadsQuery } from "./reads.ts";
 import { RoutingIndexToolkit } from "./tools.ts";
 
 const stamp = "2026-12-19T10:00:00.000Z";
@@ -51,6 +51,7 @@ const definition = (id: string, description?: string) =>
 
 it.effect("seeks owner excerpts by index and hydrates only matched winners", () => {
   const hydrated: ReadonlyArray<ThreadId>[] = [];
+  let listActiveThreadsCalls = 0;
   const replay = ProviderReplay.layerWithRegistryAndServices(
     { name: "routing-index" },
     ProviderRegistry.layerFromAdapters([]),
@@ -60,6 +61,10 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
       runContinuationWorker: false,
       wrapProjectionStore: (store) => ({
         ...store,
+        listActiveThreads: (...args) => {
+          listActiveThreadsCalls++;
+          return store.listActiveThreads(...args);
+        },
         getShellSnapshot: (options) => {
           if (options?.location === "active" && options.threadIds) hydrated.push(options.threadIds);
           return store.getShellSnapshot(options);
@@ -83,12 +88,72 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const store = yield* Projection.ProjectionStoreV2;
-    for (const [id, projectId, settledOverride] of [
-      [target, project, null],
-      [ThreadId.make("other"), otherProject, null],
-      [settled, project, "settled"],
-      [dispatcher, project, null],
-      [caller, project, null],
+    const slotBound = ThreadId.make("slot-bound");
+    const slotPrevious = ThreadId.make("slot-previous");
+    const subagent = ThreadId.make("subagent");
+    const sideChat = ThreadId.make("side-chat");
+    const workflowStep = ThreadId.make("workflow-step");
+    const delegated = ThreadId.make("delegated");
+    const archived = ThreadId.make("archived");
+    for (const [id, projectId, settledOverride, extra] of [
+      [target, project, null, {}],
+      [ThreadId.make("other"), otherProject, null, {}],
+      [settled, project, "settled", {}],
+      [dispatcher, project, null, {}],
+      [caller, project, null, {}],
+      [slotBound, project, null, {}],
+      [slotPrevious, project, null, {}],
+      [
+        subagent,
+        project,
+        null,
+        {
+          lineage: {
+            parentThreadId: target,
+            relationshipToParent: "subagent" as const,
+            rootThreadId: target,
+          },
+        },
+      ],
+      [
+        sideChat,
+        project,
+        null,
+        {
+          lineage: {
+            parentThreadId: target,
+            relationshipToParent: null,
+            rootThreadId: target,
+            sideChat: true,
+          },
+        },
+      ],
+      [
+        workflowStep,
+        project,
+        null,
+        {
+          lineage: {
+            parentThreadId: target,
+            relationshipToParent: null,
+            rootThreadId: target,
+            workflowStep: true,
+          },
+        },
+      ],
+      [
+        delegated,
+        project,
+        null,
+        {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("remote"),
+            threadId: target,
+            title: "Parent",
+          },
+        },
+      ],
+      [archived, project, null, { archivedAt: now }],
     ] as const) {
       yield* store.apply({
         id: EventId.make(`event:${id}:created`),
@@ -117,9 +182,13 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
           settledOverride,
           settledAt: null,
           lastVisitedAt: null,
+          ...extra,
         },
       });
     }
+    yield* sql`INSERT INTO jones_dispatcher_slots
+      (slot_id, thread_id, thread_created_at, project_id, previous_thread_id, revision, updated_at)
+      VALUES ('primary', ${slotBound}, ${stamp}, ${project}, ${slotPrevious}, 2, ${stamp})`;
     const workstreams = yield* Workstreams.PersonalWorkstreams;
     yield* workstreams.put(definition("routing", "Team operations"));
     yield* workstreams.put(definition("empty"));
@@ -223,6 +292,19 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
     );
     expect(lookupPlan).not.toContain("TEMP B-TREE");
 
+    const threadsPlan = routingIndexThreadsQuery(sql, {
+      projectId: project,
+      includeSettled: false,
+      excludeThreadIds: [caller, slotBound, slotPrevious],
+    }).compile();
+    const threadsSteps = yield* sql.unsafe<{ detail: string }>(
+      `EXPLAIN QUERY PLAN ${threadsPlan[0]}`,
+      threadsPlan[1],
+    );
+    expect(threadsSteps.map(({ detail }) => detail).join("\n")).toMatch(
+      /(?:SEARCH|SCAN) t USING (?:COVERING )?INDEX /,
+    );
+
     const index = yield* RoutingIndex.RoutingIndexMcpService;
     const result = yield* index.read({ query: "deployment", limit: 1 }, caller);
     expect(result).toMatchObject({
@@ -273,6 +355,7 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
     });
     expect(filtered.totalUnsettled).toBe(0);
     expect(hydrated).toHaveLength(4);
+    expect(listActiveThreadsCalls).toBe(0);
   }).pipe(Effect.provide(layer));
 });
 
