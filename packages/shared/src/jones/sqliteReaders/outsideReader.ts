@@ -66,7 +66,7 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
   let quiet: { readonly since: number; readonly granted: number } | undefined;
   let blocking = false;
   let fullyCopied = false;
-  /** When copying last started to move after standing still. */
+  /** When copying last started to move after standing still for the whole delay. */
   let movingSince: number | undefined;
   /** Grants so far when a write first left frames uncopied: only those leases can have taken over. */
   let takeover: { readonly since: number; readonly granted: ReadonlyArray<number> } | undefined;
@@ -100,7 +100,10 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
         quiet = undefined;
         takeover = undefined;
       }
-    } else if (next.attempted) movingSince = undefined;
+    } else if (next.attempted && time - stalledSince >= OUTSIDE_READER_STALL_MS) {
+      // A shorter stop is one of our own reads passing through, not another outside reader.
+      movingSince = undefined;
+    }
     checkpointedFrames = next.checkpointedFrames;
     const wasFullyCopied = fullyCopied;
     fullyCopied = next.logFrames === next.checkpointedFrames;
