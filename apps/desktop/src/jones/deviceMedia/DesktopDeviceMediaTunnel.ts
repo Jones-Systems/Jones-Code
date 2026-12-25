@@ -17,7 +17,6 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import type { WebContents } from "electron";
 
 import * as DesktopShutdown from "../../app/DesktopShutdown.ts";
 
@@ -31,9 +30,21 @@ export interface DeviceMediaRendererLifetime {
   readonly subscribe: (dispose: () => void) => () => void;
 }
 
-export function rendererLifetime(
-  renderer: Pick<WebContents, "isDestroyed" | "once" | "on" | "removeListener">,
-): DeviceMediaRendererLifetime {
+type RendererStopped = "destroyed" | "render-process-gone";
+type RendererNavigation = (
+  event: Electron.Event,
+  url: string,
+  isInPlace: boolean,
+  isMainFrame: boolean,
+) => void;
+
+export function rendererLifetime(renderer: {
+  isDestroyed(): boolean;
+  once(event: RendererStopped, stop: () => void): void;
+  on(event: "did-start-navigation", navigate: RendererNavigation): void;
+  removeListener(event: RendererStopped, stop: () => void): void;
+  removeListener(event: "did-start-navigation", navigate: RendererNavigation): void;
+}): DeviceMediaRendererLifetime {
   let disposed = false;
   return {
     isDisposed: () => disposed || renderer.isDestroyed(),
@@ -42,12 +53,7 @@ export function rendererLifetime(
         disposed = true;
         dispose();
       };
-      const navigate = (
-        _event: Electron.Event,
-        _url: string,
-        isInPlace: boolean,
-        isMainFrame: boolean,
-      ) => {
+      const navigate: RendererNavigation = (_event, _url, isInPlace, isMainFrame) => {
         if (isMainFrame && !isInPlace) stop();
       };
       renderer.once("destroyed", stop);
