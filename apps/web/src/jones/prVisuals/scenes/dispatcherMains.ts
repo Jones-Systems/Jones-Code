@@ -124,7 +124,9 @@ export const dispatcherMains: VisualScene = {
     const card = "[data-dispatcher-sidebar]";
     const mains = page.getByRole("button", { name: /^Mains/ });
     const rotate = page.getByRole("button", { name: "Start new dispatcher thread" });
-    const popup = page.getByRole("dialog");
+    // By name: a failing Dispatcher also raises a toast, which is a dialog too.
+    const popup = page.getByRole("dialog", { name: /broken|fresh Dispatcher thread/ });
+    const failureStatus = page.getByText("Failure", { exact: true });
     const setSidebarWidth = (width: number) => {
       document
         .querySelector('[data-slot="sidebar"]')!
@@ -173,7 +175,7 @@ export const dispatcherMains: VisualScene = {
     setSidebarWidth(256);
 
     Effect.runSync(SubscriptionRef.set(slots, slot("needs_reset")));
-    await ctx.waitForVisible(page.getByText("Failure"), { label: "the failure status" });
+    await ctx.waitForVisible(failureStatus, { label: "the failure status" });
     await ctx.captureWhenPresent("rotate-confirmation", {
       title: "Replacing a failing Dispatcher asks first",
       target: mains,
@@ -188,7 +190,7 @@ export const dispatcherMains: VisualScene = {
 
     Effect.runSync(SubscriptionRef.set(slots, slot("ready")));
     Effect.runSync(SubscriptionRef.set(taskLists, tasks(false)));
-    await ctx.waitUntil("the failure to clear", () => page.getByText("Failure").query() === null);
+    await ctx.waitUntil("the failure to clear", () => failureStatus.query() === null);
     await ctx.settle();
     await ctx.captureAnchored("green", {
       title: "All green",
