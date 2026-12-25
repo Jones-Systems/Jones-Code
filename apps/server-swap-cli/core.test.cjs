@@ -2638,27 +2638,16 @@ test(
   { skip: platform !== "linux" || process.getuid() === 0 },
   async (t) => {
     const f = fixture(t);
-    // The kernel hides the descriptors of a program its own user cannot read.
-    const program = path.join(f.root, "hidden-sleep");
-    fs.copyFileSync("/usr/bin/sleep", program);
+    // The kernel hides the descriptors of a program its own user cannot read. "spawn" can come just
+    // before it does, but an answer from the program itself comes only after.
+    const program = path.join(f.root, "hidden-cat");
+    fs.copyFileSync("/usr/bin/cat", program);
     fs.chmodSync(program, 0o111);
-    const child = spawn(program, ["30"], { stdio: "ignore" });
+    const child = spawn(program, [], { stdio: ["pipe", "pipe", "ignore"] });
     t.after(() => child.kill("SIGKILL"));
-    await new Promise((resolve) => child.once("spawn", resolve));
-    // "spawn" can come just before the kernel hides them.
-    const hidden = () => {
-      try {
-        fs.readdirSync(`/proc/${child.pid}/fd`);
-        return false;
-      } catch (error) {
-        assert.equal(error.code, "EACCES");
-        return true;
-      }
-    };
-    for (let tries = 0; !hidden(); tries++) {
-      assert.ok(tries < 1000, "still readable after 5 seconds");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    child.stdin.write("runs");
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    assert.throws(() => fs.readdirSync(`/proc/${child.pid}/fd`), /EACCES/);
     const recover = fillDiskDuringBackup(t);
     await assert.rejects(f.engine.apply(f.planPath), /ENOSPC/);
     recover();
