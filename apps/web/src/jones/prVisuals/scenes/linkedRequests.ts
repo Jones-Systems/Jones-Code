@@ -190,6 +190,21 @@ export const linkedRequests: VisualScene = {
       report();
     };
 
+    const dismiss = (card: string) =>
+      userEvent.click(
+        document
+          .querySelector(card)!
+          .closest("[data-position]")!
+          .querySelector('[data-slot="toast-close"]')!,
+      );
+    /** A finished card must close by itself. The base keeps it up, so clear it there by hand. */
+    const waitForClose = async (label: string, card: string) => {
+      if (ctx.side === "before") await dismiss(card);
+      // A pointer left on the card would keep it open.
+      await userEvent.hover(page.getByRole("textbox").first());
+      await ctx.waitUntil(label, () => !document.querySelector(card));
+    };
+
     let feedStarted = false;
     await ctx.mountApp({
       route: null,
@@ -249,21 +264,19 @@ export const linkedRequests: VisualScene = {
       );
       await ctx.capture("approved", { title: "The same card just after Approve" });
 
-      await userEvent.hover(page.getByRole("textbox").first());
-      await ctx.waitUntil("the decided card to close", () => !document.querySelector(APPROVAL));
+      await waitForClose("the decided card to close", APPROVAL);
 
       await show(startedLaunch(`linked-start-${ctx.theme}`, threadId));
       await ctx.waitForVisible(STARTED, { label: "the start notice" });
       await ctx.capture("started", { title: "A linked computer started a thread" });
-      await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }));
-      await ctx.waitUntil("the start notice to close", () => !document.querySelector(STARTED));
+      await waitForClose("the start notice to close", STARTED);
 
       await ctx.prepare({ width: 390, height: 780 });
       await show(heldRequest(`linked-narrow-${ctx.theme}`, threadId));
       await ctx.waitForVisible(APPROVAL, { label: "the approval card on a narrow window" });
       await ctx.settle();
       await ctx.capture("approval-narrow", { title: "The approval card on a narrow window" });
-      await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }));
+      await dismiss(APPROVAL);
     } finally {
       globalThis.fetch = readOnlyFetch;
     }
