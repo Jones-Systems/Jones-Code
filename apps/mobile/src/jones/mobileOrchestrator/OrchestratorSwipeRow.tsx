@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { DISMISS_SWIPE_FRACTION } from "./dismissSwipe";
 import { orchestratorHideFor } from "./hiddenItems";
 import type { OrchestratorQueue } from "./queues";
 
@@ -30,6 +31,7 @@ export function OrchestratorSwipeRow(props: {
       resetKey={`${hide.kind}:${hide.token}`}
       backgroundColor={colors[hidden ? "--color-grouped-card" : "--color-screen"]}
       fullSwipeWidth={props.width}
+      fullSwipeFraction={DISMISS_SWIPE_FRACTION}
       fullSwipeAction="primary"
       onDelete={noop}
       secondaryAction={null}

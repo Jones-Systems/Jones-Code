@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { QueueDispatchCommand } from "@t3tools/contracts/queueDispatch";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -155,6 +156,7 @@ export const make = (
   const readPublicThread = Effect.fn("LegacyStorage.readPublicThread")(function* (
     threadId: ThreadId,
   ) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     const [row] = yield* sql<{
       payload_json: string;
       updated_at: string;
@@ -166,6 +168,7 @@ export const make = (
     return thread;
   }, Effect.mapError(normalize));
   const readPublicRun = Effect.fn("LegacyStorage.readPublicRun")(function* (runId: RunId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     const [row] = yield* sql<{
       thread_id: string;
       payload_json: string;
@@ -177,6 +180,7 @@ export const make = (
     return run;
   }, Effect.mapError(normalize));
   const threadSidecar = Effect.fn("LegacyStorage.threadSidecar")(function* (threadId: ThreadId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     if (!(yield* tables(names[0]!))) return undefined;
     const [raw] =
       yield* sql`SELECT identity_json,metadata_json,revision FROM jones_legacy_bootstrap_threads WHERE thread_id = ${threadId}`;
@@ -193,7 +197,9 @@ export const make = (
       return yield* error("corrupt_thread_metadata");
     return { identity, metadata, revision: row.revision };
   }, Effect.mapError(normalize));
-  const runSidecar = Effect.fn("LegacyStorage.runSidecar")(function* (runId: RunId) {
+  const runSidecar = Effect.fn("LegacyStorage.runSidecar", { attributes: routineSpan })(function* (
+    runId: RunId,
+  ) {
     if (!(yield* tables(names[1]!))) return undefined;
     const [raw] = yield* sql<
       { thread_id: string; metadata_event_id: string; metadata_sequence: number } & MetadataRow
@@ -223,7 +229,9 @@ export const make = (
       metadataSequence: raw.metadata_sequence,
     };
   }, Effect.mapError(normalize));
-  const readThread = Effect.fn("LegacyStorage.readThread")(function* (threadId: ThreadId) {
+  const readThread = Effect.fn("LegacyStorage.readThread", { attributes: routineSpan })(function* (
+    threadId: ThreadId,
+  ) {
     const thread = yield* readPublicThread(threadId);
     if (thread === undefined) return undefined;
     const retained = yield* threadSidecar(threadId);
@@ -233,6 +241,7 @@ export const make = (
     runId: RunId,
     knownParent?: Effect.Success<ReturnType<typeof readThread>>,
   ) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     const run = yield* readPublicRun(runId);
     if (run === undefined) return undefined;
     const parent = knownParent ?? (yield* readThread(run.threadId));
