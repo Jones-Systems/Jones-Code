@@ -392,6 +392,19 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
       NodeAssert.equal(held.outcome, "hold", JSON.stringify(held));
       NodeAssert.ok(held.reasons.includes("nested_repository"));
     }),
+  "a tracked directory replaced by a file stays eligible for preservation": () =>
+    fixture(async ({ worktree, input }) => {
+      const folder = NodePath.join(worktree, "src");
+      await NodeFSP.mkdir(folder);
+      await NodeFSP.writeFile(NodePath.join(folder, "tracked"), "original\n");
+      await command(worktree, ["add", "."]);
+      await command(worktree, ["commit", "-m", "tracked folder"]);
+      await NodeFSP.rm(folder, { recursive: true });
+      await NodeFSP.writeFile(folder, "replacement\n");
+      const result = await qualify(input);
+      NodeAssert.equal(result.recoverability?.verdict, "retirable_after_preserve");
+      NodeAssert.deepEqual(result.preservePlan?.selected, ["src"]);
+    }),
   "qualification holds when one of several candidate reflog commits is missing": () =>
     fixture(async ({ worktree, input }) => {
       const head = await command(worktree, ["rev-parse", "HEAD"]);

@@ -786,7 +786,12 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     }
     for (const folder of folders) {
       if (performance.now() - started > 60000) throw new ObservationError("timeout");
-      if (await exists(NodePath.join(current.path, folder, ".git"))) {
+      const marker = await exists(NodePath.join(current.path, folder, ".git")).catch((cause) => {
+        // The working tree can replace a tracked directory with a regular file.
+        if ((cause as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+        throw cause;
+      });
+      if (marker) {
         reasons.add("nested_repository");
         break;
       }
