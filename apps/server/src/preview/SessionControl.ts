@@ -113,6 +113,11 @@ export class SessionControl {
     this.onGenerationChange();
   }
 
+  /** Jones: drops queued agent work and makes agents look again, though nobody took control. */
+  interrupt() {
+    if (!this.closed && this.owner === null) this.changeOwner(null);
+  }
+
   private async action<A>(allowed: () => boolean, run: () => Promise<A>, deadlineMs?: number) {
     this.assertOpen();
     if (!allowed())

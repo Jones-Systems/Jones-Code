@@ -28,6 +28,7 @@ import type {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { JonesDesktopUpdateController } from "../updates/JonesDesktopUpdates.ts";
+import { JonesBackgroundPreparation } from "../updates/backgroundPreparation.ts";
 import { dispatchInstallPlanCli } from "./cliControl.ts";
 import { createInstallPlanCoordinator } from "./coordinator.ts";
 import { createInstallPlanStore, type InstallPlanStore, type PlanSnapshot } from "./store.ts";
@@ -2360,6 +2361,73 @@ describe("one-time automatic Laptop install", () => {
     expect(f.current().laptop.operations).toHaveLength(1);
     expect(f.controller.recoveryPreflight).toHaveBeenCalledTimes(calls);
     expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
+  it("installs after download even when old builds are waiting to be cleaned up", async () => {
+    const f = setup();
+    const native = f.controller as { busy: string | null };
+    const dispatched = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const reclaim = vi.fn(async () => {
+      await cleanup.promise;
+      return { status: "referenced" as const };
+    });
+    const background = new JonesBackgroundPreparation({
+      controller: {
+        get busy() {
+          return native.busy;
+        },
+        get stagedBuild() {
+          return f.controller.stagedBuild;
+        },
+        latestAvailable: undefined,
+        preparationHold: undefined,
+        check: async () => true,
+        download: async () => ({ completed: false }),
+        discard: async () => ({ accepted: false, completed: false }),
+        supersede: async () => "refused",
+        reclaimExclusive: async (work) => {
+          if (native.busy !== null) return false;
+          native.busy = "reclaim";
+          try {
+            await work();
+            return true;
+          } finally {
+            native.busy = null;
+          }
+        },
+        setPreparationStatus: async () => {},
+      },
+      store: { read: async () => ({ enabled: false, unreclaimed: [] }), write: async () => {} },
+      reclaim,
+      historicalHandles: async () => ["8".repeat(64)],
+      laptopWorkActive: () => f.coordinator.laptopWorkActive(),
+    });
+    f.options.track = (work) => background.track(work);
+    // The real controller is busy for the whole transfer and idle the moment it ends.
+    f.controller.download.mockImplementationOnce(async () => {
+      native.busy = "download";
+      await f.release.promise;
+      f.stage();
+      native.busy = null;
+      return { accepted: true, completed: true, createdStagedHandle: "stage" };
+    });
+    f.controller.install.mockImplementationOnce(async () => {
+      dispatched.resolve();
+      return { accepted: true, completed: false, failed: false };
+    });
+    await f.coordinator.request(start);
+    f.release.resolve();
+    await Promise.race([dispatched.promise, f.held.promise]);
+    expect(f.current().laptop.autoInstallHold).toBeUndefined();
+    expect(f.controller.install).toHaveBeenCalledTimes(1);
+    expect(reclaim).not.toHaveBeenCalled();
+    // The cleanup is only postponed.
+    cleanup.resolve();
+    await vi.waitFor(() => expect(f.coordinator.laptopWorkActive()).toBe(false));
+    await background.tick();
+    expect(reclaim).toHaveBeenCalledTimes(1);
+    background.close();
   });
 
   it("installs once with a required clone when only a proved clone fits", async () => {

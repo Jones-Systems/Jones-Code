@@ -5105,7 +5105,7 @@
     },
     {
       "id": "owner-ui-choices",
-      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime.",
+      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime. Web provider icons keep the small Jones account-initials badge on the logo's corner instead of the larger upstream tab (#35777, #57299, #57307); ProviderInstanceIcon renders it through one hook.",
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
         "apps/web/src/components/sidebar/mainAppLocation.test.ts",
@@ -5463,6 +5463,16 @@
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
     },
     {
+      "id": "preview-private-sign-in",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
+      ],
+      "scope": "A person, or an agent that asks them, makes a server browser tab private for a sign-in. PrivateSignIn owns the rules; ServerBrowser carries the hooks because every read of a page passes through it. While private, every agent operation in every thread is refused before any page work, a status or tab list says only that the tab is private, console, network and download details are not kept for agents, a running recording is discarded, and pop-ups and links opened from the tab are private too. Only a person's release or closing the tab ends it; a lost viewer or crashed page leaves it private, and a server restart closes the tab. After release the agent needs a fresh snapshot. The preview.setPrivateSignIn RPC, the previewPrivateSignIn capability and the optional privateSignIn and openerTabId fields are additive, so older clients keep working and end privacy with Release control. Nothing is stored. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. It covers T3 browser tools, not shell access on the same computer."
+    },
+    {
       "id": "preview-tab-handoff",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
@@ -5488,6 +5498,15 @@
         "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
       ],
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
+    },
+    {
+      "id": "preview-durable-downloads",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
+        "packages/shared/src/toolOutput.test.ts"
+      ],
+      "scope": "preview_save_download copies a finished server browser download into its thread's attachments, where it outlives the tab and the server, and preview_status gives each download an id and says which are running or failed. The Jones module owns the file checks, the copy and the unfinished list. ServerBrowser keeps small hooks that report a download's progress and pass the save through its existing ownership, human-control and queue rules. A new tool name, rather than a preview_act action, lets the attachment cleanup of deleted threads and step retention, which select stored files by tool name, treat a saved download like a recording. The status downloads list gains optional fields and makes path, sizeBytes and completedAt optional for unfinished entries. Nothing is saved automatically, and no stored event or table changes. The ServerBrowser cases stay in the upstream test because its fake browser is not exported."
     }
   ]
 }

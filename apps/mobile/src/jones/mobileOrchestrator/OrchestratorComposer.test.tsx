@@ -159,12 +159,17 @@ const mocks = vi.hoisted(() => ({
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
 
   keyboardShowing: false,
+  keyboardTranslation: 0,
   screenFocused: true,
   drag: undefined as (() => void) | undefined,
   swipeEnd: undefined as SwipeEnd | undefined,
   dismissModal: undefined as (() => void) | undefined,
 }));
-const screenState = createContext({ keyboardShowing: false, screenFocused: true });
+const screenState = createContext({
+  keyboardShowing: false,
+  keyboardTranslation: 0,
+  screenFocused: true,
+});
 // Notify memoized preference readers when a delivery arrives without changing composer props.
 const recoveryState = createContext<readonly DispatcherRecovery[]>([]);
 const navigationState = createContext<NavigationState | undefined>(undefined);
@@ -309,8 +314,26 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: {
-    View: ({ style, children }: { style?: { height?: number }; children?: ReactNode }) => (
-      <div style={{ height: style?.height }}>{children}</div>
+    View: ({
+      style,
+      children,
+      className,
+      pointerEvents,
+      testID,
+    }: {
+      style?: { height?: number };
+      children?: ReactNode;
+      className?: string;
+      pointerEvents?: "none";
+      testID?: string;
+    }) => (
+      <div
+        className={className}
+        data-testid={testID}
+        style={{ height: style?.height, pointerEvents }}
+      >
+        {children}
+      </div>
     ),
   },
   FadeIn: { duration: () => undefined },
@@ -357,7 +380,9 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Host,
   useKeyboardState: () => (useContext(screenState).keyboardShowing ? 320 : 0),
-  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 } }),
+  useReanimatedKeyboardAnimation: () => ({
+    height: { value: useContext(screenState).keyboardTranslation },
+  }),
 }));
 vi.mock("../../features/keyboard/useSoftKeyboardShowing", () => ({
   useSoftKeyboardShowing: () => useContext(screenState).keyboardShowing,
@@ -1030,6 +1055,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   mocks.keyboardShowing = false;
+  mocks.keyboardTranslation = 0;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
   mocks.completedThread = null;
@@ -1118,6 +1144,7 @@ function mountScreen() {
             <screenState.Provider
               value={{
                 keyboardShowing: mocks.keyboardShowing,
+                keyboardTranslation: mocks.keyboardTranslation,
                 screenFocused: top ? top.name === "Home" : mocks.screenFocused,
               }}
             >
@@ -1243,6 +1270,22 @@ describe("dispatcher preamble in the composer", () => {
 });
 
 describe("Orchestrator keyboard dismissal", () => {
+  it("covers only the strip behind the keyboard, following its height, while the composer shows", () => {
+    using screen = mountScreen();
+    const backdrop = () =>
+      screen.container.querySelector<HTMLElement>('[data-testid="orchestrator-keyboard-backdrop"]');
+    expect(backdrop()?.style.height).toBe("0px");
+    for (const height of [128, 320, 0]) {
+      mocks.keyboardTranslation = -height;
+      screen.render();
+      expect(backdrop()?.style.height).toBe(`${height}px`);
+    }
+    expect(backdrop()?.style.pointerEvents).toBe("none");
+    expect(backdrop()?.classList.contains("bg-screen")).toBe(true);
+    screen.render(false);
+    expect(backdrop()).toBeNull();
+  });
+
   it("shows Hide keyboard on editor focus and keeps the single Send arrow disabled for an empty draft", () => {
     using screen = mountScreen();
     expect(screen.hide()).toBeNull();
