@@ -5485,7 +5485,7 @@
         "apps/server/src/jones/cli/settings.test.ts",
         "apps/server/src/jones/performance/v2Workload.test.ts"
       ],
-      "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged."
+      "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
     },
     {
       "id": "preview-durable-downloads",
