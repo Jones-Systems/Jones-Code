@@ -2574,7 +2574,7 @@
         "apps/server/src/jones/scheduledTasks/scheduledTaskRestartAndSave.test.ts",
         "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
-      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload."
+      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload. Full-access agents can also set, replace or clear a task's gate script through schedule_task, and list_scheduled_tasks shows it. Narrower callers, webhook tasks and linked environments without the capability are refused before a save."
     },
     {
       "id": "scheduled-wake-coalescing",
@@ -2823,7 +2823,7 @@
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/jones/remoteDelegation/RemoteDelegationMocked.test.ts",
         "apps/server/src/jones/peerTransport/RequestContextSender.test.ts",
-        "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts",
+        "apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts"
       ],
       "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Descriptor reads coalesce only while in flight. PeerStatus shares listing probes, reuses only recent successful listing status and prefers a verified route with bounded fallback. PeerLinks retains live identity checks, uses a reader for current generation and delegates generation-fenced outcome checkpoints and mirror wakes. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link. Seeded property tests cover envelope decoding totality, SSE framing, failure classification, honest delivery disposition and the context header budget."
@@ -5449,7 +5449,7 @@
     {
       "id": "browser-engine",
       "tests": [
-        "apps/server/src/jones/browserEngine/EngineContexts.test.ts",
+        "apps/server/src/preview/ServerBrowserContexts.test.ts",
         "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
         "apps/server/src/preview/Manager.test.ts",
         "apps/server/src/policy/ManagedPolicy.test.ts",

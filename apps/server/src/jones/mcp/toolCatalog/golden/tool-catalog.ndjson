@@ -58,7 +58,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"1a7685a9b2d4a0ba99f81a6101447c3890b80d16f7ccdf52db9d3aff1f810883","name":"read_pull_request_guide"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"5f8cd9e70d3594bf6a2a958dc65bae3d401974c4df89223fa540f50e5c866f4e","name":"request_secret"}
 {"enabledWhen":"always","inputSchemaSha256":"46e7b19cffee0e269b073a727b1a146a0db9612a176ad8c41e2320f98ccb1e57","name":"run_scheduled_task_now"}
-{"enabledWhen":"always","inputSchemaSha256":"b10819a4efbf14c96f765f5127a79d586a3a65f843722330a5ce8e7e75dbb474","name":"schedule_task"}
+{"enabledWhen":"always","inputSchemaSha256":"7570df55a19b2bf5594aa0d58d460ebd43919cd30dab44b714604d606be59661","name":"schedule_task"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9ef1bd396aa716b7d24286d7048298c7a3a86460b079050ee4b6f9b0f75b3c70","name":"send_to_user"}
 {"enabledWhen":"always","inputSchemaSha256":"775725d02180a251b5eb5d844cfc5878f06eeb9825a91c9b1be3a17f83c7ac09","name":"set_issue_state"}
 {"enabledWhen":"always","inputSchemaSha256":"444a01bc44bcf8004fc58042f30703270055854554007dfd3481022231207a2d","name":"t3_account_routing_preview"}
