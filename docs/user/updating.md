@@ -653,7 +653,8 @@ reports another owner, resolve that ownership before starting another server;
 use a separate home directory when a separate server is intended.
 
 After a power cut or a crash during an update, a server goes back to its earlier version
-by itself. Give it several minutes. Two cases need you:
+by itself, or stays on the new one if the update had finished. Give it several minutes.
+Two cases need you:
 
 - **The service gave up.** On Linux it stops trying after five failed starts in five
   minutes, for example while the disk is full. Free some space, then start it again. The
@@ -665,12 +666,13 @@ by itself. Give it several minutes. Two cases need you:
   systemctl --user start jones-code.service
   ```
 
-- **It still does not start, and its log says `Unexpected end of JSON input`.** A second
-  cut left one of the update's own notes empty. Remove only the empty notes, then start
-  the service as above. This does not touch any copy of your database:
+- **It still does not start, and its log says `Unexpected end of JSON input` or
+  `Unterminated string in JSON`.** The cut left one of the update's own notes unfinished.
+  Remove only the unfinished notes, then start the service as above. This does not touch
+  any copy of your database:
 
   ```bash
-  find ~/.t3/runtime/db-backup -type f -empty \( -name rename-journal.json -o -name advanced-state-retained.json -o -name '.*-restore.json' -o -name '.*-restore.json.complete' \) -print -delete
+  find ~/.t3/runtime/db-backup -type f \( -name rename-journal.json -o -name advanced-state-retained.json -o -name '.*-restore.json' -o -name '.*-restore.json.complete' \) ! -exec grep -q '[]}]$' {} \; -print -delete
   ```
 
 Do not delete `~/.t3/runtime/db-backup` itself: it can hold the only copy of your database.
