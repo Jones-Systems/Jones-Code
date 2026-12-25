@@ -124,6 +124,39 @@ export const insert = Effect.fn("LinkedThreadsRepository.insert")(function* (r: 
 }, Effect.mapError(storageFailure));
 const compiledDecodeSync1 = Schema.decodeSync(LinkedThreadLink);
 const compiledDecodeSync2 = Schema.decodeSync(Schema.fromJsonString(LinkedThreadHandoff));
+const encodeHandoff = Schema.encodeSync(Schema.fromJsonString(LinkedThreadHandoff));
+
+export interface HandoffOffer {
+  /** The calling thread's key namespace, so callers cannot meet each other's keys. */
+  readonly owner: string;
+  readonly requestKey: string;
+  /** What the caller asked for. Titles and labels read here may change between retries. */
+  readonly input: string;
+  readonly handoff: LinkedThreadHandoff;
+  readonly message: string;
+}
+/** Saves a key's first offer and reads it back; null when the key already named another one. */
+export const offer = Effect.fn("LinkedThreadsRepository.offer")(function* (value: HandoffOffer) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT OR IGNORE INTO jones_thread_handoff_offers ${sql.insert({
+    owner: value.owner,
+    request_key: value.requestKey,
+    input_json: value.input,
+    message: value.message,
+    handoff_json: encodeHandoff(value.handoff),
+    created_at: value.handoff.offeredAt,
+  })}`;
+  const [row] = yield* sql<{ input_json: string; message: string; handoff_json: string }>`
+    SELECT input_json, message, handoff_json FROM jones_thread_handoff_offers
+    WHERE owner = ${value.owner} AND request_key = ${value.requestKey}`;
+  if (row === undefined) return yield* storageFailure();
+  if (row.input_json !== value.input) return null;
+  const handoff = yield* Effect.try({
+    try: () => compiledDecodeSync2(row.handoff_json),
+    catch: storageFailure,
+  });
+  return { handoff, message: row.message };
+}, Effect.mapError(storageFailure));
 
 export const project = (r: LinkRow, here: EnvironmentId): LinkedThreadLink =>
   compiledDecodeSync1({

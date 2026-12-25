@@ -60,6 +60,7 @@ import * as Handoff from "./handoff.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
+import handoffOffers from "../persistence/Migrations/203_JonesThreadHandoffOffers.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
 import { RecordedAppThreadJson } from "../../orchestration-v2/RecordedTypes.ts";
@@ -68,6 +69,7 @@ import {
   withLinkedMessageOrigin,
 } from "../peerTransport/LinkedMessageOrigin.ts";
 import { handoffRequestKey, linkedThreadIdentity } from "./identity.ts";
+import type { HandoffOffer } from "./repository.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import * as OriginBindings from "../remoteAdmissionOrigin/OriginPeerBindings.ts";
 import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
@@ -131,7 +133,8 @@ function fixture(
   const messages: string[] = [],
     launchKeys: string[] = [],
     launchTexts: string[] = [],
-    linkIds = new Set<string>();
+    linkIds = new Set<string>(),
+    offers = new Map<string, HandoffOffer>();
   const services = Layer.mergeAll(
     Layer.succeed(Invocation.McpInvocationContext, scope),
     Layer.mock(Environment.ServerEnvironment)({
@@ -190,6 +193,12 @@ function fixture(
     }),
     options.links === undefined
       ? Layer.mock(Links.LinkedThreads)({
+          offer: (value) =>
+            Effect.sync(() => {
+              const first = offers.get(value.requestKey) ?? value;
+              offers.set(value.requestKey, first);
+              return first.input === value.input ? first : null;
+            }),
           link: (_actor, value) => {
             const identity = linkedThreadIdentity(value.kind, value.from, value.to);
             linkIds.add(identity.linkId);
@@ -248,6 +257,7 @@ it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const
               Effect.gen(function* () {
                 yield* migration;
                 yield* mirrorRevision;
+                yield* handoffOffers;
                 const sql = yield* SqlClient.SqlClient;
                 yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
                 const encodeThread = encodeEffectFromJsonStringRecordedAppThreadJson;
@@ -541,6 +551,61 @@ it.effect(
   },
 );
 
+it.effect("a handoff retried after a rename and another handoff is still the accepted one", () => {
+  let title = "Original title";
+  const accepted = new Map<string, string>();
+  let loseReply = true;
+  const f = fixture(undefined, {
+    originTitle: () => title,
+    // The receiver keeps the first message a key named, and the first reply is lost.
+    send: (_scope, { message, clientRequestId }) => {
+      const first = accepted.get(clientRequestId!) ?? message;
+      accepted.set(clientRequestId!, first);
+      const lost = loseReply;
+      loseReply = false;
+      return lost
+        ? Effect.fail(
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: "Reply lost." }),
+          )
+        : first === message
+          ? Effect.succeed({
+              threadId: target,
+              messageId: "message" as never,
+              runId: RunId.make("run"),
+              status: "running",
+              delivery: "started",
+            })
+          : Effect.fail(
+              new OrchestratorMcpFailure({ code: "request_conflict", message: "Other message." }),
+            );
+    },
+  });
+  // Each call builds the service again, as after a crash.
+  const execute = (request: ThreadHandoffToolInput) =>
+    Handoff.ThreadHandoff.pipe(
+      Effect.flatMap((handoffs) => handoffs.execute(request, gate)),
+      Effect.provide(f.layer),
+    );
+  return Effect.gen(function* () {
+    const lost = yield* execute(input);
+    expect(lost.delivery).toBe("unknown");
+
+    title = "Renamed since";
+    const other = { ...input, goal: "Another goal", clientRequestId: "another-key" };
+    expect((yield* execute(other)).delivery).toBe("accepted");
+    const retried = yield* execute(input);
+    expect(retried.delivery).toBe("accepted");
+    expect(retried.handoff).toEqual(lost.handoff);
+    expect(f.messages).toHaveLength(3);
+
+    // The same key cannot hand off something else, and nothing is sent to find that out.
+    const edited = yield* execute({ ...input, goal: "Edited goal" });
+    expect(edited).toMatchObject({ delivery: "rejected", link: null });
+    expect(edited.detail).toContain("Use a new key");
+    expect(f.messages).toHaveLength(3);
+  });
+});
+
 it.effect.each(["held", "denied", "cancelled"] as const)(
   "preserves a linked existing-target handoff admission in state %s",
   (status) => {
@@ -693,9 +758,9 @@ it.effect.each(["denied", "cancelled"] as const)(
       expect(sends).toHaveLength(2);
       expect(sends[1]?.clientRequestId).toBe(sends[0]?.clientRequestId);
       expect(sends[0]?.message).toContain("Original origin");
-      expect(sends[1]?.message).toContain("Renamed origin");
+      expect(sends[1]?.message).toBe(sends[0]?.message);
       expect(f.linkIds.size).toBe(0);
-      expect(retry).toMatchObject({ delivery: "rejected", detail: conflict, link: null });
+      expect(retry).toMatchObject({ delivery: "rejected", remoteAdmission, link: null });
     }).pipe(Effect.provide(f.layer));
   },
 );
@@ -1029,6 +1094,7 @@ it.effect(
       Effect.gen(function* () {
         yield* migration;
         yield* mirrorRevision;
+        yield* handoffOffers;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
         const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(
