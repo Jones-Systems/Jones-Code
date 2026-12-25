@@ -12,13 +12,19 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { expect, vi } from "vite-plus/test";
+import { describe, expect, vi } from "vite-plus/test";
 
 import * as Config from "../../config.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
+import {
+  inspectCheckoutForPublish,
+  pushCleanBranch,
+  pushWipSnapshot,
+  reclaimFastForwardLocalBranch,
+} from "../worktreePublish/publishGit.ts";
 import * as Inspection from "./WorkspaceInspection.ts";
 
 const projectId = ProjectId.make("fixture-project");
@@ -431,3 +437,150 @@ it.effect(
       ).toBeNull();
     }).pipe(Effect.provide(testLayer)),
 );
+
+function createPublishRepo(scratch: string) {
+  const root = NodePath.join(scratch, "repo");
+  const remote = NodePath.join(scratch, "remote.git");
+  const run = (cwd: string, ...args: string[]) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      ["-C", cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  const git = (...args: string[]) => run(root, ...args);
+  const commit = (cwd: string, content: string) => {
+    NodeFS.writeFileSync(NodePath.join(cwd, "app.txt"), content);
+    run(cwd, "add", "app.txt");
+    run(cwd, "commit", "-m", `write ${content}`);
+    return run(cwd, "rev-parse", "HEAD");
+  };
+  const bare = (name: string) => {
+    const path = NodePath.join(scratch, name);
+    run(scratch, "init", "--bare", "--initial-branch=main", path);
+    return path;
+  };
+  bare("remote.git");
+  run(scratch, "init", "--initial-branch=main", root);
+  commit(root, "one");
+  git("remote", "add", "origin", remote);
+  git("push", "-u", "origin", "main");
+  git("switch", "-c", "task");
+  const head = commit(root, "two");
+  const tip = (repository: string, branch: string) =>
+    run(repository, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`) || null;
+  /** Someone else commits to `task` on the remote, unknown to this checkout. */
+  const pushFromElsewhere = (content: string) => {
+    const clone = NodePath.join(scratch, `clone-${content}`);
+    run(scratch, "clone", "--branch", "task", remote, clone);
+    const sha = commit(clone, content);
+    run(clone, "push", "origin", "task");
+    return sha;
+  };
+  return { root, remote, head, git, bare, tip, pushFromElsewhere };
+}
+
+/** A `task` branch with one unpushed commit, and the bare repository it pushes to. */
+const withPublishRepo = async (
+  use: (repo: ReturnType<typeof createPublishRepo>) => Promise<void>,
+) => {
+  const scratch = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-publish-git-")),
+  );
+  try {
+    await use(createPublishRepo(scratch));
+  } finally {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+const publishContext = (root: string) => ({
+  requestId: "request-1",
+  checkoutId: "checkout-1",
+  projectId,
+  projectTitle: "Fixture",
+  root,
+  deniedRoots: [],
+  intent: "snapshot" as const,
+  suggestedUntrackedPaths: [],
+  policyRevision: 0,
+  sessionId: "session-1",
+  activeConsumers: [],
+  existingFence: null,
+});
+
+describe("worktree publish Git effects", () => {
+  it("never fast-forwards another branch the checkout moved to since the handover", () =>
+    withPublishRepo(async ({ root, head, git, pushFromElsewhere, tip }) => {
+      git("push", "origin", "task");
+      const releaseSha = pushFromElsewhere("three");
+      git("switch", "-c", "next-thing");
+
+      const result = await reclaimFastForwardLocalBranch({
+        root,
+        branch: "task",
+        handoffSha: head,
+        releaseSha,
+        fastForward: true,
+      });
+
+      expect(tip(root, "next-thing")).toBe(head);
+      expect(result).toMatchObject({ fastForwarded: false, localDiverged: false });
+      expect(result.warning).toContain("next-thing");
+    }));
+
+  it("reads the branch from the repository it pushes to, not the one it fetches from", () =>
+    withPublishRepo(async ({ root, head, git, bare, tip }) => {
+      // The branch is already up to date where this checkout fetches from.
+      git("push", "origin", "task");
+      const fork = bare("fork.git");
+      git("remote", "set-url", "--push", "origin", fork);
+
+      const { preflight } = await inspectCheckoutForPublish(publishContext(root));
+      expect(preflight.remoteTipSha).toBeNull();
+      await pushCleanBranch({
+        root,
+        remoteName: "origin",
+        branch: "task",
+        pinnedHeadSha: head,
+        expectedRemoteTipSha: preflight.remoteTipSha,
+      });
+      expect(tip(fork, "task")).toBe(head);
+    }));
+
+  it("shows a branch someone else moved ahead as one that cannot be fast-forwarded", () =>
+    withPublishRepo(async ({ root, git, pushFromElsewhere }) => {
+      git("push", "origin", "task");
+      const theirs = pushFromElsewhere("three");
+      git("commit", "--allow-empty", "-m", "mine");
+
+      const { preflight } = await inspectCheckoutForPublish(publishContext(root));
+      expect(preflight).toMatchObject({
+        remoteTipSha: theirs,
+        isFastForward: false,
+        unpushedCount: 1,
+        unpushedSubjects: [expect.stringContaining("mine")],
+        blockers: [],
+      });
+    }));
+
+  it("reports a WIP snapshot the remote stored although the push lost its answer", () =>
+    withPublishRepo(async ({ root, remote, head, tip }) => {
+      NodeFS.writeFileSync(NodePath.join(root, "app.txt"), "work in progress\n");
+      const hook = NodePath.join(remote, "hooks", "post-receive");
+      NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+      // The connection drops after the ref is written and before the answer is sent.
+      NodeFS.writeFileSync(hook, "#!/bin/sh\nkill -9 $PPID\n", { mode: 0o755 });
+
+      const pushed = await pushWipSnapshot({
+        requestId: "request-1",
+        root,
+        deniedRoots: [],
+        remoteName: "origin",
+        branch: "task",
+        pinnedHeadSha: head,
+        approvedUntrackedPaths: [],
+        expectedFileStats: new Map(),
+      });
+      expect(tip(remote, pushed.fullRef.slice("refs/heads/".length))).toBe(pushed.workingCommit);
+    }));
+});

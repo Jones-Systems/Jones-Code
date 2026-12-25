@@ -207,12 +207,24 @@ async function resolvePushRemote(
   };
 }
 
+/**
+ * What to read to see the branches a push to this remote changes. Git reads a remote's fetch URL
+ * by name, and its push URL can be another repository, such as a fork.
+ */
+async function pushedRepository(root: string, remoteName: string): Promise<string> {
+  const url = async (...options: string[]) =>
+    (await runNetworkGit(root, ["remote", "get-url", ...options, "--", remoteName])).stdout.trim();
+  const pushUrl = await url("--push");
+  return pushUrl === (await url()) ? remoteName : pushUrl;
+}
+
 async function readRemoteRefOid(
   root: string,
   remoteName: string,
   fullRef: string,
 ): Promise<string | null> {
-  const { stdout } = await runNetworkGit(root, ["ls-remote", "--refs", "--", remoteName, fullRef]);
+  const repository = await pushedRepository(root, remoteName);
+  const { stdout } = await runNetworkGit(root, ["ls-remote", "--refs", "--", repository, fullRef]);
   const lines = stdout.trim().split("\n").filter(Boolean);
   for (const line of lines) {
     const [sha, ref] = line.split("\t");
@@ -374,18 +386,23 @@ async function scanUnpushedCommits(
   readonly secretWarnings: WorktreePublishSecretWarning[];
   readonly blockers: string[];
 }> {
-  const range = remoteTipSha !== null ? `${remoteTipSha}..${headSha}` : headSha;
-  // When remoteTipSha is null (new branch), limit against existing remote tracking refs if any.
-  const revListArgs =
-    remoteTipSha !== null
-      ? ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, range]
-      : [
-          "rev-list",
-          `--max-count=${MAX_UNPUSHED_COMMITS + 1}`,
-          headSha,
-          "--not",
-          `--remotes=${remoteName}`,
-        ];
+  // Someone else can have pushed a commit this repository has not fetched.
+  const knowsRemoteTip =
+    remoteTipSha !== null &&
+    (await git.text(root, ["cat-file", "-e", `${remoteTipSha}^{commit}`], { limit: 128 }).then(
+      () => true,
+      () => false,
+    ));
+  // Without a remote tip to compare with, limit against existing remote tracking refs if any.
+  const revListArgs = knowsRemoteTip
+    ? ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, `${remoteTipSha}..${headSha}`]
+    : [
+        "rev-list",
+        `--max-count=${MAX_UNPUSHED_COMMITS + 1}`,
+        headSha,
+        "--not",
+        `--remotes=${remoteName}`,
+      ];
   const commitLines = (await git.text(root, revListArgs, { allowMissing: true, limit: 256 * 1024 }))
     .trim()
     .split("\n")
@@ -1359,7 +1376,13 @@ export async function pushWipSnapshot(input: {
         {
           alternateObjectDir: NodePath.join(bare, "objects"),
         },
-      );
+      ).catch(async (failure: unknown) => {
+        // The connection can drop after the remote stored the snapshot.
+        const stored = await readRemoteRefOid(input.root, input.remoteName, fullRef).catch(
+          () => null,
+        );
+        if (stored !== workingCommit) throw failure;
+      });
 
       const verifiedAfter = await readRemoteRefOid(input.root, input.remoteName, fullRef);
       if (verifiedAfter !== workingCommit) {
@@ -1424,6 +1447,15 @@ export async function reclaimFastForwardLocalBranch(input: {
       warning: `Local HEAD (${currentHead?.slice(0, 8)}) diverged from handoff commit (${input.handoffSha?.slice(0, 8)}); skipped fast-forward.`,
     };
   }
+  // The checkout can have moved to other work, even at the handoff commit, since the handover.
+  const checkedOut = await readCheckedOutBranch(input.root);
+  if (checkedOut !== input.branch) {
+    return {
+      fastForwarded: false,
+      localDiverged: false,
+      warning: `The worktree now has ${checkedOut ?? "a detached HEAD"} checked out, not ${input.branch}; skipped fast-forward.`,
+    };
+  }
   const disclosure = await makeDisclosure(git, input.root, []);
   const statusParsed = await readWorkingStatusBuckets(git, input.root, disclosure.excludes);
   if (statusParsed.staged.length > 0 || statusParsed.unstaged.length > 0) {
@@ -1437,7 +1469,7 @@ export async function reclaimFastForwardLocalBranch(input: {
   await runNetworkGit(input.root, [
     "fetch",
     "--",
-    remoteInfo.remoteName,
+    await pushedRepository(input.root, remoteInfo.remoteName),
     `refs/heads/${input.branch}`,
   ]);
   await runNetworkGit(input.root, ["merge", "--ff-only", input.releaseSha]);
