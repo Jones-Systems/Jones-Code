@@ -276,18 +276,26 @@ should restore the waveform without sending, even after a delayed setup reply.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
 A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
 transcribe it again; the second transcript is sent, or the first if none comes.
+If a second one was expected, a warning then says that only the first was used.
+A recording has no length limit. If it is cancelled in Superwhisper, or paused for
+over two minutes, the capture ends with a notice and the next recording goes to the
+next waiting thread. A capture started during a recording takes that one, even while
+an earlier recording is still being transcribed.
+After a cancelled or expired capture, starting another one takes the same recording
+again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
-While Superwhisper is recording, plain Enter with nothing typed attaches the
-recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
+While Superwhisper is recording or transcribing, plain Enter with nothing typed
+attaches the recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
 decides where it goes:
 
 - From the message box, to the thread, even with a question open.
 - From a question's empty answer box or the page, to the open question. If that
   question takes no written answer, to the thread.
-- In another thread, that thread lines up behind the one already waiting or recording.
+- In another thread, that thread lines up behind the one already waiting or recording
+  and gets the next recording.
 
 It works at every window width and through popovers opened by hovering. A narrow,
 collapsed composer shows the capture only once it has started. Enter never cancels
