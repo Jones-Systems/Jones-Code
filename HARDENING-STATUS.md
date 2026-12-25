@@ -79,9 +79,8 @@ Both tests are on `main` and fail now and then. Both were reproduced on `main` a
   finish before the first writer has saved anything. Saving one value before the processes start would fix it. No open pull
   request changes the file.
 
-## State at 10:22 UTC
+## Final state, 10:25 UTC
 
-- PR 2118: CI passed, merged by the overseer's side.
-- PR 2122: CI passed, open.
-- PRs 2115 and 2116: every test passed after one re-run of the job that had hit an unreliable test. The final `Check` job is queued.
-- No sub-agent or background job is running. Nothing else is planned.
+- PRs 2118 and 2122: CI passed, merged by the overseer's side.
+- PRs 2115 and 2116: the required `Check` job passed, after one re-run each of a job that had hit an unreliable test. Open.
+- Both sub-agents and every background job have stopped. Nothing else is planned.
