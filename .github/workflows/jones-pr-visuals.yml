@@ -204,6 +204,7 @@ jobs:
         run: node scripts/jones/ci/chromium-setup.mjs apps/web
 
       - name: Capture real renderer frames
+        # The runner is discarded after this job, so deleting both installed copies only costs time.
         env:
           BEFORE_SHA: ${{ needs.plan.outputs.before_sha }}
           AFTER_SHA: ${{ needs.plan.outputs.after_sha }}
@@ -213,7 +214,7 @@ jobs:
         run: |
           node scripts/jones/pr-visuals/cli.mjs capture --before "$BEFORE_SHA" --after "$AFTER_SHA" \
             --camera "$CAMERA_SHA" --scenarios "$SCENARIOS" --themes "$THEMES" \
-            --out "$RUNNER_TEMP/pr-visuals-bundle"
+            --out "$RUNNER_TEMP/pr-visuals-bundle" --keep-scratch
 
       - name: Upload PR screenshot bundle
         id: upload

@@ -792,6 +792,7 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
 const layerHostStartAdmission = withLaunchAdmissionObservation(HostStartAdmissionBroker.layer).pipe(
+  Layer.provide(layerNativeTelemetry),
   Layer.provide(PressureReading.layer),
   Layer.provide(layerServerEnvironment),
   Layer.provide(ProcessRunner.layer),

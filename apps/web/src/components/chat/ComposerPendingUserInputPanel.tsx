@@ -303,7 +303,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const dismissLabel = gt`Dismiss question without answering`;
 
   return (
-    <div ref={cardRef} {...navigation.cardProps}>
+    <div
+      ref={cardRef}
+      {...navigation.cardProps}
+      role="group"
+      aria-label={questionSummaryLine(activeQuestion.question)}
+    >
       <ComposerBanner.Scroll>
         <Collapsible
           dir={promptDirection}

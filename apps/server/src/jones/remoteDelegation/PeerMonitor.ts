@@ -13,7 +13,7 @@ const PEER_PERMITS = 4;
 /**
  * How long a request holds its permit. The permits bound bursts of ordinary calls. A request
  * that outlives this is a long poll, which a peer parks without working on, so it lets go and
- * the next caller proceeds. Holding a permit across a poll of roughly 50 seconds would stall
+ * the next caller proceeds. Holding a permit across a poll of roughly 45 seconds would stall
  * every task behind the first few by that long.
  */
 export const PERMIT_LEASE = Duration.seconds(2);

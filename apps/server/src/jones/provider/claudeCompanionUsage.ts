@@ -9,7 +9,11 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
 import { resolveClaudeAccountFiles } from "../../provider/Drivers/ClaudeHome.ts";
-import { readClaudeCompanion, verifyClaudeAccount } from "../accountRouting/claudeEvidence.ts";
+import {
+  hasCompanion,
+  readClaudeCompanion,
+  verifyClaudeAccount,
+} from "../accountRouting/claudeEvidence.ts";
 import { claudeFleetLauncherAlias } from "../accountRouting/claudeFleetIdentity.ts";
 import { claudeUsesApiKey, type ClaudeCompanionUsage } from "./claudeUsageProbe.ts";
 
@@ -72,11 +76,13 @@ export const makeClaudeCompanionUsage = Effect.fn("makeClaudeCompanionUsage")(fu
       account: capabilities,
       discoverCompanion: true,
     });
-    if (!account?.companionBinary) return undefined;
+    // A busy host says nothing about this sign-in, so the next refresh tries again.
+    if (account === "timeout") return { unavailable: { reason: "probeFailed" } } as const;
+    if (!hasCompanion(account)) return undefined;
     const { identity, companionBinary } = account;
     const key = `${identity}\0${companionBinary}`;
     if (last?.key === key && last.expiresAt > (yield* Clock.currentTimeMillis)) return last.result;
-    const companion = yield* readClaudeCompanion(launch, companionBinary, identity, usageAccess);
+    const companion = yield* readClaudeCompanion(launch, account, usageAccess);
     // Revoked access also reads as unverified, so it must not be remembered.
     if (!(yield* usageAccess)) return undefined;
     const result: ClaudeCompanionUsage =
