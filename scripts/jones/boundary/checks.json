@@ -7645,6 +7645,15 @@
       ]
     },
     {
+      "id": "jones-mobile-settings-skipped-computers",
+      "tests": ["apps/mobile/src/features/settings/SettingsServerControlsRouteScreen.test.tsx"],
+      "commands": [
+        "cd apps/mobile && vp test run src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
+        "vp run --filter @t3tools/mobile typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-settings-file-health",
       "tests": [
         "apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts",
