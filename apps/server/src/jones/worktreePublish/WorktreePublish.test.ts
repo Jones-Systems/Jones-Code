@@ -1860,6 +1860,47 @@ describe.concurrent("WorktreePublishService push destination", () => {
     }).pipe(Effect.provide(fx.layer));
   });
 
+  it.effect.each([
+    { refuses: false, hooks: ".git/hooks" },
+    { refuses: true, hooks: ".git/hooks" },
+    { refuses: false, hooks: "owner's hooks" },
+    { refuses: true, hooks: "owner's hooks" },
+  ])(
+    "gives the owner's pre-push hook in $hooks the configured remote (refuses: $refuses)",
+    ({ refuses, hooks }) => {
+      const branch = "feat/hook-name";
+      const fx = setupRepoFixture(branch);
+      // Git looks for a relative hook folder in the checkout that is being published.
+      const own = hooks !== ".git/hooks";
+      const folder = NodePath.join(own ? fx.worktreeDir : fx.repoDir, hooks);
+      NodeFS.mkdirSync(folder, { recursive: true });
+      if (own) {
+        runGit(fx.repoDir, ["config", "core.hooksPath", hooks]);
+        NodeFS.appendFileSync(NodePath.join(fx.repoDir, ".git/info/exclude"), `/${hooks}/\n`);
+      }
+      const seen = NodePath.join(fx.tmpDir, "hook-saw");
+      const url = runGit(fx.repoDir, ["remote", "get-url", "--push", "origin"]).trim();
+      NodeFS.writeFileSync(
+        NodePath.join(folder, "pre-push"),
+        `#!/bin/sh
+{ printf '%s\\n' "$#" "$1" "$2"; git remote; git config core.hooksPath; cut -d' ' -f3; } >> '${seen}'
+[ "$1" ${refuses ? "!=" : "="} origin ]
+`,
+        { mode: 0o755 },
+      );
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-hook-name");
+        expect(attempt.status).toBe(refuses ? "failed" : "published");
+        expect(remoteBranchSha(fx.remoteDir, branch) !== null).toBe(!refuses);
+        expect(NodeFS.readFileSync(seen, "utf8")).toBe(
+          `2\norigin\n${url}\norigin\n${own ? `${hooks}\n` : ""}refs/heads/${branch}\n`,
+        );
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
   it.effect("still warns about other commits when the result could not be saved", () => {
     const branch = "feat/unsaved-warning";
     const fx = setupRepoFixture(branch);

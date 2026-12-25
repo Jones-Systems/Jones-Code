@@ -103,8 +103,13 @@ const DESTINATION = "<destination>";
  * reference. The same name stands in for the address, and Git rewrites an address once, so no saved
  * rewrite rule applies either, not even one for the whole pinned address.
  */
-function destinationEnv(remote: string, { url }: PushDestination): NodeJS.ProcessEnv {
+function destinationEnv(
+  remote: string,
+  { url }: PushDestination,
+  hooksPath: string | undefined,
+): NodeJS.ProcessEnv {
   const entries: ReadonlyArray<readonly [string, string]> = [
+    ...(hooksPath === undefined ? [] : [["core.hooksPath", hooksPath] as const]),
     [`remote.${remote}.url`, remote],
     [`url.${url}.insteadOf`, remote],
     [`url.${url}.pushInsteadOf`, remote],
@@ -126,6 +131,8 @@ function destinationEnv(remote: string, { url }: PushDestination): NodeJS.Proces
 interface NetworkGitOptions {
   /** What DESTINATION stands for in the arguments. */
   readonly destination?: PushDestination;
+  /** Replaces the owner's hook folder, only with one from withNamedPushHook. */
+  readonly hooksPath?: string;
   readonly alternateObjectDir?: string;
   readonly timeoutMs?: number;
   readonly allowMissing?: boolean;
@@ -146,7 +153,7 @@ function runNetworkGit(
     const env: NodeJS.ProcessEnv = {
       ...(options.destination === undefined
         ? process.env
-        : destinationEnv(remote, options.destination)),
+        : destinationEnv(remote, options.destination, options.hooksPath)),
       LC_ALL: "C",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_TERMINAL_PROMPT: "0",
@@ -186,6 +193,55 @@ function runNetworkGit(
       },
     );
   });
+}
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/**
+ * The owner's pre-push hook can decide by remote name, and a pinned push uses a made-up one. This
+ * gives `push` a hook folder whose pre-push runs the owner's hook with the configured name and
+ * without the settings of the pinned push. Undefined when the owner has no hook that Git would run.
+ */
+async function withNamedPushHook<A>(
+  root: string,
+  remoteName: string,
+  push: (hooksPath: string | undefined) => Promise<A>,
+): Promise<A> {
+  const { stdout } = await runNetworkGit(root, ["rev-parse", "--git-path", "hooks/pre-push"]);
+  const hook = NodePath.resolve(root, stdout.replace(/\r?\n$/, ""));
+  const runnable = await NodeFSP.access(hook, NodeFSP.constants.X_OK).then(
+    () => true,
+    () => false,
+  );
+  if (!runnable) return push(undefined);
+  const count = process.env.GIT_CONFIG_COUNT;
+  const folder = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-publish-hook-"));
+  try {
+    const wrapper = NodePath.join(folder, "pre-push");
+    await NodeFSP.writeFile(
+      wrapper,
+      [
+        "#!/bin/sh",
+        "shift",
+        count === undefined
+          ? "unset GIT_CONFIG_COUNT"
+          : `export GIT_CONFIG_COUNT=${shellQuote(count)}`,
+        `exec ${shellQuote(hook)} ${shellQuote(remoteName)} "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    // Git skips a hook it cannot run, for example in a temporary folder that forbids programs.
+    await NodeFSP.access(wrapper, NodeFSP.constants.X_OK).catch(() => {
+      throw new WorktreePublishGitError(
+        "git_command_failed",
+        "This checkout's pre-push hook could not be prepared, so nothing was sent.",
+      );
+    });
+    return await push(folder);
+  } finally {
+    await NodeFSP.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 /** Reads the full reference: Git's short name differs when a tag has the same name. */
@@ -1173,22 +1229,28 @@ async function sendCommit(
       "Another branch of the remote changed, so more commits would be sent than the review showed. Refresh and review again.",
     );
   }
-  const failure = await runNetworkGit(
-    root,
-    [
-      "push",
-      "--porcelain",
-      "--no-follow-tags",
-      "--no-recurse-submodules",
-      `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
-      "--",
-      DESTINATION,
-      `${sha}:${fullRef}`,
-    ],
-    { destination, ...(alternateObjectDir === undefined ? {} : { alternateObjectDir }) },
-  ).then(
-    () => null,
-    (cause: WorktreePublishGitError) => cause,
+  const failure = await withNamedPushHook(root, destination.remoteName, (hooksPath) =>
+    runNetworkGit(
+      root,
+      [
+        "push",
+        "--porcelain",
+        "--no-follow-tags",
+        "--no-recurse-submodules",
+        `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
+        "--",
+        DESTINATION,
+        `${sha}:${fullRef}`,
+      ],
+      {
+        destination,
+        ...(hooksPath === undefined ? {} : { hooksPath }),
+        ...(alternateObjectDir === undefined ? {} : { alternateObjectDir }),
+      },
+    ).then(
+      () => null,
+      (cause: WorktreePublishGitError) => cause,
+    ),
   );
   // This read can prove that the commit arrived, but not that it never will.
   const sent = await readSentCommit(git, commit).catch(() => null);
