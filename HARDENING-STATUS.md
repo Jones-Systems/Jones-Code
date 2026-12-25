@@ -95,7 +95,24 @@ Base: main `044fed1bf`. Effort `xhigh` for the lead and both sub-agents.
 - All four pull requests have been opened (#2113, #2114, #2123 merged; #2119 open), so these and CI-1 stay on branches
   without a pull request until the overseer decides.
 
-## In progress
+## Update 13:05 UTC (newest)
+
+- All four pull requests are merged: #2113, #2114, #2119, #2123. The usage limit stopped agent A at about 10:35; work went
+  on after 12:50.
+- #2126 (extra task from the overseer, outside the four): `migrationTemplateStore.test.ts` no longer fails at random and
+  now catches a store that writes in place. Old test: normal 5/5 passed, writers a second late failed, in-place store
+  5/5 passed (missed). New test: 8/8, 5/5 passed, in-place store failed 10/10. Test only.
+- `cloud/harden-20261225-jace-jones-code-clients-app-fixes` (`ab4fcbbfbd`, from `main` `daeec51de1`, NO pull request)
+  replaces `-web-next`: its six fixes, plus K-2 and K-3 (phone checklist sheet) and the home screen part of MOB-4, plus
+  shorter versions of our own tests so the test caps hold. Merges cleanly with `main` `37517e1898`; caps there: web 1.631
+  of 1.64, mobile 1.810 of 1.81. Without the fixes 3 of 35 mobile and 6 of 134 web tests fail, with them all pass.
+  350 tests of the touched mobile folders pass. Web and mobile typecheck, lint, format, strict boundary, caps: 0.
+- `main` failed the web test cap at `cde78e52d8` (1.641 of 1.64). It holds again since #2119, #2103 and #2092.
+- Running: A finishes CI-1 on `-ci-changed-paths` (branch only). B second-checks RT-4 and RT-5 and fixes R-2 on
+  `-requests-page` (branch only); #2092 is merged, so that controller is free.
+- Still taken: CI-2 `ci.yml` #1921, WEB-5 #2054, nativeWriterFence #2074.
+
+## In progress (older list)
 
 - B: one bounded sweep of web installer/update status, Requests pages, work queue, mobile checklist row, mobile-nitro.
 - Lead: watches CI of #2113, #2114, #2119 and #2123.

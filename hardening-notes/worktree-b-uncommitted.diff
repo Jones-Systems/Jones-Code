@@ -1,0 +1,69 @@
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+index 5171d3ae1e..ed152291a0 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+@@ -844,3 +844,51 @@ it("reads the opened older pages again on every feed refresh instead of dropping
+     await feed;
+   }
+ });
++
++it.each(["the first head", "the held requests at start", "the held requests after a change"])(
++  "keeps the result feed alive and says so while %s cannot be read",
++  async (failing) => {
++    let broken = failing === "the first head";
++    let held = [heldItem("first")];
++    let poll = Promise.withResolvers<ChangeBatch>();
++    const unavailable = "Receiver result updates are unavailable.";
++    const client = clientOf({
++      head: async () => {
++        if (broken) throw new Error("connection lost");
++        return "head";
++      },
++      page: async (view) => {
++        if (view === "current" && broken) throw new Error("connection lost");
++        return pageOf(view === "current" ? held : []);
++      },
++      changes: vi.fn<ReviewClient["changes"]>((after, signal) =>
++        Promise.race([poll.promise, untilAborted(after, signal)]),
++      ),
++    });
++    const controller = createReviewController(client, { feedRetryBaseMs: 1, feedRetryMaxMs: 2 });
++    await controller.load("done");
++    if (failing === "the held requests at start") broken = true;
++    const feed = controller.watchResults();
++    const incoming = () => controller.getSnapshot().incoming.map((entry) => entry.record.id);
++    try {
++      if (failing === "the held requests after a change") {
++        await vi.waitFor(() => expect(client.changes).toHaveBeenCalledOnce());
++        expect(incoming()).toEqual(["first"]);
++        broken = true;
++        const change = poll;
++        poll = Promise.withResolvers();
++        change.resolve({ cursor: "changed", revision: "revision-2", results: [] });
++      }
++      held = [heldItem("second")];
++      await vi.waitFor(() => expect(controller.getSnapshot().error).toContain(unavailable));
++      const polls = vi.mocked(client.changes).mock.calls.length;
++      broken = false;
++      await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(polls + 1));
++      expect(incoming()).toEqual(["second"]);
++      expect(controller.getSnapshot().error).toBeNull();
++    } finally {
++      controller.stopResults();
++      await feed;
++    }
++  },
++);
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+index db06035c0d..7eda20ba82 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+@@ -1122,7 +1122,7 @@ export function createReviewController(
+             ...(recheckNotices !== state.recheckNotices ? { recheckNotices } : {}),
+           });
+           persistAttention();
+-          await reconcileFeed(owner.signal);
++          await reconcileFeed(owner.signal).catch(() => undefined);
+         }
+       } catch {
+         if (!owner.signal.aborted)

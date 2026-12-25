@@ -1,0 +1,60 @@
+diff --git a/scripts/jones/ci/linux-changes.cjs b/scripts/jones/ci/linux-changes.cjs
+index c459ce8b84..60d3edcdab 100644
+--- a/scripts/jones/ci/linux-changes.cjs
++++ b/scripts/jones/ci/linux-changes.cjs
+@@ -84,6 +84,10 @@ const UNDECLARED_PATH_READS = [
+     /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|updates)\//,
+     ["t3"],
+   ],
++  // A server test runs the mobile settlement undo against the real server service.
++  [/^apps\/mobile\/src\/jones\/settlementRestore\/(action|promisePorts\.testkit)\.ts$/, ["t3"]],
++  // The server's upstream pointer test reads the page a failed web start shows.
++  [/^apps\/web\/src\/lib\/bootError\.ts$/, ["t3"]],
+   // Desktop update tests import the native update fixtures.
+   [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
+   // The root Vite config, which the server and scripts test configs load, imports
+diff --git a/scripts/jones/ci/linux-changes.diff.node-test.mjs b/scripts/jones/ci/linux-changes.diff.node-test.mjs
+index 9ff6137f55..7db951fd56 100644
+--- a/scripts/jones/ci/linux-changes.diff.node-test.mjs
++++ b/scripts/jones/ci/linux-changes.diff.node-test.mjs
+@@ -202,7 +202,7 @@ const SPECIFIERS = [
+   new RegExp(String.raw`\bimport\s*\(\s*(?:\/\*[^]*?\*\/\s*)?${LITERAL}`, "g"),
+   new RegExp(String.raw`\brequire(?:\.resolve)?\s*\(\s*${LITERAL}`, "g"),
+   new RegExp(
+-    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*\(\s*${LITERAL}`,
++    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*(?:<[^]{0,4000}?>\s*)?\(\s*${LITERAL}`,
+     "g",
+   ),
+   new RegExp(String.raw`\bimport\.meta\.resolve\s*\(\s*${LITERAL}`, "g"),
+@@ -598,6 +598,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends
+       "export * from './reexport';",
+       "await import(/* @vite-ignore */ './dynamic');",
+       "vi.mock('./mocked');",
++      "vi.importActual<{ omit: Omit<Shape, 'type'> }>('./typed');",
+       "new URL('../asset.json', import.meta.url);",
+     ].join("\n"),
+   ).map(({ specifier }) => specifier);
+@@ -607,6 +608,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends
+     "./mocked",
+     "./real",
+     "./reexport",
++    "./typed",
+   ]);
+   // Resolution stays near complete, so an empty graph cannot pass vacuously.
+   const resolvedShare = 1 - graph.unresolved.length / graph.relativeReferences;
+diff --git a/scripts/jones/ci/selection.node-test.cjs b/scripts/jones/ci/selection.node-test.cjs
+index d05fe27941..422207ff52 100644
+--- a/scripts/jones/ci/selection.node-test.cjs
++++ b/scripts/jones/ci/selection.node-test.cjs
+@@ -130,6 +130,11 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
+     ["packages/provider-testing/src/TestProviderHost.ts", ["@t3tools/evals"]],
+     // apps/mobile/app.config.test.ts
+     ["apps/web/public/.well-known/assetlinks.json", ["test_mobile"]],
++    // apps/server/src/jones/settlementRestore/SettlementRestore.integration.test.ts
++    ["apps/mobile/src/jones/settlementRestore/action.ts", ["test_mobile", "test_server"]],
++    ["apps/mobile/src/jones/settlementRestore/promisePorts.testkit.ts", ["test_server"]],
++    // apps/server/src/jones/upstreamPointers.test.ts
++    ["apps/web/src/lib/bootError.ts", ["test_web", "test_server"]],
+     // apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts
+     ["scripts/jones/updates/paired-executor-fixture.mjs", ["test_desktop", "test_server"]],
+     // apps/server/vite.config.ts

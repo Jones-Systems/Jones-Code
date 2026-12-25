@@ -1,1137 +1,356 @@
-From 5115d51ead87b334484e41bcf70e9f9120ad9f36 Mon Sep 17 00:00:00 2001
+From 041d44349e91c8ace0c3f78fc73a1188f4af9949 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 09:33:30 +0000
-Subject: [PATCH 1/6] fix(web): show only failed update requests as errors
+Date: Fri, 25 Dec 2026 12:58:11 +0000
+Subject: [PATCH 1/2] fix(web): say when clearing older requests could not
+ check every request
 
-The build status in Connections put the answer to every update request in
-its red error line. A download the host had accepted read "Operation <id>:
-running." as an error and hid the host's own progress until the next
-request, and a cancelled review or a stopped download looked like a failure.
+"Clear older" on the Requests page reads the held requests page by page and
+denies the old ones. When a page could not be read, or after 25 pages, it
+stopped without a word. The page then said "No held requests older than 1 hour"
+or "Denied 1 request older than 1 hour", although older requests could remain.
 
-"Read operation status" had the opposite fault: when the host did not
-answer, or answered without the requested receipt, nothing was shown.
-
-Leave accepted work to the host status, show a cancelled review, a stopped
-download and a plan hand-off as plain notes, and say when the exact outcome
-could not be read. Refused, failed and unconfirmed requests stay errors.
+The controller now reports that the list was not read to its end, and the page
+says so. Which requests are denied has not changed.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
 ---
- .../src/jones/installStatus/connectionHost.ts | 25 +++++++---
- apps/web/src/jones/installStatus/execution.ts |  5 +-
- .../src/jones/updates/JonesBuildStatus.tsx    |  4 ++
- .../src/jones/updates/JonesUpdateControls.tsx | 46 ++++++++++++++---
- .../updates/productionReview.browser.test.tsx | 49 +++++++++++++++++++
- 5 files changed, 113 insertions(+), 16 deletions(-)
+ .../ReviewPage.browser.test.tsx               | 18 +++++++
+ .../src/jones/remoteAdmission/ReviewPage.tsx  | 17 +++++--
+ .../jones/remoteAdmission/controller.test.ts  | 50 ++++++++++++++++++-
+ .../src/jones/remoteAdmission/controller.ts   | 15 ++++--
+ 4 files changed, 91 insertions(+), 9 deletions(-)
 
-diff --git a/apps/web/src/jones/installStatus/connectionHost.ts b/apps/web/src/jones/installStatus/connectionHost.ts
-index 766d30838a..b2859c2fd6 100644
---- a/apps/web/src/jones/installStatus/connectionHost.ts
-+++ b/apps/web/src/jones/installStatus/connectionHost.ts
-@@ -83,14 +83,16 @@ export function connectionExecutorHost(
-         : authority.wait(() => chooseRecoveryPolicy(input), null),
-   };
- }
--export async function readUnresolvedJonesExecution(environmentId: EnvironmentId) {
-+/** Resolves false when some outstanding request got no exact answer. */
-+export async function readUnresolvedJonesExecution(environmentId: EnvironmentId): Promise<boolean> {
-   await webJonesJournal.load();
-+  let answered = true;
-   const native = webJonesJournal
-     .getSnapshot()
-     .duties.find((d) => d.environmentId === environmentId && d.kind === "native");
-   if (native?.native !== undefined) {
-     const result = await requestInstallPlan({ type: "read", commandId: native.native.commandId });
--    await reconcileNativeJonesDuty(result);
-+    answered = await reconcileNativeJonesDuty(result);
-   }
-   const canRead = () =>
-     readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted";
-@@ -122,18 +124,25 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
-       if (!canRead()) return "stop";
-       if (exact.receipt?.operationId === exact.operationId)
-         await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
-+      else answered = false;
-     }
-     return "read";
-   };
- 
-   const operationIds = pendingJonesOperationIds(environmentId);
--  for (let offset = 0; offset < operationIds.length && canRead(); offset += 32) {
-+  for (let offset = 0; offset < operationIds.length; offset += 32) {
-     const batch = operationIds.slice(offset, offset + 32);
-     const result = await readBatch(batch);
--    if (result === "stop") return;
--    if (result === "split" && batch.length > 1) {
--      // One unreadable ledger entry can fail the entire batch. Read each ID independently.
--      for (const id of batch) if ((await readBatch([id])) === "stop") return;
--    }
-+    if (result === "stop") return false;
-+    if (result === "read") continue;
-+    if (batch.length === 1) answered = false;
-+    // One unreadable ledger entry can fail the entire batch. Read each ID independently.
-+    else
-+      for (const id of batch) {
-+        const single = await readBatch([id]);
-+        if (single === "stop") return false;
-+        if (single === "split") answered = false;
-+      }
-   }
-+  return answered;
- }
-diff --git a/apps/web/src/jones/installStatus/execution.ts b/apps/web/src/jones/installStatus/execution.ts
-index 7ffc800ba1..f0bfaf3f5c 100644
---- a/apps/web/src/jones/installStatus/execution.ts
-+++ b/apps/web/src/jones/installStatus/execution.ts
-@@ -35,6 +35,7 @@ import { operationAdmissionMessage } from "./copy";
- 
- const unknownMessage =
-   "The request may have been accepted. Its effect is unknown. Read its exact outcome; nothing will be resent.";
-+export const stoppedJonesDownloadMessage = "Download stopped. Nothing was installed.";
- export const unconfirmedJonesStopMessage =
-   "Stop is not confirmed. Read its exact operation; nothing will be resent.";
- export function unresolvedJonesExecution(
-@@ -388,7 +389,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
-         ...(stopped.receipt === undefined ? {} : { receipt: stopped.receipt }),
-         message:
-           stopped.receipt?.stop?.result === "stopped"
--            ? "Download stopped. Nothing was installed."
-+            ? stoppedJonesDownloadMessage
-             : unconfirmedJonesStopMessage,
-       };
-     if (
-@@ -480,7 +481,7 @@ export function stopWebJonesDownload(
-       const settled = await journal.reconcileReceipt(receipt);
-       return settled && !journal.getSnapshot().duties.some((d) => d.id === stopId)
-         ? receipt.stop?.result === "stopped"
--          ? "Download stopped. Nothing was installed."
-+          ? stoppedJonesDownloadMessage
-           : "The exact Stop result was recorded. Review installation separately."
-         : unconfirmedJonesStopMessage;
-     } catch (error) {
-diff --git a/apps/web/src/jones/updates/JonesBuildStatus.tsx b/apps/web/src/jones/updates/JonesBuildStatus.tsx
-index 8ecd8e407a..cf5b058fbf 100644
---- a/apps/web/src/jones/updates/JonesBuildStatus.tsx
-+++ b/apps/web/src/jones/updates/JonesBuildStatus.tsx
-@@ -162,6 +162,7 @@ export function JonesBuildStatus({
-   installedComparison = null,
-   pending = false,
-   actionError = null,
-+  actionNotice = null,
-   layout = "inline",
-   renderExtraAction,
-   check,
-@@ -178,6 +179,8 @@ export function JonesBuildStatus({
-   readonly installedComparison?: JonesInstalledComparison | null;
-   readonly pending?: boolean;
-   readonly actionError?: string | null;
-+  /** What became of the last request when nothing went wrong and no host status reports it. */
-+  readonly actionNotice?: string | null;
-   readonly layout?: JonesBuildStatusLayout;
-   /** An action that starts its own update attempt calls `onAttempt` to clear older feedback. */
-   readonly renderExtraAction?: ((onAttempt: () => void) => ReactNode) | undefined;
-@@ -415,6 +418,7 @@ export function JonesBuildStatus({
-       },
-     freshnessReason !== undefined && { text: freshnessReason, tone: "muted" },
-     check !== undefined && FAILED_CHECKS.has(check.kind) && { text: check.text, tone: "error" },
-+    actionNotice ? { text: actionNotice, tone: "muted" } : null,
-     // An operation's own phase (stopped, restarting); its idle headline repeats the host message.
-     operation !== undefined &&
-       operation.headline !== presentation.message && { text: operation.headline, tone: "muted" },
-diff --git a/apps/web/src/jones/updates/JonesUpdateControls.tsx b/apps/web/src/jones/updates/JonesUpdateControls.tsx
-index b5fe03842c..335eff0af6 100644
---- a/apps/web/src/jones/updates/JonesUpdateControls.tsx
-+++ b/apps/web/src/jones/updates/JonesUpdateControls.tsx
-@@ -23,6 +23,7 @@ import {
-   pendingJonesOperationIds,
-   reconcileJonesExecution,
-   stopWebJonesDownload,
-+  stoppedJonesDownloadMessage,
-   unconfirmedJonesStopMessage,
- } from "../installStatus/execution";
- import { useJonesExecutionJournal } from "../installStatus/executionJournal";
-@@ -94,6 +95,18 @@ const installedSourceAncestryAtom = Atom.family((key: string): AncestryAtom => {
-     );
+diff --git a/apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx b/apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx
+index c9db902d10..4251af60a6 100644
+--- a/apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx
++++ b/apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx
+@@ -1003,6 +1003,24 @@ it("clears and denies requests older than a chosen age via the Clear older popov
+       decision: "deny",
+     },
+   });
++  const status = () => screen.container.querySelector('p[role="status"]')?.textContent;
++  await vi.waitFor(() => expect(status()).toBe("Denied 1 request older than 1 hour."));
++
++  // Only the first page can be read now; the older request behind it stays unseen.
++  vi.mocked(f.client.page).mockImplementation(async (_view, cursor) => {
++    if (cursor) throw new Error("connection lost");
++    return { ...f.page, records: [recent], nextCursor: "older" };
++  });
++  await act(() => reviewControllerFor(f.environmentId)!.load());
++  await act(() => trigger.click());
++  await act(() =>
++    [...screen.container.querySelectorAll("button")]
++      .find((button) => button.textContent === "Deny older")!
++      .click(),
++  );
++  await vi.waitFor(() =>
++    expect(status()).toBe("No request denied. Not every request could be checked. Try again."),
++  );
  });
  
-+const unreadOutcomeMessage = "The exact outcome is unavailable. Nothing will be resent.";
-+
-+/** Phases of an accepted request that the host's own status describes. */
-+const HOST_REPORTED_PHASES: ReadonlySet<string> = new Set([
-+  "accepted",
-+  "running",
-+  "stop-requested",
-+  "adopting",
-+  "handed-off",
-+  "completed",
-+]);
-+
- /** Jones main-build status for one host. Download and Install stay separate host actions. */
- export function JonesUpdateControls({
-   environmentId,
-@@ -196,17 +209,21 @@ export function JonesUpdateControls({
-   });
-   const inFlight = useRef(false);
-   const [actionError, setActionError] = useState<string | null>(null);
-+  const [actionNotice, setActionNotice] = useState<string | null>(null);
-   const [unconfirmedStop, setUnconfirmedStop] = useState<string | null>(null);
-   const showOperationFeedback = (message: string | null, operationId?: string) => {
-     const unconfirmed = message === unconfirmedJonesStopMessage && operationId !== undefined;
-+    const stopped = message === stoppedJonesDownloadMessage;
-     setUnconfirmedStop(unconfirmed ? operationId : null);
--    setActionError(unconfirmed ? null : message);
-+    setActionNotice(stopped ? message : null);
-+    setActionError(unconfirmed || stopped ? null : message);
+ const sendRecord = (id: string, digit: string, threadId = "target-thread") => {
+diff --git a/apps/web/src/jones/remoteAdmission/ReviewPage.tsx b/apps/web/src/jones/remoteAdmission/ReviewPage.tsx
+index f926b7c53a..6e30237b99 100644
+--- a/apps/web/src/jones/remoteAdmission/ReviewPage.tsx
++++ b/apps/web/src/jones/remoteAdmission/ReviewPage.tsx
+@@ -307,17 +307,26 @@ export function ReviewPage({
    };
-   const run = async (input: JonesBuildRequest) => {
-     if (inFlight.current) return;
-     inFlight.current = true;
-     setPending(true);
-     setActionError(null);
-+    setActionNotice(null);
-     setUnconfirmedStop(null);
-     await (async () => {
-       if (input.action === "install" || input.action === "download") {
-@@ -256,7 +273,8 @@ export function JonesUpdateControls({
-               })
-             : resolveDownloadAction({ environmentId, targetSource, ...host.readLatest() });
-         if (proposed.kind !== "ready") {
--          setActionError(proposed.message);
-+          if (proposed.code === "cancelled") setActionNotice(proposed.message);
-+          else setActionError(proposed.message);
-           return;
-         }
-         const result = await executeWebJonesAction({
-@@ -267,7 +285,14 @@ export function JonesUpdateControls({
-           host,
-           ...(proposed.review === undefined ? {} : { review: proposed.review }),
-         });
--        showOperationFeedback(result.message, result.receipt?.operationId);
-+        const handedToPlan = result.receipt === undefined && result.state === undefined;
-+        if (result.kind === "accepted" && handedToPlan) setActionNotice(result.message);
-+        else if (
-+          result.kind !== "accepted" ||
-+          result.message === unconfirmedJonesStopMessage ||
-+          (result.receipt !== undefined && !HOST_REPORTED_PHASES.has(result.receipt.phase))
-+        )
-+          showOperationFeedback(result.message, result.receipt?.operationId);
-         return;
-       }
-       if (input.action === "check") {
-@@ -330,6 +355,7 @@ export function JonesUpdateControls({
-             ? unconfirmedJonesStopMessage
-             : null)
-         }
-+        actionNotice={actionNotice}
-         layout={layout}
-         check={jonesCheckOutcome(observation.state)}
-         operation={
-@@ -424,9 +450,17 @@ export function JonesUpdateControls({
-             size="xs"
-             variant="outline"
-             onClick={() => {
--              void readUnresolvedJonesExecution(environmentId).catch(() =>
--                setActionError("The exact outcome is unavailable. Nothing will be resent."),
--              );
-+              void readUnresolvedJonesExecution(environmentId)
-+                .catch(() => false)
-+                .then((answered) =>
-+                  setActionError((shown) =>
-+                    answered
-+                      ? shown === unreadOutcomeMessage
-+                        ? null
-+                        : shown
-+                      : unreadOutcomeMessage,
-+                  ),
-+                );
-             }}
-           >
-             Read operation status
-diff --git a/apps/web/src/jones/updates/productionReview.browser.test.tsx b/apps/web/src/jones/updates/productionReview.browser.test.tsx
-index a8233425ab..8fee284460 100644
---- a/apps/web/src/jones/updates/productionReview.browser.test.tsx
-+++ b/apps/web/src/jones/updates/productionReview.browser.test.tsx
-@@ -598,6 +598,55 @@ describe("production web review authority", () => {
-     expect(h.native).not.toHaveBeenCalled();
-   });
- 
-+  it("alarms about a request that failed, not about accepted or cancelled ones", async () => {
-+    await using _fixture = await fixture();
-+    const { a, b } = hosts();
-+    const alerts = () =>
-+      [...container.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
-+    await draw("connections", b);
-+    await click("Install");
-+    await act(async () => h.confirmations[0]!(false));
-+    expect(container.textContent).toContain("Nothing was sent.");
-+    expect(alerts()).toEqual([]);
-+
-+    const { stagedHandle: _stage, ...unstaged } = state(a, true);
-+    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
-+    await draw("connections", a);
-+    await click("Download");
-+    expect(h.operation).toHaveBeenCalledOnce();
-+    const { operationId } = h.operation.mock.calls[0]![0].input.input as JonesOperationStartInput;
-+    h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
-+    await draw("connections", a);
-+    expect(alerts()).toEqual([]);
-+    expect(container.querySelector('[role="status"]')?.textContent).toBe("downloading");
-+
-+    const unavailable = ["The exact outcome is unavailable. Nothing will be resent."];
-+    await click("Read operation status");
-+    expect(alerts()).toEqual(unavailable);
-+    h.canRead.add(a);
-+    h.operation.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("offline")) });
-+    await click("Read operation status");
-+    expect(alerts()).toEqual(unavailable);
-+    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt: null }] }));
-+    await click("Read operation status");
-+    expect(alerts()).toEqual(unavailable);
-+    const { receipt } = webJonesJournal.getSnapshot().duties.find((d) => d.id === operationId)!;
-+    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt }] }));
-+    await click("Read operation status");
-+    expect(alerts()).toEqual([]);
-+
-+    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
-+    await draw("connections", a);
-+    h.stop.mockImplementation(async ({ input }) => {
-+      await input.beforeSend?.();
-+      const stop = { stopId: input.input.stopId, requestedAt: receipt!.updatedAt };
-+      return success({ ...receipt, phase: "stopped", stop: { ...stop, result: "stopped" } });
-+    });
-+    await click("Stop download");
-+    expect(container.textContent).toContain("Download stopped. Nothing was installed.");
-+    expect(alerts()).toEqual([]);
-+  });
-+
-   it.each(["running", "already settled"] as const)(
-     "reconciles legacy unsupported in Connections with a %s download",
-     async (outcome) => {
--- 
-2.43.0
-
-
-From d84a59fa160ae9a2b506ff9bc0b7d7b00fff8561 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 09:35:52 +0000
-Subject: [PATCH 2/6] fix(web): settle an unconfirmed decision when its request
- leaves the list
-
-On a receiver without the newer request review, a decision whose reply was
-lost is marked unconfirmed until the receiver answers. Only a request that
-was still listed with another status cleared the mark, but denied and
-dispatched requests leave the list. "Decision could not be confirmed"
-then stayed on Requests until the app was reloaded, and the newer review
-could not take over for that receiver.
-
-Keep the mark only while the receiver still lists the request as held.
-
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
----
- apps/web/src/jones/remoteAdmission/store.test.ts | 13 +++++++++++++
- apps/web/src/jones/remoteAdmission/store.ts      | 11 +++++++----
- 2 files changed, 20 insertions(+), 4 deletions(-)
-
-diff --git a/apps/web/src/jones/remoteAdmission/store.test.ts b/apps/web/src/jones/remoteAdmission/store.test.ts
-index 4a5935c5a2..3807f5b2c0 100644
---- a/apps/web/src/jones/remoteAdmission/store.test.ts
-+++ b/apps/web/src/jones/remoteAdmission/store.test.ts
-@@ -66,6 +66,19 @@ describe("owner request state", () => {
-     expect(actionableAdmissions(other.getSnapshot())).toHaveLength(1);
-   });
- 
-+  it("settles an uncertain decision once the receiver no longer lists its request", async () => {
-+    const held = admissionFixture();
-+    const request = vi.fn().mockResolvedValue(admissionSnapshot());
-+    const store = createAdmissionStore(request);
-+    await store.refresh();
-+    request.mockRejectedValueOnce(new Error("reply lost"));
-+    await store.decide({ id: held.id, bindingDigest: held.bindingDigest, decision: "deny" });
-+    expect(store.getSnapshot().error).toContain("Decision could not be confirmed.");
-+    request.mockResolvedValue(admissionSnapshot([]));
-+    await store.refresh();
-+    expect(store.getSnapshot()).toMatchObject({ error: null, unconfirmed: new Set() });
-+  });
-+
-   it("removes a confirmed denial immediately even when server refresh fails", async () => {
-     const held = admissionFixture();
-     const request = vi.fn().mockResolvedValue(admissionSnapshot());
-diff --git a/apps/web/src/jones/remoteAdmission/store.ts b/apps/web/src/jones/remoteAdmission/store.ts
-index 82617b8913..321c2c9c12 100644
---- a/apps/web/src/jones/remoteAdmission/store.ts
-+++ b/apps/web/src/jones/remoteAdmission/store.ts
-@@ -114,10 +114,13 @@ export function createAdmissionStore(
-         if (started === epoch) {
-           refreshFailures = 0;
-           retryAt = 0;
--          const unconfirmed = new Set(state.unconfirmed);
--          for (const record of result.pending) {
--            if (record.status !== "held") unconfirmed.delete(admissionBindingKey(record));
--          }
-+          // Denied and dispatched requests leave the list, so only a held one is still open.
-+          const unconfirmed = new Set(
-+            result.pending.flatMap((record) => {
-+              const key = admissionBindingKey(record);
-+              return record.status === "held" && state.unconfirmed.has(key) ? [key] : [];
-+            }),
-+          );
-           publish({
-             snapshot: accept(result),
-             loadFailed: false,
--- 
-2.43.0
-
-
-From 105a1e6c3e6e11b2fc6f3b1596cfe9c38438bf9f Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 09:41:16 +0000
-Subject: [PATCH 3/6] fix(web): keep the next checklist item typed while one is
- being added
-
-Adding a checklist item cleared the field when the server answered, whatever
-stood in it by then. Someone listing several items types the next one while the
-first is still on its way, so over a slow connection that next item was wiped,
-in the side panel and in the chat card.
-
-Clear the field only when it still holds the item that was added. The panel's
-status and note for the next item follow the same rule.
-
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
----
- .../ThreadChecklistChatCard.tsx               |  3 +-
- .../ThreadChecklistPanel.browser.test.tsx     | 40 +++++++++++++++++++
- .../threadChecklist/ThreadChecklistPanel.tsx  |  7 ++--
- 3 files changed, 46 insertions(+), 4 deletions(-)
-
-diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx
-index b205f10820..4b1247bbc7 100644
---- a/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx
-+++ b/apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx
-@@ -114,7 +114,8 @@ export function ThreadChecklistChatCardView(props: {
-       .onAddItem({ checklistId: target, text, status: "open" })
-       .catch(() => false);
-     setSubmitting(false);
--    if (ok) setDraft("");
-+    // Keep what was typed for the next item while this one was being added.
-+    if (ok) setDraft((current) => (current === draft ? "" : current));
-   };
- 
-   return shell(
-diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
-index e0ce0476a7..e6ee0c7b95 100644
---- a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
-+++ b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx
-@@ -529,6 +529,46 @@ describe("ThreadChecklist web components", () => {
-     expect(onOpenInSidePanel).toHaveBeenCalledWith("qa");
-   });
- 
-+  it.each([
-+    { place: "thread-checklist-panel", input: "thread-checklist-add-input" },
-+    { place: "thread-checklist-chat-card", input: "thread-checklist-chat-card-add-input" },
-+  ])("keeps the next item typed in $place while one is being added", async ({ place, input }) => {
-+    const answers: Array<(ok: boolean) => void> = [];
-+    const onAddItem = vi.fn<ThreadChecklistCallbacks["onAddItem"]>(
-+      () => new Promise((resolve) => answers.push(resolve)),
-+    );
-+    const state = viewState([orderedSeed()]);
-+    const callbacks = noopCallbacks({ onAddItem });
-+    await using screen = await render(
-+      <div>
-+        <ThreadChecklistPanelView
-+          state={state}
-+          callbacks={callbacks}
-+          selectedChecklistId={null}
-+          onSelectChecklist={() => undefined}
-+        />
-+        <ThreadChecklistChatCardView state={state} callbacks={callbacks} checklistId="default" />
-+      </div>,
-+    );
-+    const field = screen.getByTestId(input);
-+    const add = screen.getByTestId(place).getByRole("button", { name: "Add", exact: true });
-+    await userEvent.fill(field, "Echo");
-+    await add.click();
-+    await vi.waitFor(() => expect(answers).toHaveLength(1));
-+
-+    await userEvent.fill(field, "Foxtrot");
-+    answers[0]!(true);
-+    await expect.element(add).toBeEnabled();
-+    await expect.element(field).toHaveValue("Foxtrot");
-+
-+    // A field left alone still empties once its item is added.
-+    await add.click();
-+    await vi.waitFor(() => expect(answers).toHaveLength(2));
-+    answers[1]!(true);
-+    await expect.element(field).toHaveValue("");
-+    expect(onAddItem.mock.calls.map(([item]) => item.text)).toEqual(["Echo", "Foxtrot"]);
-+  });
-+
-   it("explains a deleted checklist in a chat card", async () => {
-     await using screen = await render(
-       <ThreadChecklistChatCardView
-diff --git a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx
-index 6adcb5c673..9464d113fa 100644
---- a/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx
-+++ b/apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx
-@@ -581,9 +581,10 @@ export function ThreadChecklistPanelView(props: {
-     if (!matchesFilter(newStatus, effectiveFilter)) {
-       changeFilter("all");
+   const runClearOlder = async (cutoffMs: number, ageLabel: string): Promise<ClearOlderResult> => {
+     if (reviewSupportKnownMissing(environmentId)) {
+-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
++      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete: true };
      }
--    setNewText("");
--    setNewStatus("open");
--    setNewNote("");
-+    // Keep what was typed for the next item while this one was being added.
-+    setNewText((current) => (current === newText ? "" : current));
-+    setNewStatus((current) => (current === newStatus ? "open" : current));
-+    setNewNote((current) => (current === newNote ? "" : current));
-     addInputRef.current?.focus();
-   };
- 
--- 
-2.43.0
-
-
-From 80bc63cf05e099990d8a8f0be7d98e08c475602e Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 09:42:23 +0000
-Subject: [PATCH 4/6] fix(web): open settings from a Workstream notice without
- reloading the app
-
-"Open Connections" and "Open Workstreams settings" on a Workstream failure
-notice loaded a new page. The desktop app keeps its route after a #, so it
-restarted on the home page and never reached the settings. In a browser the
-page opened, but the reload dropped everything kept only in memory, such as
-messages whose sending was not confirmed.
-
-Go there through the app's router, like every other link to settings.
-
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
----
- ...inkedThreadWorkstreamMenu.browser.test.tsx | 45 ++++++++++++++++++-
- .../workstreams/personalNotifications.tsx     | 23 +++++++---
- 2 files changed, 60 insertions(+), 8 deletions(-)
-
-diff --git a/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx b/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx
-index 187aadf2c4..b0306b20b7 100644
---- a/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx
-+++ b/apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx
-@@ -9,7 +9,7 @@ import {
- import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
- import * as AsyncResult from "effect/reactivity/AsyncResult";
- import * as Atom from "effect/reactivity/Atom";
--import { expect, it, vi } from "vite-plus/test";
-+import { expect, it, onTestFinished, vi } from "vite-plus/test";
- import { page } from "vite-plus/test/browser";
- 
- import { render } from "../../../test/render";
-@@ -17,6 +17,11 @@ import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink";
- import { ToastProvider } from "../../components/ui/toast";
- import { dismissContextMenu } from "../../contextMenuFallback";
- import { appAtomRegistry as registry } from "../../rpc/atomRegistry";
-+import {
-+  PersonalWorkstreamsNotifications,
-+  reconcilePersonalConditions,
-+  showPersonalFailure,
-+} from "./personalNotifications";
- 
- const fixture = vi.hoisted(() => ({
-   sourceId: "source",
-@@ -161,3 +166,41 @@ it("assigns and unassigns the exact linked thread without navigating to it", asy
-     fixture.canOperate = true;
-   }
- });
-+
-+it("opens the settings a failure notice names without reloading the app", async () => {
-+  // A page load would end this test, so stop it and count it.
-+  const pageLoad = vi.fn((event: Event) => event.preventDefault());
-+  const navigation = (window as unknown as { readonly navigation: EventTarget }).navigation;
-+  navigation.addEventListener("navigate", pageLoad);
-+  onTestFinished(() => navigation.removeEventListener("navigate", pageLoad));
-+  await using screen = await render(
-+    <RegistryContext value={registry}>
-+      <ToastProvider>
-+        <PersonalWorkstreamsNotifications />
-+      </ToastProvider>
-+    </RegistryContext>,
-+  );
-+
-+  showPersonalFailure({
-+    action: "assign",
-+    reason: "offline",
-+    environmentId: target,
-+    dedupeKey: "assign:offline",
-+  });
-+  await page.getByRole("button", { name: "Open Connections" }).click();
-+  await vi.waitFor(() =>
-+    expect(screen.router?.state.location.pathname).toBe("/settings/connections"),
-+  );
-+
-+  reconcilePersonalConditions({
-+    ...initialState,
-+    environments: [
-+      { environmentId: source, status: "sync_failed", confirmed: false, workstreamCount: 0 },
-+    ],
-+  });
-+  await page.getByRole("button", { name: "Open Workstreams settings" }).click();
-+  await vi.waitFor(() =>
-+    expect(screen.router?.state.location.pathname).toBe("/settings/jones-code"),
-+  );
-+  expect(pageLoad).not.toHaveBeenCalled();
-+});
-diff --git a/apps/web/src/jones/workstreams/personalNotifications.tsx b/apps/web/src/jones/workstreams/personalNotifications.tsx
-index 5b1d39ed7c..c672e86a9a 100644
---- a/apps/web/src/jones/workstreams/personalNotifications.tsx
-+++ b/apps/web/src/jones/workstreams/personalNotifications.tsx
-@@ -1,3 +1,4 @@
-+import { useRouter, type AnyRouter } from "@tanstack/react-router";
- import { msg } from "gt-react";
- import { useEffect } from "react";
- import type {
-@@ -60,6 +61,11 @@ export function personalFailureMessage(failure: PersonalWorkstreamsFailure, envi
- const toasts = new Map<string, string>();
- const dismissed = new Set<string>();
- const labels = new Map<string, string>();
-+// Notices are shown from outside React, so the mounted notifications lend them the app's router.
-+let router: AnyRouter | null = null;
-+function openSettings(to: "/settings/connections" | "/settings/jones-code") {
-+  void router?.navigate({ to });
-+}
- function close(key: string) {
-   const id = toasts.get(key);
-   toasts.delete(key);
-@@ -133,12 +139,12 @@ export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
-               failure.reason === "update_required"
-                 ? "Open Workstreams settings"
-                 : "Open Connections",
--            onClick: () => {
--              window.location.href =
-+            onClick: () =>
-+              openSettings(
-                 failure.reason === "update_required"
-                   ? "/settings/jones-code"
--                  : "/settings/connections";
--            },
-+                  : "/settings/connections",
-+              ),
-           },
-         }
-       : {}),
-@@ -165,9 +171,7 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
-       timeout: 0,
-       actionProps: {
-         children: "Open Workstreams settings",
--        onClick: () => {
--          window.location.href = "/settings/jones-code";
--        },
-+        onClick: () => openSettings("/settings/jones-code"),
-       },
-       data: {
-         explicitDismissOnly: true,
-@@ -191,8 +195,13 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
-   }
- }
- export function PersonalWorkstreamsNotifications() {
-+  const appRouter = useRouter();
-   const { state } = usePersonalWorkstreams();
-   const { environments } = useEnvironments();
-+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lend the router to notices shown from outside React.
-+  useEffect(() => {
-+    router = appRouter;
-+  }, [appRouter]);
-   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile owned notification conditions after authoritative connection changes.
-   useEffect(() => {
-     for (const environment of environments)
--- 
-2.43.0
-
-
-From f4034841bf212874e755b25a0b49aeb5993fabc4 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 09:44:01 +0000
-Subject: [PATCH 5/6] fix(web): stop redrawing the linked threads panel for
- streamed text
-
-The panel followed the live thread, so it was drawn again for every piece of
-a streaming reply although it shows none of that text. The upstream panel it
-replaces already reads the quiet copy of the thread, which only changes when
-runs, agents, transfers or sessions do. Read the same copy here.
-
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
----
- ...hreadRelationshipsControl.browser.test.tsx | 45 ++++++++++++++++++-
- .../JonesLinkedRelationshipsPanel.tsx         |  6 +--
- 2 files changed, 46 insertions(+), 5 deletions(-)
-
-diff --git a/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx b/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx
-index cd3021bbd7..1d4723d646 100644
---- a/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx
-+++ b/apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx
-@@ -5,11 +5,15 @@ import type { ServerProvider } from "@t3tools/contracts/server";
- import * as Cause from "effect/Cause";
- import * as DateTime from "effect/DateTime";
- import * as AsyncResult from "effect/reactivity/AsyncResult";
-+import { Profiler } from "react";
- import { expect, it, vi } from "vite-plus/test";
- import { page, userEvent } from "vite-plus/test/browser";
- 
- const state = vi.hoisted(() => ({
-   projection: null as unknown,
-+  // Streamed text reaches only the live projection.
-+  streamedText: "",
-+  streamListeners: new Set<() => void>(),
-   commandSucceeds: false,
-   relatedShells: [] as unknown[],
-   hiddenThreadKeys: new Set<string>(),
-@@ -71,8 +75,16 @@ vi.mock(import("../../state/entities"), async (original) => {
-   const { useSyncExternalStore } = await import("react");
-   return {
-     ...(await original()),
--    useThreadProjection: ((ref: unknown) =>
--      ref === null ? null : { projection: state.projection }) as never,
-+    useThreadProjection: ((ref: unknown) => {
-+      useSyncExternalStore(
-+        (listener) => {
-+          state.streamListeners.add(listener);
-+          return () => state.streamListeners.delete(listener);
-+        },
-+        () => state.streamedText,
+     setBulkStatus(null);
+     const targetView = state.view === "blocked" ? "blocked" : "current";
+     const result = await controller.denyOlderThan(cutoffMs, targetView);
+     setSelectedKeys(new Set());
+     setSelectionAnchorKey(null);
+-    if (result.matched === 0) {
+-      setBulkStatus(gt`No held requests older than ${{ ageLabel }}.`);
++    if (result.matched > 0) {
++      const summary = formatBulkSummary("Denied", result, ` older than ${ageLabel}`);
++      setBulkStatus(
++        result.incomplete
++          ? `${summary} ${gt`Not every request could be checked. Try again.`}`
++          : summary,
 +      );
-+      return ref === null ? null : { projection: state.projection };
-+    }) as never,
-     useQuietThreadShell: (ref) =>
-       useSyncExternalStore(subscribeRemote, () =>
-         ref === null
-@@ -930,3 +942,32 @@ it("formats subagent tooltip previews as plain text and hides completion placeho
-   const placeholderTooltip = await waitForTooltip("Placeholder child");
-   expect(placeholderTooltip).not.toContain("Child task ended with status completed");
+     } else {
+-      setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
++      setBulkStatus(
++        result.incomplete
++          ? gt`No request denied. Not every request could be checked. Try again.`
++          : gt`No held requests older than ${{ ageLabel }}.`,
++      );
+     }
+     return result;
+   };
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+index 0b0f4fd767..6776b58fe0 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+@@ -232,7 +232,13 @@ it("pages through older requests and denies only those older than the cutoff", a
+   await controller.load();
+   const cutoffMs = Date.parse("2026-12-02T09:00:00.000Z");
+   const result = await controller.denyOlderThan(cutoffMs, "current");
+-  expect(result).toEqual({ matched: 2, succeeded: 2, skipped: 0, failed: 0 });
++  expect(result).toEqual({
++    matched: 2,
++    succeeded: 2,
++    skipped: 0,
++    failed: 0,
++    incomplete: false,
++  });
+   expect(client.mutate).toHaveBeenCalledTimes(2);
+   expect(client.mutate).toHaveBeenCalledWith({
+     action: "decide",
+@@ -734,3 +740,45 @@ it("reads screening for a receiver it cannot decide for, and drops it when a lat
+   expect(controller.getSnapshot().capabilities).toBeNull();
+   expect(unused).not.toHaveBeenCalled();
  });
 +
-+it("does not draw the panel again for streamed reply text", async () => {
-+  setup();
-+  const draws = vi.fn();
-+  await using screen = await render(
-+    <Profiler id="relationships" onRender={draws}>
-+      <ThreadRelationshipsPanel
-+        environmentId={environmentId}
-+        threadId={threadId}
-+        showLineage
-+        showSideChats
-+      />
-+    </Profiler>,
-+    { router: "/environment/fork" },
-+  );
-+  await expect
-+    .element(screen.getByRole("button", { name: "Merge back to source conversation" }))
-+    .toBeVisible();
-+  draws.mockClear();
-+
-+  for (const text of ["One", "One more", "One more word"]) {
-+    await act(() => {
-+      state.streamedText = text;
-+      for (const listener of state.streamListeners) listener();
-+    });
-+  }
-+
-+  expect(draws).not.toHaveBeenCalled();
++const heldItem = (id: string, createdAt = time): Item => ({
++  ...hold,
++  record: { ...hold.record, id, createdAt },
 +});
-diff --git a/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx b/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx
-index 908c793a21..3d0f56e0bf 100644
---- a/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx
-+++ b/apps/web/src/jones/linkedThreads/JonesLinkedRelationshipsPanel.tsx
-@@ -76,7 +76,7 @@ import { buildThreadRouteParams } from "../../components/../threadRoutes";
- import {
-   useHiddenThreadKeys,
-   useProjects,
--  useThreadProjection,
-+  useQuietThreadProjection,
-   useThreadRelationshipShells,
- } from "../../components/../state/entities";
- import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
-@@ -278,7 +278,7 @@ export function JonesLinkedRelationshipsPanel(props: {
- }) {
-   const gt = useGT();
-   const ref = scopeThreadRef(props.environmentId, props.threadId);
--  const projection = useThreadProjection(ref)?.projection ?? null;
-+  const projection = useQuietThreadProjection(ref)?.projection ?? null;
-   const providersByEnvironment = useEnvironmentProviders();
-   const environment = useEnvironment(props.environmentId);
-   const machine = useMachineLocation(props.environmentId);
-@@ -315,7 +315,7 @@ export function JonesLinkedRelationshipsPanel(props: {
-     parentShell && isProviderNativeSubagentThread(parentShell)
-       ? scopeThreadRef(props.environmentId, parentShell.id)
-       : null;
--  const parentProjection = useThreadProjection(parentRef)?.projection;
-+  const parentProjection = useQuietThreadProjection(parentRef)?.projection;
-   const navigate = useNavigate();
-   const view = useOwnerWindow();
-   const trigger = useSideThreadTrigger();
--- 
-2.43.0
-
-
-From f388cea1a652a1fb08570b8d5fbcbade28031d81 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 09:48:47 +0000
-Subject: [PATCH 6/6] fix(mobile): finished Dispatcher requests no longer load
- old history
-
-The phone keeps a record of every request sent to a Dispatcher. Each record
-mounted a hidden card, and a card whose request had left the recent window
-asked for the Dispatcher's history back to that message, even when the
-request had finished long ago. Opening the Dispatcher could download its
-history back to the oldest record, and every streamed update got slower with
-each record kept.
-
-A finished request now mounts no card while nothing loaded concerns it, and
-no longer loads history on its own. Its card comes back when a later run
-works on the request. If that run is refused or held, the card loads the
-original run so that the notice is saved, as before. A card that shows an
-error of its own stays.
-
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
----
- .../DispatcherFailureRecovery.tsx             |  43 ++++-
- .../OrchestratorAnswerNotice.test.tsx         | 166 +++++++++++++++++-
- 2 files changed, 201 insertions(+), 8 deletions(-)
-
-diff --git a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
-index 48a493cf87..22414c95f6 100644
---- a/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
-+++ b/apps/mobile/src/jones/mobileOrchestrator/DispatcherFailureRecovery.tsx
-@@ -283,6 +283,17 @@ export function DispatcherFailureRecovery(
-   );
- }
- 
-+/** Its run completed and its saved record holds nothing left to show or retry. */
-+function isFinishedRecovery(record: DispatcherRecovery) {
-+  return (
-+    record.terminalStatus === "completed" &&
-+    !record.attention &&
-+    !record.retry &&
-+    !record.failure &&
-+    record.runId !== undefined
++const untilAborted: ReviewClient["changes"] = (_after, signal) =>
++  new Promise<never>((_resolve, reject) =>
++    signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
 +  );
-+}
-+
- function DispatcherScopeRequests({
-   candidates,
-   projection,
-@@ -308,6 +319,11 @@ function DispatcherScopeRequests({
- }) {
-   const environmentId = receipt?.thread.environmentId;
-   const threadId = receipt?.thread.id;
-+  const [cardsWithErrors, setCardsWithErrors] = useState<ReadonlySet<string>>(() => new Set());
-+  const keepCard = useCallback(
-+    (key: string) => setCardsWithErrors((keys) => (keys.has(key) ? keys : new Set(keys).add(key))),
-+    [],
-+  );
-   const groups = new Map<string, ReactNode[]>();
-   for (const answer of answers) {
-     groups.set(answerNoticeKey(answer), [
-@@ -334,12 +350,23 @@ function DispatcherScopeRequests({
-   for (const record of records) {
-     const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
-     claimed.add(key);
--    if (!record.dismissed) {
-+    const recoveryKey = dispatcherRecoveryKey(record);
-+    // A finished request draws nothing until loaded work concerns it, such as a later run routing it.
-+    const idle =
-+      isFinishedRecovery(record) &&
-+      !cardsWithErrors.has(recoveryKey) &&
-+      projection !== undefined &&
-+      projection.thread.id === record.threadId &&
-+      !receiptVisibility(key).showReceipts &&
-+      observeDispatcherRequest(record, projection) === null &&
-+      dispatcherRoutingCalls(record, projection).length === 0;
-+    if (!record.dismissed && !idle) {
-       addDispatcher(
-         key,
-         <DispatcherFailureCard
--          key={dispatcherRecoveryKey(record)}
-+          key={recoveryKey}
-           record={record}
-+          onError={keepCard}
-           {...actions}
-           {...receiptVisibility(key)}
-           receipt={receipt}
-@@ -383,9 +410,11 @@ function DispatcherFailureCard({
-   suppressPresentation,
-   answered,
-   showReceipts,
-+  onError,
-   ...actions
- }: RecoveryActions & {
-   readonly record: DispatcherRecovery;
-+  readonly onError: (key: string) => void;
-   readonly receipt: DispatcherReceiptProps | undefined;
-   readonly suppressPresentation: boolean;
-   readonly answered: boolean;
-@@ -541,11 +570,13 @@ function DispatcherFailureCard({
- 
-   // An accepted request can outlive the bounded snapshot window while mobile is away.
-   const checkedHistory = useRef(false);
-+  const settled = isFinishedRecovery(record) && attention === undefined;
-   const restoreEarlier = useEffectEvent(checkRouting);
-   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the original accepted message and run after a bounded snapshot
-   useEffect(() => {
-     if (
-       runId ||
-+      settled ||
-       state.status !== "live" ||
-       !state.history.hasMoreHistory ||
-       state.history.loading ||
-@@ -554,7 +585,13 @@ function DispatcherFailureCard({
-       return;
-     checkedHistory.current = true;
-     void restoreEarlier();
--  }, [runId, state.status, state.history.hasMoreHistory, state.history.loading]);
-+  }, [runId, settled, state.status, state.history.hasMoreHistory, state.history.loading]);
-+
-+  const hasError = storageError || historyError || retryError !== null;
-+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the list keeps a card that shows an error of its own
-+  useEffect(() => {
-+    if (hasError) onError(key);
-+  }, [hasError, key, onError]);
- 
-   const failureMessage = failure?.message;
-   const failed = failure !== undefined;
-diff --git a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
-index 6e0882437a..4fc93809f1 100644
---- a/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
-+++ b/apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx
-@@ -28,6 +28,8 @@ import type { StoredPreferencesJson } from "../../persistence/mobile-database";
- import { orchestrationEnvironment } from "../../state/orchestration";
- import { makeRawThreadShell } from "../../test-fixtures";
- import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
-+import type { DispatcherRecovery } from "./dispatcherFailure";
-+import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
- import { DispatcherReceipt } from "./DispatcherReceipt";
- import { orchestratorRequest } from "./draft";
- import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
-@@ -43,6 +45,9 @@ const mocks = vi.hoisted(() => ({
-   swipeClosed: vi.fn(),
-   reply: vi.fn(),
-   dismissSheet: undefined as (() => void) | undefined,
-+  loadHistory: vi.fn(),
-+  hasMoreHistory: false,
-+  storageFails: false,
- }));
- 
- function Host({ children }: { children?: ReactNode }) {
-@@ -145,6 +150,7 @@ vi.mock("../../lib/runtime", async () => {
-       loadPreferencesJson: Effect.sync(() => Option.fromNullOr(mocks.persisted)),
-       savePreferencesJson: (payload, updatedAt) =>
-         Effect.sync(() => {
-+          if (mocks.storageFails) throw new Error("Disk full");
-           mocks.persisted = { payload, updatedAt };
-         }),
-     }),
-@@ -240,7 +246,10 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
- vi.mock("../../features/threads/useOpenThreadLink", () => ({
-   useOpenThreadLink: () => mocks.openThread,
- }));
--vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
-+vi.mock("../../components/ui/Notice", () => ({
-+  Notice: ({ message }: { message: string }) => <p>{message}</p>,
-+}));
-+vi.mock("../../lib/commandMetadata", () => ({ makeQueuedMessageMetadata: vi.fn() }));
- vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
- vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: mocks.openWeb }));
- vi.mock("../../native/SelectableMarkdownText", () => ({
-@@ -259,14 +268,47 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
-     </div>
-   ),
- }));
--vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: vi.fn() } }));
-+vi.mock("../../state/atom-registry", () => ({
-+  get appAtomRegistry() {
-+    return registry;
++const clientOf = (overrides: Partial<ReviewClient>): ReviewClient => ({
++  capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2", "changeFeed"]) }),
++  page: async () => pageOf([]),
++  lookup: async () => hold,
++  lookupAccess: async () => {
++    throw new Error("No access record");
 +  },
-+}));
- vi.mock("../../state/entities", () => ({
-   resolveThreadLink: mocks.resolveThreadLink,
-   useThreadShell: () => null,
- }));
- vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
--vi.mock("../../state/threads", () => ({
--  useEnvironmentThread: () => ({ data: Option.some(projection) }),
-+vi.mock("../../state/threads", async () => {
-+  const Effect = await import("effect/Effect");
-+  const command = (label: string, run: (input: unknown) => unknown = () => undefined) => ({
-+    label,
-+    run: (_registry: unknown, input: unknown) => Effect.sync(() => run(input)),
-+  });
-+  return {
-+    environmentThreadDetails: { stateAtom: vi.fn() },
-+    threadEnvironment: {
-+      prepareTurn: command("prepare"),
-+      dispatchPreparedTurn: command("dispatch"),
-+      loadEarlierHistory: command("history", mocks.loadHistory),
-+    },
-+    useEnvironmentThread: () => ({
-+      data: Option.some(projection),
-+      status: "live",
-+      error: Option.none(),
-+      history: {
-+        hasMoreHistory: mocks.hasMoreHistory,
-+        historyCursor: mocks.hasMoreHistory ? "older" : null,
-+        loading: false,
-+        error: null,
-+      },
-+    }),
-+  };
++  mutate: vi.fn(async () => ({})),
++  head: async () => "head",
++  changes: untilAborted,
++  ...overrides,
 +});
-+vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
-+vi.mock("../../state/use-thread-outbox", () => ({ useThreadOutboxMessages: () => ({}) }));
-+vi.mock("./dispatcherPreamble", () => ({ nextDispatcherPreamble: vi.fn() }));
-+vi.mock("./useDispatcherResend", () => ({
-+  useDispatcherResend: () => ({ canResend: false, resend: vi.fn() }),
- }));
- 
- const dispatcher = {
-@@ -350,6 +392,7 @@ const completed = {
-   ],
-   messages: [request, response],
-   turnItems: [] as ReadonlyArray<RoutingItem>,
-+  visibleTurnItems: [],
-   runtimeRequests: [],
-   nodes: [],
- };
-@@ -435,10 +478,14 @@ async function renderStatus(latestSubmitted = request.id, canReadOriginal = true
-   );
- }
- 
--async function restart() {
-+async function remount() {
-   await act(async () => root.unmount());
-   registry.dispose();
-   mount();
-+}
 +
-+async function restart() {
-+  await remount();
-   await renderStatus();
- }
- 
-@@ -925,4 +972,113 @@ describe("Orchestrator answer and dispatcher status", () => {
-       expect.objectContaining({ ...dispatcher, requestId: "request-id" }),
-     );
-   });
-+
-+  describe("finished requests kept on this device", () => {
-+    const later = {
-+      ...completed.runs[0]!,
-+      id: RunId.make("later-run"),
-+      userMessageId: MessageId.make("clarification-reply"),
-+    };
-+    const finished: DispatcherRecovery = {
-+      ...dispatcher,
-+      messageId: request.id,
-+      routingRequestId: "request-id",
-+      text: sentMessage,
-+      attachmentNames: [],
-+      attachments: [],
-+      attachmentIds: [],
-+      runId,
-+      terminalStatus: "completed",
-+    };
-+    const outOfView = { ...completed, runs: [later], messages: [] };
-+    const showRecovery = () =>
-+      act(async () =>
-+        root.render(
-+          <RegistryContext.Provider value={registry}>
-+            <DispatcherFailureRecovery
-+              receipt={{ thread, latestSubmitted: null, onStartOnFallback: vi.fn() }}
-+              retryDispatcher={() => null}
-+              onChangeModel={vi.fn()}
-+              onChangeDispatcher={vi.fn()}
-+              onOpenDispatcher={vi.fn()}
-+            />
-+          </RegistryContext.Provider>,
-+        ),
-+      );
-+    const open = async (...records: readonly DispatcherRecovery[]) => {
-+      await remount();
-+      mocks.persisted = {
-+        payload: JSON.stringify({ mobileDispatcherRecoveries: records }),
-+        updatedAt: 1,
-+      };
-+      await showRecovery();
-+    };
-+
-+    beforeEach(() => {
-+      projection = outOfView;
-+      mocks.loadHistory.mockReset().mockReturnValue({ _tag: "loaded" });
-+      mocks.hasMoreHistory = true;
-+      mocks.storageFails = false;
-+    });
-+
-+    it("loads no history for finished requests out of view", async () => {
-+      const older = [1, 2, 3].map((index) => ({
-+        ...finished,
-+        messageId: MessageId.make(`old-${index}`),
-+        routingRequestId: `old-request-${index}`,
-+        destinations: [destination],
-+      }));
-+      await open(...older);
-+      await click("Routing receipts");
-+      expect(container.textContent?.match(/Hide receipts|Routing receipt/g)).toHaveLength(4);
-+      expect(mocks.loadHistory).not.toHaveBeenCalled();
-+      const { runId: _runId, terminalStatus: _status, ...accepted } = finished;
-+      await open(...older, accepted);
-+      expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({
-+        environmentId: dispatcher.environmentId,
-+        input: { threadId: dispatcher.threadId, throughEntryId: request.id },
-+      });
-+    });
-+
-+    it.each([
-+      [{ deliveryDisposition: "destination_unreachable" }, "Start on vps instead"],
-+      [{ code: "remote_admission_pending" }, "holding this request for review"],
-+    ])("still shows that a later run could not send %j", async (refusal, offered) => {
-+      await open(finished);
-+      expect(container.textContent).toBe("");
-+      const output = { structuredContent: refusal, isError: true };
-+      const turnItems = [{ ...routedItem, runId: later.id, output: output as never }];
-+      projection = { ...outOfView, turnItems };
-+      await showRecovery();
-+      expect(container.textContent).toContain("Dispatcher routing blocked");
-+      expect(container.textContent).toContain(offered);
-+      // The original run is loaded to save the notice, which then outlives the refusal in view.
-+      expect(mocks.loadHistory).toHaveBeenCalledOnce();
-+      projection = { ...completed, runs: [...completed.runs, later], turnItems };
-+      await showRecovery();
-+      projection = outOfView;
-+      await showRecovery();
-+      expect(container.textContent).toContain("Dispatcher routing blocked");
-+    });
-+
-+    it("keeps a card with an unconfirmed retry or an unsaved result", async () => {
-+      const retry = {
-+        ...dispatcher,
-+        messageId: MessageId.make("retry"),
-+        routingRequestId: "request-id",
-+      };
-+      await open({ ...finished, retry });
-+      expect(container.textContent).toContain("Retry delivery is unconfirmed");
-+
-+      projection = { ...outOfView, turnItems: [{ ...routedItem, runId: later.id }] };
-+      mocks.storageFails = true;
-+      vi.spyOn(console, "warn").mockImplementation(() => {});
-+      vi.spyOn(console, "error").mockImplementation(() => {});
-+      await open(finished);
-+      expect(container.textContent).toContain("Could not save dispatcher recovery.");
-+      projection = outOfView;
-+      await showRecovery();
-+      expect(container.textContent).toContain("Could not save dispatcher recovery.");
-+    });
++it.each([
++  ["the first page cannot be read", 0, 0],
++  ["an older page cannot be read", 1, 1],
++  ["there are more pages than it reads", Infinity, 25],
++])("says that clearing older requests was incomplete when %s", async (_name, readable, denied) => {
++  let reads = 0;
++  const client = clientOf({
++    page: async (_view, cursor) => {
++      if (reads++ === 0) return pageOf([]);
++      const index = Number(cursor ?? 0);
++      if (index >= readable) throw new Error("connection lost");
++      return { ...pageOf([heldItem(`old-${index}`)]), nextCursor: String(index + 1) };
++    },
 +  });
++  const controller = createReviewController(client);
++  await controller.load();
++  const result = await controller.denyOlderThan(Date.parse(time) + 1);
++  expect(result).toMatchObject({ matched: denied, succeeded: denied, incomplete: true });
++  expect(client.mutate).toHaveBeenCalledTimes(denied);
++});
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+index 1ea24e2ee7..4e89c5bb79 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+@@ -232,6 +232,8 @@ export interface BulkDecisionResult {
+ }
+ export interface ClearOlderResult extends BulkDecisionResult {
+   readonly matched: number;
++  /** Not every held request could be read, so older ones may remain. */
++  readonly incomplete: boolean;
+ }
+ const MAX_RESOLVED_ITEMS = 64;
+ 
+@@ -873,9 +875,10 @@ export function createReviewController(
+       state.loadFailed ||
+       state.policyBarrier
+     ) {
+-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
++      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete: true };
+     }
+     const collected = new Map<string, Item>();
++    let incomplete = true;
+     let pageCursor: string | undefined;
+     const maxPages = 25;
+     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+@@ -892,15 +895,19 @@ export function createReviewController(
+           collected.set(bindingKey(item.record), item);
+         }
+       }
+-      if (!currentPage.nextCursor || currentPage.nextCursor === pageCursor) break;
++      if (!currentPage.nextCursor) {
++        incomplete = false;
++        break;
++      }
++      if (currentPage.nextCursor === pageCursor) break;
+       pageCursor = currentPage.nextCursor;
+     }
+     const targets = [...collected.values()];
+     if (targets.length === 0) {
+-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
++      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete };
+     }
+     const result = await decideMany(targets, "deny");
+-    return { matched: targets.length, ...result };
++    return { matched: targets.length, ...result, incomplete };
+   };
+   return {
+     getSnapshot: () => state,
+-- 
+2.43.0
+
+
+From 9e319ef9c600b2106a2df247e5c031c03fe3b878 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 12:59:02 +0000
+Subject: [PATCH 2/2] fix(web): keep older requests listed while the Requests
+ page refreshes
+
+The Requests page follows each linked computer with a long poll of at most 50
+seconds and reads the list again after every answer, changed or not. That read
+fetched only the first page. Records opened with "Load older records" vanished
+within 50 seconds, while the owner was reading or selecting them.
+
+A refresh now reads the older pages that were open again as well. Skipping the
+read when nothing new was reported would not be safe: the evaluator settings and
+a request's recovery evidence can change without a new entry in the change feed,
+and an outdated request must not look current. When an older page cannot be read
+again, or the history moved on meanwhile, only the first page stays, as before.
+Approval notices still come from the first page only.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01V9wYJRSFyBuD4b6nK1zRuz
+---
+ .../jones/remoteAdmission/controller.test.ts  | 62 +++++++++++++++++++
+ .../src/jones/remoteAdmission/controller.ts   | 26 +++++++-
+ 2 files changed, 86 insertions(+), 2 deletions(-)
+
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+index 6776b58fe0..5171d3ae1e 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.test.ts
+@@ -782,3 +782,65 @@ it.each([
+   expect(result).toMatchObject({ matched: denied, succeeded: denied, incomplete: true });
+   expect(client.mutate).toHaveBeenCalledTimes(denied);
  });
++
++it("reads the opened older pages again on every feed refresh instead of dropping them", async () => {
++  let records = ["a", "b", "c", "d", "e", "f"].map((id) => heldItem(id));
++  let revision = "revision-1";
++  let policyRevision = "receiver-policy";
++  let unreadable = "";
++  const polls: PromiseWithResolvers<ChangeBatch>[] = [];
++  const client = clientOf({
++    page: async (_view, cursor) => {
++      if (cursor && cursor === unreadable) throw new Error("connection lost");
++      const start = Number(cursor ?? 0);
++      const nextCursor = start + 2 < records.length ? String(start + 2) : null;
++      const page = { ...pageOf(records.slice(start, start + 2)), nextCursor };
++      return { ...page, revision, policyRevision };
++    },
++    changes: (after, signal) => {
++      const poll = Promise.withResolvers<ChangeBatch>();
++      polls.push(poll);
++      return Promise.race([poll.promise, untilAborted(after, signal)]);
++    },
++  });
++  const controller = createReviewController(client);
++  await controller.load();
++  const feed = controller.watchResults();
++  const refresh = async () => {
++    const count = polls.length;
++    polls.at(-1)!.resolve({ cursor: "head", revision, results: [] });
++    await vi.waitFor(() => expect(polls).toHaveLength(count + 1));
++    return controller.getSnapshot();
++  };
++  const listed = () => controller.getSnapshot().page!.records.map((entry) => entry.record.id);
++  try {
++    await vi.waitFor(() => expect(polls).toHaveLength(1));
++    await controller.load("current", true);
++    expect(listed()).toEqual(["a", "b", "c", "d"]);
++
++    // The evaluator settings and derived evidence change without a new history revision.
++    policyRevision = "new-policy";
++    records = records.map((entry) => ({ ...entry, canRecheck: true }));
++    const state = await refresh();
++    expect(listed()).toEqual(["a", "b", "c", "d"]);
++    expect(state.page!.records.every((entry) => entry.canRecheck)).toBe(true);
++    expect(state.policyRevision).toBe("new-policy");
++    expect(state.page!.nextCursor).toBe("4");
++    expect(state.incoming.map((entry) => entry.record.id)).toEqual(["a", "b"]);
++
++    // A request decided on another device leaves the list.
++    revision = "revision-2";
++    records = records.filter((entry) => entry.record.id !== "c");
++    await refresh();
++    expect(listed()).toEqual(["a", "b", "d", "e"]);
++
++    // Older requests that cannot be read again are not shown as current.
++    unreadable = "2";
++    await refresh();
++    expect(listed()).toEqual(["a", "b"]);
++    expect(controller.getSnapshot().page!.nextCursor).toBe("2");
++  } finally {
++    controller.stopResults();
++    await feed;
++  }
++});
+diff --git a/packages/client-runtime/src/jones/remoteAdmission/controller.ts b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+index 4e89c5bb79..db06035c0d 100644
+--- a/packages/client-runtime/src/jones/remoteAdmission/controller.ts
++++ b/packages/client-runtime/src/jones/remoteAdmission/controller.ts
+@@ -494,6 +494,25 @@ export function createReviewController(
+       persistAttention();
+     }
+   };
++  /**
++   * Reads the older pages that were open again, so a refresh neither drops them nor leaves them
++   * outdated. A page that fails or belongs to a newer history keeps only the first page.
++   */
++  const rereadOlder = async (view: View, first: Page, opened: Page): Promise<Page> => {
++    const size = (page: Page) => page.records.length + page.access.length;
++    const ordinal = readOrdinal;
++    let page = first;
++    while (page.nextCursor && size(page) < size(opened) && ordinal === readOrdinal) {
++      const next = await client.page(view, page.nextCursor).catch(() => null);
++      if (next?.revision !== first.revision || next.nextCursor === page.nextCursor) return first;
++      page = {
++        ...next,
++        records: [...page.records, ...next.records],
++        access: [...page.access, ...next.access],
++      };
++    }
++    return page;
++  };
+   const load = async (view = state.view, older = false) => {
+     if (state.pending.size > 0 || policyWriting) return;
+     const previous = state.view === view ? state.page : null;
+@@ -506,10 +525,11 @@ export function createReviewController(
+       if (ordinal !== readOrdinal || epoch !== mutationEpoch) return;
+       observeCapabilities(capabilities);
+       if (!capabilities.canDecide) return;
+-      const page = await client.page(
++      const first = await client.page(
+         view,
+         older && previous?.nextCursor ? previous.nextCursor : undefined,
+       );
++      const page = older || !previous ? first : await rereadOlder(view, first, previous);
+       if (ordinal !== readOrdinal || epoch !== mutationEpoch) return;
+       if (older && previous && previous.revision !== page.revision) {
+         publish({ error: "Request history changed. Refresh to load a consistent page." });
+@@ -564,7 +584,9 @@ export function createReviewController(
+         currentHeldCount: page.counts.currentHeldAdmissions,
+         ...(view === "current" && !older
+           ? {
+-              incoming: observed.filter((item) => !item.blocked && item.record.status === "held"),
++              incoming: observed
++                .slice(0, first.records.length)
++                .filter((item) => !item.blocked && item.record.status === "held"),
+             }
+           : {}),
+       });
 -- 
 2.43.0
 

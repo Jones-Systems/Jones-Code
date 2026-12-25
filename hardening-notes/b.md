@@ -90,3 +90,11 @@ mobile-nitro: Jones changes read as a diff against the merged upstream commit ba
 
 ### Final checks for the three sweep commits (6cfb05f4bd, 2d51a6ef26, 50e201840a)
 remoteAdmission browser tests 12 files / 196 passed (b/ra/browser-after.txt); unit tests of remoteAdmission, installStatus, updates 18 files / 419 passed (b/unit-final.txt); fmt 0, lint 0, web typecheck 0, strict boundary 0, caps 10/0. All 10 files unchanged on main 3f4d686a53 and in #2105; merges cleanly with main, #2105 and the clients web branch.
+
+## Follow-up after #2105/#2014/#2027 (branch cloud/harden-20261225-jace-jones-code-clients-b-next2, from 363580b349, not pushed)
+
+- K-2 + K-3 fixed: `f204de6022`, `ThreadChecklistRow.tsx`. Tests in `apps/mobile/src/jones/descendantApproval/DescendantApprovalCard.test.tsx` (registered, free). Before 2 failed / 9 passed, after 11 passed (`b/next/checklist-before.txt`, `checklist-after.txt`).
+- MOB-4 home screen fixed: `796462c019`, `HomeScreen.tsx` uses `useMobileWorkstreamMove`. HomeScreen itself is not mounted in a test; the hook test in `Controls.operations.test.tsx` covers the lookup and fails with the old inline form (`b/next/home-before.txt`).
+- 18 files / 1569 tests passed, fmt, lint, mobile typecheck, strict boundary clean.
+- OPEN: test caps fail. apps/web is over on main itself since #2123 merged (166336/101384 = 1.641, cap 1.64, 16 lines over). apps/mobile: 363580b349 already 19 lines over (1.812, cap 1.81), with these commits 93 over (31137/17147 = 1.816). Needs the lead: re-baseline with justification or fewer test lines.
+- The older local branch `...-b-next` holds a first, longer version of the same two commits; do not use it.
