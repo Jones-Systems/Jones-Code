@@ -59,6 +59,7 @@ import {
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ownWaitId, waitStartedAt } from "../jones/orchestration/WaitAlertTime.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -359,6 +360,8 @@ interface WaitingChild {
 
 interface SubagentWait extends SubagentRequestAwareness {
   readonly child: WaitingChild;
+  /** Jones: when the child's wait began, if known. */
+  readonly startedAt: string | null;
 }
 
 const waitingUser = (thread: AgentAwarenessThread | null) =>
@@ -413,17 +416,24 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   const childDrivesWait =
     input.pendingSubagentRequest !== null &&
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
-  const ownRequest = input.thread.value.pendingRuntimeRequest;
   const subagentWait = childDrivesWait ? input.pendingSubagentRequest : null;
+  // Jones: a wait keeps its own id and start time, so a restart does not alert again.
+  const waitRequestId = subagentWait?.requestId ?? ownWaitId(input.thread.value);
+  const startedAt =
+    subagentWait === null
+      ? waitStartedAt(input.thread.value, waitRequestId)
+      : subagentWait.startedAt;
   return {
     projectId: input.thread.value.projectId,
     state: snoozedCompletion(input.thread.value, state)
       ? null
-      : sanitizeRelayAgentActivityState(state),
+      : sanitizeRelayAgentActivityState(
+          state !== null && isWaitingPhase(state.phase) && startedAt !== null
+            ? { ...state, updatedAt: startedAt }
+            : state,
+        ),
     subagentWait,
-    waitRequestId:
-      subagentWait?.requestId ??
-      (ownRequest !== null && ownRequest.kind !== "auth_refresh" ? ownRequest.id : null),
+    waitRequestId,
     reason: "snapshot",
   };
 }
@@ -1020,6 +1030,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           requestId: wait.id,
           updatedAt: child.updatedAt,
           waitsForInput: wait.waitsForInput,
+          startedAt: waitStartedAt(child, wait.id),
         };
       }
     }
