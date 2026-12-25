@@ -545,8 +545,8 @@ export type PlanTarget = {
 };
 
 /**
- * The build and what people chose for it. The revision also counts every progress report, so while a device
- * downloads it says nothing about whether the plan is still the one a person saw.
+ * The build and what people chose for it. The revision also counts every progress report, so while
+ * a device downloads it says nothing about whether the plan is still the one a person saw.
  */
 const planChoices = ({ target, laptop, devices }: JonesInstallPlan) =>
   JSON.stringify([
