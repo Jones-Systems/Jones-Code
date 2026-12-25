@@ -49,6 +49,7 @@ import {
   UnfinishedDownloads,
 } from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
+import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
@@ -4756,6 +4757,36 @@ it.effect("a popup stays hidden when the agent tab that opened it is hidden", ()
 );
 
 // Jones: private sign-in. These cases need this file's fake browser too.
+it("shares the end of private sign-in and preserves a newer start", async () => {
+  const drained = Promise.withResolvers<void>();
+  const publish = vi.fn(async () => {});
+  const releaseViewer = vi.fn(() => drained.promise);
+  const privacy = makePrivateSignIn({
+    tabs: new Map([["tab", { control: new SessionControl(null) }]]),
+    publish,
+    releaseViewer,
+    discardRecording: async () => {},
+    changed: () => {},
+  });
+  await privacy.start("tab");
+  const first = privacy.end("tab");
+  const second = privacy.end("tab");
+  await Promise.resolve();
+  expect(releaseViewer).toHaveBeenCalledOnce();
+  expect(privacy.isPrivate("tab")).toBe(true);
+
+  await privacy.start("tab");
+  drained.resolve();
+  await Promise.all([first, second]);
+  expect(privacy.isPrivate("tab")).toBe(true);
+  expect(publish.mock.calls).toEqual([
+    ["tab", true],
+    ["tab", true],
+  ]);
+  await privacy.end("tab");
+  expect(privacy.isPrivate("tab")).toBe(false);
+});
+
 const threadId = scope.thread.threadId;
 const sessionOf = (tabId: string) =>
   Effect.gen(function* () {
@@ -4960,6 +4991,35 @@ it.effect("work an agent had running or queued gives nothing away once a tab is 
       expect(yield* Fiber.join(running)).toMatchObject({ reason: "privateSignIn" });
       expect(yield* Fiber.join(queued)).toMatchObject({ reason: "privateSignIn" });
       expect(page.goto).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps action status without retaining error text across private sign-in", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/form");
+      const agent = invokeAs(scope, tabId);
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      contexts[0]!.page.goto.mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        throw new Error("Fixture navigation failed");
+      });
+      const running = yield* agent("navigate", { url: "http://localhost:5173/next" }).pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => started.promise);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      finish.resolve();
+      yield* Fiber.join(running);
+      const snapshot = yield* agent<PreviewAutomationSnapshot>("snapshot");
+      const last = snapshot.actionTimeline.at(-1);
+      expect(last).toMatchObject({ action: "navigate", status: "failed" });
+      expect(last).not.toHaveProperty("error");
     }),
   ).pipe(Effect.provide(layer)),
 );

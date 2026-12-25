@@ -5,6 +5,7 @@ import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
@@ -22,6 +23,7 @@ import {
 } from "../../previewStateStore";
 import { showBackgroundAgentTabOr } from "../../jones/previewHandoff/agentTabs";
 import { hostRightPanel, useRightPanelStore } from "../../rightPanelStore";
+import { addBrowserSurface } from "./addBrowserSurface";
 import {
   applyDeviceSnapshot,
   dockFloatingPreviewInPanel,
@@ -90,6 +92,29 @@ function setup() {
 const miniPlayerSource = () => usePreviewMiniPlayerStore.getState().byThreadKey[threadKey]?.source;
 
 describe("applyDeviceSnapshot", () => {
+  it.each([true, false])("adds a device behind a private browser (floating: %s)", (autoShow) => {
+    setup();
+    const tabId = "tab_private";
+    applyPreviewServerSnapshot(ref, {
+      tabId,
+      threadId: ref.threadId,
+      navStatus: { _tag: "Idle" },
+      canGoBack: false,
+      canGoForward: false,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      runtime: "server",
+      privateSignIn: true,
+    });
+    useRightPanelStore.getState().openBrowser(ref, tabId);
+    const options = { ...floating, autoShowFloatingPreview: autoShow };
+    applyDeviceSnapshot(ref.environmentId, deviceState({}), options);
+    applyDeviceSnapshot(ref.environmentId, deviceState({ sessions: [session] }), options);
+    const panel = useRightPanelStore.getState().byThreadKey[threadKey];
+    expect(panel?.activeSurfaceId).toBe(`browser:${tabId}`);
+    expect(panel?.surfaces).toContainEqual(expect.objectContaining({ kind: "device" }));
+    expect(miniPlayerSource()).toBeUndefined();
+  });
+
   it("treats the first snapshot as a baseline and floats sessions that start later", () => {
     setup();
     applyDeviceSnapshot(ref.environmentId, deviceState({ sessions: [session] }), floating);
@@ -252,6 +277,14 @@ describe("revealServerTabs", () => {
     return source?.kind === "browser" ? source.tabId : null;
   };
 
+  it("does not duplicate a private tab", async () => {
+    setup();
+    const source = { ...tab("tab_private"), privateSignIn: true };
+    const openPreview = vi.fn(async () => AsyncResult.success(source));
+    await addBrowserSurface({ threadRef: ref, openPreview, duplicateFrom: source });
+    expect(openPreview).not.toHaveBeenCalled();
+  });
+
   it("floats revealed tabs, and only forced ones when floating previews are off", () => {
     setup();
     revealServerTabs(ref, [tab("tab_plain")], { autoShowFloatingPreview: false });
@@ -259,6 +292,41 @@ describe("revealServerTabs", () => {
     revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
     expect(floatingTabId()).toBe("tab_forced");
   });
+
+  it.each(["floating", "panel", "hosted"] as const)(
+    "keeps a private tab shown in the %s until another private tab is revealed",
+    (placement) => {
+      setup();
+      const foreground = { ...tab("tab_private"), privateSignIn: true };
+      applyPreviewServerSnapshot(ref, foreground);
+      const guest = scopeThreadRef(ref.environmentId, ThreadId.make("side-chat-1"));
+      using _hosting = {
+        [Symbol.dispose]: placement === "hosted" ? hostRightPanel(guest, ref) : () => {},
+      };
+      const openRef = placement === "hosted" ? guest : ref;
+      const panels = useRightPanelStore.getState();
+      if (placement === "panel") {
+        panels.openBrowser(ref, "tab_next");
+        panels.openBrowser(ref, foreground.tabId);
+      } else {
+        usePreviewMiniPlayerStore.getState().open(ref, browserMiniPlayerSource(foreground.tabId));
+      }
+      const shown = () =>
+        placement === "panel"
+          ? useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId
+          : floatingTabId();
+      const id = (tabId: string) => (placement === "panel" ? `browser:${tabId}` : tabId);
+      const next = { ...tab("tab_next", true), threadId: openRef.threadId };
+
+      revealServerTabs(openRef, [next], { autoShowFloatingPreview: true });
+      expect(shown()).toBe(id(foreground.tabId));
+
+      revealServerTabs(openRef, [{ ...next, privateSignIn: true }], {
+        autoShowFloatingPreview: true,
+      });
+      expect(shown()).toBe(id(next.tabId));
+    },
+  );
 
   it("shows a popup in the panel or float that shows its opener", () => {
     setup();
