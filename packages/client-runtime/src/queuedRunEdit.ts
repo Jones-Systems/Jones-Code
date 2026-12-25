@@ -7,15 +7,12 @@ import type { M } from "gt-i18n";
  * owns the edit's save, because a save outlives the view that started it.
  */
 import type { RunId } from "@t3tools/contracts/baseSchemas";
-import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import * as Equal from "effect/Equal";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 export interface QueuedRunStatus {
   readonly id: RunId;
   readonly status: string;
-  readonly modelSelection?: ModelSelection;
 }
 
 /** The thread's runs, or null while they are unknown (detail not loaded yet). */
@@ -48,22 +45,9 @@ export function makeQueuedRunsAtom(input: {
   });
 }
 
-/**
- * What to do when the server moves an edited message to another account: the draft takes the new
- * account unless the user already picked one, so a text-only save never pins the old account.
- */
-export function movedQueuedEditSelection(input: {
-  readonly original: ModelSelection | undefined;
-  readonly drafted: ModelSelection | undefined;
-  readonly current: ModelSelection | undefined;
-}): { readonly original: ModelSelection; readonly draftFollows: boolean } | null {
-  const { original, drafted, current } = input;
-  if (original === undefined || current === undefined || Equal.equals(original, current))
-    return null;
-  return {
-    original: current,
-    draftFollows: drafted === undefined || Equal.equals(drafted, original),
-  };
+function runLeftQueue(runs: ReadonlyArray<QueuedRunStatus> | null, runId: RunId): boolean {
+  if (runs === null) return false;
+  return !runs.some((run) => run.id === runId && run.status === "queued");
 }
 
 /**
@@ -100,8 +84,6 @@ interface ExitWatch<E> {
   readonly runs: QueuedRunsAtom;
   readonly runId: RunId;
   readonly onRunLeftQueue: (threadKey: string, edit: E) => void;
-  /** Receives the run when the edit begins and whenever the thread's runs change while it waits. */
-  readonly onRunQueued?: (threadKey: string, edit: E, run: QueuedRunStatus) => void;
   cancel: (() => void) | null;
 }
 
@@ -162,15 +144,10 @@ export function makeQueuedRunEditStore<E extends { readonly runId: RunId }>(opti
   const subscribe = (threadKey: string, watch: ExitWatch<E>) => {
     const check = (runs: ReadonlyArray<QueuedRunStatus> | null) => {
       if (watches.get(threadKey) !== watch || watch.cancel === null) return;
-      if (runs === null) return;
-      const edit = get(threadKey);
-      const run = runs.find((run) => run.id === watch.runId && run.status === "queued");
-      if (run !== undefined) {
-        if (edit !== null) watch.onRunQueued?.(threadKey, edit, run);
-        return;
-      }
+      if (!runLeftQueue(runs, watch.runId)) return;
       unsubscribe(watch);
       watches.delete(threadKey);
+      const edit = get(threadKey);
       if (edit === null || edit.runId !== watch.runId) return;
       write(threadKey, null);
       watch.onRunLeftQueue(threadKey, edit);
@@ -203,7 +180,6 @@ export function makeQueuedRunEditStore<E extends { readonly runId: RunId }>(opti
       watch: {
         readonly runs: QueuedRunsAtom;
         readonly onRunLeftQueue: (threadKey: string, edit: E) => void;
-        readonly onRunQueued?: (threadKey: string, edit: E, run: QueuedRunStatus) => void;
       },
     ): boolean {
       if (isSaving(threadKey)) return false;

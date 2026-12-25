@@ -6452,7 +6452,7 @@ interface ActiveClaudeTurnContext {
     {
       readonly messageId: MessageId;
       readonly text: string;
-      readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+      readonly onRefused?: ProviderAdapter.ProviderAdapterSteerInput["onRefused"];
       readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
       /** The orchestrator requeues this steer if it stays unread, so nobody is asked to resend it. */
       readonly requeuedIfUnread: boolean;
@@ -6463,6 +6463,8 @@ interface ActiveClaudeTurnContext {
       readonly appContextBefore: ReadonlyMap<string, string> | undefined;
     }
   >;
+  // Steers Claude reported dropping, in case it still reports reading one.
+  refusedSteers?: Map<string, MessageId>;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
   readonly steerUuids: Set<string>;
   readonly steerBackgroundMoves: Map<string, Deferred.Deferred<void>>;
@@ -12336,6 +12338,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : [];
           for (const uuid of accepted) {
             const steer = context.pendingSteers.get(uuid);
+            const refusedId = context.refusedSteers?.get(uuid);
+            if (refusedId !== undefined) {
+              // Claude read it after all, so it must not be sent again.
+              context.refusedSteers?.delete(uuid);
+              yield* emitSteerStatus(context, refusedId, "completed");
+            }
             if (steer === undefined) continue;
             context.pendingSteers.delete(uuid);
             // Claude now answers this steer, and that answer's result ends the turn.
@@ -12360,7 +12368,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : undefined;
           if (dropped === undefined || lifecycle === null) return;
           context.pendingSteers.delete(lifecycle.uuid);
-          yield* dropped.onBatchDiscarded?.(lifecycle.uuid) ?? Effect.void;
+          yield* dropped.onRefused?.(lifecycle.uuid) ?? Effect.void;
+          if (dropped.onRefused !== undefined)
+            (context.refusedSteers ??= new Map()).set(lifecycle.uuid, dropped.messageId);
           yield* dropped.onNativeSteerOutcome?.("refused", lifecycle.uuid) ?? Effect.void;
           // The follow-up turn sends the same files and notes again.
           if (
@@ -16063,7 +16073,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           if (
             context !== null &&
-            context.pendingSteers.size > 0 &&
+            (context.pendingSteers.size > 0 || context.refusedSteers !== undefined) &&
             liveQuery?.query === input.query
           ) {
             yield* markSteersAccepted(context, message);
@@ -19314,9 +19324,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               currentTurn.pendingSteers.set(steerUuid, {
                 messageId,
                 text: turnInput.message.text,
-                ...(turnInput.onBatchDiscarded === undefined
-                  ? {}
-                  : { onBatchDiscarded: turnInput.onBatchDiscarded }),
+                ...(turnInput.onRefused === undefined ? {} : { onRefused: turnInput.onRefused }),
                 ...(turnInput.onNativeSteerOutcome === undefined
                   ? {}
                   : { onNativeSteerOutcome: turnInput.onNativeSteerOutcome }),
@@ -19343,16 +19351,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               restore(send).pipe(Effect.tap(() => Effect.sync(commitOffer))),
             ).pipe(
               Effect.onError(() =>
-                currentTurn.pendingSteers.delete(steerUuid) &&
-                // A steer that never entered Claude's input stays pending, so a failed run requeues it.
-                !(turnInput.pendingIfRefused === true && !offerCommitted)
-                  ? // A steer Claude did not take was not read; a person's steer shows the failure.
-                    emitSteerStatus(
-                      currentTurn,
-                      messageId,
-                      requeuedIfUnread ? "cancelled" : "completed",
-                    )
-                  : Effect.void,
+                !currentTurn.pendingSteers.delete(steerUuid)
+                  ? Effect.void
+                  : turnInput.onRefused !== undefined && !offerCommitted
+                    ? // It never entered Claude's input.
+                      turnInput.onRefused(steerUuid)
+                    : // A steer Claude did not take was not read; a person's steer shows the failure.
+                      emitSteerStatus(
+                        currentTurn,
+                        messageId,
+                        requeuedIfUnread ? "cancelled" : "completed",
+                      ),
               ),
             );
             yield* scheduleSteerBackgroundMoves(currentTurn, existing);

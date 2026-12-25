@@ -14858,6 +14858,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               threadId,
                             })
                             .pipe(
+                              // Codex can record a steer and still refuse it. The record proves the agent has it.
+                              Effect.catchIf(
+                                (error) =>
+                                  isNonApplyingRejection(error) &&
+                                  !pendingSteers.has(clientUserMessageId),
+                                () => Effect.succeed({ turnId: capturedTurn.nativeTurnId }),
+                              ),
                               Effect.tap(({ turnId }) =>
                                 Effect.sync(() => {
                                   if (turnId === capturedTurn.nativeTurnId && currentTarget())
@@ -14867,25 +14874,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               // A steer Codex did not take is not waiting to be read; the caller handles the
                               // failure. One the orchestrator requeues is reported unread instead.
                               Effect.onError((cause) =>
-                                pendingSteers.delete(clientUserMessageId) &&
-                                !(
-                                  turnInput.pendingIfRefused === true &&
-                                  Option.exists(
-                                    Cause.findErrorOption(cause),
-                                    isNonApplyingRejection,
-                                  )
-                                )
-                                  ? emitProviderEvent(
-                                      {
-                                        ...pendingSteer,
-                                        status:
-                                          turnInput.requeuedIfUnread === true
-                                            ? "cancelled"
-                                            : "completed",
-                                      },
-                                      capturedTurn,
-                                    )
-                                  : Effect.void,
+                                turnInput.onRefused !== undefined &&
+                                Option.exists(Cause.findErrorOption(cause), isNonApplyingRejection)
+                                  ? // Still registered, so a later record of it wins over the refusal.
+                                    turnInput.onRefused(clientUserMessageId)
+                                  : pendingSteers.delete(clientUserMessageId)
+                                    ? emitProviderEvent(
+                                        {
+                                          ...pendingSteer,
+                                          status:
+                                            turnInput.requeuedIfUnread === true
+                                              ? "cancelled"
+                                              : "completed",
+                                        },
+                                        capturedTurn,
+                                      )
+                                    : Effect.void,
                               ),
                             ),
                         ),

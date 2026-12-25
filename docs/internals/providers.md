@@ -70,10 +70,6 @@ The durable evidence and switch step bridge crashes between the failure, saved-s
 change and continuation. The continuation's transaction revalidates selection revision and
 live admission before committing queue overrides. Only queued sends with recorded proof of
 inherited intent follow the switch; explicit selections and older unmarked runs remain fixed.
-The transaction rewrites each following run's selection, so clients show the account it will
-use. A steer the failed run never read follows too, unless it carries a different selection.
-Editing a queued message to another account removes its marker; changing only the model or
-options keeps the new account.
 A refused continuation leaves the saved target visible and applies the existing failure hold.
 
 Account runtimes keep separate provider-thread records while sharing the native conversation,
@@ -244,6 +240,11 @@ providers with deferred Steer delivery, the wake stays claimed until the exact
 offer is acknowledged. Recovery can send a replacement after an explicit
 refusal or a proved unclaimed effect. When delivery is uncertain, the result
 remains available through `task_status` and the timeline records the uncertainty.
+
+Codex and Claude steers stay `pending` until the provider reports reading them. A refusal is saved
+before anything reacts to it, and the steer is never offered again. When the run ends, or at
+startup, a refused steer that is still `pending` returns to its queue position, held after a
+restart. A read report completes the item and cancels that return, in either order.
 
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching

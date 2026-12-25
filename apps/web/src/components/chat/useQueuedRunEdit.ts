@@ -6,7 +6,6 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   makeQueuedRunEditStore,
   makeQueuedRunsAtom,
-  movedQueuedEditSelection,
   queuedRunEditBlockedReason,
 } from "@t3tools/client-runtime/queued-run-edit";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -420,29 +419,6 @@ export function useQueuedRunEdit(input: {
               get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
           ),
         }),
-        onRunQueued: (threadKey, edit, run) => {
-          const store = useComposerDraftStore.getState();
-          const draft = store.getComposerDraft(target);
-          const moved = edit.followsThreadSelection
-            ? null
-            : movedQueuedEditSelection({
-                original: edit.originalModelSelection,
-                drafted: draft?.activeProvider
-                  ? draft.modelSelectionByProvider[draft.activeProvider]
-                  : undefined,
-                current: run.modelSelection,
-              });
-          if (moved === null) return;
-          if (moved.draftFollows)
-            store.setModelSelection(target, moved.original, {
-              explicit: true,
-              replaceOptions: true,
-            });
-          queuedRunEdits.update(threadKey, (current) => ({
-            ...current,
-            originalModelSelection: moved.original,
-          }));
-        },
         // The run started or was cancelled from another client. A changed
         // edit moves into the thread's own draft when that draft is empty;
         // otherwise it is dropped. Edits outlive navigation, so the toast is

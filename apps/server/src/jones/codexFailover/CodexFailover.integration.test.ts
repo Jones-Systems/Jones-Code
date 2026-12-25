@@ -56,6 +56,7 @@ import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts
 import * as ServerConfig from "../../config.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -1186,6 +1187,56 @@ const runOf = (projection: OrchestrationV2ThreadProjection, marker: string) =>
 const finished = (marker: string) => (projection: OrchestrationV2ThreadProjection) =>
   isIdle(projection) && runOf(projection, marker)?.status === "completed";
 
+/** Sends a steer into the running turn, and returns once the server is done offering it. */
+const steerInto = Effect.fn("steerInto")(function* (account: Account) {
+  const { run, projection, nativeTurnId } = yield* awaitHeldOn(account);
+  yield* send("SYNTHETIC_STEER", {
+    dispatchMode: { type: "steer_active", targetRunId: run.id },
+  });
+  const turn = projection.providerTurns.find((row) => row.nativeTurnRef?.nativeId === nativeTurnId);
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  yield* outbox.awaitSettled(`effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn!.id}`);
+  return { run, nativeTurnId };
+});
+const countOf = (
+  rows: ReadonlyArray<{
+    readonly method: string;
+    readonly inputMarker?: string | null | undefined;
+  }>,
+  method: string,
+) => rows.filter((row) => row.method === method && row.inputMarker === "SYNTHETIC_STEER").length;
+
+describe("a steer Codex reads but also refuses", () => {
+  it.live.each([
+    ["read-then-refuse", "fails"],
+    ["refuse-then-read", "fails"],
+    ["read-then-refuse", "completes"],
+    ["refuse-then-read", "completes"],
+  ] as const)("is never sent again (%s, and the turn %s)", ([order, end]) =>
+    Effect.gen(function* () {
+      const outcome = end === "completes" ? " --outcome success" : "";
+      const server = yield* makeServer(`read-${order}-${end}`, {
+        A: `--hold --steer ${order}${outcome}`,
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* steerInto("A");
+          yield* server.release(nativeTurnId);
+          yield* awaitThread(
+            (projection) => isIdle(projection) && projection.runs.at(-1)?.status === "completed",
+          );
+        }),
+      );
+      yield* server.run(awaitThread(isIdle));
+      const traces = yield* server.traces;
+      assert.equal(countOf(traces, "synthetic/steer-read"), 1);
+      assert.equal(countOf(traces, "turn/steer"), 1);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+    }).pipe(provideFailoverTest),
+  );
+});
+
 describe("a steer Codex refuses because its turn just ended", () => {
   it.live.each(["refuse-then-end", "end-then-refuse"] as const)(
     "is delivered once after the failed turn (%s)",
@@ -1198,6 +1249,7 @@ describe("a steer Codex refuses because its turn just ended", () => {
             const { run } = yield* awaitHeldOn("A");
             yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
             yield* send("SYNTHETIC_STEER", {
+              modelSelection: selectionOn("C"),
               dispatchMode: { type: "steer_active", targetRunId: run.id },
             });
             yield* awaitThread(
@@ -1245,10 +1297,9 @@ describe("a steer Codex refuses because its turn just ended", () => {
       yield* server.run(
         Effect.gen(function* () {
           yield* send("SYNTHETIC_ORIGINAL");
-          const { run } = yield* awaitHeldOn("A");
-          yield* send("SYNTHETIC_STEER", {
-            dispatchMode: { type: "steer_active", targetRunId: run.id },
-          });
+          yield* steerInto("A");
+          // Codex has refused it, and the turn that would restore it has not ended.
+          assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
         }),
       );
       yield* server.run(
@@ -1268,169 +1319,5 @@ describe("a steer Codex refuses because its turn just ended", () => {
       );
       assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["A"]);
     }).pipe(provideFailoverTest),
-  );
-});
-
-describe("messages waiting when Codex moves to another account", () => {
-  // The thread is on C with its "continue" turn held open, and these messages still wait.
-  const moveToC = Effect.fn("moveToC")(function* <E, R>(
-    server: Effect.Success<ReturnType<typeof makeServer>>,
-    waiting: Effect.Effect<void, E, R>,
-  ) {
-    const { nativeTurnId } = yield* awaitHeldOn("A");
-    yield* waiting;
-    yield* server.release(nativeTurnId);
-    return yield* awaitHeldOn("C");
-  });
-  const holdingC = { A: "--hold", C: "--hold-marker SYNTHETIC_CONTINUATION" };
-  const steerAndFollower = (modelSelection?: ModelSelection) =>
-    Effect.gen(function* () {
-      const { run } = yield* awaitHeldOn("A");
-      yield* send("SYNTHETIC_STEER", {
-        dispatchMode: { type: "steer_active", targetRunId: run.id },
-        ...(modelSelection === undefined ? {} : { modelSelection }),
-      });
-      yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
-    });
-
-  it.live.each(["unknown", "known"] as const)(
-    "an unread steer follows the thread, first in line (reset time %s)",
-    (limit) =>
-      Effect.gen(function* () {
-        const reset = limit === "known" ? " --limit 3600" : "";
-        const server = yield* makeServer(`unread-${limit}`, {
-          ...holdingC,
-          A: `--hold${reset}`,
-        });
-        yield* server.run(
-          Effect.gen(function* () {
-            yield* send("SYNTHETIC_ORIGINAL");
-            const { nativeTurnId, projection } = yield* moveToC(server, steerAndFollower());
-            assert.deepEqual(
-              ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"].map(
-                (marker) => runOf(projection, marker)?.modelSelection,
-              ),
-              [selectionOn("C"), selectionOn("C")],
-            );
-            assert.equal(
-              projection.turnItems.some(
-                (item) => item.type === "error" && item.failure.resetAt != null,
-              ),
-              limit === "known",
-            );
-            yield* server.release(nativeTurnId);
-            yield* awaitThread(finished("SYNTHETIC_BEHIND"));
-          }),
-        );
-        const starts = (yield* server.traces).filter((row) => row.method === "turn/start");
-        assert.deepEqual(
-          starts.filter((row) => row.instance === "C").map((row) => row.inputMarker),
-          ["SYNTHETIC_CONTINUATION", "SYNTHETIC_STEER", "SYNTHETIC_BEHIND"],
-        );
-      }).pipe(provideFailoverTest),
-  );
-
-  it.live("a steer the owner pointed at another account goes there instead", () =>
-    Effect.gen(function* () {
-      const server = yield* makeServer("unread-pointed", holdingC);
-      yield* server.run(
-        Effect.gen(function* () {
-          yield* send("SYNTHETIC_ORIGINAL");
-          yield* steerAndFollower(selectionOn("D"));
-          yield* awaitThread(finished("SYNTHETIC_BEHIND"));
-        }),
-      );
-      yield* server.run(awaitThread(isIdle));
-      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["D"]);
-    }).pipe(provideFailoverTest),
-  );
-
-  it.live("a restart after the move keeps the account and the order, and sends each once", () =>
-    Effect.gen(function* () {
-      const server = yield* makeServer("unread-restart", holdingC);
-      yield* server.run(
-        Effect.gen(function* () {
-          yield* send("SYNTHETIC_ORIGINAL");
-          yield* moveToC(server, steerAndFollower());
-        }),
-      );
-      yield* server.run(
-        Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const waiting = yield* orchestrator.getThreadProjection(threadId);
-          for (const marker of ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"])
-            assert.deepEqual(runOf(waiting, marker)?.modelSelection, selectionOn("C"));
-          yield* orchestrator.dispatch({
-            type: "queue.resume",
-            commandId: CommandId.make("owner-resume"),
-            threadId,
-          });
-          yield* awaitThread(finished("SYNTHETIC_BEHIND"));
-        }),
-      );
-      const onC = (yield* server.traces).filter(
-        (row) =>
-          row.method === "turn/start" &&
-          row.instance === "C" &&
-          row.inputMarker !== "SYNTHETIC_CONTINUATION",
-      );
-      assert.deepEqual(
-        onC.map((row) => row.inputMarker),
-        ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"],
-      );
-      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
-    }).pipe(provideFailoverTest),
-  );
-
-  const edits: ReadonlyArray<readonly [string, ModelSelection | undefined, ModelSelection]> = [
-    ["picking another account is honoured", selectionOn("D"), selectionOn("D")],
-    [
-      "changing only the options keeps the new account",
-      { ...selectionOn("C"), options: selectionOn("C").options!.slice(0, 1) },
-      { ...selectionOn("C"), options: selectionOn("C").options!.slice(0, 1) },
-    ],
-    ["changing only the text keeps the new account", undefined, selectionOn("C")],
-  ];
-  it.live.each(edits)(
-    "%s for a queued message, across a restart",
-    ([_title, modelSelection, expected]) =>
-      Effect.gen(function* () {
-        const server = yield* makeServer("queued-edit", holdingC);
-        yield* server.run(
-          Effect.gen(function* () {
-            const orchestrator = yield* Orchestrator.OrchestratorV2;
-            yield* send("SYNTHETIC_ORIGINAL");
-            const { projection } = yield* moveToC(
-              server,
-              send("SYNTHETIC_QUEUED", { dispatchMode: queued }),
-            );
-            const waiting = runOf(projection, "SYNTHETIC_QUEUED")!;
-            assert.deepEqual(waiting.modelSelection, selectionOn("C"));
-            yield* orchestrator.dispatch({
-              type: "queued-run.edit",
-              commandId: CommandId.make("owner-edit"),
-              threadId,
-              runId: waiting.id,
-              text: "SYNTHETIC_EDITED",
-              ...(modelSelection === undefined ? {} : { modelSelection }),
-            });
-          }),
-        );
-        const done = yield* server.run(
-          Effect.gen(function* () {
-            const orchestrator = yield* Orchestrator.OrchestratorV2;
-            yield* orchestrator.dispatch({
-              type: "queue.resume",
-              commandId: CommandId.make("owner-resume"),
-              threadId,
-            });
-            return yield* awaitThread(finished("SYNTHETIC_QUEUED"));
-          }),
-        );
-        assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, expected);
-        assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), [
-          expected.instanceId.slice(-1) as Account,
-        ]);
-      }).pipe(provideFailoverTest),
   );
 });

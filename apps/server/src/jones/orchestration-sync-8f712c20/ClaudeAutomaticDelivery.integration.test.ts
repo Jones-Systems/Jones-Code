@@ -2342,19 +2342,43 @@ it.effect("records but does not wake for an unawaited shell lost when Claude's p
   exitWhileIdle({ awaited: false, signal: "SIGKILL" }),
 );
 
-it.live("queues a steer Claude's dying process refused, and sends it once", () =>
+const steerRefusals = [
+  "the exiting process refuses it",
+  "the exiting process refuses it before a restart",
+  "Claude discards it before a restart",
+  "Claude discards it and then reads it",
+  "Claude reads it and then discards it",
+] as const;
+
+it.live.each(steerRefusals)("delivers a refused steer once: %s", (refusalCase) =>
   Effect.scoped(
     Effect.gen(function* () {
+      const offerFails = refusalCase.startsWith("the exiting process");
+      const restarts = refusalCase.endsWith("before a restart");
+      const read = refusalCase.includes("reads it");
       const cwd = yield* checkpointWorkspace("claude-refused-steer");
+      const files = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const snapshot = path.join(yield* files.makeTempDirectoryScoped(), "restart.sqlite");
+      const threadId = ThreadId.make("thread:refused-steer");
+      const steerId = MessageId.make("refused-steer");
       const processes: Array<Queue.Queue<SDKMessage, Cause.Done>> = [];
       const offers: SDKUserMessage[] = [];
-      const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
+      // Claude can resume the session only while its transcript exists.
+      const claudeHome = yield* files.makeTempDirectoryScoped();
+      const claudeProject = path.join(claudeHome, "projects", "-workspace");
+      yield* files.makeDirectory(claudeProject, { recursive: true });
+      yield* files.writeFileString(
+        path.join(claudeProject, `${sessionId}.jsonl`),
+        `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${sessionId}"}\n`,
+      );
+      const makeAdapter = ClaudeAdapter.makeClaudeAdapter({
         instanceId: modelSelection.instanceId,
         settings,
-        environment: {},
+        environment: { CLAUDE_CONFIG_DIR: claudeHome },
         attachmentsDir: cwd,
-        fileSystem: yield* FileSystem.FileSystem,
-        path: yield* Path.Path,
+        fileSystem: files,
+        path,
         random: yield* SecureRandom.SecureRandom,
         idAllocator: yield* IdAllocator.IdAllocatorV2,
         queryRunner: {
@@ -2367,7 +2391,7 @@ it.live("queues a steer Claude's dying process refused, and sends it once", () =
                 hasListeningServer: Effect.succeed(false),
                 messages: Stream.fromQueue(sdkMessages),
                 offer: (message: SDKUserMessage) => {
-                  if (processes.length > 1 || offers.length === 0) {
+                  if (!offerFails || processes.length > 1 || offers.length === 0) {
                     return Effect.sync(() => void offers.push(message));
                   }
                   return Effect.fail(
@@ -2401,10 +2425,45 @@ it.live("queues a steer Claude's dying process refused, and sends it once", () =
           assertComplete: Effect.void,
         },
       });
+      const resumeAndFinish = Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const restarted = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("resume"),
+          threadId,
+        });
+        yield* worker.drain();
+        yield* Fiber.join(restarted);
+        if (!restarts) {
+          yield* completeActiveTurn(threadId, processes.at(-1)!);
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+        }
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          after.runs.map((run) => [run.userMessageId, run.status]),
+          [
+            ["first", restarts ? "cancelled" : "failed"],
+            [steerId, restarts ? "running" : "completed"],
+          ],
+        );
+        assert.lengthOf(
+          offers.filter((offer) => JSON.stringify(offer.message).includes("PELICAN")),
+          offerFails ? 1 : 2,
+        );
+      });
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const threadId = ThreadId.make("thread:refused-steer");
         const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
           orchestrator.streamDomainEvents.pipe(
             Stream.filter(predicate),
@@ -2443,7 +2502,6 @@ it.live("queues a steer Claude's dying process refused, and sends it once", () =
         yield* worker.drain();
         yield* Fiber.join(running);
         const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-        const steerId = MessageId.make("refused-steer");
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("steer"),
@@ -2456,6 +2514,62 @@ it.live("queues a steer Claude's dying process refused, and sends it once", () =
           creationSource: "web",
         });
         yield* worker.drain();
+        const native = processes[0]!;
+        const report = (state: "started" | "discarded") =>
+          Queue.offer(
+            native,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: offers[1]!.uuid,
+              state,
+              uuid: `steer-${state}`,
+              session_id: sessionId,
+            }),
+          );
+        const steerRead = yield* watch(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === steerId &&
+            event.payload.status === "completed",
+        );
+        if (refusalCase === "Claude reads it and then discards it") {
+          yield* report("started");
+          yield* Fiber.join(steerRead);
+        }
+        if (!offerFails) {
+          // Claude's frames are handled in order, so its next words prove the refusal was handled.
+          const spoke = yield* watch(
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "assistant_message",
+          );
+          yield* report("discarded");
+          yield* Queue.offer(native, wakeAssistant("after-discard"));
+          yield* Fiber.join(spoke);
+        }
+        if (refusalCase === "Claude discards it and then reads it") {
+          yield* report("started");
+          yield* Fiber.join(steerRead);
+        }
+        const sql = yield* SqlClient.SqlClient;
+        if (read) {
+          yield* completeActiveTurn(threadId, native);
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+        }
+        if (read || restarts) yield* sql`VACUUM INTO ${snapshot}`;
+        if (read) return;
+        if (restarts) {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-old-fixture"),
+            threadId,
+            runId: first.id,
+          });
+          yield* worker.drain();
+          return;
+        }
         const failed = yield* watch(
           (event) =>
             event.type === "run.updated" &&
@@ -2475,37 +2589,46 @@ it.live("queues a steer Claude's dying process refused, and sends it once", () =
           ],
           "the refused steer must wait in the queue, not look sent",
         );
-        const restarted = yield* watch(
-          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-        );
-        yield* orchestrator.dispatch({
-          type: "queue.resume",
-          commandId: CommandId.make("resume"),
-          threadId,
-        });
-        yield* worker.drain();
-        yield* Fiber.join(restarted);
-        yield* completeActiveTurn(threadId, processes.at(-1)!);
-        yield* orchestrator.resumeQueuedRuns;
-        yield* worker.drain();
-        const after = yield* orchestrator.getThreadProjection(threadId);
-        assert.deepEqual(
-          after.runs.map((run) => [run.userMessageId, run.status]),
-          [
-            ["first", "failed"],
-            [steerId, "completed"],
-          ],
-        );
-        assert.lengthOf(
-          offers.filter((offer) => JSON.stringify(offer.message).includes("PELICAN")),
-          1,
-        );
+        yield* resumeAndFinish;
       }).pipe(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-refused-steer" },
-            ProviderAdapterRegistry.layerSingle(adapter),
+            ProviderAdapterRegistry.layerSingle(yield* makeAdapter),
             { runEffectWorker: false },
+          ),
+        ),
+      );
+      if (!read && !restarts) return;
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        if (read) {
+          assert.deepEqual(
+            recovered.runs.map((run) => run.userMessageId),
+            [MessageId.make("first")],
+          );
+          assert.lengthOf(offers, 2);
+          return;
+        }
+        assert.deepEqual(
+          recovered.runs
+            .filter((run) => run.status === "queued")
+            .map((run) => [run.userMessageId, run.queueHeld]),
+          [[steerId, true]],
+        );
+        yield* resumeAndFinish;
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "claude-refused-steer-restart" },
+            ProviderAdapterRegistry.layerSingle(yield* makeAdapter),
+            {
+              databaseLayer: NodeSqliteClient.layer({ filename: snapshot }),
+              recoverOnStartup: true,
+              continueThreadsAfterServerUpdate: false,
+              runEffectWorker: false,
+            },
           ),
         ),
       );

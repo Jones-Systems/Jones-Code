@@ -5577,14 +5577,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (retiredSteer(effect) ||
               effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true),
         );
-      const refusedBatch =
-        latest !== undefined && (discarded.has(latest.id) || hasSteerBatchRestoration(latest));
+      const refused =
+        latest !== undefined &&
+        (hasSteerBatchRestoration(latest) ||
+          (discarded.has(latest.id) &&
+            // A completed offer was read, whatever the provider answered.
+            unread.some(
+              (offered) =>
+                offered.status === "pending" && itemMessageId(offered) === latest.request.messageId,
+            )));
       let proof: SteerRecoveryCandidate["proof"];
       if (
         !systemDelivery &&
         item.type === "user_message" &&
         latest !== undefined &&
-        ((lostProcess && unclaimedRetiredSteer(latest)) || refusedBatch)
+        ((lostProcess && unclaimedRetiredSteer(latest)) || refused)
       ) {
         const { receipt, events } = yield* readSteerReceipt(latest.commandId);
         const turn = projection.providerTurns.find(
@@ -5592,7 +5599,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           receipt !== undefined &&
-          provesRecoverableSteer(latest, receipt, item, run, turn, refusedBatch) &&
+          provesRecoverableSteer(latest, receipt, item, run, turn, refused) &&
           recordedSteerMembership(latest, receipt, run, events)
         ) {
           proof = { effect: latest, resultSequence: receipt.resultSequence, hold: lostProcess };
@@ -11318,10 +11325,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ownerPreparationRebound = true;
     }
     let modelSelection = resolveMessageModelSelection(command, projection.thread.modelSelection);
-    if (command.steerFollowUpOfRunId !== undefined)
-      modelSelection = yield* codexFailover
-        .followUpSelection(command.steerFollowUpOfRunId, projection, modelSelection)
-        .pipe(mapDispatchError(command));
     if (
       remembersSelection &&
       !ownerPreparationRebound &&

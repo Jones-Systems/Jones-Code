@@ -44,6 +44,13 @@ export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
   );
 }
 
+/** Saved instead of a native offer id when a steer was declined before any offer. */
+export const unofferedSteer = "not-offered";
+
+/**
+ * Steers the provider is known to have refused, saved before anything reacts to the refusal.
+ * A refused steer is never offered again. Its first message stays `pending` unless the agent read it.
+ */
 export function makeDiscardedSteerBatchStore(
   sql: SqlClient.SqlClient,
   tables = makeJonesTablePresence(sql),
@@ -59,10 +66,24 @@ export function makeDiscardedSteerBatchStore(
     SELECT effect_id, attempt_count, ${nativeOfferId}
     FROM orchestration_v2_effect_outbox
     WHERE effect_id = ${effect.id} AND thread_id = ${effect.threadId}
-      AND command_id = ${effect.commandId} AND effect_type = 'provider-turn.steer-batch'
+      AND command_id = ${effect.commandId}
+      AND effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')
       AND attempt_count = ${effect.attemptCount} AND attempt_count > 0
-      AND (status = 'succeeded' OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
-    ON CONFLICT(effect_id) DO NOTHING`;
+      AND (status IN ('succeeded', 'failed')
+        OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
+    ON CONFLICT(effect_id) DO UPDATE SET
+      claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id`;
+  });
+
+  /** Reads the offer an earlier claim of this effect made and the provider refused. */
+  const refusedBefore = Effect.fnUntraced(function* (effect: OrchestrationEffectV2) {
+    if (effect.attemptCount <= 1 || !(yield* available)) return undefined;
+    const rows = yield* sql<{ readonly native_offer_id: string }>`
+      SELECT native_offer_id FROM jones_discarded_steer_batches
+      WHERE effect_id = ${effect.id} AND native_offer_id <> ${unofferedSteer}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    return rows[0]?.native_offer_id;
   });
 
   const list = Effect.fnUntraced(function* (threadId: SteeringEffect["threadId"]) {
@@ -72,7 +93,8 @@ export function makeDiscardedSteerBatchStore(
     FROM jones_discarded_steer_batches AS discard
     CROSS JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
       AND effect.attempt_count = discard.claim_attempt
-    WHERE effect.thread_id = ${threadId} AND effect.effect_type = 'provider-turn.steer-batch'`.pipe(
+    WHERE effect.thread_id = ${threadId}
+      AND effect.effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')`.pipe(
       NodeSqliteClient.readOnly,
     );
     return new Set(rows.map((row) => row.effect_id));
@@ -84,6 +106,7 @@ export function makeDiscardedSteerBatchStore(
         ? sql`UNION
             SELECT effect.thread_id FROM jones_discarded_steer_batches AS discard
             JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
+              AND effect.effect_type = 'provider-turn.steer-batch'
               AND effect.attempt_count = discard.claim_attempt`
         : sql``,
     ),
@@ -98,7 +121,7 @@ export function makeDiscardedSteerBatchStore(
       )`;
   });
 
-  return { record, list, recoveryUnion, prune };
+  return { record, refusedBefore, list, recoveryUnion, prune };
 }
 
 export const HoldRecoveredSteer = Context.Reference<boolean>(
@@ -254,12 +277,11 @@ export function provesRecoverableSteer(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
   run: OrchestrationV2Run,
   turn: OrchestrationV2ProviderTurn | undefined,
-  refusedBatch: boolean,
+  refused: boolean,
 ) {
   const { request } = effect;
   return (
-    (unclaimedRetiredSteer(effect) ||
-      (refusedBatch && request.type === "provider-turn.steer-batch" && effect.attemptCount > 0)) &&
+    (unclaimedRetiredSteer(effect) || (refused && effect.attemptCount > 0)) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&

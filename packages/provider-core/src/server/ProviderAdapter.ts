@@ -967,8 +967,6 @@ export interface ProviderAdapterSteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterTurnInput["appContext"];
-  /** Records authoritative refusal of the one native offer carrying a queued batch. */
-  readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
   /** Reports native evidence for this exact offer, including after the caller returns. */
   readonly onNativeSteerOutcome?: ProviderAdapterSteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
@@ -979,10 +977,11 @@ export interface ProviderAdapterSteerInput {
    */
   readonly requeuedIfUnread?: boolean;
   /**
-   * Leave this steer `pending` when the provider explicitly refuses it. A run that fails next cancels
-   * the caller's retry, and the orchestrator requeues only a steer that is still pending.
+   * Called on proof that the provider refused this offer, before `steerTurn` fails or the turn ends.
+   * The caller saves the refusal and never offers the steer again, so leave it `pending`: the end of
+   * the turn restores it, unless the provider still reports that the agent read it.
    */
-  readonly pendingIfRefused?: boolean;
+  readonly onRefused?: (nativeOfferId: string) => Effect.Effect<void>;
 }
 
 export interface ProviderAdapterInterruptInput {
