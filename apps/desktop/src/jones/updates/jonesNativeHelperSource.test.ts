@@ -3862,6 +3862,16 @@ try: acquire_writer_exclusion(expected)
 except RuntimeError as error: assert 'inode changed' in str(error)
 else: raise AssertionError('Replaced lease inode was accepted')
 assert old.exists()
+# A disk that fills between the lease and its witness must not hold a later attempt.
+fresh = root / 'full-disk'; (fresh / 'profile').mkdir(parents=True)
+expected = {'home': str(fresh), 'profile': str(fresh / 'profile')}
+native_durable = durable
+def durable(path, value, exclusive=False): raise OSError(28, 'synthetic full disk')
+try: acquire_writer_exclusion(expected)
+except OSError as error: assert error.errno == 28
+else: raise AssertionError('A failed witness was accepted')
+durable = native_durable
+connections = acquire_writer_exclusion(expected); release_writer_exclusion(connections)
 `;
       await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",

@@ -2,7 +2,6 @@ import {
   applyOptimisticThreadChecklistStatuses,
   nextToggledChecklistStatus,
 } from "@t3tools/client-runtime/jones/thread-checklist";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ThreadChecklist,
@@ -183,12 +182,12 @@ export function useThreadChecklistCallbacks(
   const target = (checklistId: string | null) =>
     multipleSupported && checklistId !== null ? { checklistId } : {};
 
-  const failed = (result: Parameters<typeof isAtomCommandInterrupted>[0], title: string) => {
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      toastManager.add({ type: "error", title });
-      return true;
-    }
-    return false;
+  // Nothing here cancels a command. An interrupted one was cut off by a reconnect, so the server
+  // may never have got it.
+  const failed = (result: { readonly _tag: string }, title: string) => {
+    if (result._tag !== "Failure") return false;
+    toastManager.add({ type: "error", title });
+    return true;
   };
 
   return {

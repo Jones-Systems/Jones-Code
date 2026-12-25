@@ -10,6 +10,10 @@
       "to": "apps/server/src/jones/orchestration/WorkspaceInterrupt.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/orchestration/WorkspaceInterrupt.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/orchestration/WorkspaceInterrupt.ts"
     },

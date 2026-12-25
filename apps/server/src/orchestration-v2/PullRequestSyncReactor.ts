@@ -727,6 +727,7 @@ export const make = Effect.gen(function* () {
       if (!invalidated && retryStacks.has(key) && !knownUnstacked) {
         yield* pullRequests.invalidate({ reference: ref });
       }
+      const stackRetried = retryStacks.has(key);
       // The retry this read answers is consumed before the read, not after it: a sibling may
       // flag this group again while the read is in flight, and that flag must survive to the
       // next sweep because the answer below may predate the sibling's layers.
@@ -751,11 +752,13 @@ export const make = Effect.gen(function* () {
                       }).pipe(Effect.as(null)),
               ),
             );
-      if (needsStack) {
-        if (fetchedStack === null) {
-          retryStacks.add(key);
-          return;
-        }
+      if (needsStack && fetchedStack === null) {
+        retryStacks.add(key);
+        // The summary's answer is still true, so save it beside the layers already known. Only a
+        // merge or close waits for one retry: it can settle the thread, which then gets no links.
+        if (summary.state !== "open" && !stackRetried) return;
+      }
+      if (needsStack && fetchedStack !== null) {
         const fetched = fetchedStack.stack;
         stacksReadThisSweep.set(key, fetched);
         // New upper layers leave older members' fields unchanged; differing layer lists need a stack read.

@@ -24,6 +24,7 @@ import {
   hasCurrentPlanEnrollment,
   hasOperationReadScope,
   installPlanServices,
+  isDisplayedPlan,
   nativePlanIssue,
   readTargetPlan,
   requestInstallPlan,
@@ -72,6 +73,7 @@ export function deviceAbandonTarget(
   return {
     planId: plan.planId,
     expectedRevision: plan.revision,
+    ...(archived ? {} : { shown: plan }),
     archived,
     environmentId,
     attempt: retainedAttempt(device),
@@ -115,7 +117,7 @@ export async function abandonDevice(
       ({ result, plan } = await readTargetPlan(binding, { planId, archived: true }));
     }
     requireWritablePlan(binding, result);
-    if (plan === null || (reviewing && plan.revision !== target.expectedRevision))
+    if (plan === null || (reviewing && !isDisplayedPlan(plan, target)))
       throw new Error("This update plan or attempt changed. Refresh Install status.");
     const device = plan.devices.find((item) => item.environmentId === environmentId);
     const latest = device === undefined ? undefined : retainedAttempt(device);

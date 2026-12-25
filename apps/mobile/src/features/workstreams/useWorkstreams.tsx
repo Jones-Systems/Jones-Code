@@ -139,7 +139,7 @@ export function useMobileWorkstreams(
         onPress={() => setSelection({})}
         style={{ padding: 12 }}
       >
-        <Text>Workstreams</Text>
+        <Text className="text-foreground">Workstreams</Text>
       </Pressable>
     ),
     sheet: (

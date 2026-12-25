@@ -10875,8 +10875,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let stoppedFollowUp = false;
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
+      // Jones: a workspace change ends the run but still owes it the delegated result.
       stoppedFollowUp =
-        source !== undefined && (yield* stopReachedRun(command, command.threadId, source.id));
+        source !== undefined &&
+        (command.delegatedCompletion === undefined
+          ? yield* stopReachedRun(command, command.threadId, source.id)
+          : yield* hasStopRequest(command.threadId, source.id).pipe(mapDispatchError(command)));
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||

@@ -1082,10 +1082,20 @@ const make = Effect.gen(function* () {
       const unpushed = yield* git(
         folder.path,
         ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"],
-        // A repository without a commit has none to leave behind.
         { allowNonZeroExit: true },
       );
-      if (unpushed.exitCode === 0 && unpushed.stdout.trim() !== "") {
+      if (unpushed.exitCode !== 0) {
+        const commit = yield* git(folder.path, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+          allowNonZeroExit: true,
+        });
+        // A repository without a commit has none to leave behind.
+        if (commit.exitCode === 1) return;
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail: `Git could not check whether tracked repository ${folder.name} has commits that are not pushed, which a move would leave behind (${unpushed.stderr.trim()}). Repair it there, then move again.`,
+        });
+      }
+      if (unpushed.stdout.trim() !== "") {
         return yield* new HandoffGitStepError({
           step: "status",
           detail: `Tracked repository ${folder.name} has commits that are not pushed, which a move would leave behind. Push them there, then move again.`,

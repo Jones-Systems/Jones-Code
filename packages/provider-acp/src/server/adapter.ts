@@ -3498,6 +3498,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return yield* state.error;
           }
         });
+        // Retiring a runtime from its own callback also retires the callback's event producer, so
+        // what the session reports afterwards must come from the session.
+        const reportAfterRetirement = Effect.provideService(
+          AcpEventProducerContext,
+          sessionEventProducer.origin,
+        );
         const runRuntimeCallbackAtGeneration = <A, E, R>(
           generation: number,
           effect: Effect.Effect<A, E, R>,
@@ -12521,8 +12527,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* quarantineNativeTransportAtGeneration(runtimeGeneration);
                 yield* advanceRuntimeCallbackGeneration;
                 yield* requireRuntimeRestart;
-                yield* cancelPendingRuntimeRequests();
-                yield* finalizeTurn(context, "completed");
+                yield* cancelPendingRuntimeRequests().pipe(reportAfterRetirement);
+                yield* finalizeTurn(context, "completed").pipe(reportAfterRetirement);
                 return "recycled" as const;
               }),
             );
@@ -12730,14 +12736,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* quarantineNativeTransportAtGeneration(generation);
               yield* advanceRuntimeCallbackGeneration;
               yield* requireRuntimeRestart;
-              yield* cancelPendingRuntimeRequests();
-              yield* terminalizeOpenForegroundTools(context, "failed");
+              yield* cancelPendingRuntimeRequests().pipe(reportAfterRetirement);
+              yield* terminalizeOpenForegroundTools(context, "failed").pipe(reportAfterRetirement);
               // Bounded: it runs under the transition permit that Stop and the next turn wait on.
               const checkPromptOutcome = context.inactivityOutcomeCheck;
               const recorded =
                 checkPromptOutcome === undefined
                   ? undefined
                   : yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true }).pipe(
+                      reportAfterRetirement,
                       Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                       Effect.catchCause((cause) =>
                         Effect.logError("failed to check a silent ACP prompt's outcome", {
@@ -12754,7 +12761,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 runtime.processExitConfirmed,
               );
               if (recorded === "completed" && !stopsBackgroundWork) {
-                yield* finalizeTurn(context, "completed");
+                yield* finalizeTurn(context, "completed").pipe(reportAfterRetirement);
                 return "retired" as const;
               }
               const failed =
@@ -12781,7 +12788,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 failed === undefined
                   ? { localSilence: true }
                   : { threadDisposition: failed.threadDisposition },
-              );
+              ).pipe(reportAfterRetirement);
               return "retired" as const;
             }),
           );

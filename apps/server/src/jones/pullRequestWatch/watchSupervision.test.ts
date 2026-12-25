@@ -19,7 +19,13 @@ import {
   type WatchFailure,
   type WatchLoops,
 } from "./watchSupervision.ts";
-import { captureLogs, pass, pullRequestDetail, withWatches } from "./watchSupervision.testkit.ts";
+import {
+  captureLogs,
+  pass,
+  pullRequestDetail,
+  rateLimited,
+  withWatches,
+} from "./watchSupervision.testkit.ts";
 
 const summaries = (wakes: ReadonlyArray<{ readonly summary: string }>) =>
   wakes.map(({ summary }) => summary);
@@ -323,6 +329,68 @@ describe("the pull request watch loop on real orchestration state", () => {
           }),
       );
     }),
+  );
+
+  it.effect.each([
+    // A whole pass fails: each command twice, and two watches together before one by one.
+    { fault: "could not be stored", watches: 1, faults: 2 },
+    { fault: "could not be stored", watches: 2, faults: 6 },
+    { fault: "was stored, but its answer got lost", watches: 1, faults: 1 },
+    { fault: "was stored, but its answer got lost", watches: 2, faults: 1 },
+    { fault: "was stored, but its pass ran out of time", watches: 1, faults: 1 },
+    { fault: "was stored, but its pass ran out of time", watches: 2, faults: 1 },
+    { fault: "never arrived and its pass ran out of time", watches: 2, faults: 1 },
+  ] as const)(
+    "tells a thread once that $watches watches are delayed when the notice $fault",
+    ({ fault, watches, faults }) =>
+      Effect.suspend(() => {
+        const numbers = Array.from({ length: watches }, (_, index) => index + 1);
+        let paused = false;
+        let sent = 0;
+        return withWatches(
+          {
+            detail: ({ number }) =>
+              Effect.suspend(() =>
+                paused
+                  ? Effect.fail(rateLimited)
+                  : Effect.succeed(pullRequestDetail(number, "pending")),
+              ),
+          },
+          ({ reactor, createThread, watch, linkOf, wakes }) =>
+            Effect.gen(function* () {
+              const thread = yield* createThread("delayed-watch");
+              yield* Effect.forEach(numbers, (number) => watch(thread, number));
+              yield* reactor.start();
+              yield* pass(6);
+              paused = true;
+              yield* pass(30);
+
+              assert.deepEqual(summaries(yield* wakes(thread)), [
+                numbers.map((number) => `#${number}: watch delayed by host rate limit`).join("; "),
+              ]);
+              for (const number of numbers) {
+                assert.isDefined((yield* linkOf(thread, number))?.watch);
+              }
+            }),
+          (command, store) =>
+            Effect.suspend(() => {
+              if (command.type !== "thread.pull-request-watch.sync" || command.wake === undefined)
+                return store(command);
+              sent += 1;
+              if (sent > faults) return store(command);
+              switch (fault) {
+                case "could not be stored":
+                  return Effect.die(new Error("database is locked"));
+                case "was stored, but its answer got lost":
+                  return Effect.andThen(store(command), Effect.die(new Error("no answer")));
+                case "was stored, but its pass ran out of time":
+                  return Effect.andThen(store(command), Effect.never);
+                case "never arrived and its pass ran out of time":
+                  return Effect.never;
+              }
+            }),
+        );
+      }),
   );
 });
 
