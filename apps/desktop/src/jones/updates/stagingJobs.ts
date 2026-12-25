@@ -1357,6 +1357,13 @@ export async function reclaimJonesStagePayload(
   await NodeFSP.mkdir(cleanup, { mode: 0o700, recursive: true });
   await ownedDirectory(cleanup, updatesInfo.dev);
   await syncDirectory(updatesRoot);
+  // An unfinished app copy can still be reading its artifact, even after the app that began it quit.
+  const apps = NodePath.join(updatesRoot, "apps");
+  if (
+    !(await optionalInfo(NodePath.join(cleanup, `apps-${handle}.json`))) &&
+    (await optionalInfo(apps))
+  )
+    await discoverCleanup(apps, handle, MAC_APP_RECEIPT_FILE);
   let bytes = 0;
   let found = false;
   const markers: string[] = [];

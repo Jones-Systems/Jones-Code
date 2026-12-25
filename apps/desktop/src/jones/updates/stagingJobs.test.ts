@@ -1624,6 +1624,14 @@ describe("reclaimJonesStagePayload", () => {
       expect(await NodeFSP.readdir(directory)).toEqual(["github-artifact.zip"]);
   });
 
+  it("keeps the artifact that an unfinished app copy may still read", async () => {
+    const root = await updatesRoot();
+    const old = await completedStage(root, replaced);
+    await NodeFSP.unlink(NodePath.join(old.appAttempt, "completion.json"));
+    await expect(reclaimJonesStagePayload(root, replaced)).rejects.toThrow("completion.json");
+    await expectStageState(root, replaced, old, true);
+  });
+
   it("unblocks the real Mac staging gate after replay of index-unlink EIO", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);

@@ -27,12 +27,17 @@ try {
 }
 
 let finished = false;
+let admitted = false;
 // The parent signals the whole group: children stop, the job's own cleanup runs, then exit.
 process.on("SIGTERM", () => {
   setTimeout(() => process.exit(143), 10_000).unref();
 });
 process.once("disconnect", () => {
-  if (!finished) process.exit(1);
+  if (finished) return;
+  if (!admitted) process.exit(1);
+  // The app quit. Only this process can detach the mount and complete or remove the copy, and a
+  // copy cut here holds every later download. It ends within the parent's own limit for a job.
+  setTimeout(() => process.exit(1), 45 * 60_000).unref();
 });
 
 process.once("message", (raw: unknown) => {
@@ -53,8 +58,10 @@ process.once("message", (raw: unknown) => {
             const reply = raw as { type?: string; jobId?: string; decision?: string };
             if (reply.type !== "admit" || reply.jobId !== jobId) return;
             process.removeListener("message", listener);
-            if (reply.decision === "continue") resolve();
-            else reject(new JonesStagingStopped());
+            if (reply.decision === "continue") {
+              admitted = true;
+              resolve();
+            } else reject(new JonesStagingStopped());
           };
           process.on("message", listener);
           void send({ type: "admit-request", jobId });
@@ -81,6 +88,6 @@ process.once("message", (raw: unknown) => {
     )
     .finally(() => {
       finished = true;
-      process.disconnect?.();
+      if (process.connected) process.disconnect?.();
     });
 });
