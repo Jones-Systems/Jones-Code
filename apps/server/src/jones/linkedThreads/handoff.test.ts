@@ -60,7 +60,7 @@ import * as Handoff from "./handoff.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
-import handoffOffers from "../persistence/Migrations/206_JonesThreadHandoffOffers.ts";
+import handoffOffers from "../persistence/Migrations/211_JonesThreadHandoffOffers.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
 import { RecordedAppThreadJson } from "../../orchestration-v2/RecordedTypes.ts";
