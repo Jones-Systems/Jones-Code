@@ -1990,6 +1990,28 @@ test("a database the plan does not list is set aside whole, whatever interrupts 
   });
 });
 
+test("a server that starts right after the last move keeps the restore open", async (t) => {
+  const f = await withUnlisted(t, "after start ran");
+  f.goDown();
+  const rename = fs.renameSync;
+  t.after(() => {
+    fs.renameSync = rename;
+  });
+  let started = false;
+  fs.renameSync = (from, to) => {
+    // Nothing comes in for a database that the backup does not have, so this is the last move.
+    if (from === path.join(f.userdata, "feature.sqlite")) {
+      started = true;
+      f.restartHost();
+    }
+    return rename(from, to);
+  };
+  await assert.rejects(f.engine.restore(f.planPath), /started meanwhile/);
+  fs.renameSync = rename;
+  assert.ok(started);
+  await assert.rejects(f.engine.reconcile(f.planPath), /stopped partway/);
+});
+
 test("a rebuilt journal without a complete backup leaves the choice to a person", async (t) => {
   for (const name of ["before stop ran", "after stop ran", "before backup ran"])
     for (const newReleaseRan of [true, false])
