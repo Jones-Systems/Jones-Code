@@ -218,8 +218,8 @@ export class WorktreePublish extends Context.Service<
   }
 >()("t3/jones/worktreePublish/WorktreePublishService/WorktreePublish") {}
 
-// Longer than a push can run, so one whose caller went away has ended before it is judged.
-const RECOVERY_DELAY = Duration.minutes(5);
+// Longer than a push can run, so one whose caller or server went away has ended before it is judged.
+export const RECOVERY_DELAY = Duration.minutes(5);
 // Hourly for about a week: a checkout that is gone for good never settles.
 const RECOVERY_RETRY = {
   schedule: Schedule.exponential(RECOVERY_DELAY).pipe(
@@ -1179,11 +1179,10 @@ const make = Effect.gen(function* () {
           reason: `Publish request is already ${latest?.item.status ?? "gone"}.`,
         });
       }
-      const fence = yield* store.findFenceByRequestId(requestId);
-      const closed = yield* store.finalizeFailedExecution({
+      // A handover's fence stays until the owner reclaims it: the branch may still arrive.
+      const closed = yield* store.markFailed({
         requestId,
         failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
-        fenceId: fence?.fenceId ?? null,
       });
       return { item: (closed ?? latest).item, stale: false };
     },
@@ -1420,7 +1419,7 @@ const make = Effect.gen(function* () {
       // Settle the push if the remote already has the branch's pinned commit or the snapshot. An
       // older server recorded no snapshot, or no destination; what it sent stays unknown.
       const pf = stored.item.preflight;
-      let failureCode: string =
+      const failureCode =
         isSnapshot && sentSnapshot === null
           ? "interrupted_during_publish"
           : WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
@@ -1522,17 +1521,11 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(mapSqlError));
           return;
         }
-        failureCode = "interrupted_during_publish";
       }
-      // The remote is readable and lacks the commit, nothing was sent, or nothing can ever tell:
-      // abort any preparing fence and settle the request together.
-      yield* store
-        .finalizeFailedExecution({
-          requestId,
-          failureCode,
-          fenceId: fence?.fenceId ?? null,
-        })
-        .pipe(Effect.mapError(mapSqlError));
+      // Nothing was sent, or nothing can tell any more: the branch lacks the commit now, but may
+      // have held it before it moved on, or may still get it from a push that outlived its server.
+      // A handover's fence therefore stays until the owner reclaims it.
+      yield* store.markFailed({ requestId, failureCode }).pipe(Effect.mapError(mapSqlError));
     },
   );
 

@@ -51,9 +51,9 @@ const DEFAULT_BRANCH_NAMES = new Set(["main", "master"]);
 
 /**
  * What a failed clean-branch push may have done to the remote, as pushCleanBranch reports
- * it: "unchanged" when nothing was sent or the remote read back unchanged, "unknown" when a
- * push was sent and its effect could not be confirmed. An unknown outcome is kept for
- * reconciliation rather than reported as failed. Other operations leave it "unchanged".
+ * it: "unchanged" when nothing was sent or the remote refused the push, "unknown" when a push was
+ * sent and nothing says what became of it. An unknown outcome is kept for reconciliation rather
+ * than reported as failed. Other operations leave it "unchanged".
  */
 export type RemoteOutcome = "unchanged" | "unknown";
 
@@ -61,18 +61,21 @@ export type RemoteOutcome = "unchanged" | "unknown";
 export class WorktreePublishGitError extends Error {
   readonly code: string;
   readonly remoteOutcome: RemoteOutcome;
-  /** The Git command was killed at its time limit, so the remote may have finished it anyway. */
-  readonly timedOut: boolean;
+  /** How a failed network command ended and what it had printed, null for any other error. */
+  readonly exit: { readonly code: unknown; readonly stdout: string } | null;
   constructor(
     code: string,
     message: string,
-    options: { readonly remoteOutcome?: RemoteOutcome; readonly timedOut?: boolean } = {},
+    options: {
+      readonly remoteOutcome?: RemoteOutcome;
+      readonly exit?: { readonly code: unknown; readonly stdout: string };
+    } = {},
   ) {
     super(message);
     this.name = "WorktreePublishGitError";
     this.code = code;
     this.remoteOutcome = options.remoteOutcome ?? "unchanged";
-    this.timedOut = options.timedOut ?? false;
+    this.exit = options.exit ?? null;
   }
 }
 
@@ -181,7 +184,7 @@ function runNetworkGit(
             new WorktreePublishGitError(
               "git_command_failed",
               (stderr || error.message || "Git command failed.").trim().slice(0, 400),
-              { timedOut: error.killed === true },
+              { exit: { code: error.code, stdout } },
             ),
           );
           return;
@@ -1072,10 +1075,22 @@ export async function inspectCheckoutForPublish(
 }
 
 /**
- * Sends one commit to one branch and reads back what the branch holds then, undefined when it
- * cannot be read. The push carries the tip the branch must still have, null for none, so the
- * destination itself refuses it once someone else created or moved the branch. Git has no such
- * condition for the default branch: a change after the read below goes unnoticed.
+ * Whether a failed push certainly left the remote alone: Git's report names the refusal, or Git
+ * stopped before it sent anything. A lost connection leaves no report, or one without the branch,
+ * and the remote may still store the commit after that.
+ */
+function pushWasRefused({ exit }: WorktreePublishGitError): boolean {
+  if (exit === null) return false;
+  return (
+    /^!\t.*\t\[(?:remote )?rejected\]/m.test(exit.stdout) || (exit.code === 1 && exit.stdout === "")
+  );
+}
+
+/**
+ * Sends one commit to one branch and returns once a read shows it there. The push carries the tip
+ * the branch must still have, null for none, so the destination itself refuses it once someone else
+ * created or moved the branch. Git has no such condition for the default branch: a change after the
+ * read below goes unnoticed.
  */
 async function sendCommit(input: {
   readonly root: string;
@@ -1086,12 +1101,14 @@ async function sendCommit(input: {
   readonly fullRef: string;
   readonly expectedTip: string | null;
   readonly push: Pick<NetworkGitOptions, "updateTracking" | "alternateObjectDir">;
-}): Promise<{
-  readonly failure: WorktreePublishGitError | null;
-  readonly observed: string | null | undefined;
-}> {
+}): Promise<void> {
   const { root, destination, fullRef, sha, expectedTip } = input;
   const name = fullRef.slice("refs/heads/".length);
+  const tipChanged = () =>
+    new WorktreePublishGitError(
+      "remote_tip_changed",
+      `Remote branch '${name}' changed since preflight. Nothing was sent.`,
+    );
   const before = await readDestinationHeads(root, destination, fullRef);
   if (before.defaultBranch !== input.defaultBranch) {
     throw new WorktreePublishGitError(
@@ -1099,13 +1116,8 @@ async function sendCommit(input: {
       "The remote's default branch changed since preflight. Refresh and review again.",
     );
   }
-  if ((before.heads.get(name) ?? null) !== expectedTip) {
-    throw new WorktreePublishGitError(
-      "remote_tip_changed",
-      `Remote branch '${name}' changed since preflight. Nothing was sent.`,
-    );
-  }
-  if (sha === expectedTip) return { failure: null, observed: sha };
+  if ((before.heads.get(name) ?? null) !== expectedTip) throw tipChanged();
+  if (sha === expectedTip) return;
   const failure = await runNetworkGit(
     root,
     [
@@ -1123,8 +1135,19 @@ async function sendCommit(input: {
     () => null,
     (cause: WorktreePublishGitError) => cause,
   );
-  const observed = await readRemoteRefOid(root, destination, fullRef).catch(() => undefined);
-  return { failure, observed };
+  // This read can prove that the commit arrived, but not that it never will.
+  const observed = await readRemoteRefOid(root, destination, fullRef).catch(() => null);
+  if (observed === sha) return;
+  if (failure !== null && pushWasRefused(failure)) {
+    throw failure.exit!.stdout.includes("(stale info)") ? tipChanged() : failure;
+  }
+  throw new WorktreePublishGitError(
+    failure === null ? "push_verification_failed" : "push_outcome_unknown",
+    failure === null
+      ? `Remote branch '${name}' did not show the expected commit after the push.`
+      : `The push of '${name}' failed, and the remote may have stored it anyway: ${failure.message}`,
+    { remoteOutcome: "unknown" },
+  );
 }
 
 export async function pushCleanBranch(input: {
@@ -1137,7 +1160,7 @@ export async function pushCleanBranch(input: {
   readonly expectedRemoteTipSha: string | null;
 }): Promise<{ readonly verifiedSha: string; readonly fullRef: string }> {
   const fullRef = `refs/heads/${input.branch}`;
-  const { failure, observed } = await sendCommit({
+  await sendCommit({
     root: input.root,
     destination: input.destination,
     defaultBranch: input.defaultBranch,
@@ -1146,19 +1169,7 @@ export async function pushCleanBranch(input: {
     expectedTip: input.expectedRemoteTipSha,
     push: { updateTracking: true },
   });
-  if (observed === input.pinnedHeadSha) return { verifiedSha: observed, fullRef };
-  // A push can fail after the remote accepted it, for example when the connection drops or the
-  // time limit kills it. Only a read showing the reviewed tip settles that nothing changed.
-  if (failure !== null && !failure.timedOut && observed === input.expectedRemoteTipSha) {
-    throw failure;
-  }
-  throw new WorktreePublishGitError(
-    failure === null ? "push_verification_failed" : "push_outcome_unknown",
-    failure === null
-      ? `Remote branch '${input.branch}' did not show the expected commit after the push.`
-      : `Push of '${input.branch}' failed, and the remote branch could not be confirmed unchanged: ${failure.message}`,
-    { remoteOutcome: "unknown" },
-  );
+  return { verifiedSha: input.pinnedHeadSha, fullRef };
 }
 
 /** Applies reviewed changes to the scratch index and commits the resulting tree. */
@@ -1287,7 +1298,7 @@ export async function pushWipSnapshot(input: {
     await input.beforePush({ fullRef, stagedCommit, workingCommit });
 
     // The commit disappears with the scratch repository, so no local reference may record it.
-    const { failure, observed } = await sendCommit({
+    await sendCommit({
       root,
       destination: input.destination,
       defaultBranch: input.defaultBranch,
@@ -1296,23 +1307,6 @@ export async function pushWipSnapshot(input: {
       expectedTip: null,
       push: { alternateObjectDir: NodePath.join(bare, "objects") },
     });
-    // One read decides: a lost answer can hide a stored snapshot. If the read fails too, only Git's
-    // own success can stand.
-    if (observed === workingCommit || (observed === undefined && failure === null)) return;
-    if (failure === null) {
-      throw new WorktreePublishGitError(
-        "push_verification_failed",
-        `Transfer ref '${fullRef}' did not match expected snapshot commit after push.`,
-      );
-    }
-    if (observed === undefined || (observed === null && failure.timedOut)) {
-      throw new WorktreePublishGitError(
-        "push_outcome_unknown",
-        `The snapshot push failed, and the remote could not confirm that nothing arrived: ${failure.message}`,
-        { remoteOutcome: "unknown" },
-      );
-    }
-    throw failure;
   });
 }
 
