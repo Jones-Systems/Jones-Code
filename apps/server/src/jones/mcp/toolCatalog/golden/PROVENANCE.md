@@ -42,6 +42,10 @@ Its digest was computed from the tool's advertised schema by a standalone
 script that first reproduced the previous digest, because tests do not run on
 the authoring laptop. The catalog test confirms the result in CI.
 
+On 2026-12-24 EST, write mode on `work/preview-durable-downloads`, based on
+`main` at `f95c80a205`, added `preview_save_download`. The catalog now contains
+193 tools. No other tool changed.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that

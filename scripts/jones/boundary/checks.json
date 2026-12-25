@@ -8354,6 +8354,20 @@
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-preview-durable-downloads",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
+        "apps/server/src/orchestration-v2/TurnStartReads.test.ts",
+        "packages/shared/src/toolOutput.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/preview/ServerBrowser.test.ts apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts apps/server/src/orchestration-v2/TurnStartReads.test.ts packages/shared/src/toolOutput.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

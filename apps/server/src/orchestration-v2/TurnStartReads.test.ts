@@ -502,6 +502,22 @@ it.effect.each(["sqlite"] as const)(
           ],
         },
       });
+      const downloadId = "thread-completion-reads-1c8a7d2f-4d2e-4a8b-8e3f-6b7c8d9e0f1a-csv";
+      yield* store.apply({
+        id: EventId.make("attachment:download-event"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("attachment:download"),
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__preview_save_download",
+          input: { downloadId: "1c8a7d2f-4d2e-4a8b-8e3f-6b7c8d9e0f1a" },
+          output: { id: downloadId },
+        },
+      });
       yield* store.apply({
         id: EventId.make("attachment:fetch-event"),
         type: "turn-item.updated",
@@ -541,6 +557,7 @@ it.effect.each(["sqlite"] as const)(
         "attachment:old",
         "message-file",
         recordingId,
+        downloadId,
       ]);
     }).pipe(Effect.provide(layerDatabase)),
 );
