@@ -65,6 +65,16 @@ itself, or **Skip** to leave them for a setup script. It resolves in the same or
 workspace default: a `"worktreeSubmodules"` value in the `t3.json` of the branch being checked out
 applies when the project and environment are both on **Inherit**.
 
+## Dispatcher model
+
+A new Dispatcher normally copies the model of the one before it. To start every new Dispatcher on
+the same account, model, effort and speed, set **Settings → Workflows → Default Dispatcher model**
+for each environment. It applies when you start a Dispatcher and when T3 Code replaces a long or old
+one by itself. The current Dispatcher keeps its model.
+
+A model named for one new Dispatcher, for example by an agent, still wins. If the chosen provider is
+turned off, signed out or missing, the new Dispatcher uses the previous model or another ready one.
+
 ## Worktree location
 
 Your project folder is the persistent checkout Jones Code uses to create new
