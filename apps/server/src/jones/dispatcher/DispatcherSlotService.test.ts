@@ -16,6 +16,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
@@ -113,6 +114,8 @@ class Faults extends Context.Service<
   {
     /** The next N project reads fail. */
     readonly failingReads: Ref.Ref<number>;
+    /** Counts project reads that passed the fault injector. */
+    readonly allowedReads: Ref.Ref<number>;
     /** Completing this overflows the first thread event feed. */
     readonly overflow: Deferred.Deferred<void>;
     readonly firstFeedClosed: Deferred.Deferred<void>;
@@ -129,6 +132,7 @@ const faults = Layer.effect(
   Faults,
   Effect.all({
     failingReads: Ref.make(0),
+    allowedReads: Ref.make(0),
     overflow: Deferred.make<void>(),
     firstFeedClosed: Deferred.make<void>(),
     threadFeeds: Ref.make(0),
@@ -141,7 +145,7 @@ const faultyReads = Layer.effect(
   ProjectStore.ProjectStoreV2,
   Effect.gen(function* () {
     const real = yield* ProjectStore.ProjectStoreV2;
-    const { failingReads } = yield* Faults;
+    const { failingReads, allowedReads } = yield* Faults;
     return {
       ...real,
       get: (id, options) =>
@@ -152,7 +156,9 @@ const faultyReads = Layer.effect(
               ? Effect.fail(
                   new ProjectStore.ProjectStoreV2Error({ operation: "get", cause: "injected" }),
                 )
-              : real.get(id, options),
+              : Ref.update(allowedReads, (count) => count + 1).pipe(
+                  Effect.andThen(real.get(id, options)),
+                ),
         ),
     };
   }),
@@ -319,6 +325,7 @@ it.effect("binds, observes live run and model changes, then rotates with a durab
       Effect.forkScoped,
     );
     assert.strictEqual((yield* Queue.take(updates)).status, "unbound");
+    assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 1);
 
     const bind = { threadId, clientRequestId: "bind-original", expectedRevision: 0 };
     const bound = yield* dispatcher.bind(bind);
@@ -531,15 +538,23 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-/** Advances the test clock until the next update arrives. */
-const nextUpdate = <A>(updates: Queue.Queue<A>, step: Duration.Input = "500 millis") =>
+/**
+ * Advances virtual time until a synchronous Effect/SQLite transition occurs.
+ * Callers then await `Queue.take(updates)` directly so async OS I/O (such as
+ * `FileSystem.stat` inside `DispatcherSlotService.get`) cannot race `TestClock`.
+ */
+const advanceUntil = <A>(
+  check: Effect.Effect<Option.Option<A>>,
+  step: Duration.Input = "500 millis",
+  maxSteps = 40,
+) =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 120; attempt++) {
-      const update = yield* Queue.poll(updates);
-      if (Option.isSome(update)) return update.value;
+    for (let attempt = 0; attempt < maxSteps; attempt++) {
+      const value = yield* check;
+      if (Option.isSome(value)) return value.value;
       yield* TestClock.adjust(step);
     }
-    return yield* Effect.die("no Dispatcher slot update arrived");
+    return yield* Effect.die("expected TestClock-driven Dispatcher transition did not occur");
   });
 
 const subscribeBound = (worktreePath: string | null = null) =>
@@ -568,6 +583,7 @@ const subscribeBound = (worktreePath: string | null = null) =>
       Effect.forkScoped,
     );
     assert.deepEqual(yield* Queue.take(updates), bound);
+    assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 1);
     const editModel = (model: string) =>
       orchestrator.dispatch({
         type: "thread.model-selection.set",
@@ -581,10 +597,17 @@ const subscribeBound = (worktreePath: string | null = null) =>
 it.effect("keeps a subscription open through transient slot read failures", () =>
   Effect.gen(function* () {
     const { updates, subscription, editModel } = yield* subscribeBound();
-    const { failingReads } = yield* Faults;
+    const { failingReads, allowedReads } = yield* Faults;
+    const beforeReads = yield* Ref.get(allowedReads);
     yield* Ref.set(failingReads, 3);
     yield* editModel("gpt-after-failures");
-    assert.strictEqual((yield* nextUpdate(updates)).modelSummary?.model, "gpt-after-failures");
+    yield* advanceUntil(
+      Effect.map(Ref.get(allowedReads), (count) =>
+        count > beforeReads ? Option.some(count) : Option.none(),
+      ),
+    );
+    assert.isBelow(yield* Clock.currentTimeMillis, 30_000);
+    assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-after-failures");
     assert.strictEqual(yield* Ref.get(failingReads), 0);
     assert.isUndefined(subscription.pollUnsafe());
   }).pipe(Effect.provide(layer)),
@@ -610,7 +633,10 @@ it.effect("resubscribes after the event feed overflows and resyncs what it misse
     yield* Deferred.await(injected.firstFeedClosed);
     // Committed while no feed is open; only the resync can report it.
     yield* editModel("gpt-missed");
-    assert.strictEqual((yield* nextUpdate(updates)).modelSummary?.model, "gpt-missed");
+    assert.strictEqual(yield* advanceUntil(Queue.poll(injected.openedFeeds)), 2);
+    // Proves the resync wake (not the 30s periodic check) triggered the slot read.
+    assert.isBelow(yield* Clock.currentTimeMillis, 30_000);
+    assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-missed");
     assert.strictEqual(yield* Ref.get(injected.threadFeeds), 2);
     // The new feed delivers live events again.
     yield* editModel("gpt-live");

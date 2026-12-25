@@ -452,6 +452,13 @@ describe("EngineContexts", () => {
     paint("swapped");
     expect(refresh).toHaveBeenCalledTimes(2);
   });
+
+  it("sends a resized page's size again only in Chrome", async () => {
+    const { engines, state } = setupEngines();
+    expect(engines.drawsWindowAfterResize(await engines.contextFor("work"))).toBe(false);
+    state.on = true;
+    expect(engines.drawsWindowAfterResize(await engines.contextFor("work"))).toBe(true);
+  });
 });
 
 describe("installed Chrome", () => {

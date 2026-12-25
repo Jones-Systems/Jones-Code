@@ -53,6 +53,32 @@ describe("Superwhisper recording metadata", () => {
     }),
   );
 
+  it.effect("reads the audio length of a finished, growing or damaged WAV", () =>
+    withFolder(async (folder) => {
+      const wav = NodePath.join(folder, "output.wav");
+      const audioMs = async (bytes: Buffer) => {
+        await NodeFSP.writeFile(wav, bytes);
+        return (await readRecordingFiles(folder)).audioMs;
+      };
+      // macOS pads the header so that the audio starts at 4096 bytes.
+      const bytes = Buffer.alloc(4_096 + 48_000);
+      bytes.write("RIFF", 0, "latin1");
+      bytes.write("WAVEfmt ", 8, "latin1");
+      bytes.writeUInt32LE(16, 16);
+      bytes.writeUInt32LE(32_000, 28);
+      bytes.write("FLLR", 36, "latin1");
+      bytes.writeUInt32LE(4_044, 40);
+      bytes.write("data", 4_088, "latin1");
+      assert.equal(await audioMs(bytes), 1_500);
+      bytes.writeUInt32LE(32_000, 4_092);
+      assert.equal(await audioMs(bytes), 1_000);
+      bytes.writeUInt32LE(0xffffffff, 4_092);
+      assert.equal(await audioMs(bytes), 1_500);
+      assert.isNull(await audioMs(bytes.subarray(0, 40)));
+      assert.isNull(await audioMs(Buffer.from("wave")));
+    }),
+  );
+
   it.effect("retries partial JSON and reopens atomic replacements with an exact byte digest", () =>
     withFolder(async (folder) => {
       const file = NodePath.join(folder, "meta.json");

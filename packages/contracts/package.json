@@ -51,6 +51,7 @@
     "./jones/delegatedTaskNativeSession": "./src/jones/delegatedTaskNativeSession.ts",
     "./jones/deliveryEvidence": "./src/jones/deliveryEvidence.ts",
     "./jones/designRequests": "./src/jones/designRequests.ts",
+    "./jones/deviceBootWaiting": "./src/jones/deviceBootWaiting.ts",
     "./jones/desktopThreadMonitor": "./src/jones/desktopThreadMonitor.ts",
     "./jones/destructiveGuardHold": "./src/jones/destructiveGuardHold.ts",
     "./jones/deviceMedia": "./src/jones/deviceMedia.ts",

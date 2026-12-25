@@ -40,6 +40,7 @@ import {
   makeReaderPool,
   type CheckpointReaderAdmission,
 } from "./jones/sqliteReaders/admission.ts";
+import { makeCheckpointAge } from "./jones/sqliteReaders/checkpointAge.ts";
 import {
   makeOutsideReaderMonitor,
   watchWalSpace,
@@ -1714,8 +1715,8 @@ const startCheckpointWorker = Effect.fnUntraced(function* (
 });
 
 // Jones's coordinated checkpoint worker keeps its own cadence: its admission and backpressure
-// accounting were qualified at 1000 frames with an idle catch-up, not upstream's 4000-frame,
-// 30 s maximum-age policy for uncoordinated writers.
+// accounting were qualified at 1000 frames with an idle catch-up, not upstream's 4000 frames for
+// uncoordinated writers. It shares upstream's 30 s maximum age for frames below that threshold.
 const JONES_CHECKPOINT_FRAMES = 1000;
 const CHECKPOINT_IDLE_MS = 100;
 const CHECKPOINT_BUSY_TIMEOUT_MS = 1000;
@@ -2224,7 +2225,11 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     truncateAcknowledged: !stopped && truncate !== undefined && acknowledged,
   }));
   const listeners = new Set<() => void>();
+  const age = makeCheckpointAge(CHECKPOINT_MAX_AGE_MS, () => request());
+  // Writes during a copy leave a tail. Past the threshold, copying it lets the log restart.
+  const restartable = () => log >= JONES_CHECKPOINT_FRAMES && log > checkpointed;
   const publish = () => {
+    age.waiting(!stopped && log > checkpointed);
     readers.updateUnsafe({
       generation,
       state: stopped
@@ -2307,9 +2312,11 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       return;
     }
     if (inFlight !== undefined) return;
-    if (!force && !uncertain && !pressure && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
+    const urgent = force || uncertain || pressure || age.due();
+    if (!urgent && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
+    age.requested();
     inFlight = ++nextId;
-    send({ type: "check", id: inFlight, generation, journalSizeLimit: sizeLimit, force });
+    send({ type: "check", id: inFlight, generation, journalSizeLimit: sizeLimit, force: urgent });
   };
   const observe = Effect.gen(function* () {
     if (stopped || inTransaction()) return;
@@ -2391,13 +2398,15 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         });
       }
       publish();
-      if (!completed && state.generation !== generation) request(true);
+      // This reply predates a write, or frames came due while it was in flight.
+      if (!completed && (state.generation !== generation || age.due())) request(restartable());
     }
   });
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       stopped = true;
       closed = true;
+      age.waiting(false);
       fallbackReady = false;
       readers.onReaderReleased(() => {});
       await worker.terminate();
@@ -2405,7 +2414,9 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   );
   yield* query("PRAGMA wal_autocheckpoint = 0");
   worker.unref();
-  readers.onReaderReleased(() => request(true));
+  // Readers finish many times a second, and a checkpoint for each would restart the log every few
+  // frames. A release asks only when the log is due one, which a reader may have held back.
+  readers.onReaderReleased(() => request(restartable()));
   const wait = Effect.callback<void, SqlError.SqlError>((resume) => {
     const ready = () => {
       if (fallbackFailure !== undefined) {

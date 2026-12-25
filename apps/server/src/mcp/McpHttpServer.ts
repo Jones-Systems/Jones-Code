@@ -104,6 +104,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as FleetCheckpoint from "../jones/fleetCheckpoint/Checkpoint.ts";
 import { SettlementRestoreHandlersLive } from "../jones/mcp/settlementRestore/handlers.ts";
 import { SettlementRestoreToolkit } from "../jones/mcp/settlementRestore/tools.ts";
+import * as SettlementOrigins from "../jones/settlementOrigins/SettlementOrigins.ts";
 import * as SettlementRestore from "../jones/settlementRestore/SettlementRestore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as TaskContinuation from "../jones/taskContinuation/TaskContinuation.ts";
@@ -1856,7 +1857,7 @@ export const layerThreadSelfConfigurationToolkit = toolkitRegistration(
 export const layerThreadToolkit = servedToolkitRegistration(
   ThreadToolkit,
   ThreadHandlers.layer,
-).pipe(Layer.provide(ThreadMetadataReads.layer));
+).pipe(Layer.provide(ThreadMetadataReads.layer), Layer.provide(SettlementOrigins.layer));
 
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
