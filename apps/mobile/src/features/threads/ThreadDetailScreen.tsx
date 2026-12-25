@@ -169,7 +169,7 @@ import {
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { collectProviderUsageLimits } from "@t3tools/shared/usageLimits";
+import { collectProviderUsageLimits, type LimitPresentations } from "@t3tools/shared/usageLimits";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { StatusTone } from "../../components/StatusPill";
 import {
@@ -214,6 +214,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
@@ -490,6 +491,7 @@ const ANDROID_LONG_PRESS_MS = 400;
 const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
   Atom.withLabel("mobile-thread-run-stop:empty"),
 );
+const NO_PRESENTATIONS_ATOM = Atom.make<LimitPresentations>(new Map());
 const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
   Atom.withLabel("mobile-thread-timeline-sequence:empty"),
 );
@@ -1336,6 +1338,11 @@ function ThreadDetailBody(
   if (usageLimitsPanel !== null && usageLimitsPanel.key !== usageLimitsKey) {
     setUsageLimitsPanel(null);
   }
+  const limitsEverywhere = useAtomValue<LimitPresentations>(
+    usageLimitsPanel === null
+      ? NO_PRESENTATIONS_ATOM
+      : environmentPresentations.presentationsWithProvidersAtom,
+  );
   const usageLimitsReport =
     usageLimitsPanel !== null && usageLimitsPanel.key === usageLimitsKey
       ? collectProviderUsageLimits(
@@ -1344,6 +1351,7 @@ function ThreadDetailBody(
           props.serverConfig?.usageLimitSources ?? [],
           usageLimitsPanel.now,
           props.selectedThread.modelSelection.model,
+          limitsEverywhere,
         )
       : null;
   const showUsageLimits = (report: UsageLimitsReport | null) =>

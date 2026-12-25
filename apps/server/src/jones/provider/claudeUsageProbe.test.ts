@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -32,9 +33,11 @@ import {
 import { claudeResetCreditsToContract } from "../../provider/claudeResetCredits.ts";
 import { claudeUsageResponseToLimits } from "../../provider/claudeUsageLimits.ts";
 import { makeClaudeCompanionUsage } from "./claudeCompanionUsage.ts";
-import { makeClaudeResetClaims } from "./claudeResetClaims.ts";
+import { claudeResetAccount } from "./claudeResetAccount.ts";
 import { makeClaudeFullCapabilitiesProbe } from "./claudeUsageProbe.full.ts";
 import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
+import { makeResetClaims } from "./resetClaims.ts";
+import { showUnconfirmedResets } from "./unconfirmedResets.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
@@ -751,6 +754,8 @@ const makeResetAccount = Effect.fnUntraced(function* () {
     /** Claude's list still counts the resets that were used. */
     listIsOld: boolean;
     access: boolean;
+    /** What the last check of this account found, where that differs. */
+    status: Partial<ServerProvider>;
     claude: ResetAnswer;
     onList: Effect.Effect<void>;
     onClaim: Effect.Effect<void>;
@@ -763,6 +768,7 @@ const makeResetAccount = Effect.fnUntraced(function* () {
     listFails: false,
     listIsOld: false,
     access: true,
+    status: {},
     claude: "answers",
     onList: Effect.void,
     onClaim: Effect.void,
@@ -812,50 +818,63 @@ const makeResetAccount = Effect.fnUntraced(function* () {
     }).pipe(Effect.orDie),
   );
 
+  const checked = Effect.sync(() => {
+    const resetCredits = state.listFails ? undefined : claudeResetCreditsToContract(block(), 0);
+    return signedIn({
+      auth: { status: "authenticated", workspaceId: "org-1", email: "Person@example.com" },
+      usageLimits: {
+        checkedAt: measuredAt,
+        windows: [],
+        ...(resetCredits ? { resetCredits } : {}),
+      },
+      ...state.status,
+    });
+  });
   let ids = 0;
   /** Another computer signed in to the same account keeps its own state folder. */
   const startServer = Effect.fnUntraced(function* (stateFolder = "state") {
-    const claims = yield* Effect.sync(() =>
-      makeClaudeResetClaims(Effect.sync(() => `request-${++ids}`)),
-    );
-    const owner = {
-      configDir: directory,
-      accountConfigPath,
+    const claims = yield* makeResetClaims(Effect.sync(() => `request-${++ids}`));
+    const records = {
+      provider: "Claude" as const,
       stateDir: path.join(directory, stateFolder),
+      holder: "claudeAgent",
     };
     const use = (requested?: string) =>
       claims
         .use({
-          ...owner,
+          ...records,
+          account: claudeResetAccount({
+            configDir: directory,
+            accountConfigPath,
+            shown: checked,
+          }).pipe(
+            Effect.provideService(HttpClient.HttpClient, client),
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          ),
           usageAccess: Effect.suspend(() => state.onStart).pipe(
             Effect.andThen(Effect.sync(() => state.access)),
           ),
           requested,
-          getSnapshot: Effect.sync(() =>
-            signedIn({
-              auth: {
-                status: "authenticated",
-                workspaceId: "org-1",
-                email: "Person@example.com",
-              },
-              usageLimits: {
-                checkedAt: measuredAt,
-                windows: [],
-                resetCredits: { availableCount: usable().length, nextCreditId: state.next },
-              },
-            }),
-          ),
           refresh: () => Effect.suspend(() => state.onRefresh).pipe(Effect.as(true)),
         })
         .pipe(
-          Effect.provideService(HttpClient.HttpClient, client),
           Effect.provideService(HostProcess.Platform, "linux"),
           Effect.match({ onSuccess: String, onFailure: (error) => error.message }),
         );
-    const show = Effect.suspend(() =>
-      claims.show(owner, state.listFails ? undefined : claudeResetCreditsToContract(block(), 0)),
-    ).pipe(Effect.provideService(HostProcess.Platform, "linux"));
-    return Object.assign(use, { show });
+    const published = yield* showUnconfirmedResets(
+      {
+        resolveMaintenance: () => Effect.die("unused"),
+        getSnapshot: checked,
+        refresh: checked,
+        streamChanges: Stream.never,
+        applyUsageLimits: () => Effect.void,
+      },
+      claims,
+      records,
+    );
+    const show = Effect.map(published.getSnapshot, ({ usageLimits }) => usageLimits?.resetCredits);
+    return Object.assign(use, { show, changes: published.streamChanges });
   });
   return {
     state,
@@ -1145,7 +1164,7 @@ describe("using a Claude reset", () => {
 
         state.claude = "loses the answer";
         yield* use("session_a");
-        assert.isTrue((yield* use.show)?.unconfirmed);
+        assert.isDefined((yield* use.show)?.unconfirmed);
         state.claude = "used it already";
         assert.equal(yield* use("session_a"), "alreadyRedeemed");
         assert.isUndefined((yield* use.show)?.unconfirmed);
@@ -1157,34 +1176,26 @@ describe("using a Claude reset", () => {
     ),
   );
 
-  it.effect("keeps an unanswered reset while another kind is used", () =>
+  it.effect("uses no other kind while one is unconfirmed, until the person says so", () =>
     withAccount(
       Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
         const use = yield* startServer();
         state.claude = "loses the answer";
         yield* use("session_a");
         state.claude = "answers";
-        // Claude has one fewer 5-hour reset now, so the weekly one needn't wait.
-        assert.equal(yield* use("weekly_b"), "reset");
-        assert.equal(yield* use("session_c"), "reset");
-        assert.deepEqual(spent(), ["session_a", "weekly_b"]);
-        assert.deepEqual(requests, ["request-1", "request-2", "request-1"]);
-      }),
-    ),
-  );
+        for (const wait of ["1 second", "11 minutes", "30 days"] as const) {
+          yield* TestClock.adjust(wait);
+          const message = yield* use("weekly_b");
+          assert.include(message, "5-hour reset: Claude has not confirmed the one you used first");
+          assert.include(message, 'Pick "5-hour reset" to ask about that same one');
+          assert.include(message, 'If your limits show that it was not used, pick "I checked');
+        }
+        assert.deepEqual(spent(), ["session_a"]);
+        assert.deepEqual(requests, ["request-1"]);
 
-  it.effect("keeps an unanswered reset after ten minutes, too", () =>
-    withAccount(
-      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
-        const use = yield* startServer();
-        state.claude = "never gets it";
-        yield* use("session_a");
-        state.claude = "answers";
-        yield* TestClock.adjust("11 minutes");
-        assert.equal(yield* use("weekly_b"), "reset");
-        yield* use("session_c");
-        assert.deepEqual(spent(), ["weekly_b", "session_a"]);
-        assert.deepEqual(requests, ["request-1", "request-2", "request-1"]);
+        assert.equal(yield* use("after:request-1:weekly_b"), "reset");
+        assert.deepEqual(spent(), ["session_a", "weekly_b"]);
+        assert.isUndefined((yield* use.show)?.unconfirmed);
       }),
     ),
   );
@@ -1220,7 +1231,7 @@ describe("using a Claude reset", () => {
         state.claude = "answers";
         state.next = "weekly_b";
         yield* TestClock.adjust("30 days");
-        const refusal = "5-hour reset: Claude never confirmed the one you used first";
+        const refusal = "5-hour reset: Claude has not confirmed the one you used first";
         assert.include(yield* use(), refusal);
 
         // It stays that way once there is no such kind left to pick.
@@ -1228,7 +1239,11 @@ describe("using a Claude reset", () => {
         assert.include(yield* use(), refusal);
         assert.include(yield* use(), refusal);
         assert.deepEqual(requests, ["request-1"]);
-        assert.equal(yield* use("weekly_b"), "reset");
+        assert.deepEqual(
+          (yield* use.show)?.options?.map(({ creditId }) => creditId),
+          ["session_a", "after:request-1:weekly_b"],
+        );
+        assert.equal(yield* use("after:request-1:weekly_b"), "reset");
         assert.deepEqual(requests, ["request-1", "request-2"]);
       }),
     ),
@@ -1263,13 +1278,16 @@ describe("using a Claude reset", () => {
         yield* use("session_a");
 
         const shown = yield* use.show;
-        assert.isTrue(shown?.unconfirmed);
+        assert.deepEqual(shown?.unconfirmed, {
+          email: "person@example.com",
+          workspaceId: "org-1",
+        });
         assert.deepEqual(
           shown?.options?.map((option) => [option.creditId, option.label, option.availableCount]),
           [
-            ["session_a", "5-hour reset (not confirmed)", 2],
-            ["after:request-1", "5-hour reset: I checked, start a new one", 2],
-            ["weekly_b", "Weekly reset", 1],
+            ["session_a", "5-hour reset (not confirmed)", 1],
+            ["after:request-1:session_c", "5-hour reset: I checked, start a new one", 2],
+            ["after:request-1:weekly_b", "Weekly reset: I checked, start a new one", 1],
           ],
         );
 
@@ -1279,19 +1297,19 @@ describe("using a Claude reset", () => {
           ["has none left", "noCredit"],
         ] as const) {
           state.claude = refusal;
-          assert.include(yield* use("after:request-1"), answer);
+          assert.include(yield* use("after:request-1:session_c"), answer);
           assert.deepEqual(yield* use.show, shown);
         }
         state.claude = "answers";
         assert.include(yield* use("session_c"), "Claude still has not confirmed");
         assert.deepEqual(requests, ["request-1", "request-2", "request-3", "request-1"]);
 
-        const twoWindows = [use("after:request-1"), use("after:request-1")];
+        const twoWindows = [use("after:request-1:session_c"), use("after:request-1:session_c")];
         assert.deepEqual(yield* Effect.all(twoWindows, { concurrency: "unbounded" }), [
           "reset",
           "reset",
         ]);
-        assert.include(yield* use("after:request-1"), "That choice is out of date");
+        assert.include(yield* use("after:request-1:session_c"), "That choice is out of date");
         assert.deepEqual(spent(), ["session_a"]);
         assert.deepEqual(requests.slice(4), ["request-4"]);
         assert.isUndefined((yield* use.show)?.unconfirmed);
@@ -1299,7 +1317,23 @@ describe("using a Claude reset", () => {
     ),
   );
 
-  it.effect("shows which computer holds an unconfirmed reset, even without a list", () =>
+  it.effect("gives up only on the reset that the person checked", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, requests, spent, startServer }) {
+        const use = yield* startServer();
+        state.claude = "never gets it";
+        yield* use("session_a");
+        yield* use("after:request-1:weekly_b");
+        // Another window still shows the choices for the first one.
+        state.claude = "answers";
+        assert.include(yield* use("after:request-1:session_a"), "That choice is out of date");
+        assert.deepEqual(spent(), []);
+        assert.deepEqual(requests, ["request-1", "request-2"]);
+      }),
+    ),
+  );
+
+  it.effect("marks an unconfirmed reset, whatever the last check could read", () =>
     withAccount(
       Effect.fnUntraced(function* ({ state, startServer }) {
         const use = yield* startServer();
@@ -1308,17 +1342,84 @@ describe("using a Claude reset", () => {
         const message = yield* use("session_a");
         assert.include(message, "Another computer could use a second one");
         assert.notInclude(message, "can't be used twice");
-        assert.isUndefined((yield* another.show)?.unconfirmed);
+        const restarted = yield* startServer();
 
-        state.listFails = true;
-        assert.isUndefined(yield* another.show);
-        const shown = yield* use.show;
-        assert.isTrue(shown?.unconfirmed);
-        assert.equal(shown?.availableCount, 0);
+        const nothing = { usageLimits: undefined };
+        const person = { status: "authenticated", email: "person@example.com" } as const;
+        const statuses: ReadonlyArray<readonly [Partial<ServerProvider>, isMarked: boolean]> = [
+          [{}, true],
+          [nothing, true],
+          [{ ...nothing, auth: person }, true],
+          [{ ...nothing, auth: { status: "unknown" } }, true],
+          [{ ...nothing, auth: { status: "unauthenticated" } }, true],
+          [{ auth: { ...person, workspaceId: "org-2" } }, false],
+          [{ auth: { ...person, email: "colleague@example.com" } }, false],
+          [{ enabled: false }, false],
+        ];
+        for (const [status, isMarked] of statuses) {
+          state.status = status;
+          for (const server of [use, restarted]) {
+            const credits = yield* server.show;
+            assert.equal(credits?.unconfirmed?.workspaceId, isMarked ? "org-1" : undefined);
+            // Without a count of at least one, the screen offers no button to ask again.
+            if (isMarked) assert.isAtLeast(credits?.availableCount ?? 0, 1);
+          }
+          assert.isUndefined((yield* another.show)?.unconfirmed);
+        }
+
+        state.status = nothing;
         assert.deepEqual(
-          shown?.options?.map(({ creditId }) => creditId),
+          (yield* use.show)?.options?.map(({ creditId }) => creditId),
           ["session_a"],
         );
+      }),
+    ),
+  );
+
+  it.effect("marks a reset while Claude is still being asked about it", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, startServer }) {
+        const use = yield* startServer();
+        const [marked, cleared] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+        yield* use.changes.pipe(
+          Stream.runForEach(({ usageLimits }) =>
+            Deferred.succeed(usageLimits?.resetCredits?.unconfirmed ? marked : cleared, undefined),
+          ),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        // Claude answers only once every other computer could have heard of it.
+        state.onClaim = Deferred.await(marked).pipe(
+          Effect.andThen(Deferred.isDone(cleared)),
+          Effect.map((isCleared) => assert.isFalse(isCleared)),
+        );
+        assert.equal(yield* use("session_a"), "reset");
+        yield* Deferred.await(cleared);
+      }),
+    ),
+  );
+
+  it.effect("doesn't lose a reset that is used while the saved ones are first read", () =>
+    withAccount(
+      Effect.fnUntraced(function* ({ state, startServer }) {
+        yield* (yield* startServer())("session_a");
+        const fs = yield* FileSystem.FileSystem;
+        const [read, slow] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+        const use = yield* startServer().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: (file, encoding) =>
+              fs.readFileString(file, encoding).pipe(
+                Effect.tap(() => Deferred.succeed(read, undefined)),
+                Effect.tap(() => Deferred.await(slow)),
+              ),
+          }),
+        );
+        const showing = yield* use.show.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(read);
+        state.claude = "loses the answer";
+        yield* use("weekly_b");
+        yield* Deferred.succeed(slow, undefined);
+        assert.isDefined((yield* Fiber.join(showing))?.unconfirmed);
       }),
     ),
   );
@@ -1328,15 +1429,18 @@ describe("using a Claude reset", () => {
       Effect.fnUntraced(function* ({ state, spent, startServer }) {
         const use = yield* startServer();
         const today = yield* Clock.currentTimeMillis;
-        yield* TestClock.setTime(today + 90 * 86_400_000);
+        const inThreeMonths = today + 90 * 86_400_000;
+        yield* TestClock.setTime(inThreeMonths);
         assert.equal(yield* use("session_a"), "reset");
+        yield* TestClock.setTime(today);
+        assert.include(yield* use("session_c"), "the last one you used went through");
+        assert.equal(yield* use("session_c"), "reset");
+
+        yield* TestClock.setTime(inThreeMonths);
         state.claude = "never gets it";
         yield* use("weekly_b");
         yield* TestClock.setTime(today);
-
         state.claude = "answers";
-        assert.include(yield* use("session_c"), "the last one you used went through");
-        assert.equal(yield* use("session_c"), "reset");
         assert.include(yield* use("weekly_b"), "the one you started earlier went through");
         assert.deepEqual(spent(), ["session_a", "session_c", "weekly_b"]);
       }),
