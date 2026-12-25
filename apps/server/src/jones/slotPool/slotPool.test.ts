@@ -19,6 +19,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -28,8 +29,12 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import type {
+  McpInvocationScope,
+  McpThreadInvocationScope,
+} from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -42,6 +47,8 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as HostStartAdmissionBroker from "../hostAdmission/HostStartAdmissionBroker.ts";
+import { delegateLaunchKey, make as makeIntentStore } from "../remoteDelegation/IntentStore.ts";
+import { makeOriginLookup } from "../remoteDelegation/OriginLookup.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import { allowsServerSlotPoolRefill, slotPoolLaunchCommandId } from "./refillAuthorization.ts";
 import {
@@ -543,6 +550,7 @@ const makeRemotePool = () => {
     launchesAs: Partial<OrchestrationV2Subagent> | undefined;
     leaf: Partial<OrchestrationV2Subagent> | undefined;
     refusal: OrchestratorMcpFailure | undefined;
+    parentReadable: boolean;
     lookup: RemoteLookup;
     runStatus: Effect.Effect<"running" | null>;
     waitsFor: "admission" | "reconciliation";
@@ -550,6 +558,7 @@ const makeRemotePool = () => {
     launchesAs: undefined,
     leaf: undefined,
     refusal: undefined,
+    parentReadable: true,
     lookup: {
       outcome: "unknown",
       localTask: null,
@@ -591,12 +600,17 @@ const makeRemotePool = () => {
           Layer.mergeAll(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThreadRecords: () =>
-                Effect.sync(
-                  () =>
-                    ({
-                      thread: { id: PARENT_THREAD_ID },
-                      subagents: state.leaf === undefined ? [] : [savedTask()],
-                    }) as never,
+                Effect.suspend(() =>
+                  state.parentReadable
+                    ? Effect.succeed({
+                        thread: { id: PARENT_THREAD_ID },
+                        subagents: state.leaf === undefined ? [] : [savedTask()],
+                      } as never)
+                    : Effect.fail(
+                        new ProjectionStore.ProjectionStoreThreadNotFoundError({
+                          threadId: PARENT_THREAD_ID,
+                        }),
+                      ),
                 ),
             }),
             Layer.mock(RemoteDelegation.RemoteDelegation)({
@@ -1459,6 +1473,105 @@ describe("Server-Side Slot Pool", () => {
       }).pipe(Effect.provide(serviceLayer));
     });
 
+    it.effect("doesn't pause the pool for others that the same round settles", () => {
+      let back = false;
+      const { wakes, serviceLayer } = makeTestHarness({
+        // Finding out takes a while, and longer for each slot.
+        onInspect: (_pool, slot) =>
+          Effect.sleep(`${slot.slotIndex} seconds`).pipe(
+            Effect.map(() =>
+              back && slot.slotIndex > 0 ? confirmedLive(slot) : unconfirmed(slot),
+            ),
+          ),
+      });
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "one-away" as SlotPoolId;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 3,
+          ceilingC: 3,
+          maxUnknown: 2,
+          template: { task: "Work" },
+        });
+        const recovering = yield* pools.recoverPools().pipe(Effect.forkChild);
+        yield* TestClock.adjust("3 seconds");
+        yield* Fiber.join(recovering);
+        back = true;
+        yield* TestClock.adjust("35 seconds");
+        expect(yield* pools.getPoolStatus(makeCallerScope(), { poolId })).toMatchObject({
+          state: "active",
+          counts: { unknown: 1, live: 2 },
+        });
+        expect(wakes).toEqual([]);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    // The one slot message is about one leaf; the others may still be running.
+    it.effect("is released on its own", () => {
+      const { launches, wakes, serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "release-one" as SlotPoolId;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 2,
+          ceilingC: 2,
+          maxUnknown: 3,
+          template: { task: "Work" },
+        });
+        for (const slotIndex of [0, 1]) {
+          yield* pools.onSlotUnknown({ poolId, slotIndex, generation: 1, error: "Lost." });
+        }
+        yield* TestClock.adjust("1 hour");
+        const release = (slotIndex: number, releaseQuarantined = true) =>
+          pools
+            .setTarget(makeCallerScope(), { poolId, slotIndex, releaseQuarantined })
+            .pipe(Effect.result);
+        expect((yield* release(1, false))._tag).toBe("Failure");
+        expect(launches).toHaveLength(2);
+        expect((yield* release(1))._tag).toBe("Success");
+        const { slots } = yield* pools.getPoolStatus(makeCallerScope(), { poolId });
+        expect(slots.map(({ state, generation }) => `${state} ${generation}`)).toEqual([
+          "QUARANTINED 1",
+          "LIVE 2",
+        ]);
+        expect(launches).toHaveLength(3);
+        // Asking again must not say that it freed something.
+        for (const slotIndex of [1, 9]) {
+          expect(yield* release(slotIndex)).toMatchObject({
+            _tag: "Failure",
+            failure: { message: expect.stringContaining("nothing was freed") },
+          });
+        }
+        expect(wakes.filter(({ kind }) => kind === "slot_quarantined")).toHaveLength(2);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect("lets a draining pool finish only once every slot is released", () => {
+      const { serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "drain-released" as SlotPoolId;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 2,
+          ceilingC: 2,
+          maxUnknown: 3,
+          template: { task: "Work" },
+        });
+        for (const slotIndex of [0, 1]) {
+          yield* pools.onSlotUnknown({ poolId, slotIndex, generation: 1, error: "Lost." });
+        }
+        yield* pools.drainPool(makeCallerScope(), { poolId });
+        yield* TestClock.adjust("1 hour");
+        const release = (slotIndex: number) =>
+          pools.setTarget(makeCallerScope(), { poolId, slotIndex, releaseQuarantined: true });
+        expect((yield* release(0)).state).toBe("draining");
+        expect((yield* release(1)).state).toBe("drained");
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
     it.effect("is unknown when its launch was accepted but its saved task can't be read", () => {
       const { serviceLayer } = makeTestHarness({
         onReadEnding: () => ({ kind: "unconfirmed", error: "Unreadable.", lastEvidenceAt: null }),
@@ -1513,6 +1626,176 @@ describe("Server-Side Slot Pool", () => {
       expect(status.counts).toMatchObject({ completed: 1, live: 1 });
       expect(launches).toHaveLength(2);
     }).pipe(Effect.provide(serviceLayer));
+  });
+
+  it.effect("keeps a leaf, and fills the other slots, when the caller hangs up halfway", () => {
+    const launching = Deferred.makeUnsafe<void>();
+    const launched = Deferred.makeUnsafe<void>();
+    const { launches, serviceLayer } = makeTestHarness({
+      whileLaunching: Deferred.succeed(launching, undefined).pipe(
+        Effect.andThen(Deferred.await(launched)),
+      ),
+    });
+    return Effect.gen(function* () {
+      const pools = yield* SlotPoolService.SlotPoolService;
+      const poolId = "hung-up" as SlotPoolId;
+      const creating = yield* pools
+        .createPool(makeCallerScope(), {
+          poolId,
+          targetN: 2,
+          ceilingC: 2,
+          template: { task: "Work" },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(launching);
+      const hangingUp = yield* Fiber.interrupt(creating).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(launched, undefined);
+      yield* Fiber.join(hangingUp);
+      const status = pools.getPoolStatus(makeCallerScope(), { poolId });
+      expect((yield* status).slots[0]).toMatchObject({
+        state: "LIVE",
+        taskId: "task-hung-up-s0-g1",
+      });
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* status).counts).toMatchObject({ live: 2, launching: 0 });
+      expect(launches).toHaveLength(2);
+
+      yield* pools.handleDomainEvent(
+        taskUpdated({
+          id: "task-hung-up-s0-g1",
+          origin: "app_owned",
+          status: "completed",
+          result: "Done.",
+        } as never),
+      );
+      expect((yield* status).counts).toMatchObject({ completed: 1, live: 2 });
+    }).pipe(Effect.provide(serviceLayer));
+  });
+
+  it.effect("fills a saved pool when its first call was cut off and is sent again", () => {
+    const { launches, serviceLayer } = makeTestHarness();
+    return Effect.gen(function* () {
+      const pools = yield* SlotPoolService.SlotPoolService;
+      const store = yield* SlotPoolStore.SlotPoolStore;
+      const poolId = "sent-again" as SlotPoolId;
+      yield* store.createPool({
+        poolId,
+        parentThreadId: PARENT_THREAD_ID,
+        parentRunId: PARENT_RUN_ID,
+        parentNodeId: PARENT_NODE_ID,
+        parentProviderInstanceId: PROVIDER_INSTANCE_ID,
+        parentProviderSessionId: "session-1",
+        parentEnvironmentId: ENVIRONMENT_ID,
+        createClientRequestId: "again",
+        targetN: 2,
+        ceilingC: 2,
+        maxUnknown: 2,
+        circuitBreakerThreshold: 3,
+        storedTemplate: { template: { task: "Work" } },
+        now: FIXED_ISO,
+      });
+      const again = pools.createPool(makeCallerScope(), {
+        clientRequestId: "again",
+        targetN: 2,
+        template: { task: "Work" },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        expect(yield* again).toMatchObject({ poolId, counts: { live: 2 } });
+      }
+      expect(launches).toHaveLength(2);
+    }).pipe(Effect.provide(serviceLayer));
+  });
+
+  describe("when a save fails", () => {
+    const failSaves = (of: string) =>
+      SqlClient.SqlClient.pipe(
+        Effect.flatMap(
+          (sql) => sql`CREATE TRIGGER fail_saves BEFORE UPDATE ON jones_slot_pool_slots
+            WHEN NEW.state = ${sql.literal(`'${of}'`)}
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+        ),
+      );
+    const savesWork = SqlClient.SqlClient.pipe(
+      Effect.flatMap((sql) => sql`DROP TRIGGER fail_saves`),
+    );
+    const open = (poolId: SlotPoolId) =>
+      Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 1,
+          ceilingC: 1,
+          maxUnknown: 2,
+          template: { task: "Work" },
+        });
+        return {
+          pools,
+          status: pools.getPoolStatus(makeCallerScope(), { poolId }),
+        };
+      });
+
+    it.effect("looks again for a leaf whose ending could not be saved", () => {
+      const { launches, serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) => ({
+          kind: "terminal",
+          taskId: slot.taskId,
+          childThreadId: slot.childThreadId,
+          childRunId: slot.childRunId,
+          status: "completed",
+          error: null,
+          lastEvidenceAt: FIXED_ISO,
+        }),
+      });
+      return Effect.gen(function* () {
+        const poolId = "unsaved-ending" as SlotPoolId;
+        const { pools, status } = yield* open(poolId);
+        yield* failSaves("EMPTY");
+        yield* pools.onSlotTaskTerminal({
+          poolId,
+          slotIndex: 0,
+          generation: 1,
+          status: "completed",
+        });
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* status).counts).toMatchObject({ completed: 0, live: 1 });
+        yield* savesWork;
+        yield* TestClock.adjust("2 minutes");
+        expect((yield* status).counts).toMatchObject({ completed: 1, live: 1 });
+        expect(launches).toHaveLength(2);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect("still fences, and tells, a leaf that could not be marked unknown", () => {
+      const { wakes, serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const poolId = "unsaved-unknown" as SlotPoolId;
+        const { pools, status } = yield* open(poolId);
+        yield* failSaves("UNKNOWN");
+        yield* pools.onSlotUnknown({ poolId, slotIndex: 0, generation: 1, error: "Lost." });
+        yield* savesWork;
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* status).counts).toMatchObject({ unknown: 1, live: 0 });
+        expect(wakes.map(({ kind }) => kind)).toEqual(["slot_unknown"]);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect("hands a leaf to a person once it can be saved", () => {
+      const { wakes, serviceLayer } = makeTestHarness();
+      return Effect.gen(function* () {
+        const poolId = "unsaved-quarantine" as SlotPoolId;
+        const { pools, status } = yield* open(poolId);
+        yield* pools.onSlotUnknown({ poolId, slotIndex: 0, generation: 1, error: "Lost." });
+        yield* failSaves("QUARANTINED");
+        yield* TestClock.adjust("1 hour");
+        expect((yield* status).counts).toMatchObject({ unknown: 1, quarantined: 0 });
+        yield* savesWork;
+        yield* TestClock.adjust("5 minutes");
+        expect((yield* status).counts).toMatchObject({ unknown: 0, quarantined: 1 });
+        expect(wakes.at(-1)?.kind).toBe("slot_quarantined");
+      }).pipe(Effect.provide(serviceLayer));
+    });
   });
 
   it.effect("pauses, and says why, when every launch is refused", () => {
@@ -1570,6 +1853,87 @@ describe("Server-Side Slot Pool", () => {
           yield* pool.leafChanges(failed(true));
           expect(pool.requests).toHaveLength(2);
           expect((yield* pool.slot).generation).toBe(2);
+        }).pipe(Effect.provide(pool.layer));
+      },
+    );
+
+    // The follower gave up: "failed repeatedly, so it may still run there".
+    it.effect("keep their slot when they failed here but may still run there", () => {
+      const pool = makeRemotePool();
+      const failed = {
+        status: "failed" as const,
+        result: "Following the thread failed repeatedly, so it may still run there.",
+        remoteChild: pool.running.remoteChild,
+      };
+      return Effect.gen(function* () {
+        yield* pool.open;
+        yield* pool.leafChanges(failed);
+        pool.state.lookup = {
+          ...pool.state.lookup,
+          localTask: { taskId: pool.taskId, terminalStatus: "failed" },
+        };
+        yield* TestClock.adjust("10 minutes");
+        expect(yield* pool.slot).toMatchObject({ state: "UNKNOWN", generation: 1 });
+        expect(pool.requests).toHaveLength(1);
+        // Cancelling the task stops it there.
+        yield* pool.leafChanges({
+          ...failed,
+          remoteChild: { ...failed.remoteChild, stoppedThere: true },
+        });
+        expect((yield* pool.slot).generation).toBe(2);
+      }).pipe(Effect.provide(pool.layer));
+    });
+
+    it.effect("free their slot at once when that computer refused to start them", () => {
+      const pool = makeRemotePool();
+      return Effect.gen(function* () {
+        yield* pool.open;
+        yield* pool.leafChanges({ status: "failed", result: "Remote admission denied." });
+        expect((yield* pool.slot).generation).toBe(2);
+        expect(pool.wakes.map(({ kind }) => kind)).toEqual(["slot_failed"]);
+      }).pipe(Effect.provide(pool.layer));
+    });
+
+    // Three. The request is saved before anything is sent, so without one nothing was.
+    it.effect("free their slot at once when that computer was asleep at the launch", () => {
+      const pool = makeRemotePool();
+      return Effect.gen(function* () {
+        pool.state.refusal = new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "Laptop can't be reached.",
+        });
+        pool.state.lookup = { ...pool.state.lookup, launchSaved: false };
+        yield* pool.open;
+        expect(yield* pool.status).toMatchObject({
+          counts: { failed: 1, vacant: 1 },
+          slots: [{ lastError: "Laptop can't be reached." }],
+        });
+        pool.state.refusal = undefined;
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* pool.slot).toMatchObject({ state: "LAUNCHING", generation: 2 });
+      }).pipe(Effect.provide(pool.layer));
+    });
+
+    it.effect.each([
+      { parentReadable: true, state: "EMPTY" },
+      { parentReadable: false, state: "UNKNOWN" },
+    ] as const)(
+      "are $state when a look finds no saved launch and the parent's tasks readable: $parentReadable",
+      ({ parentReadable, state }) => {
+        const pool = makeRemotePool();
+        return Effect.gen(function* () {
+          const pools = yield* SlotPoolService.SlotPoolService;
+          pool.state.refusal = new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Timed out.",
+          });
+          yield* pool.open;
+          expect((yield* pool.slot).state).toBe("UNKNOWN");
+          yield* pools.drainPool(makeCallerScope(), { poolId: REMOTE_POOL_ID });
+          pool.state.lookup = { ...pool.state.lookup, launchSaved: false };
+          pool.state.parentReadable = parentReadable;
+          yield* TestClock.adjust("30 seconds");
+          expect((yield* pool.slot).state).toBe(state);
         }).pipe(Effect.provide(pool.layer));
       },
     );
@@ -1683,7 +2047,8 @@ describe("Server-Side Slot Pool", () => {
         });
         expect(pool.wakes.map(({ kind }) => kind)).toEqual(["slot_unknown", "slot_quarantined"]);
         const looks = pool.lookups.length;
-        expect(looks).toBe(8);
+        // One at the launch, then eight looks.
+        expect(looks).toBe(9);
         yield* TestClock.adjust("1 day");
         expect(pool.lookups).toHaveLength(looks);
 
@@ -1733,13 +2098,16 @@ describe("Server-Side Slot Pool", () => {
     });
 
     it.effect.each([
-      { code: "parent_not_active", taskId: undefined, state: "EMPTY" },
-      { code: "provider_unavailable", taskId: undefined, state: "EMPTY" },
-      { code: "orchestration_error", taskId: undefined, state: "UNKNOWN" },
-      { code: "invalid_request", taskId: "task-remote-1", state: "UNKNOWN" },
+      { code: "parent_not_active", saved: false, taskId: undefined, state: "EMPTY" },
+      { code: "provider_unavailable", saved: false, taskId: undefined, state: "EMPTY" },
+      { code: "orchestration_error", saved: undefined, taskId: undefined, state: "UNKNOWN" },
+      { code: "invalid_request", saved: undefined, taskId: "task-remote-1", state: "UNKNOWN" },
     ] as const)("read a launch refused with $code (task $taskId) as $state", (refused) => {
       const pool = makeRemotePool();
       return Effect.gen(function* () {
+        if (refused.saved === false) {
+          pool.state.lookup = { ...pool.state.lookup, launchSaved: false };
+        }
         pool.state.refusal = new OrchestratorMcpFailure({
           code: refused.code,
           message: "Refused.",
@@ -1761,6 +2129,92 @@ describe("Server-Side Slot Pool", () => {
         });
       }).pipe(Effect.provide(pool.layer));
     });
+  });
+
+  describe("what the lookup knows about a linked launch", () => {
+    const scope = makeCallerScope() as McpThreadInvocationScope;
+    const input = { environmentId: REMOTE_ENVIRONMENT_ID, clientRequestId: "launch-1" };
+    const commandId = CommandId.make("command:launch-1");
+    const taskId = IdAllocator.derive.delegatedTaskNode({ commandId });
+    const lookupWith = (
+      store: Pick<Effect.Success<typeof makeIntentStore>, "lookupSnapshot">,
+      task?: unknown,
+    ) =>
+      makeOriginLookup(
+        store,
+        () => Effect.succeedNone,
+        () => Effect.succeed({ subagents: task === undefined ? [] : [task] } as never),
+        { call: () => Effect.die("This must not ask the other computer.") },
+      ).lookup(scope, input);
+
+    it.effect("says that none was saved only when the table was read", () =>
+      Effect.gen(function* () {
+        const store = yield* makeIntentStore;
+        expect(yield* lookupWith(store)).toMatchObject({ outcome: "unknown", launchSaved: false });
+        const sql = yield* SqlClient.SqlClient;
+        const launchKey = delegateLaunchKey(PARENT_THREAD_ID, input.clientRequestId);
+        // A row it can't use still means that something may have been sent.
+        yield* sql`INSERT INTO jones_remote_delegation_intents
+          (command_id, request_json, envelope_json, status, created_at)
+          VALUES (${commandId}, '{}', json_object(
+            'request', json_object('parentThreadId', ${PARENT_THREAD_ID}),
+            'launch', json_object('clientRequestId', ${launchKey})
+          ), 'pending', ${FIXED_ISO})`;
+        expect(yield* lookupWith(store)).not.toHaveProperty("launchSaved");
+        yield* sql`DROP TABLE jones_remote_delegation_intents`;
+        expect(yield* lookupWith(store)).not.toHaveProperty("launchSaved");
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    );
+
+    it.effect.each([
+      { stoppedThere: undefined, stopDuty: "unknown" },
+      { stoppedThere: false, stopDuty: "owed" },
+      { stoppedThere: true, stopDuty: "none" },
+    ] as const)(
+      "is $stopDuty about the stop of a failed task that reads stoppedThere: $stoppedThere",
+      ({ stoppedThere, stopDuty }) => {
+        const child = { threadId: ThreadId.make("remote"), runId: RunId.make("remote-run") };
+        const from = { environmentId: ENVIRONMENT_ID, threadId: PARENT_THREAD_ID };
+        const intent = {
+          commandId,
+          taskId,
+          status: "recorded",
+          launchStarted: true,
+          launched: null,
+          envelope: {
+            environmentId: REMOTE_ENVIRONMENT_ID,
+            scope: { environmentId: ENVIRONMENT_ID, thread: scope.thread },
+            launch: { delegatedFrom: from },
+            request: {
+              type: "delegated_task.remote.request",
+              commandId,
+              driver: "remote",
+              parentRunId: PARENT_RUN_ID,
+              parentNodeId: PARENT_NODE_ID,
+            },
+          },
+        };
+        const task = {
+          id: taskId,
+          threadId: PARENT_THREAD_ID,
+          runId: PARENT_RUN_ID,
+          parentNodeId: PARENT_NODE_ID,
+          driver: "remote",
+          origin: "app_owned",
+          childThreadId: null,
+          status: "failed",
+          result: "It may still run there.",
+          remoteChild: { ...child, environmentId: REMOTE_ENVIRONMENT_ID, stoppedThere },
+        };
+        return Effect.gen(function* () {
+          const found = yield* lookupWith(
+            { lookupSnapshot: (_parent, _key, inspect) => inspect([intent as never]) as never },
+            task,
+          );
+          expect(found).toMatchObject({ localTask: { terminalStatus: "failed" }, stopDuty });
+        });
+      },
+    );
   });
 
   describe("messages to the parent", () => {
@@ -1789,6 +2243,72 @@ describe("Server-Side Slot Pool", () => {
         yield* pools.recoverPools();
         expect(wakes).toHaveLength(2);
         expect(wakes[1]).toEqual(wakes[0]);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect("are repeated every hour while the pool still waits for someone", () => {
+      let busy = true;
+      const { wakes, serviceLayer } = makeTestHarness({
+        onWake: () => Effect.suspend(() => (busy ? Effect.fail(notSent) : Effect.void)),
+      });
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "still-paused" as SlotPoolId;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 1,
+          ceilingC: 1,
+          circuitBreakerThreshold: 1,
+          template: { task: "Work" },
+        });
+        yield* pools.onSlotTaskTerminal({ poolId, slotIndex: 0, generation: 1, status: "failed" });
+        yield* TestClock.adjust("8 hours");
+        busy = false;
+        yield* TestClock.adjust("1 hour");
+        expect(wakes.map(({ kind }) => kind)).toEqual(["breaker_tripped"]);
+        yield* TestClock.adjust("1 day");
+        expect(wakes).toHaveLength(1);
+      }).pipe(Effect.provide(serviceLayer));
+    });
+
+    it.effect("tell apart two times that the same leaf went missing", () => {
+      let away = true;
+      const { wakes, serviceLayer } = makeTestHarness({
+        onInspect: (_pool, slot) => (away ? unconfirmed(slot) : confirmedLive(slot)),
+      });
+      return Effect.gen(function* () {
+        const pools = yield* SlotPoolService.SlotPoolService;
+        const poolId = "missing-twice" as SlotPoolId;
+        yield* pools.createPool(makeCallerScope(), {
+          poolId,
+          targetN: 1,
+          ceilingC: 1,
+          maxUnknown: 2,
+          template: { task: "Work" },
+        });
+        const goMissing = Effect.gen(function* () {
+          away = true;
+          yield* pools.onSlotUnknown({ poolId, slotIndex: 0, generation: 1, error: "Lost." });
+          yield* TestClock.adjust("1 hour");
+          // A restart says it again, under the same ID.
+          yield* pools.recoverPools();
+          yield* TestClock.adjust("1 hour");
+          yield* pools.recoverPools();
+        });
+        yield* goMissing;
+        away = false;
+        yield* pools.recoverPools();
+        yield* goMissing;
+        const quarantined = wakes.flatMap((event) =>
+          event.kind === "slot_quarantined" ? [event.since] : [],
+        );
+        const [first, , , second] = quarantined;
+        expect(quarantined).toEqual([first, first, first, second, second, second]);
+        expect(second).not.toBe(first);
+        const unknown = wakes.flatMap((event) =>
+          event.kind === "slot_unknown" ? [event.since] : [],
+        );
+        expect(new Set(unknown).size).toBe(2);
       }).pipe(Effect.provide(serviceLayer));
     });
 
@@ -1872,7 +2392,10 @@ describe("Server-Side Slot Pool", () => {
             Effect.as("sent"),
             Effect.orElseSucceed(() => "not sent"),
           );
-        expect(yield* send).toBe("not sent");
+        // However often it's refused, the next try still has an ID of its own.
+        for (let refusals = 0; refusals < 7; refusals += 1) {
+          expect(yield* send).toBe("not sent");
+        }
         next = "fails";
         expect(yield* send).toBe("not sent");
         next = "accepts, but the answer is lost";
@@ -1880,7 +2403,7 @@ describe("Server-Side Slot Pool", () => {
         next = "accepts";
         expect(yield* send).toBe("sent");
         expect(yield* send).toBe("sent");
-        expect(delivered).toEqual(["server:slot-pool-wake:breaker:told:trip:1:retry:1"]);
+        expect(delivered).toEqual(["server:slot-pool-wake:breaker:told:trip:1:retry:7"]);
       }).pipe(Effect.provide(layer));
     });
   });

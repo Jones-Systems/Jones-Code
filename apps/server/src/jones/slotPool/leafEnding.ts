@@ -6,7 +6,7 @@ import type { SlotLeafEnding } from "./SlotPoolPorts.ts";
  * Whether a leaf has really ended, from its task here. Everything that frees a slot asks this.
  *
  * A task on a linked computer can finish here first: it reads failed or cancelled while the agent
- * there still has to be stopped. Until that computer confirms the stop, the leaf may be running.
+ * there may still be running. Until that computer confirms that it stopped, the leaf hasn't ended.
  */
 export function leafEnding(
   task: Pick<
@@ -25,9 +25,13 @@ export function leafEnding(
     return { kind: "open" };
   const isRemote = task.remoteChild !== undefined || task.driver === "remote";
   const cutShort = status === "cancelled" || status === "interrupted";
-  const owesStop = task.remoteChild?.stoppedThere === false || (isRemote && cutShort);
+  const mayStillRun =
+    task.remoteChild?.stoppedThere === false ||
+    (isRemote && cutShort) ||
+    // Without a thread there, the launch itself was refused.
+    (task.remoteChild !== undefined && status === "failed");
   const lastEvidenceAt = latestIsoTimestamp([task.completedAt, task.updatedAt, task.startedAt]);
-  if (owesStop && !stopConfirmed) {
+  if (mayStillRun && !stopConfirmed) {
     return {
       kind: "unconfirmed",
       error: "The agent's task ended here, but its computer has not confirmed that it stopped.",

@@ -72,19 +72,8 @@ const errorMessage = (error: unknown): string => {
   return String(error);
 };
 
-/** Refusals the linked delegation gives before it records a task, so nothing was launched. */
-const REFUSED_BEFORE_LAUNCH: ReadonlySet<OrchestratorMcpFailure["code"]> = new Set([
-  "invalid_request",
-  "runtime_mode_escalation_denied",
-  "interaction_mode_escalation_denied",
-  "parent_not_active",
-  "target_required",
-  "provider_unavailable",
-  "thread_not_found",
-]);
-
-/** How often a message to the parent may be rejected before it counts as undeliverable. */
-const MAX_WAKE_REJECTIONS = 5;
+/** Each try adds at most one rejection, so this only ends a loop that should never happen. */
+const MAX_WAKE_REJECTIONS = 1_000;
 
 /** The pool acts as its parent thread, under its own request names. */
 const delegationScope = (pool: SlotPoolRecord) =>
@@ -428,8 +417,10 @@ const makeLauncher = Effect.gen(function* () {
           error: "Remote delegation is unavailable in this server environment.",
         };
       }
-      const result = yield* remoteDelegationOption.value
-        .delegate(yield* delegationScope(pool), {
+      const remoteDelegation = remoteDelegationOption.value;
+      const scope = yield* delegationScope(pool);
+      const result = yield* remoteDelegation
+        .delegate(scope, {
           ...template,
           task: request.prompt,
           ...(title === undefined ? {} : { title }),
@@ -440,8 +431,13 @@ const makeLauncher = Effect.gen(function* () {
       if (result._tag === "Failure") {
         const err = result.failure;
         const taskId = err.delegationLookup?.taskId;
-        if (taskId === undefined && REFUSED_BEFORE_LAUNCH.has(err.code)) {
-          return { kind: "failed", error: err.message };
+        if (taskId === undefined) {
+          const found = yield* remoteDelegation.lookup(scope, {
+            environmentId: resolved.environmentId,
+            clientRequestId: request.clientRequestId,
+          });
+          // Refused, or that computer is asleep: nothing was saved, so nothing was sent.
+          if (found.launchSaved === false) return { kind: "failed", error: err.message };
         }
         // Ambiguous remote launch failure (timeout/transport) fences only this slot.
         return { kind: "unknown", taskId, error: err.message, lastEvidenceAt: null };
@@ -573,6 +569,7 @@ const makeLauncher = Effect.gen(function* () {
           })
         : undefined;
     let taskId = slot.taskId;
+    let launchSaved = true;
     if (taskId === null && resolved?.kind === "local") {
       const commandId = slotPoolLaunchCommandId({
         parentThreadId: pool.parentThreadId,
@@ -587,6 +584,7 @@ const makeLauncher = Effect.gen(function* () {
       if (found.localTask === null && found.outcome === "known_no_effect")
         return neverStarted(slot);
       taskId = found.localTask?.taskId ?? null;
+      launchSaved = found.launchSaved !== false;
     }
 
     const parentResult = yield* projections
@@ -609,8 +607,10 @@ const makeLauncher = Effect.gen(function* () {
         : parentResult.success.subagents.find((candidate) => candidate.id === taskId);
 
     if (task === undefined) {
-      // A launch here saves its task in the same step, so without one it never started.
-      if (slot.taskId === null && resolved?.kind === "local") return neverStarted(slot);
+      // A launch here saves its task in the same step, and one on a linked computer is saved before
+      // it is sent. The parent's other tasks were read just now, so nothing was cleaned up either.
+      if (slot.taskId === null && (resolved?.kind === "local" || !launchSaved))
+        return neverStarted(slot);
       return {
         kind: "unknown",
         taskId: slot.taskId,
@@ -832,7 +832,7 @@ const wakeMessageForEvent = (
       };
     case "slot_unknown":
       return {
-        key: `unknown:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`,
+        key: `unknown:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} fenced as UNKNOWN`,
         text: `Slot pool "${event.poolId}" fenced slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}) as UNKNOWN without blocking remaining slots: ${event.error}. Inspect pool_status({ poolId: "${event.poolId}" }).`,
         outcome: "updated",
@@ -841,9 +841,9 @@ const wakeMessageForEvent = (
       };
     case "slot_quarantined":
       return {
-        key: `quarantined:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`,
+        key: `quarantined:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} needs you to check it`,
-        text: `Slot pool "${event.poolId}" can't find out what became of the leaf in slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}): ${event.error} The slot is now QUARANTINED and stays taken, because that leaf may still be running. Check it, stop it if needed, then free the slot with pool_set_target({ poolId: "${event.poolId}", releaseQuarantined: true }).`,
+        text: `Slot pool "${event.poolId}" can't find out what became of the leaf in slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}): ${event.error} The slot is now QUARANTINED and stays taken, because that leaf may still be running. Check it, stop it if needed, then free the slot with pool_set_target({ poolId: "${event.poolId}", releaseQuarantined: true, slotIndex: ${event.slotIndex} }).`,
         outcome: "failed",
         taskId: event.taskId,
         childThreadId: event.childThreadId,

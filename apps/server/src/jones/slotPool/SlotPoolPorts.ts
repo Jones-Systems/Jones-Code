@@ -177,6 +177,8 @@ export type SlotPoolWakeEvent =
       readonly taskId: NodeId | null;
       readonly childThreadId: ThreadId | null;
       readonly error: string;
+      /** When the slot got into this state. One leaf can get there more than once. */
+      readonly since: IsoDateTime;
     }
   | {
       readonly kind: "pool_drained";

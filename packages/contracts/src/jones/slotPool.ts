@@ -163,7 +163,12 @@ export const OrchestratorMcpPoolSetTargetInput = Schema.Struct({
   releaseQuarantined: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Free QUARANTINED slots, whose leaves nobody could confirm. First check that those leaves have stopped. On its own, this also works while the pool drains.",
+        "Free QUARANTINED slots, whose leaves nobody could confirm. First check that those leaves have stopped. Pass slotIndex to free one slot; without it, this frees every QUARANTINED slot. On its own, this also works while the pool drains.",
+    }),
+  ),
+  slotIndex: Schema.optional(
+    NonNegativeInt.annotate({
+      description: "With releaseQuarantined: the only slot to free.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

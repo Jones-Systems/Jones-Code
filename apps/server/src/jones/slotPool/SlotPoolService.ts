@@ -29,6 +29,7 @@ import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Random from "effect/Random";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import { type McpInvocationScope, requireThreadScope } from "../../mcp/McpInvocationContext.ts";
 import * as HostStartAdmissionBroker from "../hostAdmission/HostStartAdmissionBroker.ts";
@@ -83,6 +84,9 @@ const WAKE_RETRY_DELAYS = [
   "2 minutes",
   "5 minutes",
 ] as const;
+
+/** And after that, as long as the pool still waits for someone to act on it. */
+const WAKE_REMINDER_DELAY = "1 hour";
 
 const formatNowIso = DateTime.now.pipe(Effect.map((now) => DateTime.formatIso(now) as IsoDateTime));
 
@@ -208,7 +212,7 @@ const make = Effect.gen(function* () {
 
   const holdStatusByPool = new Map<SlotPoolId, HostStartAdmissionStatus>();
   const retryFiberByPool = new Map<SlotPoolId, Fiber.Fiber<void, never>>();
-  const unknownSlotWatchers = yield* FiberMap.make<string>();
+  const slotWatchers = yield* FiberMap.make<string>();
 
   /** The slot, while the given leaf still holds it. */
   const readSlot = Effect.fnUntraced(function* (ref: SlotRef) {
@@ -233,6 +237,7 @@ const make = Effect.gen(function* () {
   /** Whether a message that is about to be repeated still describes the pool. */
   const isStillTrue = Effect.fnUntraced(function* (event: SlotPoolWakeEvent) {
     switch (event.kind) {
+      // These tell what happened, so they stay true.
       case "slot_failed":
       case "pool_drained":
         return true;
@@ -261,8 +266,12 @@ const make = Effect.gen(function* () {
       Effect.exit,
     );
     if (Exit.isSuccess(yield* send)) return;
+    const waitsForSomeone = event.kind !== "slot_failed" && event.kind !== "pool_drained";
     yield* Effect.gen(function* () {
-      for (const delay of WAKE_RETRY_DELAYS) {
+      for (let tries = 0; ; tries += 1) {
+        const delay =
+          WAKE_RETRY_DELAYS[tries] ?? (waitsForSomeone ? WAKE_REMINDER_DELAY : undefined);
+        if (delay === undefined) return;
         yield* Effect.sleep(delay);
         const stillTrue = yield* Effect.exit(isStillTrue(event));
         // Without an answer from the store, leave it to the next try.
@@ -299,6 +308,7 @@ const make = Effect.gen(function* () {
     taskId: slot.taskId,
     childThreadId: slot.childThreadId,
     error: slot.lastError ?? "Its state can't be confirmed.",
+    since: slot.updatedAt,
   });
 
   const scheduleAdmissionRetry = Effect.fnUntraced(function* (
@@ -552,7 +562,7 @@ const make = Effect.gen(function* () {
   const followUnknownUnlocked = Effect.fnUntraced(function* (ref: SlotRef) {
     const found = yield* readSlot(ref);
     if (found?.slot.state !== "UNKNOWN") return;
-    yield* watchUnknownSlot(ref);
+    yield* watchSlot(ref);
     if (yield* maybeTripUnknownBreakerUnlocked(ref.poolId, yield* formatNowIso)) return;
     yield* emitWake(slotNotice("slot_unknown", found.snapshot, found.slot));
   });
@@ -583,6 +593,13 @@ const make = Effect.gen(function* () {
       });
       return true;
     }
+    // Nothing new, and the parent was already told.
+    if (
+      inspected.kind === "unknown" &&
+      seen.state === "QUARANTINED" &&
+      slot.taskId === found.slot.taskId
+    )
+      return true;
     const wasFenced = seen.state === "UNKNOWN" || seen.state === "QUARANTINED";
     if (inspected.kind === "unknown" && !wasFenced) {
       yield* markUnknownUnlocked(slot, inspected.error, inspected.lastEvidenceAt);
@@ -605,19 +622,21 @@ const make = Effect.gen(function* () {
     return (yield* readSlot(seen))?.slot.state !== "UNKNOWN";
   });
 
-  /** Looks for what became of an unknown leaf, whatever its pool is doing. True once it's settled. */
+  /** Looks for what became of a leaf, whatever its pool is doing. True once it's settled. */
   const lookAtSlot = Effect.fn("SlotPoolService.lookAtSlot")(
     function* (ref: SlotRef) {
       const before = yield* readSlot(ref);
-      if (before?.slot.state !== "UNKNOWN") return true;
+      if (before === undefined || before.slot.state === "QUARANTINED") return true;
       // This can wait on another computer, so it must not hold up the pool.
       const inspected = yield* launcher.inspectSlot(before.snapshot.pool, before.slot);
       return yield* poolLocks.withLock(
         ref.poolId,
         Effect.gen(function* () {
           const settled = yield* applyInspectionUnlocked(before.slot, inspected);
-          if (!settled) yield* maybeTripUnknownBreakerUnlocked(ref.poolId, yield* formatNowIso);
-          yield* scheduleRefill(ref.poolId);
+          const after = settled ? undefined : yield* readSlot(ref);
+          if (after !== undefined && before.slot.state !== "UNKNOWN") {
+            yield* emitWake(slotNotice("slot_unknown", after.snapshot, after.slot));
+          }
           return settled;
         }),
       );
@@ -625,7 +644,7 @@ const make = Effect.gen(function* () {
     (effect, ref) =>
       effect.pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Slot pool look at an unknown slot failed", { ...ref, cause }).pipe(
+          Effect.logWarning("Slot pool look at a slot failed", { ...ref, cause }).pipe(
             Effect.as(false),
           ),
         ),
@@ -655,25 +674,55 @@ const make = Effect.gen(function* () {
       ],
       now,
     });
-    yield* emitWake(slotNotice("slot_quarantined", snapshot, slot));
+    yield* emitWake(slotNotice("slot_quarantined", snapshot, { ...slot, updatedAt: now }));
   });
 
-  const watchUnknownSlot = (ref: SlotRef): Effect.Effect<void> =>
+  /** Looks at one pool's slots together until each is settled, then leaves the rest to a person. */
+  const watchSlots = (
+    key: string,
+    poolId: SlotPoolId,
+    refs: ReadonlyArray<SlotRef>,
+  ): Effect.Effect<void> =>
     FiberMap.run(
-      unknownSlotWatchers,
-      `${ref.poolId}:${ref.slotIndex}:${ref.generation}`,
+      slotWatchers,
+      `${poolId}:${key}`,
       Effect.gen(function* () {
+        let open = refs;
         for (const delay of LOOK_DELAYS) {
           yield* Effect.sleep(delay);
-          if (yield* lookAtSlot(ref)) return;
+          const settled = yield* Effect.forEach(open, lookAtSlot, { concurrency: "unbounded" });
+          open = open.filter((_, index) => !settled[index]);
+          // Unknown slots count only now, so one that this round settled can't pause the pool.
+          yield* poolLocks
+            .withLock(
+              poolId,
+              Effect.gen(function* () {
+                if (open.length > 0) {
+                  yield* maybeTripUnknownBreakerUnlocked(poolId, yield* formatNowIso);
+                }
+                yield* scheduleRefill(poolId);
+              }),
+            )
+            .pipe(Effect.ignore({ log: true }));
+          if (open.length === 0) return;
         }
-        yield* poolLocks.withLock(ref.poolId, quarantineUnlocked(ref));
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Slot pool could not quarantine a slot", { ...ref, cause }),
-        ),
-      ),
+        yield* Effect.forEach(
+          open,
+          (ref) =>
+            poolLocks.withLock(ref.poolId, quarantineUnlocked(ref)).pipe(
+              Effect.tapCause((cause) =>
+                Effect.logWarning("Slot pool could not quarantine a slot", { ...ref, cause }),
+              ),
+              // For a day. A restart starts over.
+              Effect.retry({ schedule: Schedule.spaced("5 minutes"), times: 288 }),
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+      }),
     ).pipe(Effect.asVoid);
+
+  const watchSlot = (ref: SlotRef) =>
+    watchSlots(`${ref.slotIndex}:${ref.generation}`, ref.poolId, [slotRef(ref)]);
 
   const applyLaunchOutcomeUnlocked = Effect.fnUntraced(function* (input: {
     readonly pool: SlotPoolRecord;
@@ -765,95 +814,100 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const reconcilePoolUnlocked = Effect.fn("SlotPoolService.reconcilePoolUnlocked")(function* (
-    poolId: SlotPoolId,
+  /**
+   * Launches a leaf in a slot, unless the slot is taken by now. The caller can't interrupt this: one
+   * that hangs up halfway would leave the slot launching for good.
+   */
+  const launchInSlotUnlocked = Effect.fnUntraced(function* (
+    pool: SlotPoolRecord,
+    slotIndex: number,
   ) {
-    // At most one launch attempt per slot index per reconcile pass prevents tight failure loops.
-    const attemptedSlots = new Set<number>();
-    while (true) {
-      const snapshot = yield* store.getPool(poolId);
-      if (snapshot === null) return;
-      const counts = computeSlotPoolCounts(snapshot.pool, snapshot.slots);
-      if (!canRefillSlot(snapshot.pool, counts)) {
-        if (snapshot.pool.state !== "active") {
-          holdStatusByPool.delete(poolId);
-        }
-        return;
-      }
-
-      const candidate = snapshot.slots.find(
-        (slot) => slot.state === "EMPTY" && !attemptedSlots.has(slot.slotIndex),
-      );
-      if (candidate === undefined) {
-        // Nothing else will come back for slots that emptied again within this pass.
-        yield* scheduleRefill(poolId);
-        return;
-      }
-      attemptedSlots.add(candidate.slotIndex);
-
-      const nextGeneration = candidate.generation + 1;
-      const clientRequestId = slotPoolClientRequestId(poolId, candidate.slotIndex, nextGeneration);
-      const admissionTarget = launcher.resolveAdmissionTarget({
-        pool: snapshot.pool,
-        slotIndex: candidate.slotIndex,
-        generation: nextGeneration,
-        clientRequestId,
-      });
-
-      if (!admissionTarget.skipLocalBroker && hostAdmission.enabled) {
-        const decision = yield* hostAdmission.tryAdmit({
-          key: admissionTarget.key,
-          threadId: admissionTarget.threadId,
-          runId: admissionTarget.runId,
-          lane: "worker_launch",
-        });
-        if (!decision.admitted) {
-          holdStatusByPool.set(poolId, decision.status);
-          yield* scheduleAdmissionRetry(poolId, decision.wakeAtMs);
-          return;
-        }
-        holdStatusByPool.delete(poolId);
-      }
-
-      const claimNow = yield* formatNowIso;
-      const claimed = yield* store.claimEmptySlot({
-        poolId,
-        slotIndex: candidate.slotIndex,
-        now: claimNow,
-      });
-      if (claimed === null) continue;
-
-      const template = snapshot.pool.storedTemplate.template;
-      const prompt = renderSlotPrompt(template.task, {
-        poolId,
-        slotIndex: claimed.slotIndex,
-        generation: claimed.generation,
-      });
-      const title = renderSlotTitle(template.title, {
-        poolId,
-        slotIndex: claimed.slotIndex,
-        generation: claimed.generation,
-      });
-
+    const { poolId } = pool;
+    const claimed = yield* store.claimEmptySlot({ poolId, slotIndex, now: yield* formatNowIso });
+    if (claimed === null) return;
+    const { generation } = claimed;
+    const { template } = pool.storedTemplate;
+    yield* Effect.gen(function* () {
       const outcome = yield* launcher.launchSlot({
-        pool: snapshot.pool,
-        slotIndex: claimed.slotIndex,
-        generation: claimed.generation,
-        clientRequestId: claimed.clientRequestId ?? clientRequestId,
-        prompt,
-        title,
+        pool,
+        slotIndex,
+        generation,
+        clientRequestId:
+          claimed.clientRequestId ?? slotPoolClientRequestId(poolId, slotIndex, generation),
+        prompt: renderSlotPrompt(template.task, { poolId, slotIndex, generation }),
+        title: renderSlotTitle(template.title, { poolId, slotIndex, generation }),
       });
-      const finishNow = yield* formatNowIso;
-      yield* applyLaunchOutcomeUnlocked({
-        pool: snapshot.pool,
-        claimed,
-        outcome,
-        now: finishNow,
-      });
+      yield* applyLaunchOutcomeUnlocked({ pool, claimed, outcome, now: yield* formatNowIso });
       yield* settleIfEndedUnlocked(claimed);
       yield* followUnknownUnlocked(claimed);
-    }
-  });
+    }).pipe(
+      // The leaf may be running without its slot knowing, so go and look.
+      Effect.tapCause(() => watchSlot(claimed)),
+    );
+  }, Effect.uninterruptible);
+
+  const reconcilePoolUnlocked = Effect.fn("SlotPoolService.reconcilePoolUnlocked")(
+    function* (poolId: SlotPoolId) {
+      // At most one launch attempt per slot index per reconcile pass prevents tight failure loops.
+      const attemptedSlots = new Set<number>();
+      while (true) {
+        const snapshot = yield* store.getPool(poolId);
+        if (snapshot === null) return;
+        const counts = computeSlotPoolCounts(snapshot.pool, snapshot.slots);
+        if (!canRefillSlot(snapshot.pool, counts)) {
+          if (snapshot.pool.state !== "active") {
+            holdStatusByPool.delete(poolId);
+          }
+          return;
+        }
+
+        const candidate = snapshot.slots.find(
+          (slot) => slot.state === "EMPTY" && !attemptedSlots.has(slot.slotIndex),
+        );
+        if (candidate === undefined) {
+          // Nothing else will come back for slots that emptied again within this pass.
+          yield* scheduleRefill(poolId);
+          return;
+        }
+        attemptedSlots.add(candidate.slotIndex);
+
+        const nextGeneration = candidate.generation + 1;
+        const clientRequestId = slotPoolClientRequestId(
+          poolId,
+          candidate.slotIndex,
+          nextGeneration,
+        );
+        const admissionTarget = launcher.resolveAdmissionTarget({
+          pool: snapshot.pool,
+          slotIndex: candidate.slotIndex,
+          generation: nextGeneration,
+          clientRequestId,
+        });
+
+        if (!admissionTarget.skipLocalBroker && hostAdmission.enabled) {
+          const decision = yield* hostAdmission.tryAdmit({
+            key: admissionTarget.key,
+            threadId: admissionTarget.threadId,
+            runId: admissionTarget.runId,
+            lane: "worker_launch",
+          });
+          if (!decision.admitted) {
+            holdStatusByPool.set(poolId, decision.status);
+            yield* scheduleAdmissionRetry(poolId, decision.wakeAtMs);
+            return;
+          }
+          holdStatusByPool.delete(poolId);
+        }
+
+        yield* launchInSlotUnlocked(snapshot.pool, candidate.slotIndex);
+      }
+    },
+    (effect, poolId) =>
+      effect.pipe(
+        // The caller hung up, and nothing else would come back for the slots that are still empty.
+        Effect.onInterrupt(() => scheduleRefill(poolId)),
+      ),
+  );
 
   const reconcilePool: SlotPoolService["Service"]["reconcilePool"] = Effect.fn(
     "SlotPoolService.reconcilePool",
@@ -933,12 +987,11 @@ const make = Effect.gen(function* () {
       );
 
     const resolvedPoolId = createdResult.snapshot.pool.poolId;
-    if (createdResult.created) {
-      yield* poolLocks.withLock(
-        resolvedPoolId,
-        reconcilePoolUnlocked(resolvedPoolId).pipe(Effect.mapError(mapStoreError)),
-      );
-    }
+    // Also when it was saved before: that call may have been cut off before it launched anything.
+    yield* poolLocks.withLock(
+      resolvedPoolId,
+      reconcilePoolUnlocked(resolvedPoolId).pipe(Effect.mapError(mapStoreError)),
+    );
     const fresh = yield* store.getPool(resolvedPoolId).pipe(Effect.mapError(mapStoreError));
     return buildPoolStatusResult(
       fresh ?? createdResult.snapshot,
@@ -973,6 +1026,9 @@ const make = Effect.gen(function* () {
         "pool_set_target",
         input.poolId,
       );
+      if (input.slotIndex !== undefined && input.releaseQuarantined !== true) {
+        return yield* failure("invalid_request", "slotIndex only works with releaseQuarantined.");
+      }
       return yield* poolLocks.withLock(
         input.poolId,
         Effect.gen(function* () {
@@ -991,6 +1047,17 @@ const make = Effect.gen(function* () {
               "invalid_request",
               `Slot pool '${pool.poolId}' is ${pool.state} and cannot be resized or resumed.`,
             );
+          }
+
+          const { slotIndex } = input;
+          if (slotIndex !== undefined) {
+            const state = snapshot.slots.find((slot) => slot.slotIndex === slotIndex)?.state;
+            if (state !== "QUARANTINED") {
+              return yield* failure(
+                "invalid_request",
+                `Slot ${slotIndex} of pool '${pool.poolId}' ${state === undefined ? "does not exist" : `is ${state}, not QUARANTINED`}, so nothing was freed.`,
+              );
+            }
           }
 
           const nextTargetN = input.targetN ?? pool.targetN;
@@ -1015,8 +1082,10 @@ const make = Effect.gen(function* () {
             );
           }
 
+          const stillQuarantined = slotIndex === undefined ? 0 : counts.quarantined - 1;
           const drains =
-            pool.state === "draining" && isPoolFullyDrained({ ...counts, quarantined: 0 });
+            pool.state === "draining" &&
+            isPoolFullyDrained({ ...counts, quarantined: stillQuarantined });
           const now = yield* formatNowIso;
           const updated = yield* store
             .updatePool({
@@ -1033,7 +1102,9 @@ const make = Effect.gen(function* () {
                     breakerReason: null,
                   }
                 : {}),
-              ...(input.releaseQuarantined === true ? { releaseQuarantined: true } : {}),
+              ...(input.releaseQuarantined === true
+                ? { releaseQuarantined: slotIndex ?? "all" }
+                : {}),
               now,
             })
             .pipe(Effect.mapError(mapStoreError));
@@ -1114,12 +1185,11 @@ const make = Effect.gen(function* () {
         return applied;
       }).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Slot pool terminal handler failed", {
-            poolId: input.poolId,
-            slotIndex: input.slotIndex,
-            generation: input.generation,
-            cause,
-          }).pipe(Effect.as(false)),
+          Effect.logWarning("Slot pool terminal handler failed", { ...slotRef(input), cause }).pipe(
+            // The leaf won't say again that it ended.
+            Effect.andThen(watchSlot(input)),
+            Effect.as(false),
+          ),
         ),
       ),
     );
@@ -1273,10 +1343,9 @@ const make = Effect.gen(function* () {
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Slot pool unknown transition failed", {
-            poolId: input.poolId,
-            slotIndex: input.slotIndex,
+            ...slotRef(input),
             cause,
-          }).pipe(Effect.as(false)),
+          }).pipe(Effect.andThen(watchSlot(input)), Effect.as(false)),
         ),
       ),
     );
@@ -1321,12 +1390,16 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const snapshot = yield* store.getPool(initial.pool.poolId);
           if (snapshot === null || snapshot.pool.state === "drained") return;
+          const unsettled: Array<SlotRef> = [];
           for (const slot of snapshot.slots) {
             if (slot.state === "EMPTY") continue;
             const inspected = yield* launcher.inspectSlot(snapshot.pool, slot);
             // Links may still be coming up, so a leaf that can't be reached yet neither pauses the
             // pool, wakes the parent nor gets a stand-in. The first look after this decides.
-            if (!(yield* applyInspectionUnlocked(slot, inspected))) yield* watchUnknownSlot(slot);
+            if (!(yield* applyInspectionUnlocked(slot, inspected))) unsettled.push(slotRef(slot));
+          }
+          if (unsettled.length > 0) {
+            yield* watchSlots("after-restart", snapshot.pool.poolId, unsettled);
           }
           const afterInspect = yield* store.getPool(snapshot.pool.poolId);
           // Said again in case the server stopped first; a message that arrived isn't repeated.

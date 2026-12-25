@@ -433,6 +433,8 @@ export const OrchestratorMcpDelegateTaskLookupResult = Schema.Struct({
   receiverThreadId: Schema.NullOr(ThreadId),
   receiverRunId: Schema.NullOr(RunId),
   stopDuty: Schema.Literals(["owed", "none", "unknown"]),
+  /** False while no launch is saved for this request. A launch is always saved before it is sent. */
+  launchSaved: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpDelegateTaskLookupResult =
   typeof OrchestratorMcpDelegateTaskLookupResult.Type;
