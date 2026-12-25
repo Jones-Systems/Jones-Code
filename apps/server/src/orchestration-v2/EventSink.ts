@@ -1594,6 +1594,7 @@ const layerBase: Layer.Layer<
     const progressWriteOptions = new Set([
       "events",
       "effects",
+      "decoded",
       "skipUnchangedProviderNodes",
       "moveTurnItemToEnd",
       "keepStoredContextUsage",

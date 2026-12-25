@@ -1,9 +1,13 @@
+import * as NodeWorkerThreads from "node:worker_threads";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
   EventId,
+  MessageId,
   NodeId,
   ProviderSessionId,
   ProviderThreadId,
@@ -17,13 +21,17 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1486,4 +1494,301 @@ it.effect("Stop's child fan-out does not wait for the same thread's pending file
     assert.equal(ordered.id, "effect:capture");
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "blocked" })));
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "skips the writer lock on idle claimNext polls and still claims inside outer transactions",
+  () =>
+    Effect.gen(function* () {
+      const beginImmediateSql: string[] = [];
+      const originalPostMessage = NodeWorkerThreads.Worker.prototype.postMessage;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi.spyOn(NodeWorkerThreads.Worker.prototype, "postMessage").mockImplementation(function (
+            this: NodeWorkerThreads.Worker,
+            ...args
+          ) {
+            const [message] = args as [{ readonly sql?: string }];
+            if (typeof message?.sql === "string" && /^\s*BEGIN\s+IMMEDIATE\b/i.test(message.sql)) {
+              beginImmediateSql.push(message.sql);
+            }
+            return originalPostMessage.apply(this, args);
+          }),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      );
+
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "outbox-idle-claim-" });
+      const fileLayer = EffectOutbox.layer.pipe(
+        Layer.provideMerge(Sqlite.layerFromPath(path.join(dir, "statev2.sqlite"))),
+      );
+
+      yield* Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        let withClaimTxCalls = 0;
+        const recoveryStartDenial: NonNullable<
+          Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0]["recoveryStartDenial"]
+        > = {
+          withClaimTransaction: (effect, writeAfter) =>
+            Effect.sync(() => {
+              withClaimTxCalls += 1;
+            }).pipe(
+              Effect.andThen(
+                sql
+                  .withTransaction(
+                    Effect.tap(effect, (value) => writeAfter?.(value) ?? Effect.void),
+                  )
+                  .pipe(
+                    Effect.catchIf(SqlError.isSqlError, (cause) =>
+                      Effect.fail(new EventSink.EventSinkWriteError({ eventCount: 0, cause })),
+                    ),
+                  ),
+              ),
+            ),
+          settle: () => Effect.void,
+        };
+
+        beginImmediateSql.length = 0;
+        assert.isTrue(
+          Option.isNone(yield* outbox.claimNext({ workerId: "idle-1", recoveryStartDenial })),
+        );
+        assert.equal(withClaimTxCalls, 0);
+        assert.deepEqual(beginImmediateSql, []);
+
+        // Future available_at rows are also skipped on the reader without taking the writer lock.
+        const futureAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 60 }));
+        yield* outbox.enqueue([
+          {
+            id: "effect:idle-future",
+            commandId: CommandId.make("command:idle-future"),
+            threadId: ThreadId.make("thread:idle-future"),
+            request: { type: "terminal.cleanup" },
+          },
+        ]);
+        yield* sql`
+          UPDATE orchestration_v2_effect_outbox
+          SET available_at = ${futureAt}
+          WHERE effect_id = 'effect:idle-future'
+        `;
+        beginImmediateSql.length = 0;
+        assert.isTrue(
+          Option.isNone(yield* outbox.claimNext({ workerId: "idle-2", recoveryStartDenial })),
+        );
+        assert.equal(withClaimTxCalls, 0);
+        assert.deepEqual(beginImmediateSql, []);
+
+        // Ready work enters commitClaim via the writer transaction.
+        yield* outbox.enqueue([
+          {
+            id: "effect:idle-ready",
+            commandId: CommandId.make("command:idle-ready"),
+            threadId: ThreadId.make("thread:idle-ready"),
+            request: { type: "provider-turn.start", runId: RunId.make("run:idle-ready") },
+          },
+        ]);
+        beginImmediateSql.length = 0;
+        const claimed = Option.getOrThrow(
+          yield* outbox.claimNext({ workerId: "active-1", recoveryStartDenial }),
+        );
+        assert.equal(claimed.id, "effect:idle-ready");
+        assert.equal(withClaimTxCalls, 1);
+        assert.isAbove(beginImmediateSql.length, 0);
+
+        // Inside an outer transaction, claimNext bypasses the reader pre-check and sees uncommitted rows.
+        const inTxClaimed = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* outbox.enqueue([
+              {
+                id: "effect:in-tx",
+                commandId: CommandId.make("command:in-tx"),
+                threadId: ThreadId.make("thread:in-tx"),
+                request: { type: "terminal.cleanup" },
+              },
+            ]);
+            return yield* outbox.claimNext({ workerId: "in-tx-worker" });
+          }),
+        );
+        assert.equal(Option.getOrThrow(inTxClaimed).id, "effect:in-tx");
+      }).pipe(Effect.provide(fileLayer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "wakes only lanes with ready pending work on the settled thread plus turns for turns/stops",
+  () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const takeQueuedWake = (lane: EffectOutbox.EffectLane) =>
+        Effect.gen(function* () {
+          const fiber = yield* outbox
+            .awaitAvailable(lane)
+            .pipe(Effect.forkScoped({ startImmediately: true }));
+          if (fiber.pollUnsafe() === undefined) {
+            yield* Fiber.interrupt(fiber);
+            return false;
+          }
+          return true;
+        });
+      const drainWakes = () =>
+        Effect.forEach(EffectOutbox.EFFECT_LANES, (lane) =>
+          Effect.gen(function* () {
+            let count = 0;
+            while (yield* takeQueuedWake(lane)) count += 1;
+            return [lane, count] as const;
+          }),
+        ).pipe(
+          Effect.map((entries) => entries.filter(([, count]) => count > 0).map(([lane]) => lane)),
+        );
+
+      // 1. Settling a lone housekeeping effect wakes no lane.
+      const loneThread = ThreadId.make("thread:wake-lone");
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-lone",
+          commandId: CommandId.make("command:wake-lone"),
+          threadId: loneThread,
+          request: { type: "terminal.cleanup" },
+        },
+      ]);
+      const lone = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "housekeeping" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(yield* outbox.succeed({ effectId: lone.id, workerId: "w", claim: lone }));
+      assert.deepEqual(yield* drainWakes(), []);
+
+      // 2. Settling housekeeping with a pending control effect on the same thread wakes only control.
+      const chainedThread = ThreadId.make("thread:wake-chained");
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-chained-1",
+          commandId: CommandId.make("command:wake-chained-1"),
+          threadId: chainedThread,
+          request: { type: "terminal.cleanup" },
+        },
+        {
+          id: "effect:wake-chained-2",
+          commandId: CommandId.make("command:wake-chained-2"),
+          threadId: chainedThread,
+          request: {
+            type: "provider-session.detach",
+            providerSessionId: ProviderSessionId.make("session:wake-chained"),
+          },
+        },
+      ]);
+      const chained1 = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "housekeeping" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(
+        yield* outbox.succeed({ effectId: chained1.id, workerId: "w", claim: chained1 }),
+      );
+      assert.deepEqual(yield* drainWakes(), ["control"]);
+      const chained2 = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "control" }),
+      );
+      assert.isTrue(
+        yield* outbox.succeed({ effectId: chained2.id, workerId: "w", claim: chained2 }),
+      );
+      assert.deepEqual(yield* drainWakes(), []);
+
+      // 3. Settling a lone turns effect wakes only turns (for capacityQueue/delegateFilter slots).
+      const turnsThread = ThreadId.make("thread:wake-turns");
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-turns",
+          commandId: CommandId.make("command:wake-turns"),
+          threadId: turnsThread,
+          request: { type: "provider-turn.start", runId: RunId.make("run:wake-turns") },
+        },
+      ]);
+      const turnsClaim = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "turns" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(
+        yield* outbox.succeed({ effectId: turnsClaim.id, workerId: "w", claim: turnsClaim }),
+      );
+      assert.deepEqual(yield* drainWakes(), ["turns"]);
+
+      // 4. Settling delegated-tasks.stop wakes turns so waiting child continuations unblock.
+      const stopThread = ThreadId.make("thread:wake-stop");
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-stop",
+          commandId: CommandId.make("command:wake-stop"),
+          threadId: stopThread,
+          request: { type: "delegated-tasks.stop" },
+        },
+      ]);
+      const stopClaim = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "control" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(
+        yield* outbox.succeed({ effectId: stopClaim.id, workerId: "w", claim: stopClaim }),
+      );
+      assert.deepEqual(yield* drainWakes(), ["turns"]);
+
+      // 5. Failing housekeeping with a pending title effect on the same thread wakes only titles.
+      const failThread = ThreadId.make("thread:wake-fail");
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-fail-1",
+          commandId: CommandId.make("command:wake-fail-1"),
+          threadId: failThread,
+          request: { type: "terminal.cleanup" },
+        },
+        {
+          id: "effect:wake-fail-2",
+          commandId: CommandId.make("command:wake-fail-2"),
+          threadId: failThread,
+          request: {
+            type: "thread-title.generate",
+            kind: { type: "initial", messageId: MessageId.make("message:wake-fail") },
+          },
+        },
+      ]);
+      const failClaim = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "housekeeping" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(
+        yield* outbox.fail({
+          effectId: failClaim.id,
+          workerId: "w",
+          error: "synthetic",
+          claim: failClaim,
+        }),
+      );
+      assert.deepEqual(yield* drainWakes(), ["titles"]);
+
+      // 6. Retrying housekeeping with a future delay does not wake unrelated lanes.
+      const retryThread = ThreadId.make("thread:wake-retry");
+      yield* outbox.enqueue([
+        {
+          id: "effect:wake-retry",
+          commandId: CommandId.make("command:wake-retry"),
+          threadId: retryThread,
+          request: { type: "terminal.cleanup" },
+        },
+      ]);
+      const retryClaim = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "w", lane: "housekeeping" }),
+      );
+      yield* drainWakes();
+      assert.isTrue(
+        yield* outbox.retry({
+          effectId: retryClaim.id,
+          workerId: "w",
+          error: "transient",
+          delayMs: 5_000,
+          claim: retryClaim,
+        }),
+      );
+      assert.deepEqual(yield* drainWakes(), ["housekeeping"]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );

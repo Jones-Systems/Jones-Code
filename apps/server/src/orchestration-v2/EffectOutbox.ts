@@ -147,6 +147,11 @@ const EFFECT_TYPES_BY_LANE: Record<
   return grouped;
 })();
 
+const laneForEffectType = (effectType: string): EffectLane =>
+  Object.hasOwn(EFFECT_LANE_BY_TYPE, effectType)
+    ? EFFECT_LANE_BY_TYPE[effectType as OrchestrationEffectRequestV2["type"]]
+    : "housekeeping";
+
 export const lanesForEffects = (
   effects: ReadonlyArray<{
     readonly request: { readonly type: OrchestrationEffectRequestV2["type"] };
@@ -485,6 +490,35 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         discard: true,
       });
     };
+    const pendingLanesForThread = (
+      threadId: string,
+      settledEffectType: string,
+      availableBefore: string,
+      includeSettledLane = false,
+    ) =>
+      sql<{ readonly effect_type: string }>`
+        SELECT DISTINCT effect_type
+        FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId}
+          AND status = 'pending'
+          AND available_at <= ${availableBefore}
+      `.pipe(
+        Effect.map((rows) => {
+          const lanes = new Set<EffectLane>(rows.map((row) => laneForEffectType(row.effect_type)));
+          const settledLane = laneForEffectType(settledEffectType);
+          if (includeSettledLane) lanes.add(settledLane);
+          // Settling a turns effect frees capacityQueue/delegateFilter slots on other threads,
+          // and settling an ancestor delegated-tasks stop unblocks child restart continuations.
+          if (
+            settledLane === "turns" ||
+            settledEffectType === "delegated-tasks.stop" ||
+            settledEffectType === "delegated-tasks.stop-owned"
+          ) {
+            lanes.add("turns");
+          }
+          return Array.from(lanes);
+        }),
+      );
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       excluded: readonly string[],
@@ -1175,6 +1209,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 ? sql.withTransaction(Effect.tap(claim, (row) => settleDenied(row) ?? Effect.void))
                 : recoveryStartDenial.withClaimTransaction(claim, settleDenied)
             ).pipe(Effect.withTracerEnabled(false));
+          // Idle polls read on a reader without taking the global SQLite writer lock.
+          if (Option.isNone(yield* Effect.serviceOption(sql.transactionService))) {
+            const candidate = yield* chooseStatement.pipe(
+              NodeSqliteClient.readOnly,
+              Effect.withTracerEnabled(false),
+            );
+            if (candidate.length === 0) return Option.none();
+          }
           while (true) {
             retryingSettlement = undefined;
             const row = yield* commitClaim.pipe(
@@ -1383,6 +1425,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             guardedRows(sql`orchestration_v2_effect_outbox.thread_id`, (allowed) =>
               Effect.gen(function* () {
                 const rows = yield* sql<{
+                  readonly thread_id: string;
                   readonly effect_type: string;
                   readonly command_id: CommandId;
                 }>`
@@ -1399,16 +1442,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${capturedClaim(claim)}
               AND ${guard}
               AND ${allowed}
-            RETURNING effect_type, command_id
+            RETURNING thread_id, effect_type, command_id
           `;
                 const row = rows[0];
-                if (row !== undefined && isTaskStopEffect(row.effect_type))
+                if (row === undefined)
+                  return { matched: false as const, lanes: [] as ReadonlyArray<EffectLane> };
+                if (isTaskStopEffect(row.effect_type))
                   yield* scopedStops.confirmEffect(row.command_id);
-                return rows;
+                const lanes = yield* pendingLanesForThread(row.thread_id, row.effect_type, now);
+                return { matched: true as const, lanes };
               }),
             );
-          let rows = yield* settle(ordinaryPayload);
-          if (rows.length === 0) {
+          let settled = yield* settle(ordinaryPayload);
+          if (!settled.matched) {
             const current = yield* guardedRows(
               sql`orchestration_v2_effect_outbox.thread_id`,
               (allowed) => sql<{ readonly payload_json: string }>`
@@ -1423,17 +1469,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               "nativeCreationExecutionReference" in
                 (yield* decodeOrchestrationEffectPayloadV2(current[0]!.payload_json))
             )
-              rows = yield* settle(
+              settled = yield* settle(
                 sql`payload_json = ${current[0]!.payload_json} AND ${confirmedNativeCompletion(sql, { workerId, now })}`,
               );
           }
-          if (rows.length === 1) {
+          if (settled.matched) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
             yield* PubSub.publish(completionChanges, undefined);
-            yield* notifyAvailable();
+            if (settled.lanes.length > 0) yield* notifyAvailable(settled.lanes);
           }
-          return rows.length === 1;
+          return settled.matched;
         },
         (effect, { effectId }) =>
           effect.pipe(
@@ -1477,9 +1523,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const availableAt = DateTime.formatIso(
             DateTime.add(now, { milliseconds: Math.max(0, delayMs) }),
           );
-          const rows = yield* guardedRows(
+          const settled = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,
-            (allowed) => sql<{ readonly effect_id: string }>`
+            (allowed) =>
+              Effect.gen(function* () {
+                const rows = yield* sql<{
+                  readonly thread_id: string;
+                  readonly effect_type: string;
+                  readonly status: string;
+                }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = CASE WHEN json_type(payload_json, '$.nativeCreationExecutionReference') IS NULL THEN 'pending' ELSE 'failed' END,
@@ -1492,16 +1544,27 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
               AND ${allowed}
               AND ${capturedClaim(claim)}
-            RETURNING effect_id
-          `,
+            RETURNING thread_id, effect_type, status
+          `;
+                const row = rows[0];
+                if (row === undefined)
+                  return { matched: false as const, lanes: [] as ReadonlyArray<EffectLane> };
+                const lanes = yield* pendingLanesForThread(
+                  row.thread_id,
+                  row.effect_type,
+                  nowIso,
+                  row.status === "pending",
+                );
+                return { matched: true as const, lanes };
+              }),
           );
-          if (rows.length === 1) {
+          if (settled.matched) {
             startDispatch.forget(effectId);
             cancellationSignals.delete(effectId);
             yield* PubSub.publish(completionChanges, undefined);
-            yield* notifyAvailable();
+            if (settled.lanes.length > 0) yield* notifyAvailable(settled.lanes);
           }
-          return rows.length === 1;
+          return settled.matched;
         },
         (effect, { effectId }) =>
           effect.pipe(
@@ -1566,7 +1629,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const now = DateTime.formatIso(failedAt);
           const write = withDeletionWriterFence(
             sql`orchestration_v2_effect_outbox.thread_id`,
-            (allowed) => sql<{ readonly effect_id: string }>`
+            (allowed) =>
+              Effect.gen(function* () {
+                const rows = yield* sql<{
+                  readonly thread_id: string;
+                  readonly effect_type: string;
+                }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'failed',
@@ -1579,24 +1647,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
               AND ${allowed}
               AND ${capturedClaim(claim)}
-            RETURNING effect_id
-          `,
+            RETURNING thread_id, effect_type
+          `;
+                const row = rows[0];
+                if (row === undefined)
+                  return { matched: false as const, lanes: [] as ReadonlyArray<EffectLane> };
+                const lanes = yield* pendingLanesForThread(row.thread_id, row.effect_type, now);
+                return { matched: true as const, lanes };
+              }),
           );
-          const rows =
+          const settled =
             recoveryStartDenial !== undefined && claim !== undefined
-              ? yield* recoveryStartDenial.withClaimTransaction(write, (matched) =>
-                  matched.length === 1
+              ? yield* recoveryStartDenial.withClaimTransaction(write, (result) =>
+                  result.matched
                     ? recoveryStartDenial.settle(claim, failedAt, "claimed-failure")
                     : undefined,
                 )
               : yield* sql.withTransaction(write);
-          if (rows.length === 1) {
+          if (settled.matched) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
             yield* PubSub.publish(completionChanges, undefined);
-            yield* notifyAvailable();
+            if (settled.lanes.length > 0) yield* notifyAvailable(settled.lanes);
           }
-          return rows.length === 1;
+          return settled.matched;
         },
         (effect, { effectId }) =>
           effect.pipe(

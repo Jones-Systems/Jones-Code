@@ -1822,7 +1822,11 @@ export const layer: Layer.Layer<
               );
             yield* restartPreparation.value.assertThreadOpen(input.threadId);
             yield* eventSink.assertRuntimeStopStartAllowed({ threadId: input.threadId, runId });
-            const fresh = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+            const fresh = yield* projectionStore.getThreadRecords(
+              input.threadId,
+              ["runs", "providerThreads"],
+              { runIds: [runId], providerThreadIds: [expected.id] },
+            );
             if (
               input.autoReplacement &&
               !(yield* codexAuto.stillCurrent(input.autoReplacement, fresh.thread, run))
@@ -6394,8 +6398,12 @@ export const layer: Layer.Layer<
     ) {
       if (Option.isNone(yield* Effect.serviceOption(WorkspaceLifecycleService)))
         return yield* effect;
-      const admitted = yield* projectionStore.getTurnStartContext(input.threadId, input.runId);
-      const originalAttempt = admitted.runs.find((run) => run.id === input.runId)?.activeAttemptId;
+      const admitted = yield* projectionStore.getThreadRecords(input.threadId, ["runs"], {
+        runIds: [input.runId],
+      });
+      const admittedRun = admitted.runs.find((run) => run.id === input.runId);
+      const originalAttempt = admittedRun?.activeAttemptId;
+      const originalRootNodeId = admittedRun?.rootNodeId ?? null;
       return yield* withOperation(
         {
           id: `run:${input.runId}`,
@@ -6410,7 +6418,50 @@ export const layer: Layer.Layer<
                 input.threadId,
                 input.runId,
               );
-            const current = yield* projectionStore.getTurnStartContext(input.threadId, input.runId);
+            const ownershipError = () =>
+              new ProviderTurnStartError({
+                runId: input.runId,
+                cause: "Native run ownership changed before workspace use.",
+              });
+            const readVerified = (attemptId: RunAttemptId, rootNodeId: NodeId) =>
+              projectionStore.getThreadRecords(input.threadId, ["runs", "attempts", "nodes"], {
+                runIds: [input.runId],
+                attemptIds: [attemptId],
+                nodeIds: [rootNodeId],
+              });
+            const readCurrent = Effect.gen(function* () {
+              if (originalAttempt != null && originalRootNodeId !== null) {
+                const initial = yield* readVerified(originalAttempt, originalRootNodeId);
+                const initialActive = initial.runs.find((run) => run.id === input.runId);
+                if (
+                  initialActive !== undefined &&
+                  ["starting", "running"].includes(initialActive.status) &&
+                  initialActive.activeAttemptId === originalAttempt &&
+                  initialActive.rootNodeId !== null &&
+                  initialActive.rootNodeId !== originalRootNodeId
+                ) {
+                  return yield* readVerified(
+                    initialActive.activeAttemptId,
+                    initialActive.rootNodeId,
+                  );
+                }
+                return initial;
+              }
+              const probe = yield* projectionStore.getThreadRecords(input.threadId, ["runs"], {
+                runIds: [input.runId],
+              });
+              const probed = probe.runs.find((run) => run.id === input.runId);
+              if (
+                !probed ||
+                !["starting", "running"].includes(probed.status) ||
+                !probed.activeAttemptId ||
+                !probed.rootNodeId ||
+                (originalAttempt !== undefined && originalAttempt !== probed.activeAttemptId)
+              )
+                return yield* ownershipError();
+              return yield* readVerified(probed.activeAttemptId, probed.rootNodeId);
+            });
+            const current = yield* readCurrent;
             const active = current.runs.find((run) => run.id === input.runId);
             if (
               !active ||
@@ -6422,10 +6473,7 @@ export const layer: Layer.Layer<
               ) ||
               !current.nodes.some((node) => node.id === active.rootNodeId)
             )
-              return yield* new ProviderTurnStartError({
-                runId: input.runId,
-                cause: "Native run ownership changed before workspace use.",
-              });
+              return yield* ownershipError();
           }),
         },
         effect,
