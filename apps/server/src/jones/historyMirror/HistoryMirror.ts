@@ -414,7 +414,7 @@ export const make = Effect.gen(function* () {
         return "unsupported" as const;
       }
       const post = <A>(route: string, body: unknown, schema: Schema.Decoder<A>) =>
-        postPeer(http, link, route, body, schema, {
+        postPeer(http, links, link, route, body, schema, {
           maxBytes: HISTORY_MIRROR_LIMITS.syncResponseBytes,
           timeout: Duration.toMillis(PEER_TIMEOUT),
         });
@@ -716,6 +716,7 @@ export const make = Effect.gen(function* () {
       if (resolved._tag === "Failure") return false;
       const outcome = yield* postPeer(
         http,
+        links,
         resolved.success,
         HISTORY_MIRROR_READER_TICKET_ROUTE,
         { mirrorEnvironmentId: route.mirror_environment_id },
@@ -827,6 +828,7 @@ export const make = Effect.gen(function* () {
           : Schema.Unknown;
     const outcome = yield* postPeer(
       http,
+      links,
       resolved.success,
       HISTORY_MIRROR_QUERY_ROUTE,
       { sourceEnvironmentId: source, ticket: ticket.ticket, operation },
