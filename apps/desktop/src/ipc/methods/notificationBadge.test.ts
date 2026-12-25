@@ -11,7 +11,7 @@ const native = vi.hoisted(() => ({
   image: { isEmpty: vi.fn(() => false) },
   createFromDataURL: vi.fn(),
   webContents: { send: vi.fn() },
-  listeners: new Map<string, () => void>(),
+  listeners: new Map<string, (event?: { defaultPrevented: boolean }) => void>(),
 }));
 vi.mock("electron", () => ({
   app: {
@@ -85,7 +85,9 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
         expect(native.webContents.send).toHaveBeenCalledTimes(2);
         native.getFocusedWindow.mockReturnValue(null);
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
-        native.listeners.get("before-quit")!();
+        native.listeners.get("before-quit")!({ defaultPrevented: true });
+        expect(native.setBadgeCount).toHaveBeenLastCalledWith(2);
+        native.listeners.get("before-quit")!({ defaultPrevented: false });
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
       }),
     ).pipe(

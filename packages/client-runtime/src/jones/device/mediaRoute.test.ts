@@ -162,6 +162,14 @@ afterEach(() => {
 });
 
 describe("device media route", () => {
+  it("uses direct video when the client clock is slightly behind the server", async () => {
+    vi.setSystemTime(-1000);
+    const run = setup();
+    await run.manager.start();
+    expect(run.current()).toMatchObject({ kind: "direct", phase: "connecting" });
+    expect(run.open).toHaveBeenCalledOnce();
+  });
+
   it("keeps old desktop/web clients on authenticated VPS access without opening a tunnel", async () => {
     const run = setup({ unsupported: true });
     await run.manager.start();

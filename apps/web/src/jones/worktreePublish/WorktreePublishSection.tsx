@@ -371,6 +371,7 @@ function WorktreePublishRequestCard({
         ...(item.preflight?.bindingDigest === undefined
           ? {}
           : { expectedBindingDigest: item.preflight.bindingDigest }),
+        ...(decision === "deny" ? {} : { fullListAvailable: true }),
         ...(decision === "push_wip_snapshot" && selectedUntracked.size > 0
           ? { approvedUntrackedPaths: [...selectedUntracked] }
           : {}),
@@ -757,6 +758,14 @@ function WorktreePublishRequestCard({
           <p className="font-mono text-muted-foreground">
             {item.result.remoteDisplay} · {item.result.ref} @ {item.result.sha.slice(0, 12)}
           </p>
+          {item.result.mayHoldUnreviewedCommits ? (
+            <p role="alert" className="text-warning-foreground">
+              <T>
+                Another branch of the remote changed during the push. The remote may have received
+                commits that the review did not show. Check the branch there.
+              </T>
+            </p>
+          ) : null}
         </div>
       ) : null}
 

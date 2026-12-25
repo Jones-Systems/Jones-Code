@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { DestructiveDecision } from "@t3tools/client-runtime/jones/attention-notifications";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
@@ -11,6 +12,7 @@ import {
   AttentionQueueBar,
   AttentionRequestHeader,
 } from "./AttentionCardChrome";
+import { AttentionContextToggle } from "./AttentionContextDrawer";
 import { AttentionInputBody } from "./AttentionInputBody";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
 import { selectAttentionEntry, type AttentionEntry } from "./attentionStack";
@@ -136,6 +138,8 @@ function AttentionCard({
   destructive: DestructiveHandlers | undefined;
 }) {
   const { shortcutsEnabled, scopeProps } = useAttentionShortcutScope(surface);
+  // The pill sits in the header and its text in the body, so the card they share holds the state.
+  const [contextOpen, setContextOpen] = useState(false);
   const header = (
     <AttentionRequestHeader
       entry={entry}
@@ -147,6 +151,16 @@ function AttentionCard({
       onHide={() => onHide(entry)}
       onMinimize={onMinimize}
       onOpenThread={() => onOpenThread(entry)}
+      contextToggle={
+        entry.kind === "input" ? (
+          <AttentionContextToggle
+            threadRef={scopeThreadRef(entry.environmentId, entry.threadId)}
+            requestId={entry.requestId}
+            open={contextOpen}
+            onOpenChange={setContextOpen}
+          />
+        ) : null
+      }
     />
   );
   if (entry.kind === "destructive") {
@@ -179,7 +193,12 @@ function AttentionCard({
       <ComposerBanner.Root detached className="flex flex-col">
         {header}
         <div className="max-h-[min(36rem,calc(100dvh-10rem))] overflow-y-auto overscroll-contain">
-          <AttentionInputBody key={entry.key} entry={entry} shortcutsEnabled={shortcutsEnabled} />
+          <AttentionInputBody
+            key={entry.key}
+            entry={entry}
+            contextOpen={contextOpen}
+            shortcutsEnabled={shortcutsEnabled}
+          />
         </div>
       </ComposerBanner.Root>
     </div>

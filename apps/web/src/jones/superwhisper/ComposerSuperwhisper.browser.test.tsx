@@ -14,26 +14,23 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   getSuperwhisperTargetKey,
-  type DesktopSuperwhisperBridge,
   type SuperwhisperArmState,
   type SuperwhisperArmStatus,
   type SuperwhisperDeliveryPayload,
   type SuperwhisperQuestionTarget,
-  type SuperwhisperTarget,
 } from "@t3tools/contracts/jones/superwhisper";
 import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { createRef, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import {
-  ComposerPromptEditorTiptap,
-  type ComposerPromptEditorHandle,
-} from "../../components/ComposerPromptEditorTiptap";
+  DraftId,
+  flushComposerDraftStorage,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
@@ -54,6 +51,8 @@ import { environmentThreadDetails, environmentThreadShells } from "../../state/t
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { getAnswerDraftStore } from "../attentionNotifications/attentionStores";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
+import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
+import { recordDeliveryStep } from "./captureRecords";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
@@ -270,20 +269,45 @@ it("keeps the error copyable and opens the retained draft by name", async () => 
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: "/draft/$draftId", params: { draftId } });
 });
 
-it.each(["expired", "held"] as const)(
-  "keeps the %s reason alongside the draft link",
-  async (state) => {
+it.each([
+  ["expired", null, "Superwhisper recording timed out"],
+  ["expired", "used-delivery", "Superwhisper recording may be incomplete"],
+  ["held", null, "Superwhisper recording is on hold"],
+] as const)(
+  "names a %s capture with delivery %s and keeps its reason alongside the draft link",
+  async (state, deliveryId, title) => {
     using _draft = setupDraft();
     const { bridge, emit } = bridgeFixture();
     using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
     await using _screen = await render(<ToastFixture />);
-    const arm = { ...armFixture(target, `toast-${state}`), state, reason: "Recording unavailable" };
+    const reason = "Recording unavailable";
+    const armId = `toast-${state}-${deliveryId}`;
+    const arm = { ...armFixture(target, armId), state, deliveryId, reason };
     await act(() => emit({ type: "arm-ended", arm }));
+    await expect.element(page.getByText(title, { exact: true })).toBeVisible();
     await expect.element(page.getByText("Recording unavailable")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
   },
 );
+
+it("says what a capture that still waits should know, once for each time", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+  const arm = armFixture(target, "toast-waiting");
+  await act(() => emit({ type: "arm-updated", arm }));
+  await expect.element(page.getByText("The last recording failed.")).not.toBeInTheDocument();
+  const failed = { ...arm, reason: "The last recording failed." };
+  for (const _failure of [1, 2]) {
+    await act(() => emit({ type: "arm-updated", arm: failed }));
+    await expect.element(page.getByText(failed.reason)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    await page.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect.element(page.getByText(failed.reason)).not.toBeInTheDocument();
+  }
+});
 
 it("updates the toast link title after promotion", async () => {
   using _draft = setupDraft();
@@ -392,6 +416,108 @@ it("recovers a pending delivery while focused when delivery-ready was missed", a
     armId: delivery.armId,
     deliveryId: delivery.deliveryId,
   });
+});
+
+type AppModules = {
+  readonly "/src/i18n/initializeI18n.ts": unknown;
+  readonly "/src/composerDraftStore.ts": typeof import("../../composerDraftStore");
+  readonly "/src/jones/superwhisper/dispatchSuperwhisperTranscript.ts": typeof import("./dispatchSuperwhisperTranscript");
+};
+/** The app's own modules in a new window, which knows only what storage kept, as after a reload. */
+async function reloadedWindow() {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const view = frame.contentWindow!;
+  Object.assign(view, {
+    __vite_plugin_react_preamble_installed__: true,
+    $RefreshReg$: () => {},
+    $RefreshSig$: () => (type: unknown) => type,
+    // Nothing connects in there, so each send gives up on its environment at once.
+    setTimeout: (run: () => void) => window.setTimeout(run),
+  });
+  const load = <K extends keyof AppModules>(path: K): Promise<AppModules[K]> =>
+    Reflect.get(view, "eval")(`import(${JSON.stringify(location.origin + path)})`);
+  await load("/src/i18n/initializeI18n.ts");
+  const composer = await load("/src/composerDraftStore.ts");
+  const { dispatchSuperwhisperTranscript } = await load(
+    "/src/jones/superwhisper/dispatchSuperwhisperTranscript.ts",
+  );
+  const { bridge } = bridgeFixture();
+  const options = { bridge, router: {} as never, sendTurn, respondToUserInput: respond };
+  const drafts = composer.useComposerDraftStore.getState();
+  return {
+    bridge,
+    prompt: () => drafts.getComposerDraft(draftId)?.prompt,
+    type: (text: string) => {
+      drafts.setPrompt(draftId, text);
+      composer.flushComposerDraftStorage();
+    },
+    deliver: (delivery: SuperwhisperDeliveryPayload) =>
+      void dispatchSuperwhisperTranscript(delivery, options),
+    [Symbol.dispose]: () => frame.remove(),
+  };
+}
+
+it.each([
+  ["before it was sent", "Typed.\n\nA formatted recording."],
+  ["after its send failed", "Typed.\n\nA formatted recording."],
+  ["after an edit to it", "Typed.\n\nAn edited recording."],
+])("a window reloaded %s adds the repeated transcript only once", async (when, kept) => {
+  using _draft = setupDraft();
+  flushComposerDraftStorage();
+  const delivery = deliveryFixture(target, "reloaded");
+  {
+    using before = await reloadedWindow();
+    const { acknowledgeDelivery } = before.bridge;
+    acknowledgeDelivery.mockReturnValue(new Promise(() => {}));
+    before.type("Typed.");
+    before.deliver(delivery);
+    expect(before.prompt()).toBe("Typed.\n\nA formatted recording.");
+    if (when === "after its send failed") {
+      await vi.waitFor(() => expect(acknowledgeDelivery).toHaveBeenCalled());
+    }
+    if (when === "after an edit to it") before.type(kept);
+  }
+  using after = await reloadedWindow();
+  expect(after.prompt()).toBe(kept);
+  after.deliver(delivery);
+  await vi.waitFor(() => expect(after.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
+  expect(after.prompt()).toBe(kept);
+  expect(sendTurn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["prepared", "Superwhisper recording kept in draft", /^Jones Code closed before it was sent\./],
+  [
+    "sent",
+    "Superwhisper recording may not have been sent",
+    /^Jones Code closed while sending it\./,
+  ],
+] as const)("after closing while a transcript is %s, says what became of it", async (...row) => {
+  const [doing, title, description] = row;
+  using _draft = setupDraft();
+  mockSuccessfulTurn();
+  const closed = Promise.withResolvers<never>();
+  if (doing === "prepared") {
+    vi.mocked(prepareSuperwhisperTurn).mockReturnValue(closed.promise);
+  } else {
+    sendTurn.mockImplementation(async ({ beforeDispatch }) => {
+      await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+      return closed.promise;
+    });
+  }
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<ToastFixture />);
+  const delivery = deliveryFixture(target, `closed-${doing}`);
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+  await screen.rerender(null);
+  await screen.rerender(<ToastFixture />);
+  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(description)).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
+  await act(() => closed.reject(new Error("Closed")));
+  await vi.waitFor(() => expect(bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
 });
 
 it("drops the clickable button when a toast's draft is discarded", async () => {
@@ -523,7 +649,11 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   const { bridge, emit } = bridgeFixture();
   const arm = armFixture(target);
   using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
-  await using screen = await render(<Fixture />);
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <Fixture />
+    </ToastProvider>,
+  );
   const row = screen.getByTestId("sidebar-draft-row");
   await expect.element(row).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
@@ -551,12 +681,40 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
+  // Waiting for the full version can take 20 minutes, so it can still be stopped, and says so.
   await screen
-    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
+    .getByRole("button", { name: "Waiting for the full transcript. Click to not send it." })
     .click();
   expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+  await expect.element(page.getByText("Transcript not sent", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("The recording is still in Superwhisper.", { exact: true }))
+    .toBeVisible();
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
-  await expect.element(row.getByText("Waiting…", { exact: true })).not.toBeInTheDocument();
+  await expect.element(row.getByText("Post-processing…", { exact: true })).not.toBeInTheDocument();
+
+  await act(() =>
+    emit({ type: "arm-updated", arm: { ...arm, armId: "sending", state: "delivering" } }),
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Sending Superwhisper recording" }))
+    .toBeDisabled();
+  await act(() => toggleSuperwhisperTarget(target));
+  expect(bridge.cancel).toHaveBeenCalledOnce();
+});
+
+it("a window reloaded right after a cancel reports nothing lost", async () => {
+  using _draft = setupDraft();
+  const { bridge } = bridgeFixture();
+  bridge.cancel.mockReturnValue(new Promise(() => {}));
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).toContain("arm-1");
+  await screen
+    .getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." })
+    .click();
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).toBeNull();
 });
 
 it("reconciles active arms and pending deliveries when the window regains focus", async () => {
@@ -799,9 +957,8 @@ it("shows an empty draft immediately on click and keeps it visible after steppin
   await expect.element(row.getByText("Post-processing…", { exact: true })).toBeVisible();
 
   // Cancelling keeps the retained draft visible as a regular draft.
-  await screen
-    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
-    .click();
+  await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
+  await screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }).click();
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
 });
 
@@ -817,303 +974,6 @@ it("lists an empty draft when an active Superwhisper arm arrives via event after
   await act(() => emit({ type: "arm-updated", arm }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   expect(useComposerDraftStore.getState().getDraftSession(draftId)?.retained).toBe(true);
-});
-
-const threadTarget = (threadId: string): SuperwhisperTarget => ({
-  kind: "thread",
-  environmentId: localId,
-  threadId,
-});
-const enterTarget = threadTarget("superwhisper-enter");
-
-type Detect = NonNullable<DesktopSuperwhisperBridge["detectRecording"]>;
-
-function setupEnter(detectRecording?: Detect) {
-  useSuperwhisperStore.getState().resetForTests();
-  useSuperwhisperStore.setState({ supported: true });
-  const { bridge } = bridgeFixture();
-  const stub = stubGlobal("desktopBridge", {
-    superwhisper: { ...bridge, ...(detectRecording ? { detectRecording } : {}) },
-  });
-  return {
-    bridge,
-    [Symbol.dispose]() {
-      stub[Symbol.dispose]();
-      useSuperwhisperStore.getState().resetForTests();
-    },
-  };
-}
-
-const recordingCheck = () => vi.fn<Detect>(async () => ({ available: true }));
-const idleCheck = () => vi.fn<Detect>(async () => ({ available: false }));
-
-/** The real editor and button. `onEnter` stands in for Send and Resume. */
-function EnterComposer({
-  captureTarget = enterTarget,
-  initialPrompt = "",
-  disabled = false,
-  onEnter,
-  questionCard,
-}: {
-  captureTarget?: SuperwhisperTarget;
-  questionCard?: ReactNode;
-  initialPrompt?: string;
-  disabled?: boolean;
-  onEnter?: (key: string) => void;
-}) {
-  const [prompt, setPrompt] = useState(initialPrompt);
-  const [editorRef] = useState(() => createRef<ComposerPromptEditorHandle>());
-  return (
-    <form onSubmit={(event) => event.preventDefault()}>
-      {questionCard ? <div data-question-answer-card="true">{questionCard}</div> : null}
-      <ComposerPromptEditorTiptap
-        editorRef={editorRef}
-        value={prompt}
-        cursor={0}
-        contextRecords={new Map()}
-        skills={[]}
-        disabled={false}
-        placeholder=""
-        onChange={(next) => setPrompt(next)}
-        onCommandKeyDown={(key) => {
-          if (key !== "Enter") return false;
-          onEnter?.(key);
-          return true;
-        }}
-        onPaste={() => {}}
-      />
-      <ComposerSuperwhisperButton
-        target={captureTarget}
-        disabled={disabled}
-        canCaptureOnEnter={() => prompt.trim().length === 0}
-      />
-    </form>
-  );
-}
-
-const editor = () => page.getByTestId("composer-editor");
-const waitingButton = () =>
-  page.getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." });
-
-async function pressEnterInEditor() {
-  await userEvent.click(editor());
-  await userEvent.keyboard("{Enter}");
-}
-
-async function pressEnterUnfocused() {
-  await act(() => (document.activeElement as HTMLElement | null)?.blur());
-  expect(document.activeElement).toBe(document.body);
-  await userEvent.keyboard("{Enter}");
-}
-
-function pressOn(element: Element, init: KeyboardEventInit) {
-  element.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      key: "Enter",
-      code: "Enter",
-      bubbles: true,
-      cancelable: true,
-      ...init,
-    }),
-  );
-}
-
-it("arms the thread from the empty composer and never cancels it", async () => {
-  const detect = recordingCheck();
-  using fixture = setupEnter(detect);
-  const onEnter = vi.fn();
-  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
-  await pressEnterInEditor();
-  await expect.element(waitingButton()).toBeVisible();
-  expect(fixture.bridge.arm).toHaveBeenCalledExactlyOnceWith({
-    target: enterTarget,
-    modeProfile: "auto",
-  });
-
-  await userEvent.keyboard("{Enter}");
-  await pressEnterUnfocused();
-  await expect.element(waitingButton()).toBeVisible();
-  expect(fixture.bridge.arm).toHaveBeenCalledOnce();
-  expect(fixture.bridge.cancel).not.toHaveBeenCalled();
-  expect(detect).toHaveBeenCalledOnce();
-  expect(onEnter).not.toHaveBeenCalled();
-});
-
-it("does not cancel a capture that is still starting", async () => {
-  using fixture = setupEnter(recordingCheck());
-  const starting = Promise.withResolvers<ReturnType<typeof armFixture>>();
-  fixture.bridge.arm.mockReturnValueOnce(starting.promise);
-  await using _screen = await render(<EnterComposer />);
-  await pressEnterInEditor();
-  await expect
-    .element(page.getByRole("button", { name: "Starting Superwhisper capture. Click to cancel." }))
-    .toBeVisible();
-  await userEvent.keyboard("{Enter}");
-  await act(() => starting.resolve(armFixture(enterTarget)));
-  await expect.element(waitingButton()).toBeVisible();
-  expect(fixture.bridge.cancel).not.toHaveBeenCalled();
-});
-
-it.each([
-  ["nothing is recording", idleCheck],
-  ["the check fails", () => vi.fn<Detect>(async () => Promise.reject(new Error("Unreadable")))],
-  ["the check stalls", () => vi.fn<Detect>(() => new Promise(() => {}))],
-])("keeps the composer's own Enter action when %s", async (_case, makeDetect) => {
-  const detect = makeDetect();
-  using fixture = setupEnter(detect);
-  const onEnter = vi.fn();
-  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
-  await pressEnterInEditor();
-  await expect.poll(() => onEnter.mock.calls.length, { timeout: 5_000 }).toBe(1);
-  expect(detect).toHaveBeenCalledOnce();
-  expect(fixture.bridge.arm).not.toHaveBeenCalled();
-});
-
-it("leaves Enter alone on a desktop that cannot report recordings", async () => {
-  using fixture = setupEnter();
-  const onEnter = vi.fn();
-  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
-  await pressEnterInEditor();
-  expect(onEnter).toHaveBeenCalledOnce();
-  await pressEnterUnfocused();
-  expect(fixture.bridge.arm).not.toHaveBeenCalled();
-});
-
-it("sends a composer with content", async () => {
-  const detect = recordingCheck();
-  using fixture = setupEnter(detect);
-  const onEnter = vi.fn();
-  await using _screen = await render(<EnterComposer initialPrompt="Ship it" onEnter={onEnter} />);
-  await pressEnterInEditor();
-  expect(onEnter).toHaveBeenCalledOnce();
-  expect(detect).not.toHaveBeenCalled();
-  expect(fixture.bridge.arm).not.toHaveBeenCalled();
-});
-
-it("does nothing when text arrives while the check runs", async () => {
-  const answer = Promise.withResolvers<{ available: boolean }>();
-  using fixture = setupEnter(vi.fn<Detect>(() => answer.promise));
-  const onEnter = vi.fn();
-  await using _screen = await render(<EnterComposer onEnter={onEnter} />);
-  await pressEnterInEditor();
-  await userEvent.keyboard("typed");
-  await expect.poll(() => editor().element().textContent?.length).toBe("typed".length);
-  await act(() => answer.resolve({ available: true }));
-  expect(fixture.bridge.arm).not.toHaveBeenCalled();
-  expect(onEnter).not.toHaveBeenCalled();
-});
-
-it("leaves modified, repeated and composing Enter and a disabled button alone", async () => {
-  const detect = recordingCheck();
-  using _fixture = setupEnter(detect);
-  await using screen = await render(<EnterComposer />);
-  await userEvent.click(editor());
-  for (const init of [
-    { shiftKey: true },
-    { metaKey: true },
-    { ctrlKey: true },
-    { altKey: true },
-    { repeat: true },
-    { isComposing: true },
-  ]) {
-    await act(() => pressOn(editor().element(), init));
-    await act(() => pressOn(document.body, init));
-  }
-  await screen.rerender(<EnterComposer disabled />);
-  await pressEnterInEditor();
-  await pressEnterUnfocused();
-  expect(detect).not.toHaveBeenCalled();
-});
-
-it("arms when nothing or plain page content has focus", async () => {
-  using fixture = setupEnter(recordingCheck());
-  await using _screen = await render(
-    <>
-      <div tabIndex={-1} data-testid="timeline">
-        Reading
-      </div>
-      <EnterComposer />
-    </>,
-  );
-  await pressEnterUnfocused();
-  await expect.element(waitingButton()).toBeVisible();
-  await waitingButton().click();
-  await expect.element(waitingButton()).not.toBeInTheDocument();
-
-  // The desktop gives every capture its own ID; the store ignores a cancelled one.
-  fixture.bridge.arm.mockResolvedValueOnce(armFixture(enterTarget, "arm-2"));
-  await page.getByTestId("timeline").click();
-  await expect.element(page.getByTestId("timeline")).toHaveFocus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(waitingButton()).toBeVisible();
-  expect(fixture.bridge.arm).toHaveBeenCalledTimes(2);
-});
-
-const enterOwners: Record<string, ReactNode> = {
-  "a button": <button data-testid="focused">Other</button>,
-  "a link": (
-    <a data-testid="focused" href="#other">
-      Other
-    </a>
-  ),
-  "an input": <input data-testid="focused" />,
-  "a terminal": (
-    <div data-terminal-owner="drawer">
-      <div data-testid="focused" tabIndex={0} />
-    </div>
-  ),
-  "a menu": (
-    <div role="menu">
-      <div data-testid="focused" role="menuitemradio" aria-checked={false} tabIndex={0} />
-    </div>
-  ),
-  "a dialog": (
-    <div role="dialog" aria-modal="true">
-      <div data-testid="focused" tabIndex={0} />
-    </div>
-  ),
-  "a control that handles Enter": (
-    <div data-testid="focused" tabIndex={0} onKeyDown={(event) => event.preventDefault()} />
-  ),
-};
-
-it.each(Object.keys(enterOwners))("leaves Enter to %s", async (name) => {
-  const detect = recordingCheck();
-  using _fixture = setupEnter(detect);
-  await using _screen = await render(
-    <>
-      {enterOwners[name]}
-      <EnterComposer />
-    </>,
-  );
-  await act(() => (page.getByTestId("focused").element() as HTMLElement).focus());
-  await expect.element(page.getByTestId("focused")).toHaveFocus();
-  await userEvent.keyboard("{Enter}");
-  expect(detect).not.toHaveBeenCalled();
-});
-
-it("arms only the thread in the pane being read", async () => {
-  const pane = threadTarget("superwhisper-enter-pane");
-  using fixture = setupEnter(recordingCheck());
-  await using _screen = await render(
-    <>
-      <p>Main thread</p>
-      <EnterComposer />
-      <div data-side-chat-pane="">
-        <p>Pane thread</p>
-        <EnterComposer captureTarget={pane} />
-      </div>
-    </>,
-  );
-  await page.getByText("Pane thread").click();
-  await pressEnterUnfocused();
-  await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(1);
-  expect(fixture.bridge.arm).toHaveBeenLastCalledWith({ target: pane, modeProfile: "auto" });
-
-  await page.getByText("Main thread").click();
-  await pressEnterUnfocused();
-  await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(2);
-  expect(fixture.bridge.arm).toHaveBeenLastCalledWith({ target: enterTarget, modeProfile: "auto" });
 });
 
 // Question cards
@@ -1561,9 +1421,32 @@ describe("question cards", () => {
     await goTo(2);
     expect(recorderButton()!.disabled).toBe(true);
     await goTo(1);
-    expect(recorderButton()!.disabled).toBe(false);
-    await fixture.armState("delivering");
-    expect(recorderButton()!.disabled).toBe(true);
+    expect(recorderButton()!.ariaLabel).toBe(
+      "Waiting for the full transcript. Click to not send it.",
+    );
+    await act(() => recorderButton()!.click());
+    expect(fixture.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: fixture.armId });
+    await expect.element(page.getByText("Transcript not sent", { exact: true })).toBeVisible();
+    expect(recorderButton()!.dataset.questionCapture).toBe("idle");
+  });
+
+  it("says when a reload interrupted an answer whose question is gone", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    const delivery = `delivery-${fixtureCount}`;
+    recordDeliveryStep(
+      { armId: fixture.armId, deliveryId: delivery, target: fixture.target },
+      "sending",
+    );
+    useSuperwhisperStore.getState().recordAutoSentFolder(`folder-${fixtureCount}`, delivery);
+    await act(() => fixture.setRequestStatus("resolved"));
+    await fixture.deliver([["Blue.", 1]]);
+    await expect
+      .element(page.getByText("Superwhisper recording may not have been sent"))
+      .toBeVisible();
+    expect(fixture.draftPrompt()).toBe("");
+    expect(respond).not.toHaveBeenCalled();
   });
 
   it.each(["resolved", "cancelled"] as const)(
@@ -1757,68 +1640,5 @@ describe("question cards", () => {
     await pressAt(5);
     expect(captureStatus()).toContain(covers);
     expect(captureStatus()).toContain(sends);
-  });
-
-  it("keeps Enter in an answer for the question, never for a recording of the thread", async () => {
-    using fixture = setupQuestions([text("color"), text("size")]);
-    const detect = recordingCheck();
-    using _desktop = stubGlobal("desktopBridge", {
-      superwhisper: { ...fixture.bridge, detectRecording: detect },
-    });
-    await using _screen = await render(
-      <>
-        {questionApp(fixture)}
-        <EnterComposer />
-      </>,
-    );
-    await vi.waitFor(() => expect(recorderButton()).not.toBeNull());
-    await userEvent.fill(answerBox(), "Blue.");
-    await userEvent.keyboard("{Enter}");
-    await expect.poll(() => fixture.index()).toBe(1);
-    await userEvent.fill(answerBox(), "Small.");
-    await userEvent.keyboard("{Enter}");
-    await expect.poll(() => respond.mock.calls.length).toBe(1);
-    expect(detect).not.toHaveBeenCalled();
-    expect(fixture.bridge.arm).not.toHaveBeenCalled();
-    // The composer beside it does capture on Enter, so the silence above is the answer's doing.
-    await pressEnterInEditor();
-    await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(1);
-    expect(fixture.bridge.arm.mock.calls[0]![0].target).toEqual(enterTarget);
-  });
-
-  it("records on Enter only for the question in the pane being read", async () => {
-    using fixture = setupQuestions([text("color")]);
-    const detect = recordingCheck();
-    using _desktop = stubGlobal("desktopBridge", {
-      superwhisper: { ...fixture.bridge, detectRecording: detect },
-    });
-    const pane = threadTarget("superwhisper-enter-pane");
-    await using _screen = await render(
-      <>
-        <p>Main thread</p>
-        <EnterComposer questionCard={questionApp(fixture)} />
-        <div data-side-chat-pane="">
-          <p>Pane thread</p>
-          <EnterComposer captureTarget={pane} />
-        </div>
-        <div data-slot="attention-dock">
-          <p>Another thread</p>
-        </div>
-      </>,
-    );
-    await vi.waitFor(() => expect(recorderButton()).not.toBeNull());
-    await page.getByText("Another thread").click();
-    await pressEnterUnfocused();
-    expect(detect).not.toHaveBeenCalled();
-
-    await page.getByText("Pane thread").click();
-    await pressEnterUnfocused();
-    await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(1);
-    expect(fixture.bridge.arm.mock.calls[0]![0].target).toEqual(pane);
-
-    await page.getByText("Main thread").click();
-    await pressEnterUnfocused();
-    await expect.poll(() => fixture.bridge.arm.mock.calls.length).toBe(2);
-    expect(fixture.bridge.arm.mock.calls[1]![0].target).toEqual(fixture.target);
   });
 });

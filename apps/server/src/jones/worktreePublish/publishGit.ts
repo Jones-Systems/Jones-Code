@@ -52,28 +52,34 @@ const DEFAULT_BRANCH_NAMES = new Set(["main", "master"]);
 
 /**
  * What a failed clean-branch push may have done to the remote, as pushCleanBranch reports
- * it: "unchanged" when nothing was sent or the remote read back unchanged, "unknown" when a
- * push was sent and its effect could not be confirmed. An unknown outcome is kept for
- * reconciliation rather than reported as failed. Other operations leave it "unchanged".
+ * it: "unchanged" when nothing was sent or the remote refused the push, "unknown" when a push was
+ * sent and nothing says what became of it. An unknown outcome is kept for reconciliation rather
+ * than reported as failed. Other operations leave it "unchanged".
  */
 export type RemoteOutcome = "unchanged" | "unknown";
+
+interface NetworkGitExit {
+  readonly code: unknown;
+  readonly stdout: string;
+  readonly stderr: string;
+}
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class WorktreePublishGitError extends Error {
   readonly code: string;
   readonly remoteOutcome: RemoteOutcome;
-  /** The Git command was killed at its time limit, so the remote may have finished it anyway. */
-  readonly timedOut: boolean;
+  /** How a failed network command ended and what it had printed, null for any other error. */
+  readonly exit: NetworkGitExit | null;
   constructor(
     code: string,
     message: string,
-    options: { readonly remoteOutcome?: RemoteOutcome; readonly timedOut?: boolean } = {},
+    options: { readonly remoteOutcome?: RemoteOutcome; readonly exit?: NetworkGitExit } = {},
   ) {
     super(message);
     this.name = "WorktreePublishGitError";
     this.code = code;
     this.remoteOutcome = options.remoteOutcome ?? "unchanged";
-    this.timedOut = options.timedOut ?? false;
+    this.exit = options.exit ?? null;
   }
 }
 
@@ -85,7 +91,7 @@ export interface PushDestination {
   readonly remoteDisplay: string;
   readonly fingerprint: string;
   readonly repositoryFingerprint: string;
-  /** Keeps the local record of the remote current; empty when it fetches from somewhere else. */
+  /** The owner's fetch settings for this remote; empty when it fetches from somewhere else. */
   readonly fetchRefspecs: readonly string[];
 }
 
@@ -94,23 +100,15 @@ const DESTINATION = "<destination>";
 
 /**
  * Defines a remote that Git reads from and pushes to at exactly the pinned address. Its name is
- * made up for one command, so no saved remote settings apply to it. The same name stands in for
- * the address, and Git rewrites an address once, so no saved rewrite rule applies either, not even
- * one for the whole pinned address.
+ * made up for one command, so no saved remote settings apply to it: no command moves a local
+ * reference. The same name stands in for the address, and Git rewrites an address once, so no saved
+ * rewrite rule applies either, not even one for the whole pinned address.
  */
-function destinationEnv(
-  remote: string,
-  destination: PushDestination,
-  updateTracking: boolean,
-): NodeJS.ProcessEnv {
-  const { url, fetchRefspecs } = destination;
+function destinationEnv(remote: string, { url }: PushDestination): NodeJS.ProcessEnv {
   const entries: ReadonlyArray<readonly [string, string]> = [
     [`remote.${remote}.url`, remote],
     [`url.${url}.insteadOf`, remote],
     [`url.${url}.pushInsteadOf`, remote],
-    ...(updateTracking ? fetchRefspecs : []).map(
-      (refspec) => [`remote.${remote}.fetch`, refspec] as const,
-    ),
   ];
   // Appended to any entries this server was started with.
   const inherited = Number(process.env.GIT_CONFIG_COUNT || "0");
@@ -129,8 +127,6 @@ function destinationEnv(
 interface NetworkGitOptions {
   /** What DESTINATION stands for in the arguments. */
   readonly destination?: PushDestination;
-  /** Records a pushed branch in the owner's remote-tracking references. */
-  readonly updateTracking?: boolean;
   readonly alternateObjectDir?: string;
   readonly timeoutMs?: number;
   readonly allowMissing?: boolean;
@@ -151,7 +147,7 @@ function runNetworkGit(
     const env: NodeJS.ProcessEnv = {
       ...(options.destination === undefined
         ? process.env
-        : destinationEnv(remote, options.destination, options.updateTracking === true)),
+        : destinationEnv(remote, options.destination)),
       LC_ALL: "C",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_TERMINAL_PROMPT: "0",
@@ -182,7 +178,7 @@ function runNetworkGit(
             new WorktreePublishGitError(
               "git_command_failed",
               (stderr || error.message || "Git command failed.").trim().slice(0, 400),
-              { timedOut: error.killed === true },
+              { exit: { code: error.code, stdout, stderr } },
             ),
           );
           return;
@@ -287,6 +283,21 @@ async function resolveDestination(
     repositoryFingerprint: remoteUrlFingerprint(originUrl),
     fetchRefspecs: fetchUrl === pushUrl ? nul(fetch.stdout) : [],
   };
+}
+
+/** The remote-tracking reference that the owner's fetch settings give a branch, null for none. */
+function trackingReference(refspecs: readonly string[], fullRef: string): string | null {
+  for (const refspec of refspecs) {
+    const [source = "", target = ""] = refspec.replace(/^\+/, "").split(":");
+    // A setting can also name a local branch. That one belongs to the owner.
+    if (!target.startsWith("refs/remotes/")) continue;
+    if (source === fullRef) return target;
+    const [before = "", after] = source.split("*");
+    if (after === undefined || fullRef.length < before.length + after.length) continue;
+    if (!fullRef.startsWith(before) || !fullRef.endsWith(after)) continue;
+    return target.replace("*", () => fullRef.slice(before.length, fullRef.length - after.length));
+  }
+  return null;
 }
 
 interface DestinationHeads {
@@ -519,6 +530,8 @@ export interface PreflightInspection {
   readonly destination: PushDestination | null;
   /** Null when the destination could not be read or names no default branch. */
   readonly defaultBranch: string | null;
+  /** The commits a publication would add to the destination. A push may send no others. */
+  readonly commits: readonly string[];
   readonly content: SnapshotContent;
 }
 
@@ -764,6 +777,11 @@ async function inspectSnapshotContent(git: Git, ctx: PreflightContext, headSha: 
   };
 }
 
+/** Arguments and input that walk the commits of a branch which the confirmed ones do not contain. */
+const unpushed = (headSha: string, confirmed: readonly string[]) => ({
+  input: `${[headSha, ...confirmed.map((sha) => `^${sha}`)].join("\n")}\n`,
+});
+
 /** Reads every commit a push would add to the destination. Rejects when one cannot be read. */
 async function scanUnpushedCommits(
   git: Git,
@@ -773,6 +791,7 @@ async function scanUnpushedCommits(
   deniedRoots: readonly string[],
 ): Promise<{
   readonly count: number;
+  readonly commits: readonly string[];
   readonly subjects: string[];
   readonly secretWarnings: WorktreePublishSecretWarning[];
   readonly blockers: string[];
@@ -782,7 +801,7 @@ async function scanUnpushedCommits(
     await git.text(
       root,
       ["rev-list", `--max-count=${MAX_UNPUSHED_COMMITS + 1}`, "--format=%h %s", "--stdin"],
-      { input: `${[headSha, ...confirmed.map((sha) => `^${sha}`)].join("\n")}\n` },
+      unpushed(headSha, confirmed),
     )
   ).split("\n");
   const commitLines = listed.flatMap((line, index) =>
@@ -794,8 +813,10 @@ async function scanUnpushedCommits(
     blockers.push(
       `More than ${MAX_UNPUSHED_COMMITS} unpushed commits; push manually to inspect before sharing.`,
     );
+    const total = ["rev-list", "--count", "--stdin"];
     return {
-      count: commitLines.length,
+      count: Number(await git.text(root, total, unpushed(headSha, confirmed))),
+      commits: [],
       subjects: [],
       secretWarnings: [],
       blockers,
@@ -875,6 +896,7 @@ async function scanUnpushedCommits(
 
   return {
     count: commitLines.length,
+    commits: commitLines,
     subjects,
     secretWarnings,
     blockers,
@@ -982,6 +1004,7 @@ export async function inspectCheckoutForPublish(
   // Scan unpushed commits. Without the remote's branches it is unknown which those are, and the
   // blocker above already stops the publication.
   let unpushedCount = 0;
+  let commits: readonly string[] = [];
   let unpushedSubjects: string[] = [];
   if (headSha !== null && confirmed !== null) {
     try {
@@ -993,6 +1016,7 @@ export async function inspectCheckoutForPublish(
         ctx.deniedRoots,
       );
       unpushedCount = commitScan.count;
+      commits = commitScan.commits;
       unpushedSubjects = commitScan.subjects;
       secretWarnings.push(...commitScan.secretWarnings);
       blockers.push(...commitScan.blockers);
@@ -1068,98 +1092,219 @@ export async function inspectCheckoutForPublish(
     commonDirDigest,
     destination,
     defaultBranch,
+    commits,
     content: inspected.content,
   };
 }
 
-/**
- * Sends one commit to one branch and reads back what the branch holds then, undefined when it
- * cannot be read. The push carries the tip the branch must still have, null for none, so the
- * destination itself refuses it once someone else created or moved the branch. Git has no such
- * condition for the default branch: a change after the read below goes unnoticed.
- */
-async function sendCommit(input: {
+/** What the owner approved about the destination. */
+interface PushReview {
+  /** Its default branch, null when it named none. */
+  readonly defaultBranch: string | null;
+  /** The commits it did not have. */
+  readonly commits: readonly string[];
+}
+
+interface CommitToSend {
+  readonly git: Git;
   readonly root: string;
   readonly destination: PushDestination;
-  /** The destination's default branch as reviewed; null when it named none. */
-  readonly defaultBranch: string | null;
+  readonly review: PushReview;
+  /** The checked-out branch and its commit, which the review is about. */
+  readonly branch: string;
+  readonly headSha: string;
+  /** What is sent: that commit, or a snapshot built on it. */
   readonly sha: string;
   readonly fullRef: string;
   readonly expectedTip: string | null;
-  readonly push: Pick<NetworkGitOptions, "updateTracking" | "alternateObjectDir">;
-}): Promise<{
-  readonly failure: WorktreePublishGitError | null;
-  readonly observed: string | null | undefined;
-}> {
-  const { root, destination, fullRef, sha, expectedTip } = input;
+  readonly alternateObjectDir?: string;
+}
+
+/**
+ * Finds the other branches of the destination that hold every commit the review left out, or
+ * rejects when some branch no longer does.
+ */
+async function findCommitHolders(
+  remote: DestinationHeads,
+  { git, root, destination, review, branch, headSha, fullRef, expectedTip }: CommitToSend,
+): Promise<ReadonlyArray<readonly [name: string, tip: string]>> {
+  const confirmed = await confirmedOnDestination(git, root, destination, remote, branch, headSha);
+  const list = async (held: readonly string[]) =>
+    (
+      await git.text(
+        root,
+        ["rev-list", `--max-count=${review.commits.length + 1}`, "--stdin"],
+        unpushed(headSha, held),
+      )
+    )
+      .split("\n")
+      .filter(Boolean);
+  const missing = await list(confirmed);
+  if (missing.some((sha) => !review.commits.includes(sha))) throw commitsChanged();
+
+  const holders: Array<readonly [string, string]> = [];
+  const covers = async (more: ReadonlyArray<readonly [string, string]>) => {
+    const held = [...holders, ...more].map(([, tip]) => tip);
+    return (
+      (await list(expectedTip === null ? held : [expectedTip, ...held])).length === missing.length
+    );
+  };
+  let candidates = [...remote.heads]
+    .filter(([name, tip]) => confirmed.includes(tip) && `refs/heads/${name}` !== fullRef)
+    .sort(([a], [b]) => Number(b === remote.defaultBranch) - Number(a === remote.defaultBranch));
+  while (!(await covers([]))) {
+    // The shortest start of the list that covers the rest ends with a branch that is needed.
+    let low = 1;
+    let high = candidates.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (await covers(candidates.slice(0, middle))) high = middle;
+      else low = middle + 1;
+    }
+    const holder = candidates[low - 1];
+    if (holder === undefined) throw commitsChanged();
+    holders.push(holder);
+    candidates = candidates.slice(0, low - 1);
+  }
+  return holders;
+}
+
+const commitsChanged = () =>
+  new WorktreePublishGitError(
+    "unpushed_commits_changed",
+    "Another branch of the remote changed, so more commits could be sent than the review showed. Refresh and review again.",
+  );
+
+/** Git's line about one branch in the report of a failed push, undefined when it gave none. */
+const pushReport = ({ exit }: WorktreePublishGitError, fullRef: string) =>
+  exit?.stdout.split("\n").find((line) => line.split("\t")[1]?.endsWith(`:${fullRef}`));
+
+/** Git ends with these before it knows the remote's branches, so before it sends anything. */
+const NEVER_CONNECTED =
+  /^fatal: (?:unable to access |Could not read from remote|the remote end hung up upon initial)/m;
+
+/**
+ * Whether a failed push certainly left the branch alone: Git's report names the refusal, or Git
+ * stopped before it sent anything. A connection lost later leaves no report, or one without the
+ * branch, and the remote may still store the commit after that.
+ */
+const pushWasRefused = (failure: WorktreePublishGitError, fullRef: string) =>
+  /^!\t.*\t\[(?:remote )?rejected\]/.test(pushReport(failure, fullRef) ?? "") ||
+  (failure.exit?.stdout === "" &&
+    (failure.exit.code === 1 || NEVER_CONNECTED.test(failure.exit.stderr)));
+
+/**
+ * Sends one commit to one branch and returns once a read shows it there. Git sends nothing if that
+ * branch, or one that holds the commits the review left out, moved. Returns true when a remote
+ * without atomic pushes may have taken such commits. A late change of the default branch is missed.
+ */
+async function sendCommit(input: CommitToSend): Promise<boolean> {
+  const { root, destination, review, sha, fullRef, expectedTip } = input;
   const name = fullRef.slice("refs/heads/".length);
-  const before = await readDestinationHeads(root, destination, fullRef);
-  if (before.defaultBranch !== input.defaultBranch) {
+  const tipChanged = () =>
+    new WorktreePublishGitError(
+      "remote_tip_changed",
+      `Remote branch '${name}' changed since preflight. Nothing was sent.`,
+    );
+  const before = await readDestinationHeads(root, destination);
+  if (before.defaultBranch !== review.defaultBranch) {
     throw new WorktreePublishGitError(
       "remote_default_changed",
       "The remote's default branch changed since preflight. Refresh and review again.",
     );
   }
-  if ((before.heads.get(name) ?? null) !== expectedTip) {
-    throw new WorktreePublishGitError(
-      "remote_tip_changed",
-      `Remote branch '${name}' changed since preflight. Nothing was sent.`,
-    );
-  }
-  if (sha === expectedTip) return { failure: null, observed: sha };
-  const failure = await runNetworkGit(
-    root,
-    [
-      "push",
-      "--porcelain",
-      "--no-follow-tags",
-      "--no-recurse-submodules",
-      `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
-      "--",
-      DESTINATION,
-      `${sha}:${fullRef}`,
-    ],
-    { ...input.push, destination },
-  ).then(
-    () => null,
-    (cause: WorktreePublishGitError) => cause,
-  );
-  const observed = await readRemoteRefOid(root, destination, fullRef).catch(() => undefined);
-  return { failure, observed };
-}
-
-export async function pushCleanBranch(input: {
-  readonly root: string;
-  readonly destination: PushDestination;
-  readonly defaultBranch: string | null;
-  readonly branch: string;
-  readonly pinnedHeadSha: string;
-  /** The branch's reviewed tip. The inspection found that the pinned commit builds on it. */
-  readonly expectedRemoteTipSha: string | null;
-}): Promise<{ readonly verifiedSha: string; readonly fullRef: string }> {
-  const fullRef = `refs/heads/${input.branch}`;
-  const { failure, observed } = await sendCommit({
-    root: input.root,
-    destination: input.destination,
-    defaultBranch: input.defaultBranch,
-    sha: input.pinnedHeadSha,
-    fullRef,
-    expectedTip: input.expectedRemoteTipSha,
-    push: { updateTracking: true },
+  if ((before.heads.get(name) ?? null) !== expectedTip) throw tipChanged();
+  if (sha === expectedTip) return false;
+  const holders = await findCommitHolders(before, input).catch((cause) => {
+    throw cause instanceof WorktreePublishGitError
+      ? cause
+      : new WorktreePublishGitError(
+          "commit_check_failed",
+          "The commits to send could not be compared with the remote. Nothing was sent.",
+        );
   });
-  if (observed === input.pinnedHeadSha) return { verifiedSha: observed, fullRef };
-  // A push can fail after the remote accepted it, for example when the connection drops or the
-  // time limit kills it. Only a read showing the reviewed tip settles that nothing changed.
-  if (failure !== null && !failure.timedOut && observed === input.expectedRemoteTipSha) {
+  const push = (...options: string[]) =>
+    runNetworkGit(
+      root,
+      [
+        "push",
+        "--porcelain",
+        "--no-follow-tags",
+        "--no-recurse-submodules",
+        ...options,
+        `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
+        ...holders.map(([holder, tip]) => `--force-with-lease=refs/heads/${holder}:${tip}`),
+        "--",
+        DESTINATION,
+        `${sha}:${fullRef}`,
+        ...holders.map(([holder, tip]) => `${tip}:refs/heads/${holder}`),
+      ],
+      {
+        destination,
+        ...(input.alternateObjectDir === undefined
+          ? {}
+          : { alternateObjectDir: input.alternateObjectDir }),
+      },
+    ).then(
+      () => null,
+      (cause: WorktreePublishGitError) => cause,
+    );
+  let failure = await push(...(holders.length === 0 ? [] : ["--atomic"]));
+  const separate = failure?.exit?.stderr.includes("does not support --atomic push") === true;
+  if (separate) failure = await push();
+  // This read can prove that the commit arrived, but not that it never will.
+  const observed = await readRemoteRefOid(root, destination, fullRef).catch(() => null);
+  if (observed === sha) return separate && failure !== null;
+  if (failure !== null && pushWasRefused(failure, fullRef)) {
+    const report = pushReport(failure, fullRef) ?? "";
+    if (report.includes("(stale info)")) throw tipChanged();
+    if (report.includes("(atomic push failed)")) throw commitsChanged();
     throw failure;
   }
   throw new WorktreePublishGitError(
     failure === null ? "push_verification_failed" : "push_outcome_unknown",
     failure === null
-      ? `Remote branch '${input.branch}' did not show the expected commit after the push.`
-      : `Push of '${input.branch}' failed, and the remote branch could not be confirmed unchanged: ${failure.message}`,
+      ? `Remote branch '${name}' did not show the expected commit after the push.`
+      : `The push of '${name}' failed, and the remote may have stored it anyway: ${failure.message}`,
     { remoteOutcome: "unknown" },
   );
+}
+
+export async function pushCleanBranch(input: {
+  readonly root: string;
+  readonly destination: PushDestination;
+  readonly review: PushReview;
+  readonly branch: string;
+  readonly pinnedHeadSha: string;
+  /** The branch's reviewed tip. The inspection found that the pinned commit builds on it. */
+  readonly expectedRemoteTipSha: string | null;
+}): Promise<{
+  readonly verifiedSha: string;
+  readonly fullRef: string;
+  readonly mayHoldMore: boolean;
+}> {
+  const { root, destination, branch, pinnedHeadSha } = input;
+  const fullRef = `refs/heads/${branch}`;
+  const git = makeBoundedGit(performance.now() + 300_000, new AbortController().signal, 30_000);
+  const mayHoldMore = await sendCommit({
+    git,
+    root,
+    destination,
+    review: input.review,
+    branch,
+    headSha: pinnedHeadSha,
+    sha: pinnedHeadSha,
+    fullRef,
+    expectedTip: input.expectedRemoteTipSha,
+  });
+  // The push itself moves no local reference. Without this one the branch only looks unpublished.
+  const tracking = trackingReference(destination.fetchRefspecs, fullRef);
+  if (tracking !== null) {
+    await git
+      .text(root, ["update-ref", "--no-deref", tracking, pinnedHeadSha])
+      .catch(() => undefined);
+  }
+  return { verifiedSha: pinnedHeadSha, fullRef, mayHoldMore };
 }
 
 /** Applies reviewed changes to the scratch index and commits the resulting tree. */
@@ -1216,7 +1361,7 @@ export async function pushWipSnapshot(input: {
   readonly root: string;
   readonly deniedRoots: readonly string[];
   readonly destination: PushDestination;
-  readonly defaultBranch: string | null;
+  readonly review: PushReview;
   readonly branch: string;
   readonly pinnedHeadSha: string;
   readonly content: SnapshotContent;
@@ -1225,6 +1370,7 @@ export async function pushWipSnapshot(input: {
   readonly fullRef: string;
   readonly stagedCommit: string;
   readonly workingCommit: string;
+  readonly mayHoldMore: boolean;
 }> {
   const { root, content, pinnedHeadSha } = input;
   const git = makeBoundedGit(performance.now() + 120_000, new AbortController().signal, 45_000);
@@ -1282,27 +1428,19 @@ export async function pushWipSnapshot(input: {
     if (stateDigest !== content.stateDigest) throw changed("The set of changed files");
 
     // The commit disappears with the scratch repository, so no local reference may record it.
-    const { failure, observed } = await sendCommit({
+    const mayHoldMore = await sendCommit({
+      git,
       root,
       destination: input.destination,
-      defaultBranch: input.defaultBranch,
+      review: input.review,
+      branch: input.branch,
+      headSha: pinnedHeadSha,
       sha: workingCommit,
       fullRef,
       expectedTip: null,
-      push: { alternateObjectDir: NodePath.join(bare, "objects") },
+      alternateObjectDir: NodePath.join(bare, "objects"),
     });
-    // One read decides: a lost answer can hide a stored snapshot. If the read fails too, Git's own
-    // answer to the push stands.
-    if (observed !== workingCommit && (observed !== undefined || failure !== null)) {
-      throw (
-        failure ??
-        new WorktreePublishGitError(
-          "push_verification_failed",
-          `Transfer ref '${fullRef}' did not match expected snapshot commit after push.`,
-        )
-      );
-    }
-    return { fullRef, stagedCommit, workingCommit };
+    return { fullRef, stagedCommit, workingCommit, mayHoldMore };
   });
 }
 

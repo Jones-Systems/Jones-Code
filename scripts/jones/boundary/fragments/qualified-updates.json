@@ -492,6 +492,10 @@
       "to": "apps/server/src/jones/cloud/servicePreflightResult.ts"
     },
     {
+      "from": "apps/server/src/cloud/servicePreflight.ts",
+      "to": "apps/server/src/jones/cloud/qualifiedRollback.ts"
+    },
+    {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/servicePreflightResult.ts"
     },

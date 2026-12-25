@@ -13,6 +13,7 @@ import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import { WorkspaceSearchIndexRefreshFailed } from "./WorkspaceSearchIndex.ts";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -585,6 +586,43 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(written.relativePath).toBe(relativePath);
         }
         expect(refreshCalls).toBe(0);
+      }),
+    );
+
+    it.effect("keeps a save whose content search index is gone, and the save after it", () =>
+      Effect.gen(function* () {
+        const baseEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const workspaceFileSystem = yield* WorkspaceFileSystem.make.pipe(
+          Effect.provide(layerKnownWorkspacesTest),
+          Effect.provideService(
+            WorkspaceEntries.WorkspaceEntries,
+            WorkspaceEntries.WorkspaceEntries.of({
+              ...baseEntries,
+              refreshContentAfterWrite: (cwd) =>
+                Effect.fail(
+                  new WorkspaceSearchIndexRefreshFailed({
+                    cwd,
+                    reason: "unavailable",
+                    cause: undefined,
+                  }),
+                ),
+            }),
+          ),
+        );
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "notes.md", "one");
+        const save = (contents: string, madeFrom: string) =>
+          workspaceFileSystem.writeFile({
+            cwd,
+            relativePath: "notes.md",
+            contents,
+            ifRevisions: [fileContentRevision(madeFrom)],
+          });
+
+        yield* save("two", "one");
+        yield* save("three", "two");
+        const saved = yield* workspaceFileSystem.readFile({ cwd, relativePath: "notes.md" });
+        expect(saved.contents).toBe("three");
       }),
     );
 

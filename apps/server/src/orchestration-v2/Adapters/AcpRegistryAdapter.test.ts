@@ -12,6 +12,7 @@ import {
   makeAcpRegistryAdapter,
   type AcpRegistryLiveConfiguration,
 } from "@t3tools/provider-acp-registry/testing";
+import { makeKiroSteeringNoteFilter } from "@t3tools/provider-kiro/testing";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
 import {
   acpRequestError,
@@ -1684,6 +1685,29 @@ describe("AcpRegistryAdapter", () => {
       assert.include(reg.harness.assistantText(cont), "printed DONE");
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it("shows the next answer in full after a turn ended inside Kiro's steering note", () => {
+    const filter = makeKiroSteeringNoteFilter();
+    const info = (kiro: Record<string, string>) =>
+      filter({
+        sessionId: "kiro-session",
+        update: { sessionUpdate: "session_info_update", _meta: { kiro } },
+      });
+    const shown = (text: string) => {
+      const { update } = filter({
+        sessionId: "kiro-session",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+      });
+      return update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+        ? update.content.text
+        : undefined;
+    };
+    info({ kind: "steering_injected", messageId: "steer-1" });
+    assert.equal(shown("First answer\n\n["), "First answer\n\n");
+    assert.equal(shown("STEERING steer-1: Updated the resp"), "");
+    info({ kind: "turn_end", stopReason: "max_tokens" });
+    assert.equal(shown("Second answer"), "Second answer");
+  });
 
   it.effect("keeps Copilot's MCP and glob identity", () =>
     Effect.gen(function* () {

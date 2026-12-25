@@ -144,3 +144,42 @@ it.effect("owed Stops to one environment back off across tasks and re-activation
     }),
   ),
 );
+
+it.effect("a new Stop contacts the peer while an older Stop waits for its next check", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeStopContactGate;
+    const contacts: string[] = [];
+    const older = gate.guard(
+      "linked",
+      Effect.suspend(() => {
+        contacts.push("older");
+        return Effect.fail("unconfirmed");
+      }),
+      () => false,
+    );
+    yield* older.pipe(Effect.ignore);
+    const retry = yield* older.pipe(Effect.forkChild);
+    yield* TestClock.adjust(0);
+    const fresh = yield* gate
+      .guard(
+        "linked",
+        Effect.sync(() => contacts.push("new")),
+        () => false,
+        () => true,
+      )
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust(0);
+    expect(contacts).toEqual(["older", "new"]);
+    yield* Fiber.join(fresh);
+    yield* TestClock.adjust(1599);
+    expect(contacts).toEqual(["older", "new"]);
+    yield* TestClock.adjust(1);
+    expect(contacts).toEqual(["older", "new", "older"]);
+    expect(Exit.isFailure(yield* Fiber.await(retry))).toBe(true);
+  }).pipe(
+    Effect.provideService(Random.Random, {
+      nextDoubleUnsafe: () => 0,
+      nextIntUnsafe: () => 0,
+    }),
+  ),
+);

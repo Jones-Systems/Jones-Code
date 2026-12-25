@@ -779,7 +779,7 @@ export function ServerBrowserSurface(props: {
         focused: privateSignIn,
         typing: [],
       };
-      if (privateSignIn) event.currentTarget.setPointerCapture(event.pointerId);
+      event.currentTarget.setPointerCapture(event.pointerId);
       send({ type: "takeControl" });
     } else if (press?.pointerId === event.pointerId) {
       const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) >= TAP_SLOP_PX;

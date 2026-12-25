@@ -19,6 +19,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import { layerCallingEnvironment } from "../../peerTransport/CallingEnvironment.testkit.ts";
 import * as Deferred from "effect/Deferred";
+import * as Queue from "effect/Queue";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -192,6 +193,7 @@ it.effect("backs off idle fleet reads, wakes on designation and resolves once pe
       }),
       Layer.mock(PeerLinks.PeerLinks)({
         currentGeneration: () => Effect.succeedSome("generation"),
+        subscribeChanges: Effect.succeed(Effect.never),
         resolve: (id) =>
           Effect.sync(() => {
             resolves++;
@@ -239,6 +241,54 @@ it.effect("backs off idle fleet reads, wakes on designation and resolves once pe
   }).pipe(Effect.provide(fixture)),
 );
 
+it.effect("backs off peers waiting for an owner and wakes on local work and link changes", () =>
+  Effect.gen(function* () {
+    const service = yield* Personal.PersonalWorkstreams;
+    const peer = EnvironmentId.make("waiting-peer");
+    const linkChanges = yield* Queue.unbounded<EnvironmentId>();
+    let enrollments = 0;
+    const worker = yield* FleetWorker.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(PeerLinks.PeerLinks)({
+            currentGeneration: () => Effect.succeedSome("generation"),
+            resolve: (id) => Effect.succeed(resolvedFleetLink(id)),
+            subscribeChanges: Effect.succeed(Queue.take(linkChanges)),
+          }),
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                assert.equal(input.tool, "t3_workstream_fleet_enroll");
+                enrollments++;
+                return {
+                  environmentId: peer,
+                  state: "approval_required",
+                } as typeof input.success.Type;
+              }),
+          }),
+        ),
+      ),
+    );
+    yield* worker.manage({ kind: "designate", peerEnvironmentIds: [peer] });
+    yield* Effect.forkScoped(worker.run);
+    yield* TestClock.adjust("29 seconds");
+    assert.equal(enrollments, 1);
+    yield* TestClock.adjust("1 second");
+    assert.equal(enrollments, 2);
+    yield* Queue.offer(linkChanges, peer);
+    yield* TestClock.adjust(0);
+    assert.equal(enrollments, 3);
+    yield* service.requestOperation({
+      requestId: "wake-waiting-peer",
+      workstreamId: "waiting",
+      expected: null,
+      action: { kind: "create", name: "Waiting", orderKey: "n" },
+    });
+    yield* TestClock.adjust(0);
+    assert.equal(enrollments, 4);
+  }).pipe(Effect.provide(fixture)),
+);
+
 it.effect(
   "isolates a sleeping peer, wakes for new operations and retries unknown writes by reading",
   () =>
@@ -259,6 +309,7 @@ it.effect(
           Layer.mergeAll(
             Layer.mock(PeerLinks.PeerLinks)({
               currentGeneration: () => Effect.succeedSome("generation"),
+              subscribeChanges: Effect.succeed(Effect.never),
               resolve: (id) => Effect.succeed(resolvedFleetLink(id)),
             }),
             Layer.mock(PeerMcpClient.PeerMcpClient)({
@@ -936,6 +987,37 @@ it.effect("the single-environment agent tool leaves closure to the connected app
     const reopened = yield* agent.update({ id: open.id, lifecycle: "active" });
     assert.equal(reopened.workstream.lifecycle, "active");
   }).pipe(Effect.provide(Agent.layer.pipe(Layer.provideMerge(fixture)))),
+);
+
+it.effect("an agent's Workstream edit never undoes an owner's edit saved at the same moment", () =>
+  Effect.gen(function* () {
+    const service = yield* Personal.PersonalWorkstreams;
+    const open = w("agent-race");
+    yield* service.put(open);
+    const renamed = P.editPersonalWorkstream(
+      open,
+      { name: "Renamed by the owner" },
+      "2026-01-02T00:00:00.000Z",
+      "owner-window",
+    );
+    const racing = Layer.succeed(
+      Personal.PersonalWorkstreams,
+      Personal.PersonalWorkstreams.of({
+        ...service,
+        // The owner's rename lands after the agent read the Workstream and before it writes.
+        readDefinitions: (ids) =>
+          service.readDefinitions(ids).pipe(Effect.tap(() => service.put(renamed, open))),
+      }),
+    );
+    yield* TestClock.setTime(Date.parse("2026-01-03T00:00:00.000Z"));
+    const rejected = yield* Agent.AgentWorkstreams.pipe(
+      Effect.flatMap((agent) => agent.update({ id: open.id, color: "#112233" })),
+      Effect.flip,
+      Effect.provide(Agent.layer.pipe(Layer.provide(racing))),
+    );
+    assert.equal(rejected.code, "precondition_failed");
+    assert.deepEqual((yield* service.readDefinitions([open.id]))[0], renamed);
+  }).pipe(Effect.provide(fixture)),
 );
 
 it.effect("two subscribers receive a consistent initial snapshot and committed invalidation", () =>

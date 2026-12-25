@@ -59,11 +59,12 @@ export const canRefillSlot = (
 ): boolean => {
   if (pool.state !== "active") return false;
   const active = inFlightActiveCount(counts);
-  return active < pool.targetN && active + counts.unknown < pool.ceilingC && counts.vacant > 0;
+  const possiblyRunning = active + counts.unknown + counts.quarantined;
+  return active < pool.targetN && possiblyRunning < pool.ceilingC && counts.vacant > 0;
 };
 
 export const isPoolFullyDrained = (counts: SlotPoolCounts): boolean =>
-  counts.live === 0 && counts.launching === 0 && counts.needsInput === 0 && counts.unknown === 0;
+  inFlightActiveCount(counts) + counts.unknown + counts.quarantined === 0;
 
 export function renderSlotPrompt(
   templateTask: string,

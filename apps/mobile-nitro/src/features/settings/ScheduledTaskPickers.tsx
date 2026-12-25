@@ -311,7 +311,7 @@ export function ScheduledTaskThreadScreen() {
   const threadId = session?.draft.threadId ?? null;
   const currentLabel = useScheduledTaskDestinationLabel(environmentId, threadId);
 
-  useThreadSearch(
+  const search = useThreadSearch(
     environmentId !== null && projectId !== null ? [environmentId] : [],
     query,
     environmentId === null || projectId === null
@@ -342,7 +342,17 @@ export function ScheduledTaskThreadScreen() {
       />
       <ScrollPage paddingTop={16} paddingBottom={28} gap={16}>
         {rows.length === 0 ? (
-          <ListMessage key="empty" icon="bubble.left" title={m(msg("No matching threads"))} />
+          <ListMessage
+            key="empty"
+            icon="bubble.left"
+            title={
+              search.isPending
+                ? m(msg("Searching…"))
+                : search.failed
+                  ? m(msg("Search failed"))
+                  : m(msg("No matching threads"))
+            }
+          />
         ) : (
           <View key="list" layout={{ paddingLeft: 16, paddingRight: 16 }}>
             <GroupedSection>
@@ -369,6 +379,11 @@ export function ScheduledTaskThreadScreen() {
             </GroupedSection>
           </View>
         )}
+        {rows.length > 0 && search.failed ? (
+          <View key="search-failed" layout={{ paddingLeft: 16, paddingRight: 16 }}>
+            <Note>{m(msg("Search failed"))}</Note>
+          </View>
+        ) : null}
       </ScrollPage>
     </View>
   );

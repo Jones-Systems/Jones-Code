@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
@@ -1395,46 +1396,56 @@ export const make = Effect.gen(function* () {
   const awaitInitializedHead = Effect.fnUntraced(function* (
     cwd: string,
     ready: Deferred.Deferred<void>,
-  ) {
-    return yield* fs.watch(cwd, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) }).pipe(
-      // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
-      Stream.takeUntilEffect((event) =>
-        event._tag === "Remove"
-          ? fs.exists(cwd).pipe(Effect.map((exists) => !exists))
-          : Effect.succeed(false),
-      ),
-      Stream.filter((event) => path.basename(event.path) === ".git" && event._tag !== "Remove"),
-      Stream.map(() => GIT_INIT_PROBE_RETRY),
-      // A repository created before the watch registered sent it no event, and may still be partial.
-      (events) =>
-        Stream.merge(
-          Stream.fromEffect(
-            Deferred.await(ready).pipe(
-              Effect.andThen(fs.exists(path.join(cwd, ".git"))),
-              Effect.orElseSucceed(() => false),
-              Effect.map((exists) => (exists ? GIT_INIT_PROBE_RETRY : 0)),
+  ): Effect.fn.Return<string | null, PlatformError.PlatformError> {
+    let replaced = false;
+    const headPath = yield* fs
+      .watch(cwd, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
+      .pipe(
+        // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
+        Stream.takeUntilEffect((event) =>
+          event._tag === "Remove"
+            ? fs.exists(cwd).pipe(
+                Effect.map((exists) => {
+                  // Jones: a finished clone takes the folder's place, and this watch stays with the old one.
+                  replaced = exists && path.basename(event.path) === path.basename(cwd);
+                  return !exists || replaced;
+                }),
+              )
+            : Effect.succeed(false),
+        ),
+        Stream.filter((event) => path.basename(event.path) === ".git" && event._tag !== "Remove"),
+        Stream.map(() => GIT_INIT_PROBE_RETRY),
+        // A repository created before the watch registered sent it no event, and may still be partial.
+        (events) =>
+          Stream.merge(
+            Stream.fromEffect(
+              Deferred.await(ready).pipe(
+                Effect.andThen(fs.exists(path.join(cwd, ".git"))),
+                Effect.orElseSucceed(() => false),
+                Effect.map((exists) => (exists ? GIT_INIT_PROBE_RETRY : 0)),
+              ),
             ),
+            events,
           ),
-          events,
+        Stream.mapEffect((times) =>
+          workflow.headPath(cwd).pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
+              times,
+              until: (headPath) => headPath !== null,
+            }),
+          ),
         ),
-      Stream.mapEffect((times) =>
-        workflow.headPath(cwd).pipe(
-          Effect.repeat({
-            schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
-            times,
-            until: (headPath) => headPath !== null,
-          }),
+        Stream.filter((headPath) => headPath !== null),
+        Stream.runHead,
+        Effect.map(Option.getOrNull),
+        // A folder that is gone, such as a removed worktree, has nothing to watch.
+        Effect.catchIf(
+          (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+          () => Effect.succeed(null),
         ),
-      ),
-      Stream.filter((headPath) => headPath !== null),
-      Stream.runHead,
-      Effect.map(Option.getOrNull),
-      // A folder that is gone, such as a removed worktree, has nothing to watch.
-      Effect.catchIf(
-        (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
-        () => Effect.succeed(null),
-      ),
-    );
+      );
+    return headPath === null && replaced ? yield* awaitInitializedHead(cwd, ready) : headPath;
   });
 
   // Runs for the subscription lifetime, so tracing would leave a span open indefinitely.

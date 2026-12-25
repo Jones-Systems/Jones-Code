@@ -5486,6 +5486,7 @@
   "6b8d559d76312da4": [["count", "plural", { "one": [["count"], " crédito de redefinição guardado"], "other": [["count"], " créditos de redefinição guardados"] }]],
   "c654435483563cc5": "Usar redefinição",
   "6db8626a6ba79629": "Isso usa um crédito da sua conta e limpa as janelas de limite de taxa atuais. Não pode ser desfeito.",
+  "f6813b944ba5adc8": "Isso mudou desde a pergunta, então nada foi usado. Confira seus limites de novo antes de usar uma redefinição.",
   "83f1507db48c66df": "renova agora",
   "39adbae8d6cc5a6e": ["em ", ["duration"]],
   "ef8e07afd76da1f0": ["↻ ", ["duration"]],

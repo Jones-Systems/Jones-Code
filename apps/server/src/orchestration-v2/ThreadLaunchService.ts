@@ -315,6 +315,7 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   },
 ) {
   override get message(): string {
+    if (IdleWorktreeAdmission.isIdleWorktreeAdmissionError(this.cause)) return this.cause.message;
     if (this.conversationFailure !== undefined) {
       const { stage, detail, cleanup } = this.conversationFailure;
       const prefix =
@@ -653,7 +654,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     idleWorktrees === undefined
       ? Effect.succeed(null)
       : idleWorktrees
-          .read(threadId)
+          .readRecorded(threadId)
           .pipe(Effect.mapError(mapError(input, "read-receipt", threadId)));
 
   // Jones: a deleted project root is recreated before a worktree launch runs Git in it.
@@ -2225,6 +2226,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     const holdsWorkspace =
       input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined;
     const preparation = Effect.gen(function* () {
+      const idle = input.idleWorktreeAdmission;
+      if (idle !== undefined) yield* idle.store.trackPreparation(idle.identity);
       // Existing checkouts remain externally owned. An app-owned delegated task
       // still owns its setup terminal and waits for synchronous setup before release.
       const observeExistingSetup =
@@ -2355,7 +2358,10 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       ),
       Effect.ignoreCause,
       Effect.ensuring(releasePreparation(reservation)),
-      Effect.forkIn(preparationScope),
+      Effect.scoped,
+      Effect.forkIn(preparationScope, {
+        startImmediately: input.idleWorktreeAdmission !== undefined,
+      }),
     );
   });
 
@@ -2365,7 +2371,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   ) {
     const { identity, store } = idle;
     const threadId = identity.threadId;
-    const readCurrent = store.read(threadId).pipe(
+    const readCurrent = store.readRecorded(threadId).pipe(
       Effect.mapError(mapError(input, "read-receipt", threadId)),
       Effect.filterOrFail(
         (current): current is NonNullable<typeof current> =>
@@ -2736,7 +2742,6 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           commandId: recordedClaim ? initialMessageCommandId(input.commandId) : input.commandId,
           instanceId: (recordedClaim?.modelSelection ?? input.modelSelection).instanceId,
         });
-      // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const candidateThreadId =
@@ -2894,6 +2899,12 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                 input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create",
             }
           : undefined;
+        const idleStarting =
+          priorIdle?.phase === "pending" || priorIdle?.phase === "prepared"
+            ? priorIdle
+            : idleIntent;
+        if (idleStarting !== undefined && idleWorktrees !== undefined)
+          yield* idleWorktrees.trackPreparation(idleStarting);
         const claimDispatch = (projectRoot: string) =>
           input.reuseExistingThread === true
             ? dispatchAccepted(
@@ -3282,7 +3293,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               : messageWasAlreadyAccepted,
           ...(messageSequence === undefined ? {} : { sequence: messageSequence }),
         };
-      });
+      }).pipe(Effect.scoped);
     },
     // The message commits a preparing run that only this call schedules, so a
     // caller that goes away must not stop the launch between the two.

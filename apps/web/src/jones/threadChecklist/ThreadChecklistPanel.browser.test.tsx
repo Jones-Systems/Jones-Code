@@ -1,4 +1,6 @@
+import { RegistryContext } from "@effect/atom-react";
 import {
+  EnvironmentId,
   IsoDateTime,
   MessageId,
   RunId,
@@ -19,16 +21,21 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { deriveMessagesTimelineRows } from "../../components/chat/MessagesTimeline.logic";
+import { toastManager } from "../../components/ui/toast";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { deriveTimelineEntriesFromVisibleTurnItems, type TimelineEntry } from "../../session-logic";
 import type { ThreadChecklistViewState } from "./atoms";
 import { threadChecklistCardFromToolItem, threadChecklistCardsEqual } from "./chatCardEntry";
-import type { ThreadChecklistCallbacks } from "./checklistParts";
+import { type ThreadChecklistCallbacks, useThreadChecklistCallbacks } from "./checklistParts";
 import { ThreadChecklistChatCardView } from "./ThreadChecklistChatCard";
 import { ThreadChecklistPanelView } from "./ThreadChecklistPanel";
 import { ThreadDetailsChecklistControlView } from "./ThreadDetailsChecklistControl";
@@ -522,6 +529,46 @@ describe("ThreadChecklist web components", () => {
     expect(onOpenInSidePanel).toHaveBeenCalledWith("qa");
   });
 
+  it.each([
+    { place: "thread-checklist-panel", input: "thread-checklist-add-input" },
+    { place: "thread-checklist-chat-card", input: "thread-checklist-chat-card-add-input" },
+  ])("keeps the next item typed in $place while one is being added", async ({ place, input }) => {
+    const answers: Array<(ok: boolean) => void> = [];
+    const onAddItem = vi.fn<ThreadChecklistCallbacks["onAddItem"]>(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const state = viewState([orderedSeed()]);
+    const callbacks = noopCallbacks({ onAddItem });
+    await using screen = await render(
+      <div>
+        <ThreadChecklistPanelView
+          state={state}
+          callbacks={callbacks}
+          selectedChecklistId={null}
+          onSelectChecklist={() => undefined}
+        />
+        <ThreadChecklistChatCardView state={state} callbacks={callbacks} checklistId="default" />
+      </div>,
+    );
+    const field = screen.getByTestId(input);
+    const add = screen.getByTestId(place).getByRole("button", { name: "Add", exact: true });
+    await userEvent.fill(field, "Echo");
+    await add.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+
+    await userEvent.fill(field, "Foxtrot");
+    answers[0]!(true);
+    await expect.element(add).toBeEnabled();
+    await expect.element(field).toHaveValue("Foxtrot");
+
+    // A field left alone still empties once its item is added.
+    await add.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!(true);
+    await expect.element(field).toHaveValue("");
+    expect(onAddItem.mock.calls.map(([item]) => item.text)).toEqual(["Echo", "Foxtrot"]);
+  });
+
   it("explains a deleted checklist in a chat card", async () => {
     await using screen = await render(
       <ThreadChecklistChatCardView
@@ -597,6 +644,64 @@ describe("ThreadChecklist web components", () => {
     await screen.getByRole("button", { name: "Checklist actions" }).click();
     await screen.getByRole("menuitem", { name: "Rename checklist" }).click();
     await expect.element(screen.getByRole("textbox", { name: "Checklist title" })).toBeVisible();
+  });
+
+  it("does not take a change the reconnecting app cut off for a saved one", async () => {
+    // Every request ends interrupted, as when the app replaces the connection under it.
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [
+          connectionAtomRuntime.layer,
+          Layer.effectContext(Effect.interrupt),
+          { skipInitialRun: true },
+        ],
+      ],
+    });
+    onTestFinished(() => registry.dispose());
+    const toast = vi.spyOn(toastManager, "add").mockReturnValue("");
+    onTestFinished(() => toast.mockRestore());
+    const saysItCouldNot = (change: string) =>
+      vi.waitFor(() =>
+        expect(toast).toHaveBeenLastCalledWith({ type: "error", title: `Could not ${change}` }),
+      );
+    function CutOffPanel() {
+      const threadRef = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      return (
+        <ThreadChecklistPanelView
+          state={viewState([orderedSeed()])}
+          callbacks={useThreadChecklistCallbacks(threadRef, true)}
+          selectedChecklistId={null}
+          onSelectChecklist={() => {}}
+        />
+      );
+    }
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <div className="h-[640px] w-[380px]">
+          <CutOffPanel />
+        </div>
+      </RegistryContext.Provider>,
+    );
+
+    const input = screen.getByTestId("thread-checklist-add-input");
+    await userEvent.fill(input, "Call the landlord");
+    await screen.getByTestId("thread-checklist-add-submit").click();
+    await saysItCouldNot("add checklist item");
+    await expect.element(input).toHaveValue("Call the landlord");
+
+    const checkbox = screen.getByRole("checkbox", { name: 'Mark "Alpha" as done' });
+    await checkbox.click();
+    await saysItCouldNot("update checklist item");
+    await expect.element(checkbox).not.toBeChecked();
+
+    await screen
+      .getByRole("listitem")
+      .filter({ hasText: "Alpha" })
+      .getByRole("button", { name: "Remove item" })
+      .click();
+    await saysItCouldNot("remove checklist item");
+    // No "Removed" notice with an Undo for an item that may still be there.
+    expect(toast).toHaveBeenCalledTimes(3);
   });
 });
 

@@ -1599,21 +1599,28 @@ export function createDeviceStreamClient(
       // Only expo-device-hub is known to answer the paste message; a Simlock lease may drop it.
       if (serveSimOnly) return "unsupported";
       if (avcc) return simulatorPaste.send(text);
+      const chunks: string[] = [];
       let chunk = "";
       let chunkBytes = 0;
-      let sentChunks = 0;
       for (const character of text) {
         const characterBytes = utf8ByteLength(character.codePointAt(0)!);
         if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
-          send(JSON.stringify({ type: "text", text: chunk }));
-          if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return null;
+          chunks.push(chunk);
+          if (chunks.length >= ANDROID_MAX_TEXT_CHUNKS) return "too-long";
           chunk = "";
           chunkBytes = 0;
         }
         chunk += character;
         chunkBytes += characterBytes;
       }
-      if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+      if (chunk.length > 0) chunks.push(chunk);
+      try {
+        for (const part of chunks) {
+          if (!send(JSON.stringify({ type: "text", text: part }))) return "disconnected";
+        }
+      } catch {
+        return "disconnected";
+      }
       return null;
     },
     pressButton: (pressed) => {
