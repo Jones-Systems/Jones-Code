@@ -544,8 +544,7 @@ export function makeUsageLimitRecoveryTransaction(
       SELECT t.thread_id, (
         SELECT r.run_id FROM orchestration_v2_projection_runs r
         WHERE r.thread_id = t.thread_id AND r.status <> 'queued'
-          AND NOT (r.status = 'cancelled' AND CASE WHEN json_valid(r.payload_json)
-            THEN json_extract(r.payload_json, '$.startedAt') IS NULL ELSE 0 END)
+          AND NOT (r.status = 'cancelled' AND json_extract(r.payload_json, '$.startedAt') IS NULL)
         ORDER BY r.completed_at IS NULL DESC, r.completed_at DESC, r.ordinal DESC, r.run_id DESC
         LIMIT 1
       ) AS run_id
@@ -588,17 +587,17 @@ export function makeUsageLimitRecoveryTransaction(
         if (recovery.autoResume) yield* store.arm({ ...basis, nextEligibleAt: recovery.resetAt });
         else yield* store.hold({ ...basis, reason: "disarmed" });
       });
-      yield* sql.withTransaction(restore).pipe(
-        keepStarting(threadId, "A usage limit from an earlier build was not restored"),
-      );
+      yield* sql
+        .withTransaction(restore)
+        .pipe(keepStarting(threadId, "A usage limit from an earlier build was not restored"));
     }
   });
   /** Startup repair for recoveries an earlier build left open behind a later completed run. */
   const recoverOvertaken = Effect.fn("UsageLimitRecovery.recoverOvertaken")(function* () {
     for (const threadId of yield* store.listOpenThreads())
-      yield* sql.withTransaction(closeOvertaken(threadId)).pipe(
-        keepStarting(threadId, "Usage-limit recovery behind a later run remains open"),
-      );
+      yield* sql
+        .withTransaction(closeOvertaken(threadId))
+        .pipe(keepStarting(threadId, "Usage-limit recovery behind a later run remains open"));
   });
   return {
     events,

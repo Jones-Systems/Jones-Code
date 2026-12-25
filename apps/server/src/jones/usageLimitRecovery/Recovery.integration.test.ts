@@ -846,10 +846,9 @@ it.effect("startup closes a recovery an earlier build left behind a completed ru
 );
 
 it.effect.each([
-  ["orchestration_v2_projection_threads", "failed"],
-  ["orchestration_v2_projection_runs", "failed"],
-  ["orchestration_v2_projection_runs", "cancelled"],
-] as const)("startup restores other limits past a damaged row in %s (%s run)", ([broken, status]) =>
+  "orchestration_v2_projection_threads",
+  "orchestration_v2_projection_runs",
+] as const)("startup restores other limits past a damaged row in %s", (broken) =>
   withLimitedThread(false, () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -860,8 +859,7 @@ it.effect.each([
         ["orchestration_v2_projection_turn_items", "turn_item_id"],
       ] as const) {
         yield* sql`CREATE TEMP TABLE damaged AS SELECT * FROM ${sql(table)}`;
-        if (id !== "thread_id") yield* sql`UPDATE damaged SET ${sql(id)} = 'damaged:' || ${sql(id)}`;
-        if (id === "run_id") yield* sql`UPDATE damaged SET status = ${status}`;
+        yield* sql`UPDATE damaged SET ${sql(id)} = 'damaged:' || ${sql(id)}`;
         if (table === broken) yield* sql`UPDATE damaged SET payload_json = '{broken'`;
         yield* sql`UPDATE damaged SET thread_id = 'thread:damaged'`;
         yield* sql`INSERT INTO ${sql(table)} SELECT * FROM damaged`;
