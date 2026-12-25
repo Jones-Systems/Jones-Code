@@ -279,8 +279,11 @@ recordings remain unverified.
 While Superwhisper is recording or transcribing, plain Enter does the same as the
 idle button when the composer is empty, or when focus is on the page rather than
 a control. It never cancels a capture. Without a recording, Enter keeps its usual
-action, including **Resume thread**. The
-same fixture file covers both, and two threads open side by side.
+action, including **Resume thread**. With a question card open, Enter in its empty
+answer box or on the page records for the open question instead; the composer
+still records for the thread. The same fixture file covers side-by-side threads, and the
+[full-app question tests](../../apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx)
+cover Enter with a card open.
 
 #### Answer questions with one recording
 

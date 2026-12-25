@@ -4093,20 +4093,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
-  // Jones: whether plain Enter may capture a running Superwhisper recording for this composer.
+  // Jones: whether plain Enter may capture a running Superwhisper recording for this thread, or
+  // for the question card above its composer, which leaves the composer's own draft alone.
   const canCaptureSuperwhisperOnEnter = useStableCallback(
-    () =>
+    (target: "thread" | "question") =>
       !voiceInputActive &&
       !composerMenuOpen &&
       !isStashMenuOpen &&
-      !composerSendHeld &&
       incomingPendingApproval === null &&
-      incomingPendingUserInputs.length === 0 &&
-      !questionCard &&
-      promptRef.current.trim().length === 0 &&
-      !composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) &&
-      countPreparingComposerImages(attachmentTargetKey) === 0 &&
-      !pendingDraftWork.has(attachmentTargetKey),
+      (target === "question" ||
+        (!composerSendHeld &&
+          incomingPendingUserInputs.length === 0 &&
+          promptRef.current.trim().length === 0 &&
+          !composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) &&
+          countPreparingComposerImages(attachmentTargetKey) === 0 &&
+          !pendingDraftWork.has(attachmentTargetKey))),
   );
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
