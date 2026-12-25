@@ -14,6 +14,10 @@ export const DispatcherAlert = Schema.Struct({
 });
 export type DispatcherAlert = typeof DispatcherAlert.Type;
 
+/** Keeps a queued alert apart from card refreshes and from other alerts, which would replace it. */
+export const dispatcherAlertKey = (alert: DispatcherAlert | undefined) =>
+  alert ? dispatcherDegradationAlertId(alert.environmentId, alert.degradation) : null;
+
 function failedRunBody(state: string): string {
   switch (state) {
     case "held":
