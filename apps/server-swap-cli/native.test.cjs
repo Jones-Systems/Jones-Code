@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const { spawn } = childProcess;
+const http = require("node:http");
 const F = require("./files.cjs");
 const {
   serviceAdapter,
@@ -20,6 +21,7 @@ const {
   systemdWords,
   resolveServiceUser,
   proveDarwinImage,
+  runtimeIdentity,
 } = require("./native.cjs");
 const { quote } = require("./transport.cjs");
 const { readHostProcess } = require("./host-process.mjs");
@@ -249,6 +251,37 @@ test(
       });
     }
     assert.deepEqual(fs.readdirSync(f.userdata).sort(), ["environment-id", "statev2.sqlite"]);
+  },
+);
+
+test(
+  "a release the plan has no digests for still has to run from its own place and answer",
+  { skip: linuxOnly.skip || !fs.existsSync("/usr/bin/lsof") },
+  async (t) => {
+    const { plan } = stateFixture(t);
+    const answer = { environmentId: "fixture", serverVersion: "9.9.9" };
+    // This process plays the server that updated itself.
+    const server = http.createServer((_, response) => response.end(JSON.stringify(answer)));
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const { port } = server.address();
+    Object.assign(plan, { environmentId: "fixture", descriptorUrl: `http://127.0.0.1:${port}/` });
+    fs.writeFileSync(
+      path.join(plan.home, "userdata/server-runtime.json"),
+      JSON.stringify({ pid: process.pid, port }),
+    );
+    const service = {
+      observe: async () => ({ active: true, pid: process.pid, reloadNeeded: false }),
+    };
+    const executable = { path: fs.readlinkSync("/proc/self/exe") };
+    const updated = { version: "9.9.9", executable, payload: undefined };
+    const identity = await runtimeIdentity(plan, updated, service);
+    assert.equal(identity.serverVersion, "9.9.9");
+    assert.equal(identity.executableSha256, F.hashFile(executable.path));
+    const elsewhere = { ...updated, executable: { path: "/opt/versions/9.9.9/t3" } };
+    await assert.rejects(runtimeIdentity(plan, elsewhere, service), /executable path/);
+    answer.serverVersion = "4.5.6";
+    await assert.rejects(runtimeIdentity(plan, updated, service), /exact version mismatch/);
   },
 );
 

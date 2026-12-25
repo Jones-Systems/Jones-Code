@@ -2222,6 +2222,23 @@ test("a preflight refusal leaves the server running and no transaction behind", 
   assert.equal((await f.engine.apply(f.planPath)).status, "committed");
 });
 
+test("room for putting the backup back is counted before the server stops", async (t) => {
+  const f = fixture(t);
+  const { stateBytes } = (await f.engine.plan(f.planPath)).capacity;
+  const statfs = fs.statfsSync;
+  t.after(() => {
+    fs.statfsSync = statfs;
+  });
+  // The backup and the copy that restore makes of it, on one disk.
+  const needed = 2n * BigInt(stateBytes) + 1024n ** 3n;
+  fs.statfsSync = () => ({ bavail: needed - 1n, bsize: 1n });
+  for (const operation of ["plan", "apply"])
+    await assert.rejects(f.engine[operation](f.planPath), /Insufficient backup capacity/);
+  assert.deepEqual(f.calls, []);
+  fs.statfsSync = () => ({ bavail: needed, bsize: 1n });
+  assert.equal((await f.engine.apply(f.planPath)).status, "committed");
+});
+
 test("room is checked again before copying from a stopped server", async (t) => {
   const f = await interrupted(
     t,
