@@ -141,7 +141,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"a30043d828c7afc43ee0245f79684443892c873afe8c0f55e74ffa7ed796efb5","name":"t3_thread_link"}
 {"enabledWhen":"always","inputSchemaSha256":"f4acf23489a38156ae737e1046491b134fdb79795171b46b2ce06bb4680d0c83","name":"t3_thread_links"}
 {"enabledWhen":"always","inputSchemaSha256":"7f49a7cf759710f51278464f956a7a2b45f27a6f79f3c245952c46a4369b7620","name":"t3_thread_list"}
-{"enabledWhen":"always","inputSchemaSha256":"ab3a562b231899322e9a2a41c9b38ae3b7589daea5eadd0f6c70aea7a2144321","name":"t3_thread_organize"}
+{"enabledWhen":"always","inputSchemaSha256":"2181a64275fb94e1dc0bbda1523465c393d9dd1170613a2c2b3896062a51433b","name":"t3_thread_organize"}
 {"enabledWhen":"always","inputSchemaSha256":"f80ad821929844f7c8942843ac8e548b3e4a988d6360c8f6e7cfe4aa6ce1f391","name":"t3_thread_read"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"5a37705f7e0196bd7d803a3455a7392b1caf8bc67a56a8c4d5b1c49f83cd01d5","name":"t3_thread_request_fulfill"}
 {"enabledWhen":"hiddenWhileLinksOff","inputSchemaSha256":"35eebd502857a8ac59374f871b0d17ed911331d9e30c0070adf144bc16a33162","name":"t3_thread_request_move"}
