@@ -150,6 +150,7 @@ function memoryStore(initial?: BackgroundPreparationRecord) {
 function harness(
   initial?: BackgroundPreparationRecord,
   historicalHandles?: () => Promise<ReadonlyArray<string>>,
+  laptopWorkActive?: () => boolean,
 ) {
   const clock = { now: 1_000_000 };
   const controller = new FakeController();
@@ -166,6 +167,7 @@ function harness(
     settleMs: SETTLE,
     backoffMs: BACKOFF,
     ...(historicalHandles === undefined ? {} : { historicalHandles }),
+    ...(laptopWorkActive === undefined ? {} : { laptopWorkActive }),
     reclaim: async (handle) => {
       reclaims.push(handle);
       if (reclaim.fails) throw new Error("Payload removal failed.");
@@ -382,6 +384,41 @@ describe("JonesBackgroundPreparation", () => {
     await h.background.start();
     await h.background.idle();
     expect(h.reclaims).toEqual([]);
+    h.background.close();
+  });
+
+  it("leaves the controller alone while the plan runs Laptop work, then resumes", async () => {
+    let active = false;
+    const historical = "8".repeat(64);
+    const h = harness(
+      { enabled: true, unreclaimed: [] },
+      async () => [historical],
+      () => active,
+    );
+    h.reclaim.result = { status: "referenced" };
+    await h.publishSettled(build(1));
+    await h.publishSettled(build(2));
+    h.controller.supersedes.length = 0;
+    h.reclaims.length = 0;
+    // A newer settled build and due cleanups are all waiting when the Laptop work starts.
+    h.controller.published = build(3);
+    await h.background.check();
+    await h.background.idle();
+    h.clock.now += 60 * 60_000;
+    h.reclaims.length = 0;
+    active = true;
+    h.controller.published = build(4);
+    expect(await h.background.check()).toBe(false);
+    expect(h.controller.latestAvailable).toEqual(build(3));
+    await h.background.track(async () => undefined);
+    await h.background.idle();
+    expect(h.reclaims).toEqual([]);
+    expect(h.controller.supersedes).toEqual([]);
+    active = false;
+    await h.background.tick();
+    await h.background.idle();
+    expect(h.reclaims).toContain(historical);
+    expect(h.controller.supersedes.map(({ next }) => next)).toEqual([build(3).version]);
     h.background.close();
   });
 
