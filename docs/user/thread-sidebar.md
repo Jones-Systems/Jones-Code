@@ -241,7 +241,7 @@ may still appear.
 Threads you settle yourself through the app's buttons, menus, shortcuts or bulk
 actions stay quiet. This distinction requires an updated server; older servers
 continue notifying for all settlements. Expand a notification with multiple
-threads to see their titles. Select a title to open its conversation; the notification stays
+threads to see their titles; on web and desktop, click outside it to minimize it again. Select a title to open its conversation; the notification stays
 until you dismiss it with **X**, including after a refresh or app restart. Each
 browser or mobile app keeps its own notifications. The first time you use this
 feature, existing settled threads are left in the settled shelf without notifying
