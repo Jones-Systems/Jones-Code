@@ -23,6 +23,8 @@ export const messages = (thread: FakeThread) =>
   page.getByText(new RegExp(`^Answer 0 for ${thread.id}\\.`));
 export const cue = () => page.getByText("Superwhisper recording not attached");
 export const pressEnter = () => userEvent.keyboard("{Enter}");
+/** One press held down: the browser repeats the key until it is released. */
+export const holdEnter = () => userEvent.keyboard("{Enter>20/}");
 /** Lets React and an answered check finish, so a wrong capture or send would have happened. */
 export const settle = () => act(async () => {});
 

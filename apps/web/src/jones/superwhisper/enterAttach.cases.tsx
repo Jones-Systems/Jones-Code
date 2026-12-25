@@ -14,6 +14,7 @@ import {
   composer,
   consequences,
   cue,
+  holdEnter,
   interruptedThread,
   messages,
   noRecording,
@@ -153,20 +154,55 @@ it.each([2, 3])(
   },
 );
 
-it("Enter after a mouse pick keeps a multiple choice and answers nothing without a recording", async () => {
-  const thread = threadWithQuestions("enter-picked-idle", [
+it("Enter after a mouse pick records for a multiple choice and keeps the pick", async () => {
+  const thread = threadWithQuestions("enter-picked-multiple", [
     makeQuestion(1, { multiSelect: true }),
     makeQuestion(2),
   ]);
-  const detect = noRecording();
-  await using app = await openRecording([thread], detect);
+  await using app = await openRecording([thread], recording());
   await userEvent.click(option("1A"));
-  await pressEnter();
+  await expect.element(option("1A")).toHaveFocus();
+  await holdEnter();
+  await vi.waitFor(() => expect(app.targets()).toEqual([questionTarget(thread, "q-1")]));
   await settle();
-  expect(detect).toHaveBeenCalledOnce();
+  await holdEnter();
+  await settle();
   await expect.element(option("1A")).toHaveAttribute("aria-pressed", "true");
   await expect.element(page.getByText("1/2")).toBeVisible();
+  expect(app.bridge.arm).toHaveBeenCalledOnce();
   expect(answersSent()).toEqual([]);
+});
+
+// The browser, phones and an idle recorder all keep the card's ordinary keys after a mouse pick.
+it.each([
+  ["nothing recording", noRecording()],
+  ["a desktop without the check", undefined],
+] as const)("with %s, the keyboard carries on from a mouse pick", async (name, detect) => {
+  const thread = threadWithQuestions(`enter-picked-keys-${name.length}`, [
+    makeQuestion(1, { multiSelect: true }),
+    makeQuestion(2),
+    makeQuestion(3),
+  ]);
+  await using app = await openRecording([thread], detect);
+  await userEvent.click(option("1A"));
+  await userEvent.keyboard(" ");
+  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(option("1A"));
+  await pressEnter();
+  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "false");
+  await userEvent.keyboard("{Tab}");
+  await expect.element(option("1B")).toHaveFocus();
+
+  // A pick that moves on leaves focus on the next question's first option.
+  await userEvent.click(page.getByRole("button", { name: /^Question 2 of/ }));
+  await userEvent.click(option("2B"));
+  await expect.element(option("3A")).toHaveFocus();
+  await userEvent.keyboard("blue");
+  await expect.element(option("3A")).toHaveFocus();
+  await pressEnter();
+  await expect.element(option("3A")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(composer()).toHaveTextContent("");
+  expect(consequences().filter(({ type }) => type.startsWith("message."))).toEqual([]);
   expect(app.bridge.arm).not.toHaveBeenCalled();
 });
 
@@ -192,6 +228,17 @@ it("Enter records for the thread when the question takes no written answer", asy
   await userEvent.click(messages(thread));
   await pressEnter();
   await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(thread)]));
+  expect(answersSent()).toEqual([]);
+});
+
+it("Enter after a mouse pick records for the thread when no written answer is taken", async () => {
+  const choice = { allowCustomAnswer: false, multiSelect: true };
+  const thread = threadWithQuestions("enter-choice-picked", [makeQuestion(1, choice)]);
+  await using app = await openRecording([thread], recording());
+  await userEvent.click(option("1A"));
+  await holdEnter();
+  await vi.waitFor(() => expect(app.targets()).toEqual([threadTarget(thread)]));
+  await expect.element(option("1A")).toHaveAttribute("aria-pressed", "true");
   expect(answersSent()).toEqual([]);
 });
 

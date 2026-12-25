@@ -30,6 +30,7 @@ const CHECK_TIMEOUT_MS = 1_000;
 const PANE_SELECTOR = "[data-side-chat-pane]";
 const QUESTION_CARD_SELECTOR = "[data-question-answer-card]";
 const ANSWER_FIELD_SELECTOR = `${QUESTION_CARD_SELECTOR} textarea`;
+const ANSWER_OPTION_SELECTOR = `${QUESTION_CARD_SELECTOR} [role="group"] button[aria-pressed]:not([data-question-capture])`;
 const roles = (...names: ReadonlyArray<string>) => names.map((name) => `[role="${name}"]`);
 // Controls that a plain Enter presses.
 const CONTROL_SELECTOR = [
@@ -69,6 +70,8 @@ const MODIFIER_KEYS = new Set(["Alt", "CapsLock", "Control", "Meta", "Shift"]);
 
 /** Enter presses handed back to the focused element after a check found no recording. */
 const replayed = new WeakSet<Event>();
+/** The Enter now held down was taken here, so its repeats must not press what has focus. */
+let tookHeldEnter = false;
 
 /** The composer, read at the key press. */
 export interface ComposerEnterState {
@@ -79,8 +82,11 @@ export interface ComposerEnterState {
   readonly hasDraft: boolean;
 }
 
-/** Where a plain Enter with nothing typed lands. `control` is one the mouse left focus on. */
-type EnterPlace = "composer" | "answer" | "control" | "page";
+/**
+ * Where a plain Enter with nothing typed lands. The mouse left focus on an `option`, which stands
+ * for its question, or on another `control`.
+ */
+type EnterPlace = "composer" | "answer" | "option" | "control" | "page";
 
 /** What that Enter does while a recording runs. `id` changes with the open thread or question. */
 type EnterAction =
@@ -217,8 +223,10 @@ interface EnterShortcutProps {
 // waveform button, which narrow windows leave out.
 export function SuperwhisperEnterShortcut(props: EnterShortcutProps) {
   const supported = useSuperwhisperSupported();
+  // Every Mac is supported. Without a recordings folder there is no recorder to check.
+  const installed = useSuperwhisperStore(({ root }) => root?.status !== "missing");
   const hidden = use(HiddenThreadContext);
-  return supported && !hidden ? <EnterShortcutListener {...props} /> : null;
+  return supported && installed && !hidden ? <EnterShortcutListener {...props} /> : null;
 }
 
 function EnterShortcutListener({ target, formRef, disabled, readComposer }: EnterShortcutProps) {
@@ -336,17 +344,28 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
         )
           return "composer";
       }
-      return mouseLast &&
-        target.matches(CONTROL_SELECTOR) &&
-        !eventPathContainsSelector(event, ENTER_OWNER_SELECTOR) &&
-        isReadingHere(target)
-        ? "control"
-        : null;
+      if (
+        !target.matches(CONTROL_SELECTOR) ||
+        eventPathContainsSelector(event, ENTER_OWNER_SELECTOR) ||
+        !isReadingHere(target)
+      )
+        return null;
+      return formRef.current?.contains(target) && target.matches(ANSWER_OPTION_SELECTOR)
+        ? "option"
+        : "control";
     };
 
     const onHeldKeyDown = (event: KeyboardEvent) => {
       if (replayed.has(event)) return;
       const { target } = event;
+      if (event.key === "Enter") {
+        if (event.repeat && tookHeldEnter) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        tookHeldEnter = false;
+      }
       if (!isPlainEnter(event)) {
         if (!MODIFIER_KEYS.has(event.key)) mouseLast = false;
         return;
@@ -354,17 +373,20 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       if (event.defaultPrevented || !isElementOfAnyWindow(target)) return;
       const detect = getDesktopSuperwhisperBridge()?.detectRecording;
       const place = detect ? heldPlace(event, target) : null;
-      if (!detect || !place) return;
+      const isControl = place === "control" || place === "option";
+      // Read once: a key pressed during the check must not lose this press.
+      if (!detect || !place || (isControl && !mouseLast)) return;
+      // The message box and the answer field ignore repeats themselves.
+      if (event.repeat && !isControl) return;
       const read = () => (heldPlace(event, target) === place ? readEnter(place) : null);
       const action = read();
-      if (!action) return;
       // Once its question is being recorded, Enter in an answer still moves on to the next one.
-      const swallow = checking || (action.kind === "attached" && place !== "answer");
-      if (!swallow && (event.repeat || action.kind === "attached")) return;
+      if (!action || (action.kind === "attached" && place === "answer" && !checking)) return;
+      tookHeldEnter = true;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (swallow || action.kind === "attached") return;
-      void settle(detect, action, read, () => replayEnter(target, event, place === "control"));
+      if (checking || event.repeat || action.kind === "attached") return;
+      void settle(detect, action, read, () => replayEnter(target, event, isControl));
     };
 
     // Bubbling lets the focused element handle Enter first.
@@ -380,7 +402,13 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       if (!detect) return;
       const read = () => readEnter("page");
       const action = read();
-      if (action && action.kind !== "attached") void settle(detect, action, read);
+      if (!action || action.kind === "attached") return;
+      tookHeldEnter = true;
+      void settle(detect, action, read);
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Enter") tookHeldEnter = false;
     };
 
     const onPointerDown = (event: PointerEvent) => {
@@ -391,6 +419,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
 
     view.addEventListener("keydown", onHeldKeyDown, { capture: true, signal });
     view.addEventListener("keydown", onPageKeyDown, { signal });
+    view.addEventListener("keyup", onKeyUp, { capture: true, signal });
     view.addEventListener("pointerdown", onPointerDown, { capture: true, signal });
     return () => controller.abort();
   }, [view, formRef]);

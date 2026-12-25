@@ -5,7 +5,10 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { TurnItemId, NodeId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
-import { threadWithHistory, type FakeThread } from "../../../test/fakeEnvironment";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentSession, sessionHasScope } from "~/state/session";
+import { ENVIRONMENT_ID, threadWithHistory, type FakeThread } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
 import { makeQuestion, threadWithQuestions } from "../questionAnswer/questionAppFixtures";
 import {
@@ -14,6 +17,7 @@ import {
   composer,
   consequences,
   cue,
+  holdEnter,
   interruptedThread,
   messages,
   noRecording,
@@ -23,6 +27,8 @@ import {
   settle,
   type Detect,
 } from "./enterAppFixtures";
+import { useSuperwhisperStore } from "./superwhisperStore";
+import { bridgeFixture } from "./superwhisperTestFixtures";
 
 const unknownCue = () => page.getByText("Couldn't check for a Superwhisper recording");
 const cardToggle = () =>
@@ -88,7 +94,7 @@ it.each([
     await using app = await openRecording([thread], detect);
     await userEvent.click(cardToggle());
     expect(cardToggle().dataset.pendingUserInputToggle).toBe("collapsed");
-    await pressEnter();
+    await holdEnter();
     await vi.waitFor(() => expect(detect).toHaveBeenCalledOnce());
     await settle();
     if (state === "running") {
@@ -104,23 +110,83 @@ it.each([
   },
 );
 
-it("a mouse press on Continue never lets Enter send the last question", async () => {
-  const multiple = { multiSelect: true };
-  const thread = threadWithQuestions("cue-continue", [
-    makeQuestion(1, multiple),
-    makeQuestion(2, multiple),
-  ]);
-  await using app = await openRecording([thread], recording());
-  await userEvent.click(page.getByRole("button", { name: /^Question 2 of/ }));
-  await userEvent.click(page.getByRole("button", { name: /Option 2A/ }));
-  await userEvent.click(page.getByRole("button", { name: /^Question 1 of/ }));
-  await userEvent.click(page.getByRole("button", { name: /Option 1A/ }));
-  await userEvent.click(page.getByRole("button", { name: "Continue" }));
-  await expect.element(page.getByRole("button", { name: "Send", exact: true })).toHaveFocus();
-  await pressEnter();
-  await expect.element(cue()).toBeVisible();
-  expect(answersSent()).toEqual([]);
-  expect(app.bridge.arm).not.toHaveBeenCalled();
+const failing = () => vi.fn<Detect>(async () => Promise.reject(new Error("Unreadable")));
+
+it.each([
+  ["running", recording, 0],
+  ["unknown", failing, 0],
+  ["not running", noRecording, 1],
+] as const)(
+  "with a recording %s, Enter held on the Send that Continue left focused sends at most once",
+  async (state, make, sent) => {
+    const multiple = { multiSelect: true };
+    const thread = threadWithQuestions(`cue-continue-${state.length}`, [
+      makeQuestion(1, multiple),
+      makeQuestion(2, multiple),
+    ]);
+    await using app = await openRecording([thread], make());
+    await userEvent.click(page.getByRole("button", { name: /^Question 2 of/ }));
+    await userEvent.click(page.getByRole("button", { name: /Option 2A/ }));
+    await userEvent.click(page.getByRole("button", { name: /^Question 1 of/ }));
+    await userEvent.click(page.getByRole("button", { name: /Option 1A/ }));
+    await userEvent.click(page.getByRole("button", { name: "Continue" }));
+    await expect.element(page.getByRole("button", { name: "Send", exact: true })).toHaveFocus();
+    await holdEnter();
+    if (state === "running") await expect.element(cue()).toBeVisible();
+    if (state === "unknown") await expect.element(unknownCue()).toBeVisible();
+    await settle();
+    expect(answersSent()).toHaveLength(sent);
+    expect(app.bridge.arm).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["running", 0],
+  ["not running", 1],
+] as const)(
+  "Enter on a clicked button survives another key during the check, recording %s",
+  async (state, presses) => {
+    const thread = threadWithHistory(`cue-late-key-${state.length}`, 1);
+    const answer = Promise.withResolvers<{ available: boolean }>();
+    const pressed = vi.fn();
+    await using _app = await openRecording(
+      [thread],
+      vi.fn<Detect>(() => answer.promise),
+    );
+    await using _button = await render(
+      <button className="fixed top-0 left-0 z-50" onClick={pressed}>
+        Click me
+      </button>,
+    );
+    await userEvent.click(page.getByText("Click me"));
+    pressed.mockClear();
+    await pressEnter();
+    await userEvent.keyboard("{Tab}");
+    await act(() => answer.resolve({ available: state === "running" }));
+    await settle();
+    expect(pressed).toHaveBeenCalledTimes(presses);
+    if (state === "running") await expect.element(cue()).toBeVisible();
+    else await expect.element(cue()).not.toBeInTheDocument();
+  },
+);
+
+it("an Enter still held from sending a message never presses a button clicked meanwhile", async () => {
+  const thread = threadWithHistory("cue-held-over", 1);
+  await using _app = await openRecording([thread], recording());
+  const pressed = vi.fn();
+  await using _button = await render(
+    <button className="fixed top-0 left-0 z-50" onClick={pressed}>
+      Click me
+    </button>,
+  );
+  await userEvent.fill(composer(), "Ship it");
+  await userEvent.keyboard("{Enter>}");
+  await vi.waitFor(() => expect(consequences()).toHaveLength(1));
+  await userEvent.click(page.getByText("Click me"));
+  await userEvent.keyboard("{Enter>5/}");
+  await settle();
+  expect(pressed).toHaveBeenCalledOnce();
+  expect(consequences()).toHaveLength(1);
 });
 
 it("Enter on the page says why while the message box holds a message", async () => {
@@ -132,6 +198,41 @@ it("Enter on the page says why while the message box holds a message", async () 
   await expect.element(page.getByText(/^The message box isn't empty\./)).toBeVisible();
   expect(app.bridge.arm).not.toHaveBeenCalled();
   expect(consequences()).toEqual([]);
+});
+
+it("Enter on the page says why when the thread can't take a message", async () => {
+  const thread = threadWithHistory("cue-unavailable", 1);
+  await using app = await openRecording([thread], recording());
+  const session = environmentSession.sessionStateAtom(ENVIRONMENT_ID);
+  const expectOperate = async (allowed: boolean) => {
+    await act(() => appAtomRegistry.refresh(session));
+    await vi.waitFor(() =>
+      expect(sessionHasScope(appAtomRegistry.get(session), AuthOrchestrationOperateScope)).toBe(
+        allowed,
+      ),
+    );
+  };
+  const serve = globalThis.fetch;
+  const readOnly = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const response = await serve(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.includes("/api/auth/session")) return response;
+    return Response.json({ ...(await response.json()), scopes: [AuthOrchestrationReadScope] });
+  });
+  try {
+    await expectOperate(false);
+    await userEvent.click(messages(thread));
+    await pressEnter();
+    await expect
+      .element(page.getByText("This thread can't take a new message right now."))
+      .toBeVisible();
+    expect(app.bridge.arm).not.toHaveBeenCalled();
+    expect(consequences()).toEqual([]);
+  } finally {
+    readOnly.mockRestore();
+    // The file's tests share the session.
+    await expectOperate(true);
+  }
 });
 
 it("a popover opened by a click keeps the recording out and says so", async () => {
@@ -164,7 +265,7 @@ it("Enter on the page says why while the question is minimized", async () => {
 });
 
 const failures = [
-  ["fails", () => vi.fn<Detect>(async () => Promise.reject(new Error("Unreadable")))],
+  ["fails", failing],
   ["stalls", () => vi.fn<Detect>(() => new Promise(() => {}))],
 ] as const;
 
@@ -298,12 +399,18 @@ it("modified, repeated and composing Enter and other owners of Enter are left al
   expect(detect).not.toHaveBeenCalled();
 });
 
-it("a desktop that cannot report recordings leaves Enter alone", async () => {
-  const thread = interruptedThread("cue-old-desktop");
-  await using app = await openRecording([thread], undefined);
+it.each([
+  ["a desktop that cannot report recordings", undefined, "ready"],
+  ["a Mac without Superwhisper", vi.fn<Detect>(() => new Promise(() => {})), "missing"],
+] as const)("%s leaves Enter alone", async (name, detect, status) => {
+  const thread = interruptedThread(`cue-absent-${name.length}`);
+  await using app = await openRecording([thread], detect);
+  const { root } = bridgeFixture();
+  await act(() => useSuperwhisperStore.setState({ root: { ...root, status } }));
   await expect.element(page.getByRole("button", { name: "Resume thread" })).toBeVisible();
   await userEvent.click(composer());
   await pressEnter();
   await vi.waitFor(() => expect(consequences()).toHaveLength(1));
   expect(app.bridge.arm).not.toHaveBeenCalled();
+  if (detect) expect(detect).not.toHaveBeenCalled();
 });

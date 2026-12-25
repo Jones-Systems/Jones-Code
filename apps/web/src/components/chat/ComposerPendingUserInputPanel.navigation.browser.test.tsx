@@ -248,7 +248,7 @@ it("keeps keyboard focus on the options when an answer moves to the next questio
   await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
   await expect.element(option).toHaveFocus();
   await expect
-    .element(screen.getByRole("group", { name: "Choose for question 2" }))
+    .element(screen.getByRole("group", { name: "Choose for question 2" }).last())
     .toContainElement(option.element() as HTMLElement);
 
   const elsewhere = screen.getByRole("button", { name: "Elsewhere" });

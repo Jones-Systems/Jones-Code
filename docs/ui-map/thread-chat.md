@@ -300,10 +300,13 @@ clicked still has focus, a menu or dialog is open, the question is minimized, or
 the message box is not empty. If the check fails or takes over a second, the
 notice says so and nothing is resumed or sent. Without a recording, Enter keeps
 its usual action, including **Resume thread**, and shows nothing. Typed text,
-dictation and controls reached with the keyboard keep Enter throughout.
+dictation and controls reached with the keyboard keep Enter throughout. Holding
+Enter counts as one press. A Mac without a Superwhisper recordings folder skips
+all of this.
 
-Picking an answer with the mouse leaves focus on the card, so the next Enter
-records instead of answering again. The keyboard still moves from option to option.
+After you pick an answer with the mouse, focus stays on an option. While a
+recording runs, Enter there records for the open question instead of picking.
+Otherwise every key works on the options as usual.
 The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
 and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 

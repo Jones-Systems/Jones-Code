@@ -303,7 +303,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const dismissLabel = gt`Dismiss question without answering`;
 
   return (
-    <div ref={cardRef} {...navigation.cardProps}>
+    <div
+      ref={cardRef}
+      {...navigation.cardProps}
+      role="group"
+      aria-label={questionSummaryLine(activeQuestion.question)}
+    >
       <ComposerBanner.Scroll>
         <Collapsible
           dir={promptDirection}
@@ -451,11 +456,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         type="button"
                         aria-pressed={isSelected}
                         disabled={responseDisabled}
-                        onClick={(event) => {
-                          // A mouse pick leaves focus on the card, so Enter cannot answer again.
-                          // The keyboard's click has no `detail` and moves on through the options.
-                          if (event.detail > 0) navigation.focusCard();
-                          else navigation.retainCardFocusAfterClick();
+                        onClick={() => {
+                          navigation.retainCardFocusAfterClick();
                           handleOptionSelection(activeQuestion.id, optionValue);
                         }}
                         className={className}

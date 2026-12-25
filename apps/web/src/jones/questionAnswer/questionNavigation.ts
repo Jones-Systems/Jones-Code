@@ -231,15 +231,13 @@ export function useQuestionCardNavigation(input: {
     }
   }, [cardRef, input.activeQuestionId, input.isCollapsed]);
 
-  const focusCard = () => {
-    engagedRef.current = true;
-    cardRef.current?.focus({ preventScroll: true });
-  };
   const retainCardFocusAfterClick = () => {
     const card = cardRef.current;
     if (!card) return;
-    if (card.contains(document.activeElement)) engagedRef.current = true;
-    else focusCard();
+    engagedRef.current = true;
+    if (!card.contains(document.activeElement)) {
+      card.focus({ preventScroll: true });
+    }
   };
 
   const digitShortcutCount =
@@ -250,7 +248,6 @@ export function useQuestionCardNavigation(input: {
       : undefined;
 
   return {
-    focusCard,
     retainCardFocusAfterClick,
     cardProps: {
       tabIndex: -1,
