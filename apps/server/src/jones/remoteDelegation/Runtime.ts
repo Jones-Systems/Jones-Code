@@ -64,7 +64,8 @@ import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
-const FOLLOW_WAIT_MS = 50_000;
+/** One forwarded call per round: a longer wait would be split into a second, short one. */
+const FOLLOW_WAIT_MS = PeerForwarding.FORWARDED_WAIT_CHUNK_MS;
 /** A wait there ends only with the run, so a queued one is looked at again soon to see it start. */
 const PENDING_WAIT_MS = 15_000;
 /** Scan cadence and minimum age for periodic follow-up recovery. */
