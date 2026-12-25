@@ -81,6 +81,7 @@ function harness(
     pending?: boolean;
     midDispatch?: boolean;
     callerShell?: OrchestrationV2ThreadShell | null;
+    takenBranch?: string;
   } = {},
 ) {
   const state = { reads: 0, dispatches: 0, baseChecks: 0 };
@@ -211,6 +212,12 @@ function harness(
       checkWorktreeBase: (input) =>
         Effect.gen(function* () {
           state.baseChecks++;
+          if (options.takenBranch !== undefined)
+            return yield* new Launch.ThreadLaunchBranchExistsError({
+              projectId: input.projectId,
+              projectTitle: "Synthetic",
+              branch: options.takenBranch,
+            });
           return yield* new Launch.ThreadLaunchBaseRefError({
             projectId: input.projectId,
             projectTitle: "Synthetic",
@@ -531,6 +538,25 @@ it.effect("T10: unkeyed mode refusal retains precedence over missing orchestrati
     }),
   );
 });
+
+it.effect("a keyed launch says that its branch is taken", () =>
+  execute(
+    harness({ takenBranch: "feature/taken" }),
+    Effect.gen(function* () {
+      const toolkit = yield* tool;
+      const result = yield* toolkit
+        .handle("t3_thread_launch", {
+          ...request,
+          workspaceStrategy: { type: "worktree", baseRef: "main", branch: "feature/taken" },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      assert.include(
+        (result.at(-1)!.result as { message: string }).message,
+        'Branch "feature/taken" already exists',
+      );
+    }),
+  ),
+);
 
 it.effect("T3: base preflight and mode refusals leave no claim", () =>
   Effect.gen(function* () {

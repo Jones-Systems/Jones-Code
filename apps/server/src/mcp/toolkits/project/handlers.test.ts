@@ -939,6 +939,83 @@ it.effect("a worker launched by a thread starts with that thread's tool override
   }),
 );
 
+it.effect.each([
+  { name: "local", input: {} },
+  { name: "keyed", input: { clientRequestId: "notify-1" } },
+  { name: "linked", input: { environmentId: EnvironmentId.make("box") } },
+])("wakes the caller when a $name launch it asked to follow ends", ({ input }) =>
+  Effect.gen(function* () {
+    const callerId = ThreadId.make("thread:bot");
+    const { projectId, modelSelection, dependencies } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched: [],
+      callerThread: {
+        id: callerId,
+        projectId: ProjectId.make("project:client-target"),
+        modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "opus" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        activeRunId: "run:bot",
+        archivedAt: null,
+        deletedAt: null,
+      } as unknown as OrchestrationV2ThreadShell,
+    });
+    const woken = yield* Deferred.make<string>();
+    const layerPeers = Layer.mock(PeerForwarding.PeerForwarding)({
+      call: () =>
+        Effect.succeed({
+          threadId: ThreadId.make("thread:remote"),
+          link: "<t3-thread://v2/environment/remote>",
+          projectId,
+          modelSelection,
+          runId: "run:remote",
+          status: "running",
+        } as never),
+      waitForThread: () => Effect.succeed({ status: "completed", timedOut: false } as never),
+    });
+    const observed = Layer.effect(
+      ThreadManagement.ThreadManagementService,
+      Effect.map(ThreadManagement.ThreadManagementService, (threads) => ({
+        ...threads,
+        waitForThread: (input) =>
+          Effect.succeed({
+            threadId: input.threadId,
+            run: { id: input.runId, status: "completed" },
+            timedOut: false,
+          } as never),
+        dispatch: (command) =>
+          command.type === "message.dispatch" && command.threadId === callerId
+            ? Deferred.succeed(woken, command.text).pipe(Effect.as({ sequence: 1 } as never))
+            : threads.dispatch(command),
+      })),
+    ).pipe(Layer.merge(layerPeers), Layer.provideMerge(dependencies));
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(observed)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_launch", {
+        projectId,
+        title: "Worker",
+        message: "Do the work",
+        modelSelection,
+        notifyOnCompletion: true,
+        ...input,
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(observed));
+    const text = yield* Deferred.await(woken).pipe(
+      Effect.timeoutOption("3 seconds"),
+      TestClock.withLive,
+    );
+    expect(Option.getOrElse(text, () => "no notice")).toContain("ended: completed");
+    expect(result.at(-1)?.result).toMatchObject({
+      link: expect.stringContaining("t3-thread://v2/environment/"),
+    });
+  }),
+);
+
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];

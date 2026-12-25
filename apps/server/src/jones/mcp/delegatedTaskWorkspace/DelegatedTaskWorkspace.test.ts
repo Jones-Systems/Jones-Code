@@ -213,6 +213,23 @@ describe("explicit delegated task workspace", () => {
       assert.equal(missing.code, "invalid_request");
       assert.include(missing.message, "No task was created");
       assert.include(missing.message, "startFromOrigin:true");
+      const taken = yield* resolveExplicitDelegatedTaskWorkspace({
+        request: { workspaceStrategy: { type: "worktree", baseRef: "main", branch: "taken" } },
+        project: Effect.succeed(project),
+        git: unusedGit,
+        launches: {
+          checkWorktreeBase: () =>
+            Effect.fail(
+              new ThreadLaunch.ThreadLaunchBranchExistsError({
+                projectId,
+                projectTitle: "Project",
+                branch: "taken",
+              }),
+            ),
+        },
+      }).pipe(Effect.flip);
+      assert.include(taken.message, "Pass a branch name that does not exist yet");
+      assert.notInclude(taken.message, "Pass a branch, tag, or commit that exists there");
     }),
   );
 });

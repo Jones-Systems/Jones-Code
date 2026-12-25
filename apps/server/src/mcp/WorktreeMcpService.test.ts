@@ -952,6 +952,28 @@ describe("project root recovery before the handoff reads Git", () => {
     }),
   );
 
+  it.effect.each([
+    { name: "a taken branch", first: "feature/taken" },
+    { name: "a branch Git refuses", first: "feature/refused", createWorktreeFailsOnce: true },
+  ])("lets a thread hand off with another branch after $name", ({ first, ...options }) =>
+    Effect.gen(function* () {
+      const acquired = yield* repos;
+      yield* Effect.promise(() => gitCommand(acquired.root, ["branch", "feature/taken"]));
+      const harness = makeHarness({
+        ...options,
+        workspaceRoot: acquired.root,
+        currentBranch: "work/adoption",
+        durableHandoff: true,
+        realRefs: true,
+      });
+      const { handoff } = yield* build(harness);
+      const refused = yield* handoff({ branch: first, runSetupScript: false }).pipe(Effect.exit);
+      expect(Exit.isFailure(refused)).toBe(true);
+      const result = yield* handoff({ branch: "feature/free", runSetupScript: false });
+      expect(result.branch).toBe("feature/free");
+    }),
+  );
+
   it.effect("leaves an unrecoverable missing root to the handoff's own Git error", () =>
     Effect.gen(function* () {
       const acquired = yield* repos;
