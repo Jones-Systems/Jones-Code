@@ -2,7 +2,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { Globe2Icon } from "lucide-react";
+import { Globe2Icon, LockIcon } from "lucide-react";
 
 import { ThreadDetailsControl } from "../../components/chat/ThreadDetailsControl";
 import {
@@ -82,6 +82,7 @@ function ChildBrowserRow({
     });
   };
   const title = agent.title ?? gt`Subagent`;
+  const Icon = tab.privateSignIn ? LockIcon : Globe2Icon;
   const elsewhere =
     agent.ref.environmentId !== parentRef.environmentId && machine !== null ? machine : null;
   return (
@@ -96,11 +97,15 @@ function ChildBrowserRow({
       }
       onClick={open}
     >
-      <Globe2Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+      <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
       <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>{title}</span>
       <span aria-hidden className="min-w-2 flex-1" />
       <span className="shrink-0 text-2xs text-muted-foreground">
-        {elsewhere ? gt`Browser on ${{ machine: elsewhere.shortLabel }}` : gt`Browser`}
+        {tab.privateSignIn
+          ? gt`Private sign-in`
+          : elsewhere
+            ? gt`Browser on ${{ machine: elsewhere.shortLabel }}`
+            : gt`Browser`}
       </span>
     </ThreadDetailsControl>
   );

@@ -13322,5 +13322,13 @@
   "bd119eaca90fe559": ["This signs out: ", ["clients"], "."],
   "33a463528e3f883a": "Unused pairing links stop working too.",
   "bac62ec12d456c64": "Start with every session",
-  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port."
+  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port.",
+  "ede309812c77ee93": "Private sign-in",
+  "7161a46b6daaf497": "Private sign-in.",
+  "70052ca63e9b6ede": "Agents can't see or use this tab until you end it.",
+  "3664bd52595b1d37": "End private sign-in",
+  "d48551c7dd3c2aa9": "Private sign-in did not start",
+  "85efa03825ad3baa": "Private sign-in is still on",
+  "afc61de5b5c8e66b": "End private sign-in",
+  "ed86925f236035c3": "Sign in privately"
 }

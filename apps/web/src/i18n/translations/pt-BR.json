@@ -13816,5 +13816,13 @@
   "bd119eaca90fe559": ["Serão desconectados: ", ["clients"], "."],
   "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar.",
   "bac62ec12d456c64": "Iniciar a cada sessão",
-  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta."
+  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta.",
+  "ede309812c77ee93": "Login privado",
+  "7161a46b6daaf497": "Login privado.",
+  "70052ca63e9b6ede": "Os agentes não podem ver nem usar esta aba até você encerrá-lo.",
+  "3664bd52595b1d37": "Encerrar login privado",
+  "d48551c7dd3c2aa9": "O login privado não foi iniciado",
+  "85efa03825ad3baa": "O login privado ainda está ativo",
+  "afc61de5b5c8e66b": "Encerrar login privado",
+  "ed86925f236035c3": "Fazer login em modo privado"
 }
