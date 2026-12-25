@@ -258,7 +258,8 @@ steer that is still `pending` returns to its queue position, held after a restar
 completes the item and cancels that return, in either order. Codex can report the read only in the
 turn's closing items, so those are checked before the turn is released. When Codex never reported
 the end of the turn, because it or the server stopped, a steer it was offered is cancelled with the
-"Steer delivery not confirmed" notice instead of returning to the queue.
+"Steer delivery not confirmed" notice instead of returning to the queue. A failed turn
+counts as reported only when its saved error came from Codex.
 
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching

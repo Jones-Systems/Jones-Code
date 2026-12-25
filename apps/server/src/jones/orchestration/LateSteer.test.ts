@@ -17,6 +17,7 @@ import {
   SteerOutcomeUnknown,
   verifyCodexProcessExit,
 } from "./LateSteer.ts";
+import { leavesReadUnknown } from "./SteerRecovery.ts";
 
 const binding: ControlAdmission.ControlDispatchBinding = {
   instanceId: "codex-a",
@@ -251,4 +252,33 @@ describe("captured child exit proof", () => {
       yield* Fiber.join(readback);
     }).pipe(Effect.scoped),
   );
+});
+
+describe("whether Codex said what it read before a turn ended", () => {
+  type Args = Parameters<typeof leavesReadUnknown>;
+  const unknown = (status: string, codes: ReadonlyArray<string>, offer = "offer") =>
+    leavesReadUnknown(
+      { attemptCount: 1 } as Args[0],
+      offer,
+      { id: "turn", status, nativeTurnRef: { driver: "codex" } } as unknown as Args[2],
+      codes.map((code) => ({ type: "error", providerTurnId: "turn", failure: { code } })) as never,
+    );
+
+  it.each([
+    ["completed", [], false],
+    ["interrupted", [], false],
+    ["failed", ["usageLimitExceeded"], false],
+    // The run settled without the error, so nothing says Codex reported the end.
+    ["failed", [], true],
+    ["failed", ["codexProcessExited"], true],
+    ["failed", ["codex_turn_silent"], true],
+    ["running", [], true],
+    ["cancelled", [], true],
+  ] as const)("a %s turn with errors %j leaves it unknown: %s", (status, codes, expected) => {
+    assert.equal(unknown(status, codes), expected);
+  });
+
+  it("never applies to a steer that was not offered", () => {
+    assert.isFalse(unknown("failed", [], "not-offered"));
+  });
 });
