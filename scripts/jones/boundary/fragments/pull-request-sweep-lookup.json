@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "pull-request-sweep-lookup",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/pullRequestSweep/linkedNumbers.ts",
+    "apps/server/src/jones/pullRequestSweep/requestedLookup.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "to": "apps/server/src/jones/pullRequestSweep/linkedNumbers.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
+      "to": "apps/server/src/jones/pullRequestSweep/requestedLookup.ts"
+    }
+  ]
+}

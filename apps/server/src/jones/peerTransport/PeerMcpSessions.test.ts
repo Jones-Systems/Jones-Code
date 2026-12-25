@@ -1,6 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { REMOTE_TASK_NAMED_SETTLEMENT_VERSION } from "@t3tools/contracts/jones/remoteTaskObservation";
 import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -15,10 +18,17 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
 import * as PeerMonitor from "../remoteDelegation/PeerMonitor.ts";
 import { layerCallingEnvironment } from "./CallingEnvironment.testkit.ts";
+import { makeSessionAnswers } from "./sessionAnswers.ts";
 
 const input = {
   environmentId: EnvironmentId.make("session-test"),
@@ -822,3 +832,198 @@ it.effect("allows a supported 50-second remote wait plus body-read margin", () =
     );
   }),
 );
+
+const box = EnvironmentId.make("environment-box");
+const boxThread = ThreadId.make("thread:box");
+const boxRun = RunId.make("run:box");
+const scope: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment-laptop"),
+  requestNamespace: "source-session",
+  issuedAt: 1,
+  capabilities: new Set(["orchestration"]),
+  client: undefined,
+  thread: {
+    threadId: ThreadId.make("thread:source"),
+    providerSessionId: "source-session",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+};
+
+/** A linked machine whose MCP sessions, like the real one's, end with its process. */
+const makeBox = () => {
+  let generation = "generation-1";
+  let version: string | undefined = REMOTE_TASK_NAMED_SETTLEMENT_VERSION;
+  let reachable = true;
+  let process = 1;
+  let opened = 0;
+  const calls: Array<{ readonly tool: string; readonly arguments: Record<string, unknown> }> = [];
+  const http = HttpClient.make((request) =>
+    Effect.gen(function* () {
+      if (request.body._tag !== "Uint8Array") return yield* Effect.die("Expected JSON request");
+      const body = JSON.parse(new TextDecoder().decode(request.body.body));
+      const reply = (response: Response) => HttpClientResponse.fromWeb(request, response);
+      if (!reachable) return reply(new Response(null, { status: 502 }));
+      if (body.method === "initialize") {
+        return reply(
+          Response.json(
+            {
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                serverInfo: { name: "box", version: "1" },
+              },
+            },
+            { headers: { "mcp-session-id": `${process}:${++opened}` } },
+          ),
+        );
+      }
+      if (body.method === "notifications/initialized")
+        return reply(new Response(null, { status: 202 }));
+      if (!request.headers["mcp-session-id"]?.startsWith(`${process}:`))
+        return reply(new Response(null, { status: 404 }));
+      calls.push({ tool: body.params.name, arguments: body.params.arguments });
+      const structuredContent =
+        body.params.name === "orchestrator_capabilities"
+          ? {
+              ...legacyCapabilities,
+              features: {
+                ...legacyCapabilities.features,
+                ...(version === undefined ? {} : { remoteTaskNamedSettlementVersion: version }),
+              },
+            }
+          : { threadId: boxThread, runId: boxRun, status: "running", timedOut: true };
+      return reply(
+        Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { content: [], structuredContent },
+        }),
+      );
+    }),
+  );
+  const layer = PeerForwarding.layer.pipe(
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+    Layer.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+      }),
+    ),
+    Layer.provide(PeerMcpClient.layer),
+    Layer.provide(
+      Layer.mock(PeerLinks.PeerLinks)({
+        resolve: () =>
+          Effect.sync(
+            () =>
+              ({
+                url: "https://box.invalid",
+                token: `token:${generation}`,
+                generation,
+                link: {},
+              }) as PeerLinks.ResolvedPeerLink,
+          ),
+        recordOutcome: () => Effect.void,
+        currentGeneration: () => Effect.sync(() => generation).pipe(Effect.asSome),
+      }),
+    ),
+    Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+    Layer.provide(layerCallingEnvironment),
+  );
+  return {
+    layer,
+    calls,
+    /** What each call asked for since the last look. */
+    taken: () => calls.splice(0).map(({ tool }) => tool),
+    restartAs: (next: string | undefined) => {
+      process++;
+      version = next;
+    },
+    setReachable: (next: boolean) => {
+      reachable = next;
+    },
+    relink: () => {
+      generation = "generation-2";
+    },
+    generation: () => generation,
+  };
+};
+type Box = ReturnType<typeof makeBox>;
+
+/** One round of a delegated task's follower. */
+const round = Effect.fn("round")(function* (peer: Box) {
+  const forwarding = yield* PeerForwarding.PeerForwarding;
+  return yield* forwarding.waitForThread(
+    scope,
+    box,
+    {
+      threadId: boxThread,
+      runId: boxRun,
+      timeoutMs: PeerForwarding.FORWARDED_WAIT_CHUNK_MS,
+      untilDelegatedWorkSettled: true,
+    },
+    { namedSettlementOnly: true, expectedGeneration: peer.generation() },
+  );
+});
+const CAPABILITIES = "orchestrator_capabilities";
+const WAIT = "t3_thread_wait";
+
+it.effect("a follower's round is one wait, with capabilities asked once per session", () => {
+  const peer = makeBox();
+  return Effect.gen(function* () {
+    for (let index = 0; index < 4; index++) {
+      expect(yield* round(peer)).toMatchObject({ timedOut: true });
+    }
+    const waits = peer.calls.filter(({ tool }) => tool === WAIT);
+    expect(waits.map((call) => call.arguments.timeoutMs)).toEqual([45_000, 45_000, 45_000, 45_000]);
+    expect(waits.every((call) => call.arguments.untilDelegatedWorkSettled === true)).toBe(true);
+    expect(peer.taken()).toEqual([CAPABILITIES, WAIT, WAIT, WAIT, WAIT]);
+  }).pipe(Effect.provide(peer.layer));
+});
+
+it.effect("a peer that comes back as an older version is asked again before the next wait", () => {
+  const peer = makeBox();
+  return Effect.gen(function* () {
+    yield* round(peer);
+    yield* round(peer);
+    peer.taken();
+    peer.restartAs(undefined);
+    // The old session is refused, so no wait reaches the new process on the old answer.
+    expect((yield* round(peer).pipe(Effect.flip)).message).toContain("lost the MCP session");
+    expect(peer.taken()).toEqual([]);
+    yield* round(peer);
+    expect(peer.calls.at(-1)?.arguments.untilDelegatedWorkSettled).toBeUndefined();
+    yield* round(peer);
+    expect(peer.taken()).toEqual([CAPABILITIES, WAIT, WAIT]);
+  }).pipe(Effect.provide(peer.layer));
+});
+
+it.effect("a lost connection and a renewed link each ask again", () => {
+  const peer = makeBox();
+  return Effect.gen(function* () {
+    yield* round(peer);
+    peer.taken();
+    peer.setReachable(false);
+    yield* round(peer).pipe(Effect.flip);
+    peer.setReachable(true);
+    yield* round(peer);
+    expect(peer.taken()).toEqual([CAPABILITIES, WAIT]);
+    peer.relink();
+    yield* round(peer);
+    yield* round(peer);
+    expect(peer.taken()).toEqual([CAPABILITIES, WAIT, WAIT]);
+  }).pipe(Effect.provide(peer.layer));
+});
+
+it("does not keep an answer that arrives after the session ended", () => {
+  const answers = makeSessionAnswers();
+  const late = answers.recorder(box, "generation-1");
+  answers.forget(box);
+  const current = answers.recorder(box, "generation-1");
+  late("tool", "before the restart");
+  expect(answers.read(box, "generation-1", "tool")).toBeUndefined();
+  current("tool", "after the restart");
+  expect(answers.read(box, "generation-1", "tool")).toEqual({ value: "after the restart" });
+  expect(answers.read(box, "generation-2", "tool")).toBeUndefined();
+});
