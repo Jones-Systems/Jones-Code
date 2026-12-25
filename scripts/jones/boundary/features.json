@@ -238,6 +238,9 @@
       "id": "first-party-dispatcher",
       "tests": [
         "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/contracts/src/jones/dispatcherSettings.test.ts",
+        "packages/shared/src/jones/dispatcherSettings.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherModelSettings.browser.test.tsx",
         "packages/shared/src/agentAwareness.test.ts",
         "packages/shared/src/dispatcherFailoverOrder.test.ts",
         "infra/relay/stories/AgentActivityAndPush.story.ts",
@@ -267,7 +270,7 @@
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
       ],
-      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement with the same project and model selection. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
+      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement in the same project. A new Dispatcher uses the model its caller names, then the environment's Dispatcher default while that provider is ready, then the previous thread's model. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
     },
     {
       "id": "superwhisper-capture",
@@ -777,7 +780,7 @@
         "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
-      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
+      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. A child settled in its live parent's checkout has no script duty: its intent closes as not applicable without marking the checkout removable. Uncertain intents wait with a growing delay, and completed ones wait for complete host evidence. Manual unsettle and next-turn recreation retain their existing owners."
     },
     {
       "id": "workspace-retirement-qualification",
@@ -4724,7 +4727,6 @@
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceCards.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx",
-        "apps/web/src/jones/sidebarAppearance/threadStatusIcons.browser.test.tsx",
         "apps/web/src/jones/devicePresentation/SidebarDevice.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx"
       ],
@@ -5493,6 +5495,15 @@
         "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
       ],
       "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
+    },
+    {
+      "id": "renderer-profile",
+      "tests": [
+        "apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts",
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/performance/v2Workload.test.ts"
+      ],
+      "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
     },
     {
       "id": "preview-durable-downloads",

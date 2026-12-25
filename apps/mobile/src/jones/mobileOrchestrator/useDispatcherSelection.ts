@@ -201,7 +201,11 @@ export function useDispatcherSelection(
             }
           : { kind: "save", environmentId: ref.environmentId, ref, legacy: true },
       ),
-    create: (project: EnvironmentProject, settings: NewDispatcherSettings) =>
+    create: (
+      project: EnvironmentProject,
+      settings: NewDispatcherSettings,
+      hostChoosesModel: boolean,
+    ) =>
       begin(project.environmentId, (host) => {
         const metadata = makeTurnCommandMetadata();
         if (host.slot)
@@ -210,7 +214,7 @@ export function useDispatcherSelection(
             environmentId: project.environmentId,
             input: {
               projectId: project.id,
-              modelSelection: settings.modelSelection,
+              ...(hostChoosesModel ? {} : { modelSelection: settings.modelSelection }),
               expectedRevision: host.slot.revision,
               clientRequestId: metadata.commandId,
             },
