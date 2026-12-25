@@ -584,6 +584,7 @@ A refusal explains why the attempt remains held:
 | `restore-pending`                                                                                | Recovery is still pending. Have that recovery investigated before another installation.                                |
 | `settlement-write-failed`                                                                        | The launcher could not save reconciliation. Check fresh status and retain the ID and error for diagnosis.              |
 | `capability-unsupported`                                                                         | **Launcher refresh recommended** means this launcher lacks compatible support. Reconcile does not update the launcher. |
+| `operation-reconciliation-required`                                                              | An old launcher cannot settle this attempt. The server still works. Refresh its launcher, then use **Reconcile**.      |
 
 Do not delete receipts or state to bypass a refusal. Retained attempt diagnostics
 help explain the failure; maintainers can use the
