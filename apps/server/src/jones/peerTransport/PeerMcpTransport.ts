@@ -304,6 +304,19 @@ export const make = Effect.gen(function* () {
   const sessions = new Map<string, SessionEntry>();
   yield* Effect.addFinalizer(() => Effect.sync(() => sessions.clear()));
 
+  const hasLiveSession = (environmentId: EnvironmentId, generation: string) => {
+    for (const entry of sessions.values()) {
+      if (
+        entry.environmentId === environmentId &&
+        entry.generation === generation &&
+        entry.session !== undefined
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const answers = makeSessionAnswers();
 
   const post = (
@@ -506,6 +519,7 @@ export const make = Effect.gen(function* () {
       sessions.set(key, entry);
     }
     const own = entry;
+    const warm = own.session !== undefined;
     const session =
       own.session ??
       (yield* openings.run(
@@ -533,14 +547,24 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ));
-    return { key, entry: own, session };
+    return { key, entry: own, session, warm };
   });
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpTransport.call")(
     function* (input) {
-      if (input.reuseForSession && input.expectedGeneration !== undefined) {
-        const held = answers.read(input.environmentId, input.expectedGeneration, input.tool);
-        if (held !== undefined) return held.value as (typeof input.success)["Type"];
+      if (input.reuseForSession) {
+        if (input.expectedGeneration !== undefined) {
+          const held = answers.read(input.environmentId, input.expectedGeneration, input.tool);
+          if (held !== undefined) return held.value as (typeof input.success)["Type"];
+        } else {
+          const current = yield* links
+            .currentGeneration(input.environmentId)
+            .pipe(Effect.mapError(fromLinkError));
+          if (Option.isSome(current) && hasLiveSession(input.environmentId, current.value)) {
+            const held = answers.read(input.environmentId, current.value, input.tool);
+            if (held !== undefined) return held.value as (typeof input.success)["Type"];
+          }
+        }
       }
       let outcomeGeneration: string | undefined;
       const recordLinkMetadata = input.recordLinkMetadata !== false;
@@ -573,10 +597,11 @@ export const make = Effect.gen(function* () {
           key: sessionKey,
           entry,
           session,
+          warm,
         } = yield* sessionFor(input.environmentId, resolved, limitHeader, recordRenewal);
         const hold = answers.recorder(input.environmentId, resolved.generation);
         const id = yield* nextId;
-        yield* requireCurrent(input.environmentId, resolved.generation);
+        if (!warm) yield* requireCurrent(input.environmentId, resolved.generation);
         const headers: Record<string, string> = {
           ...limitHeader,
           ...(input.sender === undefined

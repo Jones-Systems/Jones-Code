@@ -14,9 +14,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
+import * as Tool from "effect/ai/Tool";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts/jones/dispatcher";
 
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
@@ -890,10 +892,13 @@ const makeBox = () => {
               ...legacyCapabilities,
               features: {
                 ...legacyCapabilities.features,
+                dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
                 ...(version === undefined ? {} : { remoteTaskNamedSettlementVersion: version }),
               },
             }
-          : { threadId: boxThread, runId: boxRun, status: "running", timedOut: true };
+          : body.params.name === "t3_dispatcher_get"
+            ? { status: "unbound" }
+            : { threadId: boxThread, runId: boxRun, status: "running", timedOut: true };
       return reply(
         Response.json({
           jsonrpc: "2.0",
@@ -914,6 +919,7 @@ const makeBox = () => {
     Layer.provide(PeerMcpClient.layer),
     Layer.provide(
       Layer.mock(PeerLinks.PeerLinks)({
+        disabled: undefined,
         resolve: () =>
           Effect.sync(
             () =>
@@ -1027,3 +1033,127 @@ it("does not keep an answer that arrives after the session ended", () => {
   expect(answers.read(box, "generation-1", "tool")).toEqual({ value: "after the restart" });
   expect(answers.read(box, "generation-2", "tool")).toBeUndefined();
 });
+
+it.effect(
+  "reuseForSession without expectedGeneration reuses answers only on a live session and never caches unflagged calls",
+  () =>
+    Effect.gen(function* () {
+      let generation: string | undefined = "generation-1";
+      let process = 1;
+      let opened = 0;
+      let resolves = 0;
+      let generationChecks = 0;
+      const toolCalls: Array<string> = [];
+      const dynamicLinks = Layer.mock(PeerLinks.PeerLinks)({
+        resolve: () =>
+          Effect.suspend(() => {
+            resolves++;
+            if (generation === undefined) {
+              return Effect.fail(
+                new PeerLinkError({ reason: "unknown_link", message: "Unlinked" }),
+              );
+            }
+            return Effect.succeed({
+              url: "https://peer.invalid",
+              token: `token:${generation}`,
+              generation,
+              link: {},
+            } as PeerLinks.ResolvedPeerLink);
+          }),
+        currentGeneration: () =>
+          Effect.sync(() => {
+            generationChecks++;
+            return generation === undefined ? Option.none() : Option.some(generation);
+          }),
+        recordOutcome: () => Effect.void,
+      });
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (request.body._tag !== "Uint8Array") throw new Error("Expected JSON request");
+          const body = JSON.parse(new TextDecoder().decode(request.body.body));
+          if (body.method === "initialize") {
+            return HttpClientResponse.fromWeb(
+              request,
+              initialization(body.id, `${process}:${++opened}`),
+            );
+          }
+          if (body.method === "notifications/initialized") {
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 202 }));
+          }
+          if (!request.headers["mcp-session-id"]?.startsWith(`${process}:`)) {
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+          }
+          toolCalls.push(body.params.name);
+          return HttpClientResponse.fromWeb(request, successfulCall(body.id));
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const client = yield* PeerMcpClient.PeerMcpClient;
+        const capInput = { ...input, tool: "orchestrator_capabilities", arguments: {} };
+
+        // Cold call with reuseForSession and no expectedGeneration opens session and caches answer.
+        expect(yield* client.call({ ...capInput, reuseForSession: true })).toEqual({ ok: true });
+        expect(resolves).toBe(1);
+        expect(toolCalls).toEqual(["orchestrator_capabilities"]);
+
+        // Second call with reuseForSession and no expectedGeneration hits live-session cache (0 resolve, 0 HTTP).
+        expect(yield* client.call({ ...capInput, reuseForSession: true })).toEqual({ ok: true });
+        expect(resolves).toBe(1);
+        expect(toolCalls).toEqual(["orchestrator_capabilities"]);
+
+        // Agent-invoked call without reuseForSession ALWAYS resolves and sends over HTTP;
+        // warm sessionFor skips duplicate requireCurrent (1 check in retireObsolete, not 2).
+        const checksBeforeWarm = generationChecks;
+        expect(yield* client.call(capInput)).toEqual({ ok: true });
+        expect(resolves).toBe(2);
+        expect(toolCalls).toEqual(["orchestrator_capabilities", "orchestrator_capabilities"]);
+        expect(generationChecks - checksBeforeWarm).toBe(1);
+
+        // Peer restart causes 404 on a real tool call, evicting the live session and clearing cached answers.
+        process++;
+        expect((yield* client.call(input).pipe(Effect.flip)).message).toContain(
+          "lost the MCP session",
+        );
+        const resolvesBeforeReprobe = resolves;
+        expect(yield* client.call({ ...capInput, reuseForSession: true })).toEqual({ ok: true });
+        expect(resolves).toBe(resolvesBeforeReprobe + 1);
+
+        // Relinking rotates generation -> live session for new generation absent -> misses cache.
+        generation = "generation-2";
+        const resolvesBeforeRelink = resolves;
+        expect(yield* client.call({ ...capInput, reuseForSession: true })).toEqual({ ok: true });
+        expect(resolves).toBe(resolvesBeforeRelink + 1);
+
+        // Unlinking returns Option.none -> never serves cached answer, fails via resolve.
+        generation = undefined;
+        expect(
+          (yield* client.call({ ...capInput, reuseForSession: true }).pipe(Effect.flip)).message,
+        ).toBe("Unlinked");
+      }).pipe(Effect.provide(clientLayer(http, dynamicLinks)));
+    }),
+);
+
+it.effect(
+  "PeerForwarding.call reuses session-scoped capabilities for internal dispatcher probes while agent orchestrator_capabilities stays fresh",
+  () => {
+    const peer = makeBox();
+    const dispatcherGet = Tool.make("t3_dispatcher_get", {
+      parameters: Schema.Struct({}),
+      success: Schema.Struct({ status: Schema.String }),
+    }).annotate(Tool.Readonly, true);
+    const agentCapabilities = Tool.make("orchestrator_capabilities", {
+      parameters: Schema.Struct({}),
+      success: Schema.Unknown,
+    }).annotate(Tool.Readonly, true);
+    return Effect.gen(function* () {
+      const forwarding = yield* PeerForwarding.PeerForwarding;
+      expect(yield* forwarding.call(scope, dispatcherGet, box, {})).toEqual({ status: "unbound" });
+      expect(yield* forwarding.call(scope, dispatcherGet, box, {})).toEqual({ status: "unbound" });
+      expect(peer.taken()).toEqual([CAPABILITIES, "t3_dispatcher_get", "t3_dispatcher_get"]);
+
+      // Agent-invoked orchestrator_capabilities never reuses the session cache.
+      yield* forwarding.call(scope, agentCapabilities, box, {});
+      expect(peer.taken()).toEqual([CAPABILITIES]);
+    }).pipe(Effect.provide(peer.layer));
+  },
+);

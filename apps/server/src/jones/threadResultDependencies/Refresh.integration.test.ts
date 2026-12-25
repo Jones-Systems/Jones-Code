@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
-import { CommandId, EventId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ShellStreamItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -271,6 +271,231 @@ it.effect(
         assert.deepEqual(
           (yield* resume(false)).map((item) => item.kind),
           ["synchronized"],
+        );
+      }).pipe(Effect.provide(shellServices));
+    }).pipe(Effect.provide(runtime)),
+);
+
+it.effect(
+  "live dependency refreshes deduplicate via ShellMaterialization and quiet reconnects skip workspace reloads while omitting archived or missing threads",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const changes = yield* Changes.DependencyChanges;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const archivedId = ThreadId.make("archived-waiter");
+      const missingId = ThreadId.make("missing-waiter");
+      const archivedThread = {
+        ...f.waiter,
+        id: archivedId,
+        title: "Archived waiter",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: archivedId },
+      };
+      const child = {
+        ...f.waiter,
+        lineage: {
+          rootThreadId: f.receiver.id,
+          parentThreadId: f.receiver.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      yield* f.sink.write({
+        events: [
+          f.event({ type: "thread.metadata-updated", threadId: child.id, payload: child }),
+          f.event({ type: "thread.created", threadId: archivedId, payload: archivedThread }),
+        ],
+      });
+      yield* f.send("dedupe-child");
+      let activeIndexCalls = 0;
+      let projectListCalls = 0;
+      let scalarShellCalls = 0;
+      let batchShellCalls: Array<ReadonlyArray<ThreadId> | undefined> = [];
+      const enrichment = yield* PubSub.unbounded<Enrichment.ProjectEnrichmentChange>();
+      const threadReads = Layer.mock(Threads.ThreadManagementService)({
+        readShellSnapshot: (options) =>
+          Effect.sync(() => {
+            batchShellCalls.push(options?.threadIds);
+          }).pipe(Effect.andThen(orchestrator.readShellSnapshot(options))),
+        listActiveShellIndex: () =>
+          Effect.sync(() => {
+            activeIndexCalls++;
+          }).pipe(Effect.andThen(orchestrator.listActiveShellIndex())),
+        getThreadShell: (threadId) =>
+          Effect.sync(() => {
+            scalarShellCalls++;
+          }).pipe(Effect.andThen(orchestrator.getThreadShell(threadId))),
+        listActiveSubagentThreadIds: () =>
+          f.projection.listActiveSubagentThreadIds().pipe(Effect.orDie),
+      });
+      const shellServices = Layer.mergeAll(
+        Materialization.layer.pipe(Layer.provide(threadReads), Layer.provide(Events.layer)),
+        threadReads,
+        Events.layer,
+        Layer.mock(Projects.ProjectStoreV2)({
+          listShells: () =>
+            Effect.sync(() => {
+              projectListCalls++;
+              return [];
+            }),
+        }),
+        Layer.mock(ProjectService.ProjectService)({ getShell: () => Effect.succeedNone }),
+        Layer.mock(Enrichment.ProjectEnrichmentService)({
+          subscribeChanges: PubSub.subscribe(enrichment),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const outputs = yield* Effect.forEach([0, 1, 2, 3], () =>
+          Queue.unbounded<OrchestrationV2ShellStreamItem>(),
+        );
+        const fibers = yield* Effect.forEach(outputs, (destination) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const stream = yield* subscribeOrchestrationV2Shell({
+                omitIdleSubagents: true,
+                acceptThreadRefresh: true,
+                requestCompletionMarker: true,
+              });
+              yield* stream.pipe(Stream.runForEach((item) => Queue.offer(destination, item)));
+            }),
+          ).pipe(Effect.forkScoped),
+        );
+        let sequence = 0;
+        for (const destination of outputs) {
+          const initial = yield* Queue.take(destination);
+          assert(initial.kind === "snapshot");
+          sequence = initial.snapshot.snapshotSequence;
+          assert.equal((yield* Queue.take(destination)).kind, "synchronized");
+        }
+        // Reset counters after the 4 initial snapshots settle.
+        activeIndexCalls = 0;
+        projectListCalls = 0;
+        scalarShellCalls = 0;
+        batchShellCalls = [];
+
+        // Equal-sequence Jones-only release must invalidate cache and fan out from 1 shared read.
+        const stop = yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-dedupe-child"),
+          threadId: child.id,
+        });
+        assert.deepEqual(stop.storedEvents, []);
+        yield* TestClock.adjust("25 millis");
+        for (const destination of outputs) {
+          const refreshed = Option.getOrThrow(
+            yield* Stream.fromQueue(destination).pipe(
+              Stream.filter(
+                (item) => item.kind === "thread.refreshed" && item.thread.id === child.id,
+              ),
+              Stream.runHead,
+            ),
+          );
+          assert(refreshed.kind === "thread.refreshed");
+          assert.equal(refreshed.sequence, sequence);
+          assert.deepEqual(refreshed.thread.pendingBackgroundTasks, []);
+        }
+        assert.equal(activeIndexCalls, 0);
+        assert.equal(projectListCalls, 0);
+        assert.equal(scalarShellCalls, 0);
+        assert.lengthOf(batchShellCalls, 1);
+        assert.sameMembers([...(batchShellCalls[0] ?? [])], [child.id, f.receiver.id]);
+
+        // Multi-thread live refresh including archived and missing threads uses 1 batched read across all 4 clients.
+        yield* f.sink.write({
+          events: [
+            f.event({
+              type: "thread.archived",
+              threadId: archivedId,
+              payload: { ...archivedThread, archivedAt: Fixture.time },
+            }),
+          ],
+        });
+        const afterArchive = yield* f.store.sequence;
+        activeIndexCalls = 0;
+        projectListCalls = 0;
+        scalarShellCalls = 0;
+        batchShellCalls = [];
+        yield* changes.publish({
+          threadIds: [child.id, archivedId, missingId],
+          sequence: afterArchive,
+        });
+        yield* TestClock.adjust("25 millis");
+        for (const destination of outputs) {
+          const collected = yield* Stream.fromQueue(destination).pipe(
+            Stream.filter(
+              (
+                item,
+              ): item is Extract<
+                OrchestrationV2ShellStreamItem,
+                { kind: "thread.refreshed" | "thread.omitted" }
+              > =>
+                (item.kind === "thread.refreshed" || item.kind === "thread.omitted") &&
+                item.sequence === afterArchive,
+            ),
+            Stream.take(3),
+            Stream.runCollect,
+          );
+          const byId = new Map(
+            collected.map((item) => [
+              item.kind === "thread.refreshed" ? item.thread.id : item.threadId,
+              item.kind,
+            ]),
+          );
+          assert.equal(byId.get(child.id), "thread.refreshed");
+          assert.equal(byId.get(archivedId), "thread.omitted");
+          assert.equal(byId.get(missingId), "thread.omitted");
+        }
+        assert.equal(activeIndexCalls, 0);
+        assert.equal(projectListCalls, 0);
+        assert.equal(scalarShellCalls, 0);
+        assert.lengthOf(batchShellCalls, 1);
+        assert.sameMembers([...(batchShellCalls[0] ?? [])], [child.id, archivedId, missingId]);
+        yield* Effect.forEach(fibers, Fiber.interrupt);
+
+        // Record a dependency change on the archived thread too, then verify quiet reconnect.
+        yield* f.sql`INSERT INTO jones_thread_result_dependencies
+          (dependency_id, waiter_thread_id, target_thread_id, target_label, operation_id, state, observation_json, changed_sequence, created_at, updated_at)
+          VALUES ('dependency:archived-reconnect', ${archivedId}, ${f.receiver.id}, 'Receiver', 'op:archived-reconnect', 'released', '"receiver_working"', ${afterArchive}, '2026-10-26T16:00:00.000Z', '2026-10-26T16:00:00.000Z')`;
+        yield* f.sql`UPDATE jones_thread_result_dependencies SET changed_sequence = ${afterArchive} WHERE waiter_thread_id = ${child.id}`;
+        activeIndexCalls = 0;
+        projectListCalls = 0;
+        scalarShellCalls = 0;
+        batchShellCalls = [];
+        const resumed = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const stream = yield* subscribeOrchestrationV2Shell({
+              afterSequence: afterArchive,
+              omitIdleSubagents: true,
+              acceptThreadRefresh: true,
+              requestCompletionMarker: true,
+            });
+            return yield* stream.pipe(
+              Stream.takeUntil((item) => item.kind === "synchronized"),
+              Stream.runCollect,
+            );
+          }),
+        );
+        assert.equal(activeIndexCalls, 0);
+        // Only loadProjectMetadataSnapshot reads projects; reconnectDependencies adds zero project reads.
+        assert.equal(projectListCalls, 1);
+        assert.equal(scalarShellCalls, 0);
+        assert.lengthOf(batchShellCalls, 1);
+        assert.sameMembers([...(batchShellCalls[0] ?? [])], [child.id, archivedId]);
+        assert.isTrue(
+          resumed.some(
+            (item) =>
+              item.kind === "thread.refreshed" &&
+              item.thread.id === child.id &&
+              item.sequence === afterArchive,
+          ),
+        );
+        assert.isTrue(
+          resumed.some(
+            (item) =>
+              item.kind === "thread.omitted" &&
+              item.location === "active" &&
+              item.threadId === archivedId &&
+              item.sequence === afterArchive,
+          ),
         );
       }).pipe(Effect.provide(shellServices));
     }).pipe(Effect.provide(runtime)),

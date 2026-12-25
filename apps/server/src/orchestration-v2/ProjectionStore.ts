@@ -14260,7 +14260,7 @@ export const layer = Layer.effect(
             if (rows.length === 0) return [];
             const threadIds = rows.map((row) => ThreadId.make(row.thread_id));
             const dependenciesByThreadId = dependencyRosterByThread(
-              yield* resultDependencies.dependencies(threadId),
+              yield* resultDependencies.dependenciesForThreads(threadIds, { activeOnly: true }),
             );
             const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
               yield* pendingBackgroundDataByThreadId({
@@ -14702,10 +14702,10 @@ export const layer = Layer.effect(
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
-        // A single-thread read needs only that thread's dependency roster.
-        dependencyRows: yield* resultDependencies.dependencies(
-          threadIds.length === 1 ? threadIds[0] : undefined,
-        ),
+        // Read only active dependencies for the requested threads through the waiter/state index.
+        dependencyRows: yield* resultDependencies.dependenciesForThreads(threadIds, {
+          activeOnly: true,
+        }),
       };
     });
 
@@ -15008,7 +15008,9 @@ export const layer = Layer.effect(
                           : [],
                       ),
                     );
-              const dependencyRows = yield* resultDependencies.dependencies(threadId);
+              const dependencyRows = yield* resultDependencies.dependenciesForThreads(ids, {
+                activeOnly: true,
+              });
               return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
             }),
           );

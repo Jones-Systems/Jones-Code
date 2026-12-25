@@ -314,6 +314,11 @@ const make = Effect.gen(function* () {
       environmentId,
       {},
       true,
+      options?.expectedGeneration,
+      undefined,
+      undefined,
+      undefined,
+      true,
     );
     const requireGateScripts = changesGateScript(tool.name, params)
       ? Effect.flatMap(peerCapabilities, requireLinkedGateScripts)

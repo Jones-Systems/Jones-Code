@@ -180,6 +180,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   AutoLaunchIntent,
   autoLaunchRequest,
@@ -1985,18 +1986,14 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         };
       },
     );
-    const loadSnapshot = Effect.fn("ws.orchestrationV2.loadShellSnapshot")(function* (
-      changedThreadIds: ReadonlyArray<ThreadId> = [],
-    ) {
+    const loadSnapshot = Effect.fn("ws.orchestrationV2.loadShellSnapshot")(function* () {
       const forSubscriber = yield* loadSubscriberShellSnapshot({
         sql,
         listShellIndex: threadManagement.listActiveShellIndex(),
         readThreads: (threadIds) =>
           threadManagement.readShellSnapshot({
             location: "active",
-            ...(threadIds === undefined
-              ? {}
-              : { threadIds: [...new Set([...threadIds, ...changedThreadIds])] }),
+            ...(threadIds === undefined ? {} : { threadIds }),
           }),
         listProjects: projects.listShells(),
         latestSequence: applicationEvents.latestApplicationSequence,
@@ -2130,12 +2127,43 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             Stream.groupedWithin(128, Duration.millis(25)),
             Stream.mapEffect((changes) =>
               Effect.gen(function* () {
-                const ids = [
-                  ...new Set(Array.from(changes).flatMap((change) => [...change.threadIds])),
-                ];
-                if (ids.length === 0) return [];
-                const loaded = yield* loadSnapshot(ids);
-                return dependencyRefreshItems(loaded.snapshot, ids, loaded.currentThreads);
+                const requested = new Map<ThreadId, number>();
+                for (const change of changes) {
+                  for (const threadId of change.threadIds) {
+                    requested.set(
+                      threadId,
+                      Math.max(change.sequence, requested.get(threadId) ?? 0),
+                    );
+                  }
+                }
+                if (requested.size === 0) return [];
+                const shells = yield* shellReader.getManyVersioned(
+                  Array.from(requested, ([threadId, sequence]) => ({ threadId, sequence })),
+                );
+                const items: Array<
+                  Extract<
+                    OrchestrationV2ShellStreamItem,
+                    { kind: "thread.refreshed" | "thread.omitted" }
+                  >
+                > = [];
+                for (const [threadId, minSequence] of requested) {
+                  const result = shells.get(threadId) ?? { shell: null, version: undefined };
+                  const sequence = result.version ?? minSequence;
+                  const [item] = dependencyRefreshItems(
+                    {
+                      schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+                      snapshotSequence: sequence,
+                      projects: [],
+                      threads: result.shell === null ? [] : [result.shell],
+                      archivedThreads: [],
+                    },
+                    [threadId],
+                  );
+                  if (item !== undefined) {
+                    items.push(shellDelivery.record(item, sequence));
+                  }
+                }
+                return items;
               }),
             ),
             Stream.flatMap(Stream.fromIterable),
@@ -2146,10 +2174,34 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         ? Stream.empty
         : Stream.fromEffect(
             Effect.gen(function* () {
-              const ids = yield* resultDependencies.changedThreads(input.afterSequence!);
-              if (ids.length === 0) return [];
-              const loaded = yield* loadSnapshot(ids);
-              return dependencyRefreshItems(loaded.snapshot, ids, loaded.currentThreads);
+              const read = yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const ids = yield* resultDependencies.changedThreads(input.afterSequence!);
+                    if (ids.length === 0) return null;
+                    return {
+                      ids,
+                      decodeThreads: yield* threadManagement.readShellSnapshot({
+                        location: "active",
+                        threadIds: ids,
+                      }),
+                      snapshotSequence: yield* applicationEvents.latestApplicationSequence,
+                    };
+                  }),
+                )
+                .pipe(NodeSqliteClient.readOnly);
+              if (read === null) return [];
+              const decoded = yield* read.decodeThreads;
+              return dependencyRefreshItems(
+                {
+                  schemaVersion: decoded.schemaVersion,
+                  snapshotSequence: read.snapshotSequence,
+                  projects: [],
+                  threads: decoded.threads,
+                  archivedThreads: [],
+                },
+                read.ids,
+              );
             }),
           ).pipe(Stream.flatMap(Stream.fromIterable));
 
