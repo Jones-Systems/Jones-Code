@@ -317,11 +317,10 @@ interface DestinationHeads {
 async function readDestinationHeads(
   root: string,
   destination: PushDestination,
-  pattern = "refs/heads/*",
 ): Promise<DestinationHeads> {
   const { stdout } = await runNetworkGit(
     root,
-    ["ls-remote", "--symref", "--", DESTINATION, "HEAD", pattern],
+    ["ls-remote", "--symref", "--", DESTINATION, "HEAD", "refs/heads/*"],
     { destination },
   );
   const prefix = "refs/heads/";
@@ -404,26 +403,6 @@ async function confirmedOnDestination(
     await fetchMissing(followed.split("\n").map((ref) => ref.slice(prefix.length)));
   }
   return known;
-}
-
-async function readRemoteRefOid(
-  root: string,
-  destination: PushDestination,
-  fullRef: string,
-): Promise<string | null> {
-  const { stdout } = await runNetworkGit(
-    root,
-    ["ls-remote", "--refs", "--", DESTINATION, fullRef],
-    { destination },
-  );
-  const lines = stdout.trim().split("\n").filter(Boolean);
-  for (const line of lines) {
-    const [sha, ref] = line.split("\t");
-    if (ref === fullRef && sha !== undefined && oid.test(sha)) {
-      return sha;
-    }
-  }
-  return null;
 }
 
 async function detectInProgressGitOperation(git: Git, root: string): Promise<string | null> {
@@ -538,8 +517,6 @@ export interface PreflightInspection {
   readonly destination: PushDestination | null;
   /** Null when the destination could not be read or names no default branch. */
   readonly defaultBranch: string | null;
-  /** The commits a publication would add to the destination. A push may send no others. */
-  readonly commits: readonly string[];
   readonly content: SnapshotContent;
 }
 
@@ -824,7 +801,6 @@ async function scanUnpushedCommits(
   deniedRoots: readonly string[],
 ): Promise<{
   readonly count: number;
-  readonly commits: readonly string[];
   readonly subjects: string[];
   readonly secretWarnings: WorktreePublishSecretWarning[];
   readonly blockers: string[];
@@ -849,7 +825,6 @@ async function scanUnpushedCommits(
     const total = ["rev-list", "--count", "--stdin"];
     return {
       count: Number(await git.text(root, total, unpushed(headSha, confirmed))),
-      commits: [],
       subjects: [],
       secretWarnings: [],
       blockers,
@@ -903,7 +878,7 @@ async function scanUnpushedCommits(
     blockers.push(
       `'${tooLarge.path}' in an unpushed commit exceeds 10 MiB, so it could not be checked for secrets; push manually after inspecting it.`,
     );
-    return { count: commitLines.length, commits: [], subjects, secretWarnings, blockers };
+    return { count: commitLines.length, subjects, secretWarnings, blockers };
   }
   if ([...sizes.values()].reduce((total, size) => total + size, 0) > MAX_TREE_BYTES) {
     throw new Error("The unpushed commits hold too much to check.");
@@ -932,7 +907,6 @@ async function scanUnpushedCommits(
 
   return {
     count: commitLines.length,
-    commits: commitLines,
     subjects,
     secretWarnings,
     blockers,
@@ -1040,7 +1014,6 @@ export async function inspectCheckoutForPublish(
   // Scan unpushed commits. Without the remote's branches it is unknown which those are, and the
   // blocker above already stops the publication.
   let unpushedCount = 0;
-  let commits: readonly string[] = [];
   let unpushedSubjects: string[] = [];
   if (headSha !== null && confirmed !== null) {
     try {
@@ -1052,7 +1025,6 @@ export async function inspectCheckoutForPublish(
         ctx.deniedRoots,
       );
       unpushedCount = commitScan.count;
-      commits = commitScan.commits;
       unpushedSubjects = commitScan.subjects;
       secretWarnings.push(...commitScan.secretWarnings);
       blockers.push(...commitScan.blockers);
@@ -1128,88 +1100,63 @@ export async function inspectCheckoutForPublish(
     commonDirDigest,
     destination,
     defaultBranch,
-    commits,
     content: inspected.content,
   };
 }
 
-/** What the owner approved about the destination. */
-interface PushReview {
-  /** Its default branch, null when it named none. */
-  readonly defaultBranch: string | null;
-  /** The commits it did not have. */
-  readonly commits: readonly string[];
-}
-
-interface CommitToSend {
-  readonly git: Git;
+/** A commit for one branch of the destination, and what the owner approved about it. */
+interface ReviewedCommit {
   readonly root: string;
   readonly destination: PushDestination;
-  readonly review: PushReview;
   /** The checked-out branch and its commit, which the review is about. */
   readonly branch: string;
   readonly headSha: string;
-  /** What is sent: that commit, or a snapshot built on it. */
+  /** The commits the destination lacked, each as a short ID and its subject. */
+  readonly reviewedCommits: readonly string[];
+  /** What is sent: the branch's commit, or a snapshot built on it. */
   readonly sha: string;
   readonly fullRef: string;
   readonly expectedTip: string | null;
-  readonly alternateObjectDir?: string;
+}
+
+/** Whether a push would bring the destination commits that the review did not list. */
+async function wouldSendMore(
+  git: Git,
+  { root, destination, branch, headSha, reviewedCommits }: ReviewedCommit,
+  remote: DestinationHeads,
+): Promise<boolean> {
+  const confirmed = await confirmedOnDestination(git, root, destination, remote, branch, headSha);
+  const missing = await git.text(
+    root,
+    ["rev-list", `--max-count=${reviewedCommits.length + 1}`, "--stdin"],
+    unpushed(headSha, confirmed),
+  );
+  const reviewed = reviewedCommits.map((line) => line.split(" ", 1)[0]!);
+  return missing
+    .split("\n")
+    .filter(Boolean)
+    .some((sha) => !reviewed.some((id) => sha.startsWith(id)));
 }
 
 /**
- * Finds the other branches of the destination that hold every commit the review left out, or
- * rejects when some branch no longer does.
+ * Reads whether the destination has the commit, and whether it may have received others that the
+ * review did not list. Git can't refuse a push because another branch changed, so this looks
+ * afterwards: a branch that held such commits is gone, or the comparison fails.
  */
-async function findCommitHolders(
-  remote: DestinationHeads,
-  { git, root, destination, review, branch, headSha, fullRef, expectedTip }: CommitToSend,
-): Promise<ReadonlyArray<readonly [name: string, tip: string]>> {
-  const confirmed = await confirmedOnDestination(git, root, destination, remote, branch, headSha);
-  const list = async (held: readonly string[]) =>
-    (
-      await git.text(
-        root,
-        ["rev-list", `--max-count=${review.commits.length + 1}`, "--stdin"],
-        unpushed(headSha, held),
-      )
-    )
-      .split("\n")
-      .filter(Boolean);
-  const missing = await list(confirmed);
-  if (missing.some((sha) => !review.commits.includes(sha))) throw commitsChanged();
-
-  const holders: Array<readonly [string, string]> = [];
-  const covers = async (more: ReadonlyArray<readonly [string, string]>) => {
-    const held = [...holders, ...more].map(([, tip]) => tip);
-    return (
-      (await list(expectedTip === null ? held : [expectedTip, ...held])).length === missing.length
-    );
-  };
-  let candidates = [...remote.heads]
-    .filter(([name, tip]) => confirmed.includes(tip) && `refs/heads/${name}` !== fullRef)
-    .sort(([a], [b]) => Number(b === remote.defaultBranch) - Number(a === remote.defaultBranch));
-  while (!(await covers([]))) {
-    // The shortest start of the list that covers the rest ends with a branch that is needed.
-    let low = 1;
-    let high = candidates.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (await covers(candidates.slice(0, middle))) high = middle;
-      else low = middle + 1;
-    }
-    const holder = candidates[low - 1];
-    if (holder === undefined) throw commitsChanged();
-    holders.push(holder);
-    candidates = candidates.slice(0, low - 1);
-  }
-  return holders;
+async function readSentCommit(git: Git, commit: ReviewedCommit) {
+  const { expectedTip, sha } = commit;
+  const name = commit.fullRef.slice("refs/heads/".length);
+  const remote = await readDestinationHeads(commit.root, commit.destination);
+  if (remote.heads.get(name) !== sha) return { arrived: false, mayHoldMore: false };
+  // The branch counts with what it held before the push.
+  const heads = new Map(remote.heads);
+  if (expectedTip === null) heads.delete(name);
+  else heads.set(name, expectedTip);
+  const mayHoldMore =
+    sha !== expectedTip &&
+    (await wouldSendMore(git, commit, { ...remote, heads }).catch(() => true));
+  return { arrived: true, mayHoldMore };
 }
-
-const commitsChanged = () =>
-  new WorktreePublishGitError(
-    "unpushed_commits_changed",
-    "Another branch of the remote changed, so more commits could be sent than the review showed. Refresh and review again.",
-  );
 
 /** Git's line about one branch in the report of a failed push, undefined when it gave none. */
 const pushReport = ({ exit }: WorktreePublishGitError, fullRef: string) =>
@@ -1230,12 +1177,18 @@ const pushWasRefused = (failure: WorktreePublishGitError, fullRef: string) =>
     (failure.exit.code === 1 || NEVER_CONNECTED.test(failure.exit.stderr)));
 
 /**
- * Sends one commit to one branch and returns once a read shows it there. Git sends nothing if that
- * branch, or one that holds the commits the review left out, moved. Returns true when a remote
- * without atomic pushes may have taken such commits. A late change of the default branch is missed.
+ * Sends one commit to one branch, once, and returns when a read shows it there. The push carries
+ * the tip the branch must still have, null for none, so the destination itself refuses it once
+ * someone else created or moved the branch. A late change of the default branch goes unnoticed.
  */
-async function sendCommit(input: CommitToSend): Promise<boolean> {
-  const { root, destination, review, sha, fullRef, expectedTip } = input;
+async function sendCommit(
+  git: Git,
+  commit: ReviewedCommit,
+  /** The destination's default branch as reviewed; null when it named none. */
+  defaultBranch: string | null,
+  alternateObjectDir?: string,
+): Promise<{ readonly mayHoldMore: boolean }> {
+  const { root, destination, sha, fullRef, expectedTip } = commit;
   const name = fullRef.slice("refs/heads/".length);
   const tipChanged = () =>
     new WorktreePublishGitError(
@@ -1243,59 +1196,42 @@ async function sendCommit(input: CommitToSend): Promise<boolean> {
       `Remote branch '${name}' changed since preflight. Nothing was sent.`,
     );
   const before = await readDestinationHeads(root, destination);
-  if (before.defaultBranch !== review.defaultBranch) {
+  if (before.defaultBranch !== defaultBranch) {
     throw new WorktreePublishGitError(
       "remote_default_changed",
       "The remote's default branch changed since preflight. Refresh and review again.",
     );
   }
   if ((before.heads.get(name) ?? null) !== expectedTip) throw tipChanged();
-  if (sha === expectedTip) return false;
-  const holders = await findCommitHolders(before, input).catch((cause) => {
-    throw cause instanceof WorktreePublishGitError
-      ? cause
-      : new WorktreePublishGitError(
-          "commit_check_failed",
-          "The commits to send could not be compared with the remote. Nothing was sent.",
-        );
-  });
-  const push = (...options: string[]) =>
-    runNetworkGit(
-      root,
-      [
-        "push",
-        "--porcelain",
-        "--no-follow-tags",
-        "--no-recurse-submodules",
-        ...options,
-        `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
-        ...holders.map(([holder, tip]) => `--force-with-lease=refs/heads/${holder}:${tip}`),
-        "--",
-        DESTINATION,
-        `${sha}:${fullRef}`,
-        ...holders.map(([holder, tip]) => `${tip}:refs/heads/${holder}`),
-      ],
-      {
-        destination,
-        ...(input.alternateObjectDir === undefined
-          ? {}
-          : { alternateObjectDir: input.alternateObjectDir }),
-      },
-    ).then(
-      () => null,
-      (cause: WorktreePublishGitError) => cause,
+  if (sha === expectedTip) return { mayHoldMore: false };
+  if (await wouldSendMore(git, commit, before).catch(() => false)) {
+    throw new WorktreePublishGitError(
+      "unpushed_commits_changed",
+      "Another branch of the remote changed, so more commits would be sent than the review showed. Refresh and review again.",
     );
-  let failure = await push(...(holders.length === 0 ? [] : ["--atomic"]));
-  const separate = failure?.exit?.stderr.includes("does not support --atomic push") === true;
-  if (separate) failure = await push();
+  }
+  const failure = await runNetworkGit(
+    root,
+    [
+      "push",
+      "--porcelain",
+      "--no-follow-tags",
+      "--no-recurse-submodules",
+      `--force-with-lease=${fullRef}:${expectedTip ?? ""}`,
+      "--",
+      DESTINATION,
+      `${sha}:${fullRef}`,
+    ],
+    { destination, ...(alternateObjectDir === undefined ? {} : { alternateObjectDir }) },
+  ).then(
+    () => null,
+    (cause: WorktreePublishGitError) => cause,
+  );
   // This read can prove that the commit arrived, but not that it never will.
-  const observed = await readRemoteRefOid(root, destination, fullRef).catch(() => null);
-  if (observed === sha) return separate && failure !== null;
+  const sent = await readSentCommit(git, commit).catch(() => null);
+  if (sent?.arrived) return sent;
   if (failure !== null && pushWasRefused(failure, fullRef)) {
-    const report = pushReport(failure, fullRef) ?? "";
-    if (report.includes("(stale info)")) throw tipChanged();
-    if (report.includes("(atomic push failed)")) throw commitsChanged();
-    throw failure;
+    throw pushReport(failure, fullRef)?.includes("(stale info)") ? tipChanged() : failure;
   }
   throw new WorktreePublishGitError(
     failure === null ? "push_verification_failed" : "push_outcome_unknown",
@@ -1309,9 +1245,10 @@ async function sendCommit(input: CommitToSend): Promise<boolean> {
 export async function pushCleanBranch(input: {
   readonly root: string;
   readonly destination: PushDestination;
-  readonly review: PushReview;
+  readonly defaultBranch: string | null;
   readonly branch: string;
   readonly pinnedHeadSha: string;
+  readonly reviewedCommits: readonly string[];
   /** The branch's reviewed tip. The inspection found that the pinned commit builds on it. */
   readonly expectedRemoteTipSha: string | null;
 }): Promise<{
@@ -1319,20 +1256,23 @@ export async function pushCleanBranch(input: {
   readonly fullRef: string;
   readonly mayHoldMore: boolean;
 }> {
-  const { root, destination, branch, pinnedHeadSha } = input;
+  const { root, destination, branch, pinnedHeadSha, reviewedCommits } = input;
   const fullRef = `refs/heads/${branch}`;
   const git = makeBoundedGit(performance.now() + 300_000, new AbortController().signal, 30_000);
-  const mayHoldMore = await sendCommit({
+  const { mayHoldMore } = await sendCommit(
     git,
-    root,
-    destination,
-    review: input.review,
-    branch,
-    headSha: pinnedHeadSha,
-    sha: pinnedHeadSha,
-    fullRef,
-    expectedTip: input.expectedRemoteTipSha,
-  });
+    {
+      root,
+      destination,
+      branch,
+      headSha: pinnedHeadSha,
+      reviewedCommits,
+      sha: pinnedHeadSha,
+      fullRef,
+      expectedTip: input.expectedRemoteTipSha,
+    },
+    input.defaultBranch,
+  );
   // The push itself moves no local reference. Without this one the branch only looks unpublished.
   const tracking = trackingReference(destination.fetchRefspecs, fullRef);
   if (tracking !== null) {
@@ -1397,9 +1337,10 @@ export async function pushWipSnapshot(input: {
   readonly root: string;
   readonly deniedRoots: readonly string[];
   readonly destination: PushDestination;
-  readonly review: PushReview;
+  readonly defaultBranch: string | null;
   readonly branch: string;
   readonly pinnedHeadSha: string;
+  readonly reviewedCommits: readonly string[];
   readonly content: SnapshotContent;
   readonly approvedUntrackedPaths: readonly string[];
 }): Promise<{
@@ -1464,18 +1405,21 @@ export async function pushWipSnapshot(input: {
     if (stateDigest !== content.stateDigest) throw changed("The set of changed files");
 
     // The commit disappears with the scratch repository, so no local reference may record it.
-    const mayHoldMore = await sendCommit({
+    const { mayHoldMore } = await sendCommit(
       git,
-      root,
-      destination: input.destination,
-      review: input.review,
-      branch: input.branch,
-      headSha: pinnedHeadSha,
-      sha: workingCommit,
-      fullRef,
-      expectedTip: null,
-      alternateObjectDir: NodePath.join(bare, "objects"),
-    });
+      {
+        root,
+        destination: input.destination,
+        branch: input.branch,
+        headSha: pinnedHeadSha,
+        reviewedCommits: input.reviewedCommits,
+        sha: workingCommit,
+        fullRef,
+        expectedTip: null,
+      },
+      input.defaultBranch,
+      NodePath.join(bare, "objects"),
+    );
     return { fullRef, stagedCommit, workingCommit, mayHoldMore };
   });
 }
@@ -1555,25 +1499,22 @@ export async function removeExactScratchPath(scratchPath: string): Promise<void>
 }
 
 /**
- * Compares a ref with a commit on the destination of an earlier push; "unknown" when it cannot be
- * read, or when nothing proves that the remote still pushes there: another repository's branches
- * say nothing about it.
+ * Reads what became of an earlier push; "unknown" when its destination cannot be read, or when
+ * nothing proves that the remote still pushes there: another repository's branches say nothing
+ * about it.
  */
-export async function compareRemoteRef(input: {
-  readonly root: string;
-  readonly remoteName: string;
-  /** Null for a push recorded before fingerprints were kept. */
-  readonly destinationFingerprint: string | null;
-  readonly fullRef: string;
-  readonly expectedSha: string;
-}): Promise<"matches" | "differs" | "unknown"> {
+export async function readEarlierPush(
+  input: Omit<ReviewedCommit, "destination"> & {
+    readonly remoteName: string;
+    /** Null for a push recorded before fingerprints were kept. */
+    readonly destinationFingerprint: string | null;
+  },
+): Promise<"unknown" | { readonly arrived: boolean; readonly mayHoldMore: boolean }> {
   try {
-    const controller = new AbortController();
-    const git = makeBoundedGit(performance.now() + 10_000, controller.signal, 5_000);
+    const git = makeBoundedGit(performance.now() + 60_000, new AbortController().signal, 15_000);
     const destination = await resolveDestination(git, input.root, input.remoteName);
     if (destination.fingerprint !== input.destinationFingerprint) return "unknown";
-    const observed = await readRemoteRefOid(input.root, destination, input.fullRef);
-    return observed === input.expectedSha ? "matches" : "differs";
+    return await readSentCommit(git, { ...input, destination });
   } catch {
     return "unknown";
   }

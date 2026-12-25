@@ -761,8 +761,9 @@ function WorktreePublishRequestCard({
           {item.result.mayHoldUnreviewedCommits ? (
             <p role="alert" className="text-warning-foreground">
               <T>
-                Another branch of the remote changed during the push. The remote may have received
-                commits that the review did not show. Check the branch there.
+                The remote may have received commits that the review did not show, because another
+                branch there changed during the push or could not be compared. Check the branch
+                there.
               </T>
             </p>
           ) : null}

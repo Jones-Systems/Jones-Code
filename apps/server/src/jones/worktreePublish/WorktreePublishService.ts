@@ -38,7 +38,7 @@ import { protectedRoots } from "../workspaceInspection/disclosure.ts";
 import { makeBoundedGit } from "../workspaceInspection/git.ts";
 import { resolveWorktrees } from "../workspaceInspection/worktrees.ts";
 import {
-  compareRemoteRef,
+  readEarlierPush,
   computeCommonDirDigest,
   inspectCheckoutForPublish,
   pushCleanBranch,
@@ -715,7 +715,6 @@ const make = Effect.gen(function* () {
           const fence = claim.fence;
 
           const publishedAt = DateTime.formatIso(yield* DateTime.now);
-          const review = { defaultBranch: inspection.defaultBranch, commits: inspection.commits };
           const pushAttempt = yield* Effect.result(
             Effect.tryPromise({
               try: async (): Promise<WorktreePublishResult> => {
@@ -725,9 +724,10 @@ const make = Effect.gen(function* () {
                     root: resolved.checkout.root,
                     deniedRoots: resolved.deniedRoots,
                     destination,
-                    review,
+                    defaultBranch: inspection.defaultBranch,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
+                    reviewedCommits: preflight.unpushedSubjects,
                     content: inspection.content,
                     approvedUntrackedPaths: validatedUntracked,
                   });
@@ -754,9 +754,10 @@ const make = Effect.gen(function* () {
                 const pushed = await pushCleanBranch({
                   root: resolved.checkout.root,
                   destination,
-                  review,
+                  defaultBranch: inspection.defaultBranch,
                   branch: preflight.branch!,
                   pinnedHeadSha: preflight.headSha!,
+                  reviewedCommits: preflight.unpushedSubjects,
                   expectedRemoteTipSha: preflight.remoteTipSha,
                 });
                 return {
@@ -1444,12 +1445,16 @@ const make = Effect.gen(function* () {
           stored.item.checkoutId,
         ).pipe(Effect.mapError((error) => remoteUnknown(error.reason)));
         const remote = yield* Effect.promise(() =>
-          compareRemoteRef({
+          readEarlierPush({
             root: resolved.checkout.root,
             remoteName: pf.remoteName!,
             destinationFingerprint: stored.destinationFingerprint,
+            branch: pf.branch!,
+            headSha: pf.headSha!,
+            reviewedCommits: pf.unpushedSubjects,
+            sha: pf.headSha!,
             fullRef: `refs/heads/${pf.branch!}`,
-            expectedSha: pf.headSha!,
+            expectedTip: pf.remoteTipSha,
           }),
         );
         if (remote === "unknown") {
@@ -1457,7 +1462,7 @@ const make = Effect.gen(function* () {
             "the remote branch could not be read, or nothing proves the remote still pushes where it did.",
           );
         }
-        if (remote === "matches") {
+        if (remote.arrived) {
           // A takeover counts as transferred only with its own fence verifiably held at
           // the pushed commit. Without that evidence the push stands, but ownership stays.
           let heldFence: WorktreeTakeoverFence | null = null;
@@ -1507,6 +1512,7 @@ const make = Effect.gen(function* () {
             publishedAt,
             fenceId: null,
             fenceGeneration: null,
+            ...(remote.mayHoldMore ? { mayHoldUnreviewedCommits: true } : {}),
           };
           yield* store
             .markPublished({
