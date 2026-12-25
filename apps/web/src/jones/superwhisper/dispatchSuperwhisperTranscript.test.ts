@@ -634,13 +634,15 @@ it.each(["accepted", "rejected", "accepted late"] as const)(
   },
 );
 
-it.each(["not created yet", "deleted"] as const)(
-  "says a thread was deleted only when the server gives a date: %s",
+it.each(["not created yet", "deleted", "deleted while open"] as const)(
+  "says a thread was deleted unless a draft is still becoming it: %s",
   async (state) => {
     vi.useFakeTimers();
-    const threadId = ThreadId.make(`missing-${state}`);
+    const { store, draftId, threadId } = newDraft();
     const ref = scopeThreadRef(localId, threadId);
-    // The client reports both as deleted until the server sends the thread itself.
+    if (state === "not created yet") store.markDraftThreadPromoting(draftId, ref);
+    else store.clearDraftThread(draftId);
+    // The client reports all three as deleted until the server sends the thread itself.
     const status = Atom.keepAlive(Atom.make("deleted"));
     const detail = Atom.keepAlive(Atom.make<unknown>(null));
     vi.spyOn(environmentThreadDetails, "statusAtom").mockReturnValue(status as never);
@@ -664,9 +666,11 @@ it.each(["not created yet", "deleted"] as const)(
       await vi.advanceTimersByTimeAsync(20_000);
       await sending;
       const kept = useComposerDraftStore.getState().getComposerDraft(ref)?.prompt;
-      const { description } = lastToast()!;
-      if (state === "deleted") {
-        expect(description).toMatch(/^This thread was deleted\./);
+      const { title, description } = lastToast()!;
+      if (state !== "not created yet") {
+        expect(description).toMatch(/^This thread was deleted\. The recording is still available/);
+        // A link would make the title an element.
+        expect(title).toBe("Couldn't send Superwhisper recording");
         expect(kept).toBeUndefined();
       } else {
         expect(description).toBe(

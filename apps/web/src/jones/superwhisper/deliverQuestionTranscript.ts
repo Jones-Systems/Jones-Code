@@ -88,7 +88,9 @@ export async function deliverQuestionTranscript(
       // After a reload the desktop repeats a delivery whose receipt it never saw.
       const replayed = recorder.isRecordedAutoSentDelivery(folderId, deliveryId);
       const { textByQuestionId, mode } = splitTranscript(delivery, marks);
-      const answerable = request !== null && request.responseCapability !== "not_resumable";
+      // An archived thread keeps its questions, but an answer would set it to work again.
+      const answerable =
+        request !== null && !removed && request.responseCapability !== "not_resumable";
       const answers: Record<string, string> = {};
       const unplaced = new Set<string>();
       if (request && answerable) {
@@ -154,6 +156,7 @@ export async function deliverQuestionTranscript(
             requestId: target.requestId,
             answers,
             shared: mode === "shared",
+            label: target.label,
           };
     },
   );

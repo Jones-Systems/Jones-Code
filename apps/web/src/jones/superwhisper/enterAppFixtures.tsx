@@ -26,6 +26,9 @@ export type App = Awaited<ReturnType<typeof openRecording>>;
 export type Go = (app: App) => Promise<unknown>;
 
 export const recording = () => vi.fn<Detect>(async () => ({ available: true }));
+/** One that has stopped, with only its transcript unfinished. */
+export const stopped = (taken = false) =>
+  vi.fn<Detect>(async () => ({ available: true, stopped: true, taken }));
 export const noRecording = () => vi.fn<Detect>(async () => ({ available: false }));
 
 let threadCount = 0;

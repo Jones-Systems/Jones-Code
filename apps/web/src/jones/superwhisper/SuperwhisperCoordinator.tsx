@@ -18,6 +18,7 @@ import { startQuestionCaptureLeader } from "./questionCaptureRelay";
 import {
   notifyLostSuperwhisperCaptures,
   notifySuperwhisperArmEnded,
+  notifySuperwhisperArmWaiting,
 } from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
@@ -48,6 +49,7 @@ export function SuperwhisperCoordinator() {
       switch (event.type) {
         case "arm-updated":
           receiveSuperwhisperArm(event.arm);
+          notifySuperwhisperArmWaiting(event.arm, router);
           break;
         case "arm-ended":
           store.removeArm(event.arm.armId, event.arm.state);

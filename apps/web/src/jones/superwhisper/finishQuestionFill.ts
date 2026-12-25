@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { dismissedNotificationKey } from "@t3tools/client-runtime/jones/attention-notifications";
 import {
   derivePendingThreadRequests,
@@ -10,6 +10,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, part, plural } from "gt-react";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { readPendingUserInputDraft } from "../../components/chat/usePendingThreadRequests";
 import { toastManager } from "../../components/ui/toast";
 import { getActiveLocale, m } from "../i18n/messages";
@@ -30,6 +31,7 @@ import {
   submitUserInputResponse,
   type RespondToUserInput,
 } from "../questionAnswer/submitUserInputResponse";
+import { archivedThreadText, deletedThreadText } from "./superwhisperPresentation";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 const THREAD_LOAD_TIMEOUT_MS = 8_000;
@@ -47,6 +49,8 @@ export interface QuestionFill extends QuestionRequestRef {
   readonly answers: Readonly<Record<string, string>>;
   /** The recording could not be split, so each question has all of it. */
   readonly shared: boolean;
+  /** Names the thread in a notice once its own title is gone. */
+  readonly label: string | undefined;
 }
 
 export interface FinishQuestionFillOptions {
@@ -69,6 +73,13 @@ export function trackTyping(): () => void {
 /** Why a thread takes no more messages. */
 export type RemovedThread = "archived" | "deleted";
 
+/** A draft in this window is still becoming this thread, so the server may not have it yet. */
+function isBeingCreated(ref: ScopedThreadRef): boolean {
+  const drafts = Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey);
+  const key = scopedThreadKey(ref);
+  return drafts.some(({ promotedTo }) => promotedTo && scopedThreadKey(promotedTo) === key);
+}
+
 async function withLoadedThread<A>(
   ref: ScopedThreadRef,
   use: (state: {
@@ -81,8 +92,9 @@ async function withLoadedThread<A>(
   const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
   const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
   try {
-    // "deleted" can also mean that the thread is not created yet. The server sends a thread that
-    // really was deleted, with the date.
+    // "deleted" can also mean that the thread is not created yet, so it gets time to appear. The
+    // server sends one that was deleted earlier, with the date. One deleted while it was open stays
+    // "deleted" without any.
     await waitForAtomValue({
       registry: appAtomRegistry,
       atom: statusAtom,
@@ -95,12 +107,11 @@ async function withLoadedThread<A>(
     return await use({
       projection,
       live: status === "live",
-      removed:
-        thread && thread.deletedAt !== null
-          ? "deleted"
-          : thread && thread.archivedAt !== null
-            ? "archived"
-            : null,
+      removed: (thread ? thread.deletedAt !== null : status === "deleted" && !isBeingCreated(ref))
+        ? "deleted"
+        : thread && thread.archivedAt !== null
+          ? "archived"
+          : null,
     });
   } finally {
     for (const unmount of unmounts) unmount();
@@ -182,12 +193,39 @@ function filledToastTitle(request: PendingUserInput, fill: QuestionFill, left: n
   );
 }
 
+/** The thread was removed once its question had the words, so nothing may be sent to it. */
+function removedAfterFillText(
+  removed: RemovedThread,
+  ref: ScopedThreadRef,
+  { answers }: QuestionFill,
+  isOpen: boolean,
+): readonly [title: string, description: string] | null {
+  if (removed === "deleted") return deletedThreadText();
+  if (isOpen) {
+    return [m(msg("Couldn't send your answers. They're still filled in.")), archivedThreadText()];
+  }
+  // Archiving closes the question, and its unsent answers then move to the thread's draft.
+  const draft = useComposerDraftStore.getState().getComposerDraft(ref)?.prompt ?? "";
+  return Object.values(answers).some((answer) => draft.includes(answer.trim()))
+    ? [m(msg("Superwhisper recording kept in draft")), archivedThreadText()]
+    : null;
+}
+
 /** Sends the request if the recording completed it. Otherwise shows what is left to answer. */
 export async function finishQuestionFill(
   fill: QuestionFill,
   { router, respondToUserInput, maySend = true }: FinishQuestionFillOptions,
 ): Promise<void> {
-  await withPendingQuestionRequest(fill, async ({ ref, request, modelSelection, live }) => {
+  await withPendingQuestionRequest(fill, async (state) => {
+    const { ref, request, modelSelection, live, removed } = state;
+    if (removed) {
+      const text = removedAfterFillText(removed, ref, fill, request !== null);
+      if (!text) return;
+      const [title, description] = text;
+      const shown = { title, description, router, target: null, fallbackLabel: fill.label };
+      toastManager.add(superwhisperTargetToast({ type: "warning", ...shown }));
+      return;
+    }
     if (request === null) return;
     const { environmentId, threadId } = ref;
     const { requestId } = request;

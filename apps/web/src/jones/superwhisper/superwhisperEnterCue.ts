@@ -21,7 +21,9 @@ function blockDescription(block: SuperwhisperEnterBlock) {
       return m(msg("This thread is waiting for your approval. Answer it, then press Enter again."));
     case "attached":
       return m(
-        msg("This thread already has a recording. Once its transcript arrives, press Enter again."),
+        msg(
+          "This thread already has a recording. It can take another once that one's transcript arrives.",
+        ),
       );
     case "control":
       return m(
