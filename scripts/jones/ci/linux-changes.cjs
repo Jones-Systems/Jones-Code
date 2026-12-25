@@ -84,6 +84,10 @@ const UNDECLARED_PATH_READS = [
     /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|updates)\//,
     ["t3"],
   ],
+  // A server test runs the mobile settlement undo against the real server service.
+  [/^apps\/mobile\/src\/jones\/settlementRestore\/(action|promisePorts\.testkit)\.ts$/, ["t3"]],
+  // The server's upstream pointer test reads the page a failed web start shows.
+  [/^apps\/web\/src\/lib\/bootError\.ts$/, ["t3"]],
   // Desktop update tests import the native update fixtures.
   [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
   // The root Vite config, which the server and scripts test configs load, imports

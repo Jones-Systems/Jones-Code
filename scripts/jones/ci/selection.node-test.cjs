@@ -130,6 +130,11 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
     ["packages/provider-testing/src/TestProviderHost.ts", ["@t3tools/evals"]],
     // apps/mobile/app.config.test.ts
     ["apps/web/public/.well-known/assetlinks.json", ["test_mobile"]],
+    // apps/server/src/jones/settlementRestore/SettlementRestore.integration.test.ts
+    ["apps/mobile/src/jones/settlementRestore/action.ts", ["test_mobile", "test_server"]],
+    ["apps/mobile/src/jones/settlementRestore/promisePorts.testkit.ts", ["test_server"]],
+    // apps/server/src/jones/upstreamPointers.test.ts
+    ["apps/web/src/lib/bootError.ts", ["test_web", "test_server"]],
     // apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts
     ["scripts/jones/updates/paired-executor-fixture.mjs", ["test_desktop", "test_server"]],
     // apps/server/vite.config.ts
