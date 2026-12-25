@@ -1,0 +1,117 @@
+diff --git a/apps/server/src/jones/goals/continuity/GoalContinuity.test.ts b/apps/server/src/jones/goals/continuity/GoalContinuity.test.ts
+index 72ef143e3..aedb391f2 100644
+--- a/apps/server/src/jones/goals/continuity/GoalContinuity.test.ts
++++ b/apps/server/src/jones/goals/continuity/GoalContinuity.test.ts
+@@ -18,6 +18,7 @@ import * as Threads from "../../../orchestration-v2/ThreadManagementService.ts";
+ import * as Sessions from "../../../orchestration-v2/ProviderSessionManager.ts";
+ import { RecordedAppThreadJson, RecordedRunJson } from "../../../orchestration-v2/RecordedTypes.ts";
+ import migration from "../../persistence/Migrations/134_JonesGoalContinuity.ts";
++import { continuityAdmissionRefusal } from "./admission.ts";
+ import * as Store from "./GoalContinuityStore.ts";
+ import * as Continuity from "./GoalContinuity.ts";
+ import { canonicalJson, continuityDigest, snapshotRef } from "./model.ts";
+@@ -828,6 +829,59 @@ it.effect(
+     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
+ );
+ 
++it.effect.each([
++  { end: "closed", held: undefined },
++  { end: "abandoned", held: undefined },
++  { end: "abandoned with an unresolved effect", held: "terminal" },
++  { end: "abandoned while detached", held: "detached" },
++])("a goal that was $end holds the thread's next message for: $held", ({ end, held }) =>
++  Effect.gen(function* () {
++    const { service, caller, snapshot } = yield* start;
++    const request = { clientRequestId: "before-end", expected: target(snapshot) };
++    const effect = { id: "deploy", description: "Unknown deploy result" };
++    const ready = applied(
++      yield* service.execute(
++        caller,
++        held === "detached"
++          ? { ...request, action: "detach", reason: "Moved" }
++          : {
++              ...request,
++              action: "checkpoint",
++              patch:
++                held === "terminal"
++                  ? { unresolvedEffect: { operation: "set", effect } }
++                  : {
++                      boundaries: {
++                        append: [
++                          { id: "b", text: "Done", finishIds: ["finish"], evidenceIds: ["start"] },
++                        ],
++                      },
++                    },
++            },
++      ),
++    );
++    const last = { clientRequestId: "end", expected: target(ready) };
++    applied(
++      yield* service.execute(
++        caller,
++        end === "closed"
++          ? { ...last, action: "close", completionEvidenceIds: ["start"] }
++          : { ...last, action: "abandon", reason: "Owner stopped", evidenceIds: ["start"] },
++      ),
++    );
++    const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId);
++    expect(continuityAdmissionRefusal(requirement, owner)).toBe(held);
++    const captured = boundary();
++    const prepared = yield* service.prepareRecovery(captured);
++    expect(prepared.outcome).toBe(held === undefined ? "absent" : "hold");
++    const compaction = yield* service.recordRecoveryTransition(captured, {
++      type: "started",
++      eventId: "next-compaction",
++    });
++    expect(compaction.outcome).toBe(held === undefined ? "absent" : "refused");
++  }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
++);
++
+ it.effect("authenticated owner repairs an idle source with no provider session or live run", () =>
+   Effect.gen(function* () {
+     const { service, snapshot } = yield* start;
+diff --git a/apps/server/src/jones/goals/continuity/GoalContinuity.ts b/apps/server/src/jones/goals/continuity/GoalContinuity.ts
+index 4d20141c1..ff1372e4b 100644
+--- a/apps/server/src/jones/goals/continuity/GoalContinuity.ts
++++ b/apps/server/src/jones/goals/continuity/GoalContinuity.ts
+@@ -177,6 +177,13 @@ const compiledIs2 = Schema.is(GoalContinuityContract.ContinuityRequest);
+ const compiledIs3 = Schema.is(GoalContinuityContract.ContinuityRecoveryTransition);
+ const compiledIs4 = Schema.is(GoalContinuityContract.ContinuityDeliveryEvidence);
+ 
++/** A goal that ended cleanly asks nothing more of its thread. A detached one still needs its owner,
++ * and abandoning a goal keeps the effect it could not confirm. */
++const endedCleanly = ({ snapshot }: Store.ContinuityRecord) =>
++  (snapshot.status === "complete" || snapshot.status === "abandoned") &&
++  snapshot.attachment.state === "attached" &&
++  snapshot.unresolvedEffect === null;
++
+ const make = Effect.gen(function* () {
+   const store = yield* Store.GoalContinuityStore;
+   const callers = new WeakSet<ContinuityCaller>();
+@@ -534,7 +541,7 @@ const make = Effect.gen(function* () {
+         // History wins even when the current pointer is detached, replaced or absent.
+         if (gate.outcome === "hold")
+           return { outcome: "hold", reason: gate.reason, gate, current } as const;
+-        if (record === null) return { outcome: "absent", gate } as const;
++        if (record === null || endedCleanly(record)) return { outcome: "absent", gate } as const;
+         yield* store.validateBinding(record.snapshot.owner);
+         if (record.snapshot.attachment.state === "detached")
+           return { outcome: "hold", reason: "detached", gate, current } as const;
+@@ -961,7 +968,7 @@ const make = Effect.gen(function* () {
+         Effect.gen(function* () {
+           const owner = ownerOf(boundary.witness);
+           const record = yield* store.current(owner.environmentId, owner.threadId);
+-          if (record === null) {
++          if (record === null || endedCleanly(record)) {
+             const gate = yield* gateFor(owner);
+             return gate.outcome === "hold"
+               ? refused(gate.reason)
+@@ -1105,7 +1112,7 @@ const make = Effect.gen(function* () {
+         const owner = ownerOf(boundary.witness);
+         const record = yield* store.current(owner.environmentId, owner.threadId);
+         const gate = yield* gateFor(owner);
+-        if (record === null)
++        if (record === null || endedCleanly(record))
+           return gate.outcome === "hold"
+             ? ({ outcome: "hold", reason: gate.reason } as const)
+             : ({ outcome: "absent" } as const);

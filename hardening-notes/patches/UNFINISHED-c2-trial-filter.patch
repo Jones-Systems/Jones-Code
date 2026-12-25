@@ -1,0 +1,15 @@
+--- a/apps/server/src/jones/orchestration/QueueHoldProvenance.ts
++++ b/apps/server/src/jones/orchestration/QueueHoldProvenance.ts
+@@ -371,7 +371,11 @@
+   }>`SELECT sequence, event_id, command_id, event_type, occurred_at, payload_json, metadata_json
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = ${input.threadId} AND application_event_version = 2
+-       AND event_type IN ('thread.created', 'run.created', 'run.updated', 'turn-item.updated')
++       AND (event_type IN ('thread.created', 'run.created', 'run.updated')
++         OR (event_type = 'turn-item.updated' AND (
++           json_extract(payload_json, '$.type') IN ('error', 'run_interrupt_request')
++           OR (json_extract(payload_json, '$.type') = 'command_execution'
++             AND json_extract(payload_json, '$.input') = ${WORKSPACE_PREPARATION_INPUT}))))
+      ORDER BY sequence DESC LIMIT ${MAX_EVENTS + 1}`;
+   if (
+     rows.length > MAX_EVENTS ||

@@ -7,6 +7,41 @@ Paused by M Jones on 2026-12-25 at about 08:00 UTC, during the challenge round. 
 - Effort value: `xhigh` for the lead and all 4 sub-agents. All four have stopped.
 - One low-severity item is left out of these public files and was reported to the owner directly.
 
+## Second pause (2026-12-25, about 08:37 UTC)
+
+Resumed at 08:32 and paused again about five minutes later. This section is newer than everything below it; the rest is unchanged from the first pause.
+
+**Still nothing fixed, nothing new committed on a topic branch, and no pull request opened.** All 4 sub-agents were stopped mid-task.
+
+What changed:
+
+- `main` is now `8f3a892bc`, and batch PR 2105 is at `078aeef6d`. PR 2105 fixes none of our findings. The seven source files for the fixable findings are identical in both.
+- New rule: a file that any open pull request touches is left alone, source or test, and the finding goes in the final report instead. Checked against the 116 open pull requests:
+
+| Can be fixed (source file is free) | Report only (open pull request on the source file)                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| T2, T4, W2, W3, W5, C2, S1a, L2    | T1 (1935, 2087, 2105), T3 and T5 (1993), W4 (1459, 2070), C1 (1459, 2105), L1 (1993, 2099), L3 (1950, 2089), L5 and S1b (2089) |
+
+- Two test files are taken as well: `mcp/toolkits/project/handlers.test.ts` (1984, 2105) and `jones/goals/GoalControl.integration.test.ts` (1958, 1978, 2108). The T2 and W5 tests need another existing test file.
+- Fresh topic branches exist only in this session's container, with no commits: `-launch-notices` (T2, T4), `-quiet-waits` (W2, W3, W5), `-stuck-threads` (S1a, L2), `-held-messages` (C2). Each would become one pull request.
+
+Half done:
+
+| Agent     | Where it stopped                                                                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lifecycle | S1a: fix and four test cases written, in `patches/UNFINISHED-s1a-fix-and-tests.patch`. Without the fix 2 of the 26 tests in the file failed, as intended. The run **with** the fix never finished. L2 and sweep 2 not restarted              |
+| Tools     | Challenging C2: comparing a trial SQL filter (`patches/UNFINISHED-c2-trial-filter.patch`) with today's code through `scripts/c2-compare-holds.ts.txt`. **No verdict yet.** T2 and T4 not started                                             |
+| Core      | C2: failing test moved to the new base, the same as on the `-core` branch. No fix written. L1, L5, T5 and T3 challenges and sweep 2 not started                                                                                              |
+| Wake-ups  | Nothing written. It raised a new doubt about W5: skipping updates delays the reader's position, and `GoalControl` drops a resume whose position falls behind the pruned part of the event log. **Not checked; settle this before fixing W5** |
+
+Next steps on resume:
+
+1. Fetch `main`, list open pull requests again and recheck the table above.
+2. Run the S1a tests with the fix, get the C2 verdict, and settle the W5 doubt.
+3. Write T2, T4, W2 with W3, and L2.
+4. For each fix run the affected tests, typecheck, lint and the strict boundary check, then open at most 4 pull requests without this file. `apps/web` fails its test-file limit until PR 2107 merges; that is expected.
+5. Finish the L1, L5, T3 and T5 challenges for the report, then sweep 2.
+
 ## Branches
 
 Every test commit below is unfinished: its tests **fail on purpose** until the fix exists.
