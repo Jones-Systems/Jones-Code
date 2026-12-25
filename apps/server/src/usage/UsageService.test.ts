@@ -3246,6 +3246,48 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect("counts only usage between the chosen times of a custom range", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      const at = (id: number, tokens: number, timestamp: string) =>
+        claudeLine(id, tokens, "claude-fable-5", "session-1", timestamp);
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
+          transcript,
+          at(1, 1, "2026-08-01T08:00:00Z") +
+            at(2, 20, "2026-08-01T14:00:00Z") +
+            at(3, 300, "2026-08-02T20:00:00Z"),
+        ),
+      );
+      const range = (since: string, until: string): UsageSummaryInput => ({
+        timeZone: "UTC",
+        sinceDay: UsageDay.make(since.slice(0, 10)),
+        untilDay: UsageDay.make(until.slice(0, 10)),
+        resolution: "exactDay",
+        sinceTime: since,
+        untilTime: until,
+      });
+      const afternoon = range("2026-08-01T12:00:00Z", "2026-08-02T18:00:00Z");
+      const morning = range("2026-08-01T07:00:00Z", "2026-08-02T18:00:00Z");
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 321);
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(afternoon)), 20);
+        yield* service.awaitPersisted;
+
+        // The same days with other times are another range, also in the saved answer of a restart.
+        const restarted = yield* UsageService.make;
+        assert.strictEqual(
+          totalOutputTokens(yield* restarted.readSummary({ ...morning, provisional: true })),
+          21,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-custom-range", home, settings })),
+      );
+    }),
+  );
+
   it.effect("keeps daily rollups when a rates refresh returns the same prices", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-08-02T00:00:00Z"));

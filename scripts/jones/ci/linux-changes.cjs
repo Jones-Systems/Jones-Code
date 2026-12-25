@@ -73,10 +73,10 @@ const UNDECLARED_PATH_READS = [
   [/^apps\/web\/public\/\.well-known\//, ["@t3tools/mobile"]],
   // The web Vite config reads device tool versions for third-party notices.
   [/^apps\/server\/src\/device\/deviceToolVersions\.json$/, ["@t3tools/web"]],
-  // Desktop native helper and retention tests load these server sources and
-  // what they import.
+  // Desktop native helper, retention and Electron archive tests load these
+  // server sources and what they import.
   [
-    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/migrationPlan|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|stageStorage)|jones\/persistence\/migrationHistory)\.ts$/,
+    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/(launcherOperation|migrationPlan|stagedSelection)|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|runtimeBuildConsumers|runtimeStagingRetention|stageStorage)|jones\/persistence\/migrationHistory)\.ts$/,
     ["@t3tools/desktop"],
   ],
   // The server Vite config and server tests import these Jones scripts and fixtures.

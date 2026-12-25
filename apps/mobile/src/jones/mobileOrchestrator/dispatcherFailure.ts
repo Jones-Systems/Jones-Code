@@ -6,7 +6,10 @@ import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
+import type {
+  DispatcherRecoveredRequest,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -66,6 +69,8 @@ const recovery = Schema.Struct({
     Schema.Array(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
   ),
   retry: Schema.optional(Schema.Struct({ ...identity, ...envelopeMetadata })),
+  /** The owner sent this failed request again. Its receipt stays beside the new attempt's. */
+  sentAgain: Schema.optional(Schema.Literal(true)),
   dismissed: Schema.optional(Schema.Literal(true)),
 });
 export type DispatcherRecovery = typeof recovery.Type;
@@ -108,6 +113,17 @@ export function dismissDispatcherRecovery(record: DispatcherRecovery): Dispatche
   };
 }
 
+/** A second attempt replaces a prompt that never started, but keeps one that reached the agent. */
+export function settleDispatcherRetry(
+  record: DispatcherRecovery,
+  retry: DispatcherRecovery,
+): readonly DispatcherRecovery[] {
+  return [
+    record.sentAgain ? { ...record, retry: undefined } : dismissDispatcherRecovery(record),
+    retry,
+  ];
+}
+
 /** Only call after the outbox has a receipt or a matching committed server message. */
 export function acceptedDispatcherRequest(message: QueuedThreadMessage): DispatcherRecovery | null {
   if (!message.fromOrchestrator) return null;
@@ -127,6 +143,40 @@ export function acceptedDispatcherRequest(message: QueuedThreadMessage): Dispatc
         attachmentNames: message.attachments.map((attachment) => attachment.name),
       }
     : null;
+}
+
+/**
+ * Points this phone's requests at the Dispatcher that received them after the first one failed, so
+ * the old failure stops asking for a retry. Returns the same array when nothing moved.
+ */
+export function followRecoveredRequests(
+  records: readonly DispatcherRecovery[],
+  environmentId: EnvironmentId,
+  recovered: readonly DispatcherRecoveredRequest[],
+): readonly DispatcherRecovery[] {
+  let moved = false;
+  const next = records.map((record) => {
+    const target =
+      record.environmentId === environmentId &&
+      recovered.find(
+        ({ fromThreadId, fromMessageId }) =>
+          fromThreadId === record.threadId && fromMessageId === record.messageId,
+      );
+    if (!target) return record;
+    moved = true;
+    // What the failed run recorded says nothing about the run that replaced it.
+    const {
+      runId: _runId,
+      terminalStatus: _terminalStatus,
+      attention: _attention,
+      failure: _failure,
+      retry: _retry,
+      sentAgain: _sentAgain,
+      ...request
+    } = record;
+    return { ...request, threadId: target.threadId, messageId: target.messageId };
+  });
+  return moved ? next : records;
 }
 
 type Projection = Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "turnItems"> & {
@@ -259,6 +309,36 @@ export interface DispatcherRecoveryTarget extends ScopedThreadRef {
   readonly slot: DispatcherSlotState | undefined;
   readonly canOperate: boolean;
   readonly label?: string | undefined;
+}
+
+interface RecoveryHost {
+  readonly environmentId: EnvironmentId;
+  readonly slot?: DispatcherSlotState | undefined;
+  readonly reachable: boolean;
+}
+
+/** Each host's bound Dispatcher, and every replaced one that still holds a failed request. */
+export function dispatcherRecoveryTargets(
+  hosts: readonly RecoveryHost[],
+  label: (environmentId: EnvironmentId) => string,
+): DispatcherRecoveryTarget[] {
+  return hosts.flatMap(({ environmentId, slot, reachable }) => {
+    if (!slot?.binding) return [];
+    const shared = { environmentId, label: label(environmentId) };
+    const bound = slot.binding.threadId;
+    const held = new Set(slot.heldRequests?.map(({ threadId }) => threadId));
+    held.delete(bound);
+    return [
+      { ...shared, threadId: bound, slot, canOperate: reachable },
+      // Without a slot the card offers no reset, which would replace the working Dispatcher.
+      ...[...held].map((threadId) => ({
+        ...shared,
+        threadId,
+        slot: undefined,
+        canOperate: reachable,
+      })),
+    ];
+  });
 }
 
 export function deriveMobileDispatcherFailure(

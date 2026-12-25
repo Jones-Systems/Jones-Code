@@ -1,5 +1,6 @@
 import * as Notifications from "expo-notifications";
 
+import { dismissReadThreadAlerts } from "../../jones/settlementNotifications/readThreadAlerts";
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
@@ -13,6 +14,7 @@ let deepLinkOnScreen: string | null = null;
 export function setAgentNotificationPathname(pathname: string): void {
   deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
   setAndroidThreadOnScreen(deepLinkOnScreen);
+  dismissReadThreadAlerts(deepLinkOnScreen);
 }
 
 /**
