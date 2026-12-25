@@ -50,10 +50,33 @@ function decodeInbox(value: unknown): SettlementInboxState | null {
   return { version: 1, entries: row.entries, acknowledged: row.acknowledged };
 }
 
+/** Splits a stored event id, `environment:thread:settledAtMs`, into its thread and its time. */
+function readEvent(encodedId: string) {
+  const separator = encodedId.lastIndexOf("%3A");
+  return {
+    thread: encodedId.slice(0, separator),
+    settledAtMs: Number(encodedId.slice(separator + 3)),
+  };
+}
+
+/** Whether a dismissal covers an event: its own, or one for a later settlement of its thread. */
+function dismissalsOf(acknowledged: Iterable<string>) {
+  const through = new Map<string, number>();
+  for (const id of acknowledged) {
+    const { thread, settledAtMs } = readEvent(encodeURIComponent(id));
+    if (settledAtMs > (through.get(thread) ?? -Infinity)) through.set(thread, settledAtMs);
+  }
+  return (encodedId: string) => {
+    const { thread, settledAtMs } = readEvent(encodedId);
+    return settledAtMs <= (through.get(thread) ?? -Infinity);
+  };
+}
+
 export function createLocalStorageSettlementStore(
   getStorage: () => Storage = () => window.localStorage,
   events: Pick<Window, "addEventListener" | "removeEventListener"> = window,
 ): SettlementNotificationStore {
+  let clearedDismissed = false;
   const keys = (storage: Storage) => {
     const result: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
@@ -91,7 +114,13 @@ export function createLocalStorageSettlementStore(
           acknowledged.add(row.id);
       }
     }
+    const isDismissed = dismissalsOf(acknowledged);
     for (const [id, entry] of entries) {
+      // Dismissing a later settlement deletes its text, which was all that hid this one.
+      if (!acknowledged.has(id) && isDismissed(encodeURIComponent(id))) {
+        entries.delete(id);
+        continue;
+      }
       const record = parse(storage.getItem(PROJECT_REMAINING_PREFIX + encodeURIComponent(id)));
       if (typeof record !== "object" || record === null) continue;
       const row = record as Record<string, unknown>;
@@ -117,7 +146,21 @@ export function createLocalStorageSettlementStore(
         const value = JSON.stringify({ version: 1, id });
         if (storage.getItem(key) !== value) storage.setItem(key, value);
       }
+      // Message drafts share this storage, so a dismissed notice keeps only its tombstone. Clear
+      // once per page: an older tab writes these back, and clearing them again would never end.
+      const isDismissed = dismissalsOf(inbox.acknowledged);
+      if (!clearedDismissed) {
+        for (const key of keys(storage)) {
+          const prefix = [ENTRY_PREFIX, PROJECT_REMAINING_PREFIX].find((item) =>
+            key.startsWith(item),
+          );
+          if (prefix !== undefined && isDismissed(key.slice(prefix.length)))
+            storage.removeItem(key);
+        }
+        clearedDismissed = true;
+      }
       for (const entry of inbox.entries) {
+        if (isDismissed(encodeURIComponent(entry.id))) continue;
         // Older tabs replace whole v1 entries without these bullets; keep an additive copy.
         if (entry.projectRemaining?.length) {
           const key = PROJECT_REMAINING_PREFIX + encodeURIComponent(entry.id);

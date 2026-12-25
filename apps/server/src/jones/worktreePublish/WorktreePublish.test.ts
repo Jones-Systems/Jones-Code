@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
+import * as TestClock from "effect/testing/TestClock";
 import { aroundEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
@@ -1364,6 +1365,30 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
       expect(recovered.status).toBe("failed");
       expect(recovered.failureCode).toBe("interrupted_during_publish");
       expect((yield* readFenceRow(fence.fenceId))?.state).toBe("aborted");
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("settles a push whose outcome was unknown without waiting for a restart", () => {
+    const branch = "feat/unknown-outcome";
+    const fx = setupRepoFixture(branch);
+    const mainSha = runGit(fx.remoteDir, ["rev-parse", "refs/heads/main"]);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const localSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const removeHook = moveRemoteBranchAfterPush(fx, branch, mainSha);
+      const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-unknown-outcome");
+      expect(attempt.failure?.code).toBe("git_failed");
+      expect(attempt.status).toBe("executing");
+
+      removeHook();
+      runGit(fx.worktreeDir, ["push", "origin", `${localSha}:refs/heads/${branch}`]);
+      yield* TestClock.adjust("5 minutes");
+      // The test clock stands still here, so only a settled request ends the wait.
+      const settled = yield* svc.getPeerStatus(fx.peer, attempt.requestId, 25_000);
+      expect(settled.status).toBe("published");
+      expect(settled.result?.sha).toBe(localSha);
     }).pipe(Effect.provide(fx.layer));
   });
 

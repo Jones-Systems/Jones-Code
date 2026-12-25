@@ -7,6 +7,7 @@ import type {
   ThreadResultObservation,
 } from "@t3tools/contracts/jones/threadResultDependency";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -154,6 +155,7 @@ export function makeDependencyStore(
       ),
     );
   const dependencies = Effect.fn("DependencyStore.dependencies")(function* (threadId?: ThreadId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     if (!(yield* available)) return [];
     return yield* Effect.forEach(
       yield* threadId === undefined

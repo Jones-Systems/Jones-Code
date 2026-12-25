@@ -111,6 +111,10 @@ export class IngressProvenanceService extends Context.Service<
       threadId: ThreadId,
       requestId: RuntimeRequestId,
     ) => Effect.Effect<ResolvedRunLineage | undefined, IngressProvenanceError>;
+    /** `lineageForRun(...)?.channel` for many runs in one statement; a clean run has no entry. */
+    readonly channelsForRuns: (
+      runIds: ReadonlyArray<RunId>,
+    ) => Effect.Effect<ReadonlyMap<RunId, IngressChannel>, IngressProvenanceError>;
     /** Hands a tainted run's root lineage to a run it started or steered. Clean runs write nothing. */
     readonly propagate: (
       input: PropagateLineageInput,
@@ -275,6 +279,14 @@ const make = Effect.gen(function* () {
     return runId === null ? undefined : yield* lineageForRun(threadId, runId);
   });
 
+  const channelsForRuns = Effect.fn("IngressProvenanceService.channelsForRuns")(
+    function* (runIds: ReadonlyArray<RunId>) {
+      return yield* Store.readRunChannels(runIds, scheduledTaskSeedKey(""));
+    },
+    withSql,
+    Effect.mapError(storageError),
+  );
+
   const propagate = Effect.fn("IngressProvenanceService.propagate")(
     function* (input: PropagateLineageInput) {
       if (!isTaintedIngressTrustTier(input.from.trustTier)) return;
@@ -333,6 +345,7 @@ const make = Effect.gen(function* () {
     lineageForRun,
     currentRun,
     lineageForRequest,
+    channelsForRuns,
     propagate,
     seedScheduledTask,
   });

@@ -66,6 +66,8 @@ const recovery = Schema.Struct({
     Schema.Array(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
   ),
   retry: Schema.optional(Schema.Struct({ ...identity, ...envelopeMetadata })),
+  /** The owner sent this failed request again. Its receipt stays beside the new attempt's. */
+  sentAgain: Schema.optional(Schema.Literal(true)),
   dismissed: Schema.optional(Schema.Literal(true)),
 });
 export type DispatcherRecovery = typeof recovery.Type;
@@ -106,6 +108,17 @@ export function dismissDispatcherRecovery(record: DispatcherRecovery): Dispatche
     attachmentNames: [],
     dismissed: true,
   };
+}
+
+/** A second attempt replaces a prompt that never started, but keeps one that reached the agent. */
+export function settleDispatcherRetry(
+  record: DispatcherRecovery,
+  retry: DispatcherRecovery,
+): readonly DispatcherRecovery[] {
+  return [
+    record.sentAgain ? { ...record, retry: undefined } : dismissDispatcherRecovery(record),
+    retry,
+  ];
 }
 
 /** Only call after the outbox has a receipt or a matching committed server message. */
