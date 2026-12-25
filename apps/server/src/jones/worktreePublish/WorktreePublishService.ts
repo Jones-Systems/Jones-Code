@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { WORKTREE_PUBLISH_OUTCOME_UNKNOWN } from "@t3tools/contracts/jones/worktreePublish";
 import type {
   WorktreePublishActiveConsumer,
   WorktreePublishDecision,
@@ -479,7 +480,8 @@ const make = Effect.gen(function* () {
       readonly stored: StoredWorktreePublishRequest;
       readonly decision: Exclude<WorktreePublishDecision, "deny">;
       readonly decidedBy: "owner" | "policy";
-      readonly expectedBindingDigest?: string | undefined;
+      /** What was approved; undefined when an older client did not say. */
+      readonly expectedBindingDigest: string | undefined;
       readonly approvedUntrackedPaths: readonly string[];
     }): Effect.fn.Return<WorktreePublishOwnerDecideResult, WorktreePublishError> {
       return yield* executeGate.withPermits(1)(
@@ -503,11 +505,8 @@ const make = Effect.gen(function* () {
           const { resolved, inspection } = yield* runPreflightForStored(latest);
           const { preflight } = inspection;
 
-          // TOCTOU binding digest verification for owner approvals
-          if (
-            input.expectedBindingDigest !== undefined &&
-            preflight.bindingDigest !== input.expectedBindingDigest
-          ) {
+          // Every approval names the review it is for. Anything else gets the current one back.
+          if (preflight.bindingDigest !== input.expectedBindingDigest) {
             const refreshed = yield* store
               .savePreflight({
                 requestId: latest.item.requestId,
@@ -670,8 +669,8 @@ const make = Effect.gen(function* () {
                     defaultBranch: inspection.defaultBranch,
                     branch: preflight.branch!,
                     pinnedHeadSha: preflight.headSha!,
+                    content: inspection.content,
                     approvedUntrackedPaths: validatedUntracked,
-                    expectedFileStats: inspection.fileStatFingerprints,
                   });
                   return {
                     repository: destination.repositoryFingerprint,
@@ -685,8 +684,8 @@ const make = Effect.gen(function* () {
                     workingCommit: wip.workingCommit,
                     mode: "wip_snapshot",
                     ownership: "origin",
-                    omissionCounts: wip.omissionCounts,
-                    includedUntrackedCount: wip.includedUntrackedCount,
+                    omissionCounts: inspection.content.omissionCounts,
+                    includedUntrackedCount: validatedUntracked.length,
                     publishedAt,
                     fenceId: null,
                     fenceGeneration: null,
@@ -1094,6 +1093,31 @@ const make = Effect.gen(function* () {
     return found.item;
   });
 
+  /**
+   * Lets the owner end a request whose outcome recovery cannot read. Holding the execute gate waits
+   * for a push that is still running here, which then settles the request itself.
+   */
+  const closeInterruptedRequest = Effect.fn("WorktreePublish.closeInterruptedRequest")(
+    function* (requestId: string) {
+      const latest = yield* store.findById(requestId);
+      if (latest?.item.status !== "executing") {
+        return yield* new WorktreePublishError({
+          code: "conflict",
+          reason: `Publish request is already ${latest?.item.status ?? "gone"}.`,
+        });
+      }
+      const fence = yield* store.findFenceByRequestId(requestId);
+      const closed = yield* store.finalizeFailedExecution({
+        requestId,
+        failureCode: WORKTREE_PUBLISH_OUTCOME_UNKNOWN,
+        fenceId: fence?.fenceId ?? null,
+      });
+      return { item: (closed ?? latest).item, stale: false };
+    },
+    executeGate.withPermits(1),
+    Effect.mapError((error) => (error._tag === "WorktreePublishError" ? error : mapSqlError())),
+  );
+
   const decideOwnerRequest: WorktreePublish["Service"]["decideOwnerRequest"] = Effect.fn(
     "WorktreePublish.decideOwnerRequest",
   )(function* (requestId, input) {
@@ -1104,6 +1128,9 @@ const make = Effect.gen(function* () {
         code: "not_found",
         reason: "Publish request not found.",
       });
+    }
+    if (input.decision === "deny" && found.item.status === "executing") {
+      return yield* closeInterruptedRequest(requestId);
     }
     if (found.item.status !== "pending") {
       return yield* new WorktreePublishError({
@@ -1315,10 +1342,13 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.ignore);
       }
       const fence = yield* store.findFenceByRequestId(requestId).pipe(Effect.mapError(mapSqlError));
-      // Reconcile clean branch push if remote already has the pinned commit
+      // Reconcile clean branch push if remote already has the pinned commit. Nothing recorded says
+      // whether a snapshot was sent, or where an older server pushed a branch.
       const pf = stored.item.preflight;
+      let failureCode: string = WORKTREE_PUBLISH_OUTCOME_UNKNOWN;
       if (
         (stored.item.decision === "push_branch" || stored.item.decision === "hand_over") &&
+        stored.destinationFingerprint !== null &&
         pf !== null &&
         pf.remoteName !== null &&
         pf.branch !== null &&
@@ -1408,13 +1438,14 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(mapSqlError));
           return;
         }
+        failureCode = "interrupted_during_publish";
       }
-      // The remote is readable and lacks the pinned commit, or the request did not push a
-      // branch: abort any preparing fence and fail the request together.
+      // The remote is readable and lacks the pinned commit, or nothing can ever tell: abort any
+      // preparing fence and settle the request together.
       yield* store
         .finalizeFailedExecution({
           requestId,
-          failureCode: "interrupted_during_publish",
+          failureCode,
           fenceId: fence?.fenceId ?? null,
         })
         .pipe(Effect.mapError(mapSqlError));

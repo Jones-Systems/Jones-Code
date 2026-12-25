@@ -105,15 +105,14 @@ export function inferRemoteVisibility(rawUrl: string): WorktreePublishVisibility
 }
 
 export function isSupportedPushUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (trimmed === "" || /[\r\n\0]/.test(trimmed)) return false;
-  if (trimmed.startsWith("ext::")) return false;
-  if (/^https?:\/\//i.test(trimmed)) return true;
-  if (/^ssh:\/\//i.test(trimmed)) return true;
-  if (/^file:\/\//i.test(trimmed)) return true;
-  if (/^[^@\s/:]+@[^:\s]+:.+$/.test(trimmed)) return true;
+  if (/[\r\n\0]/.test(rawUrl)) return false;
+  if (rawUrl.startsWith("ext::")) return false;
+  if (/^https?:\/\//i.test(rawUrl)) return true;
+  if (/^ssh:\/\//i.test(rawUrl)) return true;
+  if (/^file:\/\//i.test(rawUrl)) return true;
+  if (/^[^@\s/:]+@[^:\s]+:.+$/.test(rawUrl)) return true;
   // Absolute or relative local filesystem path (bare repo remotes)
-  if (trimmed.startsWith("/") || trimmed.startsWith("./") || trimmed.startsWith("../")) return true;
+  if (rawUrl.startsWith("/") || rawUrl.startsWith("./") || rawUrl.startsWith("../")) return true;
   return false;
 }
 
