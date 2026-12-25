@@ -4,6 +4,7 @@ import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import type { PreviewSavedDownload } from "@t3tools/contracts/jones/previewDownloads";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { PreviewTabId } from "@t3tools/contracts/preview";
 import {
@@ -295,6 +296,9 @@ const handlers = {
       const artifact = yield* claimPreviewRecording(scope.thread.threadId, response.result);
       return { ...artifact, ...(response.toolIcon ? { toolIcon: response.toolIcon } : {}) };
     }),
+  ),
+  preview_save_download: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewSavedDownload>("saveDownload", input),
   ),
 } satisfies McpToolAccess.Handlers<typeof PreviewToolkit.tools>;
 

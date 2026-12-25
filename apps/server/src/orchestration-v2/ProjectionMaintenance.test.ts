@@ -506,6 +506,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         step("failed", 3, { status: "failed" }),
         step("page", 4, { output: { htmlRender: { attachmentId: "page" } } }),
         step("recording", 5, { toolName: "mcp__t3-code__preview_recording_stop" }),
+        step("download", 7, { toolName: "mcp__t3-code__preview_save_download" }),
         turnItemUpdatedEvent(`event:${id}:answer`, {
           ...makeDynamicToolItem(threadId, TurnItemId.make(`${id}/answer`), now, { ordinal: 6 }),
           type: "assistant_message",
@@ -558,7 +559,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         makeRun(working, RunId.make("run:working"), now, { status: "running" }),
       ),
     ]);
-    const all = ["read", "unnamed", "failed", "page", "recording", "answer"];
+    const all = ["read", "unnamed", "failed", "page", "recording", "download", "answer"];
     const kept = all.slice(2);
     const remaining = Effect.forEach(
       ["child", "main", "side", "working", "forked", "native"],
@@ -579,6 +580,35 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
     // A file restore reads a side chat's steps, a running thread is not idle, and a live fork of a
     // deleted fork still shows the first thread's steps.
     assert.deepEqual(yield* remaining, [kept, kept, all, all, all, all]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// Jones: a saved browser download goes with its thread, like a recording.
+it.effect("deleting a thread frees the browser downloads saved to it", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:saver");
+    const own = "thread-saver-1c8a7d2f-4d2e-4a8b-8e3f-6b7c8d9e0f1a-csv";
+    const save = (id: string, ordinal: number, more: object) =>
+      turnItemUpdatedEvent(
+        `event:saver:${id}`,
+        makeDynamicToolItem(threadId, TurnItemId.make(`saver/${id}`), now, {
+          ordinal,
+          toolName: "mcp__t3-code__preview_save_download",
+          ...more,
+        }),
+      );
+    yield* ingest([
+      threadCreatedEvent("event:saver", makeFixtureThread(threadId, now)),
+      save("own", 1, { output: [{ type: "text", text: JSON.stringify({ id: own }) }] }),
+      save("other-thread", 2, { output: { id: own.replace("saver", "other") } }),
+      save("other-server", 3, {
+        toolName: "mcp__files__preview_save_download",
+        output: { id: own.replace("csv", "txt") },
+      }),
+    ]);
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    assert.deepEqual(yield* projections.getThreadAttachmentIds(threadId), [own]);
   }).pipe(Effect.provide(layerTest)),
 );
 

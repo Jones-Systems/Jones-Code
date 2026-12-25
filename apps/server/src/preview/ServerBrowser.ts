@@ -29,6 +29,7 @@ import {
   type PreviewViewportSetting,
   type PreviewAppearancePreference,
 } from "@t3tools/contracts/preview";
+import type { PreviewSaveDownloadInput } from "@t3tools/contracts/jones/previewDownloads";
 import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
@@ -107,6 +108,10 @@ import {
   ServerBrowserContexts,
 } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
+import {
+  saveDownloadToThread,
+  UnfinishedDownloads,
+} from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { rawAsset } from "../rawAsset.ts";
@@ -466,6 +471,8 @@ interface ServerTab {
   readonly openerTabId: string | undefined;
 
   readonly downloads: Array<ServerDownload>;
+  /** Jones: downloads still running or failed, which have no file to open or save. */
+  readonly unfinishedDownloads: UnfinishedDownloads;
   fileChooser: {
     readonly id: string;
     readonly chooser: FileChooser;
@@ -1359,6 +1366,7 @@ const make = Effect.gen(function* () {
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
       downloads: [],
+      unfinishedDownloads: new UnfinishedDownloads(),
       fileChooser: null,
       dialog: null,
       authWaiters: new Set(),
@@ -1724,8 +1732,18 @@ const make = Effect.gen(function* () {
       download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
     if (navigation !== null) clearAbortedNavigation(tab);
     let offered: { readonly id: string; readonly fileName: string } | undefined;
+    const described = {
+      id,
+      fileName: download.suggestedFilename().slice(0, 255) || "download",
+      url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
+    };
+    tab.unfinishedDownloads.start(described);
     try {
-      if (await download.failure()) return;
+      const failure = await download.failure();
+      if (failure) {
+        tab.unfinishedDownloads.fail(id, failure);
+        return;
+      }
       await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
       // mkdir leaves the mode of a folder that already exists, such as one an older build made.
       await NodeFSP.chmod(downloadDir(tab), 0o700);
@@ -1735,17 +1753,17 @@ const make = Effect.gen(function* () {
       const { size } = await NodeFSP.stat(path);
       if (tab.closing || size > DOWNLOAD_MAX_BYTES) {
         await NodeFSP.rm(path, { force: true });
+        tab.unfinishedDownloads.fail(id, "larger than the 1 GiB limit");
         return;
       }
       const saved: ServerDownload = {
-        id,
-        fileName: download.suggestedFilename().slice(0, 255) || "download",
+        ...described,
         path,
         sizeBytes: size,
-        url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
         completedAt: new Date().toISOString(),
       };
       tab.downloads.push(saved);
+      tab.unfinishedDownloads.complete(id);
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
         await NodeFSP.rm(evicted.path, { force: true }).catch(Function.constVoid);
       }
@@ -1762,6 +1780,7 @@ const make = Effect.gen(function* () {
       });
     } catch (cause) {
       await NodeFSP.rm(path, { force: true }).catch(Function.constVoid);
+      tab.unfinishedDownloads.fail(id, "the server could not store the file");
       runFork(Effect.logWarning("server preview download failed", { cause }));
     } finally {
       if (navigation !== null && !tab.closing) {
@@ -2482,13 +2501,10 @@ const make = Effect.gen(function* () {
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
       ...profileStatus(),
-      downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-        fileName,
-        path,
-        sizeBytes,
-        url,
-        completedAt,
-      })),
+      downloads: [
+        ...tab.downloads.map((download) => ({ ...download, state: "complete" as const })),
+        ...tab.unfinishedDownloads.list(),
+      ],
     };
   };
 
@@ -3405,6 +3421,18 @@ const make = Effect.gen(function* () {
           setting,
           ...(measured && tab.desktopViewportChanges === changes ? { viewport: measured } : {}),
         };
+      }
+      case "saveDownload": {
+        const { downloadId } = request.input as PreviewSaveDownloadInput;
+        const download = tab.downloads.find((candidate) => candidate.id === downloadId);
+        if (download === undefined) throw tab.unfinishedDownloads.refusal(downloadId);
+        return saveDownloadToThread({
+          attachmentsDir: config.attachmentsDir,
+          downloadsRoot,
+          tabDir: downloadDir(tab),
+          threadId: tab.threadId,
+          download,
+        });
       }
       case "setColorScheme": {
         const { colorScheme } = input as PreviewAutomationSetColorSchemeInput;
