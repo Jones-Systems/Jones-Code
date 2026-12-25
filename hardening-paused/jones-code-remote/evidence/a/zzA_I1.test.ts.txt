@@ -1,0 +1,52 @@
+import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import { recoveryIdentities } from "./LaunchRecovery.ts";
+import { p1Owner, p1Scope, p1Services, receiverP1Layer, writeP1Creation } from "./receiverP1.testkit.ts";
+
+const target = () => Effect.succeed({ receiverResolvedTarget: "synthetic" });
+const scratch = { clientRequestId: "resolved-launch", scratch: true, message: "Synthetic work" };
+const ids = recoveryIdentities("remote", scratch.clientRequestId);
+
+it.effect("I1 a screened launch whose caller disconnects after creation", () =>
+  Effect.gen(function* () {
+    const { sql, intake, review, protocol } = yield* p1Services;
+    const started = yield* Deferred.make<void>();
+    let calls = 0;
+    intake.register(
+      "t3_thread_launch",
+      () =>
+        Effect.sync(() => void calls++).pipe(
+          Effect.andThen(writeP1Creation(sql, ids.hashed, "receiver-scratch-project", {})),
+          Effect.andThen(Deferred.succeed(started, undefined)),
+          Effect.andThen(Effect.never),
+        ),
+      target,
+    );
+    const held = yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.asVoid, Effect.flip);
+    const { id, bindingDigest } = held.remoteAdmission!;
+    // Screening passed: the row is dispatched on the caller's own fiber.
+    yield* sql`UPDATE jones_remote_admissions SET status='passed' WHERE id=${id}`;
+    const caller = yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Fiber.interrupt(caller);
+    expect(Exit.isFailure(yield* Fiber.await(caller))).toBe(true);
+    const seen: Record<string, unknown> = {};
+    seen.liveAfterDisconnect = intake.isLiveClaim(id);
+    seen.observe = yield* protocol.observe(p1Scope, { clientRequestId: scratch.clientRequestId });
+    seen.retry = yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.flip, Effect.map((e: any) => [e.code, e.message]));
+    seen.recheck = yield* review.recheck({ id, bindingDigest }, p1Owner).pipe(
+      Effect.map((r) => [r.diagnosis?.reasonCode, r.recoveredResult]),
+      Effect.catchCause((c) => Effect.succeed(String(c))),
+    );
+    const item = yield* review.item(id, p1Owner);
+    seen.recheckEligible = item.extension.recheckEligible;
+    yield* intake.resumeApproved();
+    seen.statusAfterResume = yield* sql`SELECT status FROM jones_remote_admissions WHERE id=${id}`;
+    console.log(JSON.stringify(seen, null, 1));
+    expect(calls).toBe(1);
+    expect(intake.isLiveClaim(id)).toBe(false);
+  }).pipe(Effect.provide(receiverP1Layer)),
+);

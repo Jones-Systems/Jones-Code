@@ -1,0 +1,90 @@
+apps/desktop/src/app/DesktopAppActivation.ts: #2056
+apps/desktop/src/ipc/methods/notificationBadge.test.ts: #1995
+apps/desktop/src/ipc/methods/notificationBadge.ts: #1995
+apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts: #2056
+apps/desktop/src/jones/rendererProfile/RendererProfiler.ts: #2056
+apps/desktop/src/jones/threadMonitor/host.test.ts: #1995
+apps/desktop/src/jones/threadMonitor/host.ts: #1995
+apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts: #1979
+apps/desktop/src/jones/updates/jonesNativeHelperSource.ts: #1979
+apps/desktop/src/jones/updates/jonesNativeStartup.test.ts: #1987 #2074
+apps/desktop/src/jones/updates/jonesNativeStartup.ts: #1987 #2074
+apps/server-swap-cli/cli.cjs: #1969
+apps/server-swap-cli/cli.test.cjs: #1969
+apps/server-swap-cli/core.cjs: #1969
+apps/server-swap-cli/core.test.cjs: #1969
+apps/server-swap-cli/files.cjs: #1969
+apps/server-swap-cli/fleet.cjs: #1969
+apps/server-swap-cli/fleet.test.cjs: #1969
+apps/server-swap-cli/moves.cjs: #1969
+apps/server-swap-cli/native.cjs: #1969
+apps/server-swap-cli/native.test.cjs: #1969
+apps/server-swap-cli/transport.cjs: #1969
+apps/server-swap-cli/transport.test.cjs: #1969
+apps/server/src/jones/cloud/qualifiedBackup.test.ts: #1979
+apps/server/src/jones/cloud/qualifiedBackup.ts: #1979
+apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts: #1979
+apps/server/src/jones/cloud/qualifiedDarwinRuntime.ts: #1979
+apps/server/src/jones/cloud/qualifiedRollback.test.ts: #2048
+apps/server/src/jones/cloud/qualifiedRollback.ts: #2048
+apps/server/src/jones/legacyBootstrap/Storage.test.ts: #2072
+apps/server/src/jones/legacyBootstrap/Storage.ts: #2072
+apps/server/src/jones/peerTransport/Forwarding.ts: #2072
+apps/server/src/jones/peerTransport/PeerLinkLifecycle.test.ts: #1983
+apps/server/src/jones/peerTransport/PeerMcpSessions.test.ts: #2072
+apps/server/src/jones/peerTransport/PeerMcpTransport.ts: #2072
+apps/server/src/jones/peerTransport/linkRenewal.ts: #1983
+apps/server/src/jones/peerTransport/sessionAnswers.ts: #2072
+apps/server/src/jones/remoteAdmission/ReceiverAccess.test.ts: #2092
+apps/server/src/jones/remoteAdmission/ReceiverAccess.ts: #2092
+apps/server/src/jones/remoteAdmission/RemoteAdmission.ts: #2060 #2092
+apps/server/src/jones/remoteAdmission/ownerOnlyScreening.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.test.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.test.ts: #2060
+apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts: #2060
+apps/server/src/jones/remoteAdmissionIntegration/ReviewService.ts: #2060 #2092
+apps/server/src/jones/remoteAdmissionIntegration/managedAccessLink.test.ts: #2092
+apps/server/src/jones/remoteAdmissionIntegration/receiverP1.test.ts: #2060 #2092
+apps/server/src/jones/remoteAdmissionIntegration/receiverP1.testkit.ts: #2092
+apps/server/src/jones/remoteDelegation/FinalText.ts: #1970 #1988
+apps/server/src/jones/remoteDelegation/FollowUp.test.ts: #1970 #1988 #2053 #2088
+apps/server/src/jones/remoteDelegation/FollowUp.ts: #1970 #1988 #2053 #2088
+apps/server/src/jones/remoteDelegation/Lifecycle.test.ts: #1955 #2087
+apps/server/src/jones/remoteDelegation/Lifecycle.ts: #1955 #2087
+apps/server/src/jones/remoteDelegation/LimitResume.ts: #1988
+apps/server/src/jones/remoteDelegation/ObservationHooks.ts: #1988
+apps/server/src/jones/remoteDelegation/OriginLookup.ts: #1993
+apps/server/src/jones/remoteDelegation/PeerMonitor.test.ts: #2025
+apps/server/src/jones/remoteDelegation/PeerMonitor.ts: #2025 #2072
+apps/server/src/jones/remoteDelegation/RemoteDelegationHarness.testkit.ts: #1970 #1988
+apps/server/src/jones/remoteDelegation/RemoteDelegationMocked.test.ts: #1955 #2072 #2087
+apps/server/src/jones/remoteDelegation/Runtime.ts: #1955 #1970 #1988 #2072 #2087
+apps/server/src/jones/remoteDelegation/SendProof.ts: #1970 #1988 #2034 #2084 #2088
+apps/server/src/jones/updates/UpdateAdmissionFence.ts: #2004
+apps/server/src/jones/updates/followerPolicy.test.ts: #2004
+apps/server/src/jones/updates/followerPolicy.ts: #2004
+apps/server/src/jones/updates/installDoctorFleet.test.ts: #1979
+apps/server/src/jones/updates/installDoctorFleet.ts: #1979
+apps/server/src/jones/updates/launcherHandoff.test.ts: #2004
+apps/server/src/jones/updates/migrationPlan.test.ts: #1958 #1978 #1981 #2054 #2070 #2079 #2089
+apps/server/src/jones/updates/preparation/lifecycle.test.ts: #1979
+apps/server/src/jones/updates/preparation/lifecycle.ts: #1979
+apps/server/src/jones/updates/preparation/nativeEffectsRecovery.test.ts: #1979
+apps/server/src/jones/updates/preparation/nativeEffectsRecovery.ts: #1979
+apps/server/src/jones/updates/preparation/protocol.test.ts: #1979
+apps/server/src/jones/updates/preparation/protocol.ts: #1979
+apps/server/src/jones/updates/preparation/supervisor.test.ts: #1979
+docs/operations/server-swap-cli.md: #1969
+infra/relay/src/agentActivity/ApnsDeliveries.ts: #1988 #2010
+infra/relay/src/agentActivity/DeliveryAttempts.ts: #2010
+infra/relay/src/agentActivity/waitAlertJob.ts: #1988 #2010
+infra/relay/stories/jones/WaitingAlerts.story.ts: #1988 #2010
+packages/client-runtime/src/jones/remoteAdmission/adapter.ts: #2092
+packages/client-runtime/src/jones/remoteAdmission/controller.ts: #1959 #1964 #1971 #1976 #1977 #1982 #2087 #2092
+packages/contracts/src/jones/remoteAdmissionReview.ts: #2092
+scripts/jones/boundary/fragments/server-swap-cli.json: #1969
+scripts/jones/updates/rehearse-install.ts: #2041
+scripts/jones/updates/rescue-laptop-update-fixture.py: #1992 #2074
+scripts/jones/updates/rescue-laptop-update.py: #1992 #2074
+scripts/jones/updates/rescue-laptop-update.test.ts: #1992 #2074

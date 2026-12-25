@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs one heavy command in one of two machine-wide slots. Waits for a free slot.
+L=/tmp/claude-0/s/993544269527/scratchpad/locks
+while :; do
+  for n in 1 2; do
+    exec 9>"$L/slot$n"
+    if flock -n 9; then "$@" 9>&-; exit $?; fi
+  done
+  sleep 1
+done

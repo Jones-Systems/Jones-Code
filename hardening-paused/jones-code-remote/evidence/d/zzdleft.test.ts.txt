@@ -1,0 +1,453 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Source-qualified synthetic desktop fixture, never launches a native app.
+import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Schema from "effect/Schema";
+import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import type {
+  JonesActionsCandidate,
+  JonesStagedArtifact,
+} from "@t3tools/shared/jones/jonesActions";
+import {
+  JonesDesktopUpdateController,
+  captureJonesNativeProcesses,
+  jonesNativeProcessRoles,
+  type JonesDesktopUpdateOptions,
+} from "./JonesDesktopUpdates.ts";
+import { createInitialDesktopUpdateState } from "../../updates/updateMachine.ts";
+import { hashMacApp, hashMacFile, preflightJonesCandidateStartupGate } from "./jonesMacStaging.ts";
+import { prepareJonesStage, type JonesPreparedStage } from "./stagingJobs.ts";
+import { createJonesStagingWorker, type JonesStagingChild } from "./stagingWorkerClient.ts";
+import { JonesStagingExitUnproved } from "./stagingWorkerProtocol.ts";
+import { createInstallPlanCoordinator } from "../installPlan/coordinator.ts";
+import type { InstallPlanStore, PlanSnapshot } from "../installPlan/store.ts";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  return { ...original, execFile: vi.fn(original.execFile), spawn: vi.fn(original.spawn) };
+});
+
+vi.mock("./jonesMacStagingChecks.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./jonesMacStagingChecks.ts")>();
+  return {
+    ...original,
+    preflightJonesCandidateStartupGate: vi.fn(original.preflightJonesCandidateStartupGate),
+  };
+});
+
+const candidate: JonesActionsCandidate = {
+  schema: 1,
+  repository: "Jones-Systems/Jones-Code",
+  source: "b".repeat(40),
+  tree: "c".repeat(40),
+  installedSource: "a".repeat(40),
+  workflow: ".github/workflows/artifact-desktop-mac.yml",
+  workflowId: 10,
+  runId: 11,
+  runAttempt: 1,
+  ciRunId: 12,
+  artifactId: 13,
+  artifactName: "qualified-mac",
+  artifactDigest: "d".repeat(64),
+  artifactBytes: 100,
+  expiresAt: "2030-01-01T00:00:00Z",
+  version: "0.0.44-preview.20261002.11.1",
+  platform: "darwin",
+  architecture: "arm64",
+};
+const handle = "e".repeat(64);
+const candidateBuildStartedAt = "2026-10-20T21:13:43Z";
+
+/** The actual helper durably writes the claim before it reports preparation-claimed. */
+function claimedPreparation(home: string, transactionId: unknown): string {
+  if (typeof transactionId !== "string") throw new Error("Missing attempt ID.");
+  NodeFS.writeFileSync(
+    NodePath.join(
+      home,
+      "runtime",
+      "jones-updates",
+      "transactions",
+      transactionId,
+      "prepare-intent.json",
+    ),
+    JSON.stringify({ transactionId, stagedHandle: handle }),
+  );
+  return JSON.stringify({
+    protocol: 1,
+    operation: "claim-preparation",
+    handle,
+    transactionId,
+    status: "preparation-claimed",
+  });
+}
+
+const fixtures = new Set<string>();
+async function cleanupFixture(root: string): Promise<void> {
+  await NodeFSP.rm(root, { recursive: true, force: true });
+  await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
+  fixtures.delete(root);
+}
+afterEach(async () => {
+  for (const root of fixtures) await cleanupFixture(root);
+});
+
+async function fixture(
+  bootstrap = true,
+  terminal?: "committed" | "rolled-back",
+  attemptLayout = false,
+  buildMetadata: Record<string, unknown> = {},
+) {
+  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const home = await NodeFSP.mkdtemp(NodePath.join(parent, "desktop-controller-"));
+  fixtures.add(home);
+  const app = NodePath.join(home, "Previous.app"),
+    profile = NodePath.join(home, "profile");
+  await NodeFSP.mkdir(app);
+  await NodeFSP.mkdir(profile);
+  await NodeFSP.mkdir(NodePath.join(home, "userdata"));
+  await NodeFSP.mkdir(NodePath.join(home, "runtime"));
+  await NodeFSP.writeFile(NodePath.join(profile, "opaque"), "same-host-profile");
+  const databasePath = NodePath.join(home, "userdata", "state.sqlite");
+  await NodeFSP.writeFile(databasePath, "live-state");
+  const executable = NodePath.join(app, "Jones");
+  await NodeFSP.writeFile(executable, "native-executable");
+  const version = "0.0.44-preview.20261002.10";
+  await NodeFSP.writeFile(
+    NodePath.join(app, "package.json"),
+    JSON.stringify({
+      version,
+      ...buildMetadata,
+      jonesSource: {
+        repository: candidate.repository,
+        sha: candidate.installedSource,
+        tree: "f".repeat(40),
+      },
+    }),
+  );
+  const active = {
+    protocol: 1,
+    owner: "desktop",
+    generation: terminal === "committed" ? handle : "previous-generation",
+    transactionId: terminal === "committed" ? handle : "bootstrap",
+    home,
+    databasePath,
+    profile,
+    environmentId: "native-environment",
+    appPath: app,
+    executablePath: executable,
+    version,
+    sourceSha: candidate.installedSource,
+    sourceTree: "f".repeat(40),
+    appDigest: await hashMacApp(app),
+  };
+  await NodeFSP.writeFile(
+    NodePath.join(home, "runtime", "jones-active-install.json"),
+    JSON.stringify(active),
+    { mode: 0o600 },
+  );
+  if (terminal !== undefined) {
+    const transaction = NodePath.join(home, "runtime", "jones-updates", "transactions", handle);
+    await NodeFSP.mkdir(transaction, { recursive: true });
+    await NodeFSP.writeFile(
+      NodePath.join(transaction, "journal.json"),
+      JSON.stringify({
+        phase: terminal === "committed" ? "resumed" : "rolled-back",
+        intent: {
+          protocol: 1,
+          transactionId: handle,
+          expected:
+            terminal === "rolled-back"
+              ? active
+              : {
+                  ...active,
+                  generation: "prior",
+                  transactionId: "prior",
+                  sourceSha: "0".repeat(40),
+                },
+          continuationReceipt: NodePath.join(transaction, "continuation.json"),
+          staged: {
+            handle,
+            receiptPath: NodePath.join(transaction, "app-receipt.json"),
+            appPath: active.appPath,
+            executablePath: active.executablePath,
+            version: active.version,
+            sourceSha: active.sourceSha,
+            sourceTree: active.sourceTree,
+            appDigest: active.appDigest,
+            asarDigest: "1".repeat(64),
+            executableDigest: "2".repeat(64),
+          },
+        },
+      }),
+    );
+  }
+  const selections = [
+    candidate,
+    {
+      ...candidate,
+      source: "f".repeat(40),
+      artifactId: 99,
+      version: "0.0.44-preview.20261002.99.1",
+    },
+  ];
+  let checks = 0,
+    stages = 0;
+  let ownedArtifact: JonesStagedArtifact | undefined;
+  const options: JonesDesktopUpdateOptions = {
+    home,
+    appRoot: app,
+    appPath: app,
+    executablePath: executable,
+    profile,
+    activeGeneration: bootstrap ? active.generation : undefined,
+    architecture: "arm64",
+    platform: "darwin",
+    disabledByEnv: false,
+    initialState: createInitialDesktopUpdateState(
+      version,
+      { hostArch: "arm64", appArch: "arm64", runningUnderArm64Translation: false },
+      "latest",
+    ),
+    onState: async () => {},
+    processProofs: async () => [],
+    listener: async () => "http://127.0.0.1:3777",
+    timestamp: async () => "2026-10-02T00:00:00Z",
+    readInstalledBundleIdentity: async () => {
+      let bundleIdentifier = "com.t3tools.t3code";
+      try {
+        const xml = await NodeFSP.readFile(NodePath.join(app, "Contents", "Info.plist"), "utf8");
+        bundleIdentifier =
+          xml.match(/<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/)?.[1] ?? "";
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+      }
+      return { bundleIdentifier, version, executablePath: executable };
+    },
+    client: {
+      check: async () => {
+        const index = Math.min(checks++, 1);
+        return {
+          state: "available",
+          candidate: selections[index]!,
+          ...(index === 0 ? { buildStartedAt: candidateBuildStartedAt } : {}),
+        };
+      },
+      stage: async (selection) => {
+        stages++;
+        const artifact: JonesStagedArtifact = {
+          schema: 1,
+          source: "jones-actions",
+          channel: "jones-main",
+          stagedHandle: handle,
+          candidate: selection,
+          payloadPath: NodePath.join(
+            home,
+            "runtime",
+            "jones-updates",
+            "artifacts",
+            ...(attemptLayout ? ["attempts", "stage-artifact"] : []),
+            handle,
+            "qualified.dmg",
+          ),
+          receipt: {
+            schema: 1,
+            repository: selection.repository,
+            source: selection.source,
+            tree: selection.tree,
+            workflow: selection.workflow,
+            event: "push",
+            ref: "refs/heads/main",
+            runId: String(selection.runId),
+            runAttempt: String(selection.runAttempt),
+            version: selection.version,
+            platform: "darwin",
+            architecture: "arm64",
+            artifact: "qualified.dmg",
+            sha256: "d".repeat(64),
+          },
+        };
+        await NodeFSP.mkdir(NodePath.dirname(artifact.payloadPath), { recursive: true });
+        ownedArtifact = artifact;
+        return artifact;
+      },
+    },
+    stageApp: async (artifact, stageRoot, _platform, admit) => {
+      const appPath = NodePath.join(
+        stageRoot,
+        ...(attemptLayout ? ["attempts", "stage-native"] : []),
+        handle,
+        "Candidate.app",
+      );
+      const executablePath = NodePath.join(appPath, "Contents", "MacOS", "Jones");
+      const asarPath = NodePath.join(appPath, "Contents", "Resources", "app.asar");
+      await admit?.();
+      await NodeFSP.mkdir(NodePath.dirname(executablePath), { recursive: true });
+      await NodeFSP.mkdir(NodePath.dirname(asarPath));
+      await NodeFSP.writeFile(executablePath, "staged-native-executable");
+      await NodeFSP.writeFile(asarPath, "staged-asar");
+      const staged = {
+        handle,
+        receiptPath: NodePath.join(NodePath.dirname(appPath), "mac-app-receipt.json"),
+        appPath,
+        executablePath,
+        version: artifact.candidate.version,
+        sourceSha: artifact.candidate.source,
+        sourceTree: artifact.candidate.tree,
+        appDigest: await hashMacApp(appPath),
+        asarDigest: await hashMacFile(asarPath),
+        executableDigest: await hashMacFile(executablePath),
+      };
+      await NodeFSP.writeFile(
+        staged.receiptPath,
+        JSON.stringify({ app: staged, artifact, candidate: artifact.candidate }),
+      );
+      return staged;
+    },
+    validateArtifact: async (directory) => {
+      if (ownedArtifact === undefined || NodePath.dirname(ownedArtifact.payloadPath) !== directory)
+        throw new Error("Unknown artifact fixture.");
+      return ownedArtifact;
+    },
+  };
+  const controller = new JonesDesktopUpdateController(options);
+  return {
+    home,
+    app,
+    active,
+    options,
+    profile,
+    databasePath,
+    controller,
+    restart: () => new JonesDesktopUpdateController(options),
+    stages: () => stages,
+    cleanup: () => cleanupFixture(home),
+  };
+}
+
+function planControllerFixture(
+  f: Awaited<ReturnType<typeof fixture>>,
+  overrides: Partial<JonesDesktopUpdateOptions>,
+  options: {
+    readonly persisted?: PlanSnapshot;
+    readonly workerAbsent?: () => boolean;
+    readonly beforeWorkerRecord?: (snapshot: PlanSnapshot) => Promise<void>;
+    readonly track?: Parameters<typeof createInstallPlanCoordinator>[0]["track"];
+  } = {},
+) {
+  let snapshot: PlanSnapshot = structuredClone(
+    options.persisted ?? {
+      document: { schema: 1, current: null, last: null },
+      dispositions: { schema: 1, targets: [] },
+    },
+  );
+  let queue: Promise<unknown> = Promise.resolve();
+  const store: InstallPlanStore = {
+    transact: (change) => {
+      const pending = queue.then(async () => {
+        const next = await change(snapshot);
+        snapshot = { ...snapshot, document: next.document, dispositions: next.dispositions };
+        return next.result;
+      });
+      queue = pending.catch(() => undefined);
+      return pending;
+    },
+  };
+  const admissionRecorded = Promise.withResolvers<void>(),
+    workerRecorded = Promise.withResolvers<void>();
+  let coordinator: ReturnType<typeof createInstallPlanCoordinator>;
+  const controller = new JonesDesktopUpdateController({
+    ...f.options,
+    client: { ...f.options.client!, check: async () => ({ state: "available", candidate }) },
+    ...overrides,
+    plan: {
+      bindLaptopInstall: (binding) => coordinator.bindLaptopInstall(binding),
+      recordLaptopOutcome: (outcome) => coordinator.recordLaptopOutcome(outcome),
+      preparationHeld: (operationId) => coordinator.preparationHeld(operationId),
+      recordLaptopAdmission: async (operationId) => {
+        await coordinator.recordLaptopAdmission(operationId);
+        admissionRecorded.resolve();
+      },
+      recordLaptopWorker: async (worker) => {
+        await options.beforeWorkerRecord?.(structuredClone(snapshot));
+        await coordinator.recordLaptopWorker(worker);
+        workerRecorded.resolve();
+      },
+    },
+  });
+  coordinator = createInstallPlanCoordinator({
+    store,
+    controller,
+    localEnvironmentId: () => EnvironmentId.make(f.active.environmentId),
+    track: options.track ?? ((work) => work()),
+    broadcast: () => {},
+    now: () => Date.parse("2026-10-02T00:00:00Z"),
+    uuid: () => NodeCrypto.randomUUID(),
+    workerAbsent: options.workerAbsent ?? (() => false),
+  });
+  const start = () =>
+    coordinator.request({
+      type: "start",
+      origin: "update-button",
+      target: {
+        repository: candidate.repository,
+        sourceSha: candidate.source,
+        sourceTree: candidate.tree,
+        version: candidate.version,
+      },
+      select: [],
+      laptop: { action: "download" },
+    });
+  return {
+    controller,
+    coordinator,
+    start,
+    admissionRecorded: admissionRecorded.promise,
+    workerRecorded: workerRecorded.promise,
+    persisted: () => JSON.parse(JSON.stringify(snapshot)) as PlanSnapshot,
+  };
+}
+
+import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
+const say = (label: string, state: DesktopUpdateState) =>
+  NodeFS.appendFileSync("/tmp/claude-0/s/993544269527/scratchpad/reports/d/left.out", label + " " + JSON.stringify({ status: state.status, phase: state.jones?.phase, message: state.message, canInstall: state.jones?.capability }) + "\n");
+describe("leftover partial native file", () => {
+  it("helper", async () => {
+    const f = await fixture();
+    const updater = NodePath.join(f.home, "runtime", "jones-updates");
+    await NodeFSP.mkdir(updater, { recursive: true });
+    const digest = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
+    await NodeFSP.writeFile(NodePath.join(updater, "activate-v1-" + digest + ".py"), jonesNativeHelperSource.slice(0, 4096), { mode: 0o700 });
+    for (const label of ["helper start1", "helper start2"]) {
+      const c = f.restart();
+      await c.configure();
+      say(label, c.state);
+    }
+    const c = f.restart(); await c.configure(); await c.check(); say("helper check", c.state);
+    await f.cleanup();
+  });
+  it("selection", async () => {
+    const f = await fixture();
+    await f.controller.configure();
+    await f.controller.check();
+    const staging = NodePath.join(f.home, "runtime", "jones-updates", "staging");
+    await f.controller.download();
+    const name = (await NodeFSP.readdir(staging))[0]!;
+    // The same install, had the disk filled while the selection was written.
+    await NodeFSP.writeFile(NodePath.join(staging, name), "");
+    await NodeFSP.rm(NodePath.join(f.home, "runtime", "jones-updates", "apps"), { recursive: true });
+    const again = f.restart();
+    await again.configure();
+    say("selection restart", again.state);
+    await again.check(); say("selection check", again.state);
+    say("selection download " + JSON.stringify(await again.download()), again.state);
+    await f.cleanup();
+  });
+});

@@ -1,0 +1,47 @@
+// Runs the real old-build cleanup over builds that hold an ordinary app.asar, as Mac builds do.
+import * as FS from "node:fs";
+import * as FSP from "node:fs/promises";
+import * as OS from "node:os";
+import * as Path from "node:path";
+import * as Module from "node:module";
+const { runRuntimeRetention, reviewRuntimeBuilds } = await import("/home/user/wt/c/apps/server/src/jones/cloud/runtimeStagingRetention.ts");
+const raw = process.versions.electron ? Module.createRequire(import.meta.url)("original-fs") : FS;
+const minimalAsar = () => {
+  const payload = Buffer.from('{"name":"fixture"}');
+  const header = Buffer.from(JSON.stringify({ files: { "package.json": { offset: "0", size: payload.length } } }));
+  const padded = Math.ceil(header.length / 4) * 4;
+  const prefix = Buffer.alloc(16);
+  prefix.writeUInt32LE(4, 0); prefix.writeUInt32LE(8 + padded, 4); prefix.writeUInt32LE(4 + padded, 8); prefix.writeUInt32LE(header.length, 12);
+  return Buffer.concat([prefix, header, Buffer.alloc(padded - header.length), payload]);
+};
+process.umask(0o022);
+const root = await FSP.realpath(await FSP.mkdtemp(Path.join(OS.tmpdir(), "c-ret-")));
+try {
+  console.log("runtime:", process.versions.electron ? `Electron ${process.versions.electron}` : `Node ${process.version}`);
+  const v = (d: number) => `0.1.0-preview.2026100${d}.100.1`;
+  const old = new Date("2026-10-06T00:00:00Z");
+  for (const d of [1, 2, 3, 4, 5]) {
+    const build = Path.join(root, "runtime/versions", v(d));
+    const res = Path.join(build, "Jones Code.app/Contents/Resources");
+    raw.mkdirSync(res, { recursive: true });
+    raw.writeFileSync(Path.join(res, "app.asar"), minimalAsar());
+    raw.writeFileSync(Path.join(build, "t3"), "program");
+    raw.writeFileSync(Path.join(build, ".install-complete"), v(d));
+    raw.utimesSync(Path.join(build, ".install-complete"), old, old); raw.utimesSync(build, old, old);
+  }
+  FS.mkdirSync(Path.join(root, "userdata"));
+  FS.writeFileSync(Path.join(root, "userdata/settings.json"), JSON.stringify({ storageCleanup: { installRetention: "retire" } }));
+  FS.writeFileSync(Path.join(root, "runtime/service-state.json"), JSON.stringify({ protocol: 4, activeVersion: v(5), update: { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", fromVersion: v(4), targetVersion: v(5), status: "committed" } }));
+  const idle = { processes: async () => [], services: async () => [], commands: async () => [] };
+  const { removal } = await runRuntimeRetention({ baseDir: root, launcherVersion: v(1), consumers: idle, log: (l: string) => process.stdout.write(l) });
+  await removal;
+  const plan = JSON.parse(FS.readFileSync(Path.join(root, "runtime/jones-runtime-retention-plan.json"), "utf8"));
+  console.log("unused builds:", v(2), v(3));
+  console.log("candidates:", JSON.stringify(plan.candidates.map((c: any) => c.version)), "held:", JSON.stringify(plan.held));
+  console.log("versions left:", FS.readdirSync(Path.join(root, "runtime/versions")));
+  // The delete step alone, over a build an earlier check already condemned.
+  const condemned = Path.join(root, "runtime/jones-retired-builds", v(9), "Jones Code.app/Contents/Resources");
+  raw.mkdirSync(condemned, { recursive: true }); raw.writeFileSync(Path.join(condemned, "app.asar"), minimalAsar());
+  const { removeRetiredBuilds } = await import("/home/user/wt/c/apps/server/src/jones/cloud/runtimeStagingRetention.ts");
+  console.log("delete step:", JSON.stringify(await removeRetiredBuilds(root)));
+} finally { await raw.promises.rm(root, { recursive: true, force: true }); }

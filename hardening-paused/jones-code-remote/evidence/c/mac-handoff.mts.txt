@@ -1,0 +1,26 @@
+// Two different Mac builds: same generated `t3` script, different app. Asks the real code for a handoff.
+import * as FSP from "node:fs/promises";
+import * as OS from "node:os";
+import * as Path from "node:path";
+const D = "/home/user/wt/c/apps/server/src/jones/cloud";
+const P = await import(`${D}/launcherPointer.ts`);
+const { darwinRuntimeWrapper } = await import(`${D}/qualifiedDarwinRuntime.ts`);
+process.umask(0o022);
+const root = await FSP.realpath(await FSP.mkdtemp(Path.join(OS.tmpdir(), "c-mac-")));
+try {
+  const run = async (label: string, body: (n: number) => string) => {
+    const home = Path.join(root, label);
+    const v = (n: number) => `0.1.0-preview.2026120${n}.100.1`;
+    for (const n of [1, 2]) {
+      const dir = Path.join(home, "runtime/versions", v(n), "Jones Code.app/Contents/Resources");
+      await FSP.mkdir(dir, { recursive: true });
+      await FSP.writeFile(Path.join(dir, "app.asar.fixture"), `launcher code of build ${n}`);
+      await FSP.writeFile(Path.join(home, "runtime/versions", v(n), "t3"), body(n), { mode: 0o755 });
+    }
+    await P.bootstrapLauncherPointer(home, v(1), "previous");
+    const result = await P.requestLauncherHandoff(home, { requestId: "12345678-1234-4234-8234-123456789abc", fromVersion: v(1), targetVersion: v(2) });
+    console.log(label, "->", result?.status ?? "undefined (the launcher answers 'unavailable')");
+  };
+  await run("linux-executable", (n) => `#!/bin/sh\n# build ${n}\n`);
+  await run("mac-app-wrapper", () => darwinRuntimeWrapper("Jones Code"));
+} finally { await FSP.rm(root, { recursive: true, force: true }); }

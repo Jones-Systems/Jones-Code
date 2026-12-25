@@ -1,0 +1,39 @@
+// node held-start.ts <seconds the runtime takes to answer __service-preflight>
+import * as FS from "node:fs/promises";
+import * as Path from "node:path";
+import * as OS from "node:os";
+import { DatabaseSync } from "node:sqlite";
+const { Launcher, writeServiceState } = await import("/home/user/wt/b/apps/server/src/serviceLauncher.ts");
+const slow = Number(process.argv[2] ?? 0);
+const version = "0.0.0-preview.20261002.100";
+const base = await FS.realpath(await FS.mkdtemp(Path.join(OS.tmpdir(), "b-held-")));
+await FS.mkdir(Path.join(base, "userdata"), { mode: 0o700 });
+new DatabaseSync(Path.join(base, "userdata", "statev2.sqlite")).close();
+const dir = Path.join(base, "runtime", "versions", version);
+await FS.mkdir(dir, { recursive: true, mode: 0o700 });
+await FS.chmod(Path.join(base, "runtime"), 0o700);
+const ready = JSON.stringify({ status: "ready", version, launcherProtocol: 4, startupGateProtocol: 1, migrationPlan: { pendingUpstream: [], pendingJones: [] } });
+await FS.writeFile(Path.join(dir, "t3"), `#!/bin/sh
+case "$1" in
+  __service-preflight) sleep ${slow}; printf '%s\\n' '${ready}' ;;
+  serve) echo served > ${base}/served; exec sleep 600 ;;
+esac
+`, { mode: 0o700 });
+await FS.writeFile(Path.join(dir, ".install-complete"), version + "\n");
+const { SERVICE_LAUNCHER_PROTOCOL } = await import("/home/user/wt/b/apps/server/src/cloud/serviceProtocol.ts");
+const state = {
+  schemaVersion: 1, protocol: SERVICE_LAUNCHER_PROTOCOL, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL, activeVersion: version,
+  update: { id: "abcd1234-1234-4234-8234-123456789abc", fromVersion: version, targetVersion: "0.0.0-preview.20261002.101.1", status: "failed", reason: "intervening-writer" },
+} as never;
+await writeServiceState(Path.join(base, "runtime", "service-state.json"), state);
+const launcher = new Launcher(base, undefined, { startupGateProtocol: 1 });
+const running = launcher.run().catch((e: unknown) => console.log("launcher failed:", String(e)));
+const start = Date.now();
+const until = start + (slow + 20) * 1000;
+let served = false;
+while (Date.now() < until && !served) { await new Promise((r) => setTimeout(r, 250)); served = await FS.access(Path.join(base, "served")).then(() => true, () => false); }
+console.log(`runtime answers after ${slow}s -> server started: ${served} (${Math.round((Date.now() - start) / 1000)}s watched)`);
+await launcher.stop("SIGTERM");
+await running;
+await FS.rm(base, { recursive: true, force: true });
+process.exit(0);

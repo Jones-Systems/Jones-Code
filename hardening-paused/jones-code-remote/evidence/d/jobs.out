@@ -1,0 +1,5 @@
+rejected: ENOENT: no such file or directory, lstat '/root/.cache/jones-updater-test-fixtures/staging-jobs-9cATHP/jones-updates/artifacts/attempts/stage-cSGtWZ/completion.json'
+rejected: ENOENT: no such file or directory, lstat '/root/.cache/jones-updater-test-fixtures/staging-jobs-9cATHP/jones-updates/artifacts/attempts/stage-cSGtWZ/completion.json'
+old payload still on disk: true
+without the leftover: {"status":"reclaimed","bytes":568}
+next update: An incomplete or unknown Mac stage needs exact cleanup before preparing another app. <- Unindexed Mac stage attempt.

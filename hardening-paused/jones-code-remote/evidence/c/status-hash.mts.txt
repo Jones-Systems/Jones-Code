@@ -1,0 +1,29 @@
+// Cost of the full payload check BootService.make runs for the pointer's build, against receipt mode.
+import * as FS from "node:fs";
+import * as OS from "node:os";
+import * as Path from "node:path";
+import * as Crypto from "node:crypto";
+const Q = await import("/home/user/wt/c/apps/server/src/jones/cloud/qualifiedRuntime.ts");
+process.umask(0o022);
+const root = FS.realpathSync(FS.mkdtempSync(Path.join(OS.tmpdir(), "c-hash-")));
+try {
+  const version = "0.1.0-preview.20261009.100.1";
+  const dir = Path.join(root, "runtime/versions", version);
+  FS.mkdirSync(Path.join(dir, "node_modules/pkg"), { recursive: true });
+  FS.mkdirSync(Path.join(dir, "client")); FS.mkdirSync(Path.join(root, "userdata"), { recursive: true });
+  const mb = Number(process.argv[2] ?? 300);
+  const fd = FS.openSync(Path.join(dir, "t3"), "w", 0o755);
+  for (let i = 0; i < mb; i++) FS.writeSync(fd, Crypto.randomBytes(1024 * 1024));
+  FS.closeSync(fd);
+  for (let i = 0; i < 3000; i++) FS.writeFileSync(Path.join(dir, "node_modules/pkg", `f${i}.js`), Crypto.randomBytes(8192));
+  FS.writeFileSync(Path.join(dir, "client/index.html"), "x"); FS.writeFileSync(Path.join(dir, "resource-monitor"), "x", { mode: 0o755 });
+  const sha = "a".repeat(40);
+  const receipt = { protocol: 1, repository: "Jones-Systems/Jones-Code", channel: "jones-main", platform: "linux", architecture: "x64", workflow: ".github/workflows/artifact-cli-linux.yml", version, sourceSha: sha, sourceTree: sha, installedSourceSha: sha, archiveSha256: "b".repeat(64), artifactDigest: "sha256:" + "b".repeat(64), runId: 1, runAttempt: 1, artifactId: 1, payloadSha256: await Q.qualifiedPayloadDigest(dir, "linux", ".github/workflows/artifact-cli-linux.yml") };
+  receipt.protocol = (Q as any).QUALIFIED_UPDATES_PROTOCOL ?? (await import("/home/user/wt/c/apps/server/src/cloud/serviceProtocol.ts")).QUALIFIED_UPDATES_PROTOCOL;
+  FS.writeFileSync(Path.join(dir, (Q as any).QUALIFIED_RUNTIME_RECEIPT), JSON.stringify(receipt), { mode: 0o600 });
+  const host = { platform: "linux", architecture: "x64" };
+  const time = async (label: string, options?: any) => { const s = performance.now(); await Q.readQualifiedRuntimeReceipt(root, version, host, options); console.log(label, (performance.now() - s).toFixed(0) + " ms"); };
+  for (let i = 0; i < 3; i++) await time(`full (as BootService.make) ${mb} MiB + 3000 files:`);
+  await time("receipt mode, first (records its check):", { mode: "receipt" });
+  for (let i = 0; i < 3; i++) await time("receipt mode, repeat:", { mode: "receipt" });
+} finally { FS.rmSync(root, { recursive: true, force: true }); }

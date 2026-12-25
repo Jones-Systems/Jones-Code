@@ -1,0 +1,676 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic staging roots under the user's cache.
+import * as NodeAsyncHooks from "node:async_hooks";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import {
+  JONES_ACTIONS_RECEIPT_FILE,
+  createJonesStageAttempt,
+  publishJonesCompletedStage,
+  type JonesStagedArtifact,
+} from "@t3tools/shared/jones/jonesActions";
+import { afterEach, aroundEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { JonesBackgroundPreparation } from "./backgroundPreparation.ts";
+import { stageJonesMacApp } from "./jonesMacStaging.ts";
+import { reclaimJonesStagePayload } from "./stagingJobs.ts";
+
+const newFaults = () => ({
+  operation: "",
+  path: "",
+  gate: "",
+  after: false,
+  partial: false,
+  foreignDevice: "",
+  referenceDirectory: "",
+  referenceName: "",
+  referenceOrder: "",
+  events: [] as string[],
+});
+
+// The filesystem mocks run inside production code. Scope each failure, event log
+// and cleanup list to the async chain of the case that created the files.
+const createFixture = () => ({ faults: newFaults(), roots: new Set<string>() });
+const fixtures = new NodeAsyncHooks.AsyncLocalStorage<ReturnType<typeof createFixture>>();
+function currentFixture() {
+  const fixture = fixtures.getStore();
+  if (!fixture) throw new Error("Missing staging test fixture");
+  return fixture;
+}
+
+aroundEach((runTest) => fixtures.run(createFixture(), runTest));
+
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof import("node:child_process")>()),
+  execFile: vi.fn(),
+}));
+vi.mock("@t3tools/shared/jones/jonesActions", async (original) => ({
+  ...(await original<typeof import("@t3tools/shared/jones/jonesActions")>()),
+  // This suite proves cleanup and the next Mac attempt gate, not artifact qualification.
+  validateJonesStagedArtifact: vi.fn(async () => undefined),
+}));
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  const inject = async <T>(
+    operation: string,
+    path: unknown,
+    action: () => Promise<T>,
+  ): Promise<T> => {
+    const { faults } = currentFixture();
+    const name = String(path);
+    faults.events.push(`${operation}:${name}`);
+    const fail =
+      faults.operation === operation &&
+      faults.path === name &&
+      (!faults.gate || faults.events.includes(faults.gate));
+    if (fail && !faults.after) throw Object.assign(new Error("Injected EIO"), { code: "EIO" });
+    const value = await action();
+    if (fail) throw Object.assign(new Error("Injected EIO"), { code: "EIO" });
+    return value;
+  };
+  return {
+    ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const { faults } = currentFixture();
+      const entries = await actual.readdir(...args);
+      if (String(args[0]) === faults.referenceDirectory) {
+        const rank = (entry: unknown) => {
+          const name = String(
+            typeof entry === "object" && entry !== null && "name" in entry ? entry.name : entry,
+          );
+          return name === faults.referenceName ? (faults.referenceOrder === "first" ? -1 : 1) : 0;
+        };
+        entries.sort((a, b) => rank(a) - rank(b));
+      }
+      return entries;
+    },
+    link: (...args: Parameters<typeof actual.link>) =>
+      inject("link", args[1], () => actual.link(...args)),
+    unlink: (...args: Parameters<typeof actual.unlink>) =>
+      inject("unlink", args[0], () => actual.unlink(...args)),
+    rmdir: (...args: Parameters<typeof actual.rmdir>) =>
+      inject("rmdir", args[0], () => actual.rmdir(...args)),
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const file = await actual.open(...args);
+      const sync = file.sync.bind(file);
+      file.sync = () => inject("sync", args[0], sync);
+      return file;
+    },
+  };
+});
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  const NodePath = await import("node:path");
+  return {
+    ...actual,
+    promises: {
+      ...actual.promises,
+      lstat: async (...args: Parameters<typeof actual.promises.lstat>) => {
+        const { faults } = currentFixture();
+        const info = await actual.promises.lstat(...args);
+        if (String(args[0]) === faults.foreignDevice)
+          return Object.assign(info, { dev: Number(info.dev) + 1 });
+        return info;
+      },
+      rm: async (...args: Parameters<typeof actual.promises.rm>) => {
+        const { faults } = currentFixture();
+        faults.events.push(`rm:${String(args[0])}`);
+        if (faults.operation === "rm" && String(args[0]) === faults.path) {
+          if (faults.partial) {
+            // A pre-fix recursive attempt removal could already have lost completion.json.
+            await actual.promises.unlink(
+              NodePath.join(NodePath.dirname(String(args[0])), "completion.json"),
+            );
+            const names = await actual.promises.readdir(args[0]);
+            if (names[0])
+              await actual.promises.rm(NodePath.join(String(args[0]), names[0]), {
+                recursive: true,
+              });
+          }
+          if (faults.after) await actual.promises.rm(...args);
+          throw Object.assign(new Error("Injected EIO"), { code: "EIO" });
+        }
+        return actual.promises.rm(...args);
+      },
+    },
+  };
+});
+
+function resetFaults() {
+  Object.assign(currentFixture().faults, newFaults());
+}
+
+const replaced = "a".repeat(64);
+const current = "b".repeat(64);
+
+const stageReference = (handle: string) => ({
+  schema: 1,
+  source: "jones-actions",
+  home: "/synthetic-home",
+  profile: null,
+  currentVersion: "0.1.0",
+  installedSource: "c".repeat(40),
+  active: null,
+  artifactDirectory: "/synthetic-artifact",
+  app: {
+    handle,
+    receiptPath: "/synthetic-receipt",
+    appPath: "/synthetic-app",
+    executablePath: "/synthetic-executable",
+    version: "0.1.1",
+    sourceSha: "d".repeat(40),
+    sourceTree: "e".repeat(40),
+    appDigest: "f".repeat(64),
+    asarDigest: "f".repeat(64),
+    executableDigest: "f".repeat(64),
+  },
+});
+
+afterEach(async () => {
+  resetFaults();
+  vi.mocked(NodeChildProcess.execFile).mockReset();
+  for (const root of currentFixture().roots) {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+    await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+});
+
+async function updatesRoot(nativeLayout = false) {
+  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const home = await NodeFSP.mkdtemp(NodePath.join(parent, "staging-jobs-"));
+  currentFixture().roots.add(home);
+  const root = NodePath.join(home, ...(nativeLayout ? ["runtime"] : []), "jones-updates");
+  await NodeFSP.mkdir(NodePath.join(root, "artifacts"), { recursive: true });
+  await NodeFSP.mkdir(NodePath.join(root, "apps"), { recursive: true });
+  return root;
+}
+
+/** A completed attempt in each root, the way the client and app staging publish them. */
+async function completedStage(root: string, handle: string) {
+  const artifact = await createJonesStageAttempt(NodePath.join(root, "artifacts"), handle);
+  await NodeFSP.writeFile(NodePath.join(artifact.directory, "qualified.dmg"), "dmg-bytes");
+  await NodeFSP.writeFile(NodePath.join(artifact.directory, JONES_ACTIONS_RECEIPT_FILE), "{}");
+  await publishJonesCompletedStage(
+    NodePath.join(root, "artifacts"),
+    handle,
+    artifact.directory,
+    JONES_ACTIONS_RECEIPT_FILE,
+  );
+  const app = await createJonesStageAttempt(NodePath.join(root, "apps"), handle);
+  const contents = NodePath.join(app.directory, "Candidate.app", "Contents", "Resources");
+  await NodeFSP.mkdir(contents, { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(contents, "app.asar"), "asar-bytes");
+  await NodeFSP.symlink("Resources", NodePath.join(contents, "..", "Link"));
+  await NodeFSP.writeFile(NodePath.join(app.directory, "mac-app-receipt.json"), "{}");
+  await publishJonesCompletedStage(
+    NodePath.join(root, "apps"),
+    handle,
+    app.directory,
+    "mac-app-receipt.json",
+  );
+  return { artifactAttempt: artifact.attemptRoot, appAttempt: app.attemptRoot };
+}
+
+const exists = (path: string) =>
+  NodeFSP.lstat(path).then(
+    () => true,
+    () => false,
+  );
+
+const nativeTransaction = "1".repeat(64);
+const retiredPreparation = "2".repeat(64);
+const withdrawnPreparation = "3".repeat(64);
+const referenceBytes = (value: unknown) => JSON.stringify(value) + "\n";
+const referenceDigest = (value: unknown) =>
+  NodeCrypto.createHash("sha256").update(referenceBytes(value)).digest("hex");
+
+function sortedRecord(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedRecord);
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, item]) => [key, sortedRecord(item)]),
+    );
+  return value;
+}
+
+// Native helper preparation_claim/activate/preparation_command and server trialGate receipts.
+// No native process runs: only production reclaim consumes these retained records.
+function retainedReferences(root: string, phase: "resumed" | "rolled-back" = "resumed") {
+  const home = NodePath.dirname(NodePath.dirname(root));
+  const expected = {
+    protocol: 1,
+    owner: "desktop",
+    generation: "bootstrap",
+    transactionId: "bootstrap",
+    home,
+    databasePath: NodePath.join(home, "userdata", "statev2.sqlite"),
+    profile: NodePath.join(home, "profile"),
+    environmentId: "synthetic-environment",
+    appPath: "/synthetic/Jones Code.app",
+    executablePath: "/synthetic/Jones Code.app/Contents/MacOS/Jones Code",
+    version: "0.1.0",
+    sourceSha: "c".repeat(40),
+    sourceTree: "d".repeat(40),
+  };
+  const staged = { ...stageReference(current).app, startupGateProtocol: 1 };
+  const selectionPath = NodePath.join(root, "staging", `${"4".repeat(64)}.json`);
+  const claim = (transactionId: string) => ({
+    protocol: 1,
+    preparationClaimProtocol: 3,
+    transactionId,
+    stagedHandle: current,
+    selectionPath,
+    selectionSha256: "5".repeat(64),
+    home,
+    databasePath: expected.databasePath,
+    profile: expected.profile,
+    environmentId: expected.environmentId,
+  });
+  const intent = (transactionId: string) => ({
+    protocol: 1,
+    transactionId,
+    expected,
+    staged,
+    continuationReceipt: NodePath.join(root, "transactions", transactionId, "continuation.json"),
+    processes: [
+      { pid: 101, role: "main" },
+      { pid: 102, role: "backend" },
+    ],
+    listener: "http://127.0.0.1:7777",
+  });
+  const attempt = (transactionId: string) => ({
+    protocol: 1,
+    transactionId,
+    stagedHandle: current,
+    selectionPath,
+    selectionSha256: claim(transactionId).selectionSha256,
+    expected,
+  });
+  const request = (transactionId: string) => ({
+    protocol: 1,
+    transactionId,
+    stagedHandle: current,
+    claimSha256: referenceDigest(claim(transactionId)),
+    processes: [
+      { pid: 101, startSec: 123, startUsec: 456, executable: expected.executablePath },
+      { pid: 102, startSec: 124, startUsec: 456, executable: "/synthetic/server" },
+    ],
+  });
+  const tx = `transactions/${nativeTransaction}`;
+  const trial = {
+    protocol: 1,
+    startupGateProtocol: 1,
+    transactionId: nativeTransaction,
+    stagedHandle: current,
+    home,
+    databasePath: expected.databasePath,
+    profile: expected.profile,
+    environmentId: expected.environmentId,
+    version: staged.version,
+    sourceSha: staged.sourceSha,
+    sourceTree: staged.sourceTree,
+    listener: intent(nativeTransaction).listener,
+  };
+  const receipt = {
+    ...trial,
+    resumeHeld: true,
+    backendProcess: { pid: 103, identity: "synthetic process birth" },
+  };
+  const records: Record<string, unknown> = {
+    [`${tx}/prepare-intent.json`]: claim(nativeTransaction),
+    [`${tx}/prepare-request.json`]: request(nativeTransaction),
+    [`${tx}/prepare-dispatched.json`]: claim(nativeTransaction),
+    [`${tx}/continuation.json`]: { ...claim(nativeTransaction), prepared: true },
+    [`${tx}/activation-request.json`]: intent(nativeTransaction),
+    [`${tx}/intent.json`]: intent(nativeTransaction),
+    [`${tx}/journal.json`]: {
+      intent: intent(nativeTransaction),
+      phase,
+      incomingBundle: `/synthetic/Jones Code.app.jones-incoming-${nativeTransaction}`,
+      previousBundle: NodePath.join(
+        home,
+        "runtime",
+        "jones-rollbacks",
+        "bootstrap",
+        "Jones Code.app",
+      ),
+      pairedState: NodePath.join(root, tx, "previous-pair"),
+      recovery: { method: "copy", bytes: 64, startedAt: 1, completedAt: 2 },
+      storage: {
+        stateBytes: 64,
+        candidateBytes: 128,
+        requiredBytes: 268435648,
+        headroomBytesPerVolume: 268435456,
+        volumes: [
+          {
+            path: NodePath.join(root, tx),
+            device: "1",
+            requiredBytes: 268435648,
+            availableBytes: 536870912,
+          },
+        ],
+      },
+      recoveryReserves: [
+        {
+          path: NodePath.join(root, tx, "recovery-journal-reserve.bin"),
+          bytes: 4194304,
+          device: "1",
+          inode: "2",
+          purpose: "journal",
+        },
+        {
+          path: NodePath.join(root, tx, "recovery-reserve.bin"),
+          bytes: 264241152,
+          device: "1",
+          inode: "3",
+          purpose: "recovery",
+        },
+      ],
+      candidateWriter: {
+        pid: 104,
+        startSec: 125,
+        startUsec: 456,
+        executable: expected.executablePath,
+      },
+      backendWriter: { pid: 103, startSec: 126, startUsec: 456, executable: "/synthetic/server" },
+      trialReceipt: receipt,
+    },
+    [`${tx}/trial-descriptor.json`]: {
+      ...trial,
+      trialReceiptPath: NodePath.join(root, tx, "trial-receipt.json"),
+      commitGrantPath: NodePath.join(root, tx, "commit-grant.json"),
+    },
+    [`${tx}/trial-receipt.json`]: receipt,
+  };
+  if (phase === "resumed") {
+    records[`${tx}/commit-grant.json`] = { ...trial, generation: nativeTransaction };
+    records[`${tx}/resume-dispatched.json`] = receipt;
+  } else {
+    records[`${tx}/advanced-state-authority-guard.json`] = {
+      protocol: 1,
+      guard: { kind: "absent" },
+    };
+  }
+  const olderTransaction = "0".repeat(64);
+  const older = `transactions/${olderTransaction}`;
+  const olderJournal = { intent: intent(olderTransaction), phase: "rolled-back" };
+  const retirementPlan = {
+    protocol: 1,
+    transactionId: olderTransaction,
+    activeBinding: expected,
+    journalSha256: referenceDigest(olderJournal),
+    targets: [],
+  };
+  const retirementSha = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify(sortedRecord(retirementPlan)))
+    .digest("hex");
+  records[`${older}/intent.json`] = intent(olderTransaction);
+  records[`${older}/journal.json`] = olderJournal;
+  records[`${older}/retirement-intent.json`] = {
+    protocol: 1,
+    planSha256: retirementSha,
+    plan: retirementPlan,
+  };
+  records[`${older}/retirement-receipt.json`] = {
+    protocol: 1,
+    transactionId: olderTransaction,
+    planSha256: retirementSha,
+    status: "retired",
+  };
+  const attemptKey = NodeCrypto.createHash("sha256")
+    .update(`${selectionPath}\n${claim(nativeTransaction).selectionSha256}`)
+    .digest("hex");
+  records[`attempt-selections/${attemptKey}.json`] = attempt(nativeTransaction);
+  for (const transactionId of [retiredPreparation, withdrawnPreparation]) {
+    const retired = `retired-preparations/${transactionId}`;
+    const evidence = transactionId === retiredPreparation ? "backend-refused" : "withdrawn";
+    const preparation: Record<string, unknown> = {
+      "prepare-intent.json": claim(transactionId),
+      "prepare-request.json": request(transactionId),
+      "prepare-failure.json": { protocol: 1, reason: "Synthetic preparation refusal" },
+    };
+    if (evidence === "backend-refused")
+      preparation["prepare-refused.json"] = {
+        protocol: 1,
+        transactionId,
+        stagedHandle: current,
+        claimSha256: referenceDigest(claim(transactionId)),
+        reason: "Synthetic refusal",
+      };
+    else
+      Object.assign(preparation, {
+        "prepare-dispatched.json": claim(transactionId),
+        "continuation.json": { ...claim(transactionId), prepared: true },
+        "activation-request.json": intent(transactionId),
+        "preparation-withdrawal.json": {
+          protocol: 1,
+          withdrawalProtocol: 1,
+          transactionId,
+          claimSha256: referenceDigest(claim(transactionId)),
+          claim: claim(transactionId),
+          expected,
+          evidence: "withdrawal-protocol",
+        },
+      });
+    const plan = {
+      protocol: 1,
+      transactionId,
+      activeBinding: expected,
+      records: Object.fromEntries(
+        Object.entries(preparation).map(([name, value]) => [name, referenceDigest(value)]),
+      ),
+      attemptSelection: NodePath.join(root, "attempt-selections", `${attemptKey}.json`),
+      attemptSha256: referenceDigest(attempt(transactionId)),
+      retiredPath: NodePath.join(root, retired),
+    };
+    // retirement_digest uses sorted compact JSON; these synthetic fields are all ASCII.
+    const planSha256 = NodeCrypto.createHash("sha256")
+      .update(JSON.stringify(sortedRecord(plan)))
+      .digest("hex");
+    Object.assign(preparation, {
+      "attempt-selection.json": attempt(transactionId),
+      "preparation-retirement.json": { protocol: 1, planSha256, plan, evidence },
+      "preparation-retirement-receipt.json": {
+        protocol: 1,
+        transactionId,
+        planSha256,
+        status: "retired",
+        evidence,
+      },
+    });
+    for (const [name, value] of Object.entries(preparation)) records[`${retired}/${name}`] = value;
+  }
+  // stagedSelection.selectionPath hashes the full binding in this order.
+  const binding = {
+    baseDir: home,
+    dbPath: expected.databasePath,
+    environmentId: expected.environmentId,
+    activeVersion: "0.1.0-preview.20261026.1",
+    activeSourceSha: expected.sourceSha,
+  };
+  const serverKey = NodeCrypto.createHash("sha256").update(JSON.stringify(binding)).digest("hex");
+  records[`selections/${serverKey}.json`] = {
+    protocol: 1,
+    stagedHandle: "12345678-1234-4234-8234-123456789012",
+    binding,
+    receipt: {
+      protocol: 1,
+      repository: "Jones-Systems/Jones-Code",
+      channel: "jones-main",
+      platform: "darwin",
+      architecture: "arm64",
+      workflow: ".github/workflows/artifact-desktop-mac.yml",
+      version: "0.1.1-preview.20261026.2",
+      sourceSha: staged.sourceSha,
+      sourceTree: staged.sourceTree,
+      installedSourceSha: expected.sourceSha,
+      archiveSha256: "d".repeat(64),
+      payloadSha256: "e".repeat(64),
+      artifactDigest: `sha256:${"f".repeat(64)}`,
+      runId: 1,
+      runAttempt: 1,
+      artifactId: 1,
+    },
+  };
+  return records;
+}
+
+// Historical preparation writers b5e78ed / 1aeec841 and their missing-handle trial family.
+// expected describes the previous generation; only the new intent/stage/directory share T.
+function legacyCommittedReferences(root: string, variant: "unversioned" | "claim1" | "none") {
+  const home = NodePath.dirname(NodePath.dirname(root));
+  const tx = `transactions/${current}`;
+  const binding = {
+    protocol: 1,
+    transactionId: current,
+    home,
+    databasePath: NodePath.join(home, "userdata", "statev2.sqlite"),
+    profile: NodePath.join(home, "profile"),
+    environmentId: "synthetic-environment",
+  };
+  const expected = {
+    ...binding,
+    owner: "desktop",
+    generation: "bootstrap",
+    transactionId: "bootstrap",
+    appPath: "/synthetic/Jones Code.app",
+    executablePath: "/synthetic/Jones Code.app/Contents/MacOS/Jones Code",
+    version: "0.1.0",
+    sourceSha: "c".repeat(40),
+    sourceTree: "d".repeat(40),
+  };
+  const staged = { ...stageReference(current).app, startupGateProtocol: 1 };
+  const intent = {
+    protocol: 1,
+    transactionId: current,
+    expected,
+    staged,
+    continuationReceipt: NodePath.join(root, tx, "continuation.json"),
+    processes: [
+      { pid: 101, identity: "synthetic main birth" },
+      { pid: 102, identity: "synthetic backend birth" },
+    ],
+    listener: "http://127.0.0.1:7777",
+  };
+  const trial = {
+    ...binding,
+    startupGateProtocol: 1,
+    version: staged.version,
+    sourceSha: staged.sourceSha,
+    sourceTree: staged.sourceTree,
+    listener: intent.listener,
+  };
+  const receipt = {
+    ...trial,
+    resumeHeld: true,
+    backendProcess: { pid: 103, identity: "synthetic trial birth" },
+  };
+  const records: Record<string, unknown> = {
+    [`${tx}/intent.json`]: intent,
+    [`${tx}/journal.json`]: {
+      intent,
+      phase: "resumed",
+      incomingBundle: `/synthetic/Jones Code.app.jones-incoming-${current}`,
+      previousBundle: "/synthetic/Jones Code.app.jones-previous-bootstrap",
+      pairedState: NodePath.join(root, tx, "previous-pair"),
+      candidateWriter: { pid: 101, identity: "synthetic main birth" },
+      backendWriter: receipt.backendProcess,
+      trialReceipt: receipt,
+    },
+    [`${tx}/trial-descriptor.json`]: {
+      ...trial,
+      trialReceiptPath: NodePath.join(root, tx, "trial-receipt.json"),
+      commitGrantPath: NodePath.join(root, tx, "commit-grant.json"),
+    },
+    [`${tx}/commit-grant.json`]: { ...trial, generation: current },
+    [`${tx}/trial-receipt.json`]: receipt,
+    [`${tx}/resume-dispatched.json`]: receipt,
+  };
+  if (variant === "unversioned") {
+    records[`${tx}/prepare-intent.json`] = { ...binding, prepared: true };
+    records[`${tx}/continuation.json`] = { ...binding, prepared: true };
+  } else if (variant === "claim1") {
+    const claim = {
+      ...binding,
+      preparationClaimProtocol: 1,
+      selectionPath: NodePath.join(root, "staging", `${"4".repeat(64)}.json`),
+      selectionSha256: "5".repeat(64),
+    };
+    records[`${tx}/prepare-intent.json`] = claim;
+    records[`${tx}/prepare-dispatched.json`] = claim;
+    records[`${tx}/continuation.json`] = { ...claim, prepared: true };
+  }
+  return records;
+}
+
+async function writeReferences(root: string, records: Record<string, unknown>) {
+  for (const [path, value] of Object.entries(records)) {
+    const file = NodePath.join(root, path);
+    await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
+    await NodeFSP.writeFile(file, referenceBytes(value), { mode: 0o600 });
+  }
+}
+
+async function referenceSnapshot(root: string, records: Record<string, unknown>) {
+  return Object.fromEntries(
+    await Promise.all(
+      Object.keys(records).map(async (path) => [
+        path,
+        await NodeFSP.readFile(NodePath.join(root, path), "utf8"),
+      ]),
+    ),
+  ) as Record<string, string>;
+}
+
+async function expectHistoryUnchanged(root: string, bytes: Record<string, string>) {
+  for (const [path, raw] of Object.entries(bytes))
+    expect(await NodeFSP.readFile(NodePath.join(root, path), "utf8"), path).toBe(raw);
+}
+
+async function expectStageState(
+  root: string,
+  handle: string,
+  stage: Awaited<ReturnType<typeof completedStage>>,
+  present: boolean,
+) {
+  for (const path of [stage.artifactAttempt, stage.appAttempt])
+    expect(await exists(path), path).toBe(present);
+  for (const kind of ["artifacts", "apps"]) {
+    expect(await exists(NodePath.join(root, kind, "completed", `${handle}.json`))).toBe(present);
+    expect(await exists(NodePath.join(root, "stage-cleanup", `${kind}-${handle}.json`))).toBe(
+      false,
+    );
+  }
+}
+
+import { describe as d2 } from "vite-plus/test";
+import * as RealFS from "node:fs";
+const log = (line: string) => RealFS.appendFileSync("/tmp/claude-0/s/993544269527/scratchpad/reports/d/jobs.out", line + "\n");
+d2("leftover", () => {
+  it("an interrupted download holds removal of every other download", async () => {
+    const root = await updatesRoot();
+    const old = await completedStage(root, replaced);
+    // What a download leaves when the app quits, crashes or loses power: no completion record.
+    const cut = await createJonesStageAttempt(NodePath.join(root, "artifacts"), current);
+    await NodeFSP.writeFile(NodePath.join(cut.directory, "github-artifact.zip"), "partial");
+    for (let i = 0; i < 2; i++)
+      log(await reclaimJonesStagePayload(root, replaced).then((r) => JSON.stringify(r), (e) => "rejected: " + e.message));
+    log("old payload still on disk: " + (await exists(old.artifactAttempt)));
+    await NodeFSP.rm(cut.attemptRoot, { recursive: true });
+    log("without the leftover: " + JSON.stringify(await reclaimJonesStagePayload(root, replaced)));
+  });
+  it("an interrupted copy holds every later update", async () => {
+    const root = await updatesRoot();
+    const cut = await createJonesStageAttempt(NodePath.join(root, "apps"), current);
+    await NodeFSP.mkdir(NodePath.join(cut.directory, "mount"));
+    const next = { candidate: { platform: "darwin" }, payloadPath: NodePath.join(root, "fixture.dmg"), stagedHandle: "c".repeat(64) } as JonesStagedArtifact;
+    log("next update: " + (await stageJonesMacApp(next, NodePath.join(root, "apps"), "darwin").then(() => "ok", (e) => e.message + " <- " + (e.cause as Error)?.message)));
+  });
+});

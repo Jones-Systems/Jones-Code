@@ -1,0 +1,1018 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic helper filesystem fixture; no live native app is launched.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodeReadline from "node:readline";
+import * as NodePath from "node:path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+import { jonesNativeHelperSource as productionNativeHelperSource } from "./jonesNativeHelperSource.ts";
+import { hashMacApp } from "./jonesMacStaging.ts";
+
+// These fixtures model filesystem/state recovery. Native signature admission has its
+// own command-boundary tests in jonesSigningSource.test.ts.
+const jonesNativeHelperSource = productionNativeHelperSource.replace(
+  "\nparser = argparse.ArgumentParser()",
+  "\nverify_signing_transition = lambda expected, candidate: None\nverify_rollback_signature = lambda expected, retained: None\nparser = argparse.ArgumentParser()",
+);
+
+type ExecOptions = Omit<NodeChildProcess.ExecFileSyncOptionsWithStringEncoding, "input"> & {
+  readonly input?: string;
+};
+
+// Asynchronous equivalents of execFileSync/spawnSync, so independent fixtures can run their
+// Python processes concurrently. Same argv, stdin, encoding, timeout and buffer limits; a
+// failed command rejects with the exit status and captured output, as execFileSync throws.
+function spawnAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  { input, ...options }: ExecOptions,
+): Promise<{
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}> {
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.execFile(command, args, options, (error, stdout, stderr) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      resolve({
+        status: error ? (typeof code === "number" ? code : null) : 0,
+        signal: child.signalCode,
+        stdout: String(stdout),
+        stderr: String(stderr),
+        ...(error && typeof code !== "number" ? { error } : {}),
+      });
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input ?? "");
+  });
+}
+
+// Linux only. Each single-threaded interpreter compiles the common prefix once.
+// Only a fresh fork executes scenarios, so even monkey patches to stdlib modules,
+// process state and open SQLite handles die with the case. Keep standalone CLI
+// invocations (including syntax checks and interleaved processes) on execFile.
+const pythonWorker = String.raw`
+import json, os, select, signal, sys
+import argparse, fcntl, hashlib, pathlib, sqlite3, subprocess, time, uuid, shutil, stat, plistlib, struct
+
+definitions = json.loads(sys.stdin.readline())
+compiled = compile(definitions, '<jones-native-helper>', 'exec')
+
+def run(request):
+    out, err = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.dup2(out[1], 1)
+        os.dup2(err[1], 2)
+        with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
+        for fd in out + err: os.close(fd)
+        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
+        sys.argv = request['args']
+        filename = sys.argv[0]
+        if filename == '-':
+            filename = '<stdin>'
+            source = request['input']
+        else:
+            sys.path[0] = os.path.dirname(filename)
+            source = pathlib.Path(filename).read_text()
+        scope = {'__name__': '__main__', '__file__': filename}
+        if request['suffix'] or source.startswith(definitions):
+            exec(compiled, scope)
+            if not request['suffix']: source = source[len(definitions):]
+        exec(compile(source, filename, 'exec'), scope)
+        sys.exit(0)
+
+    os.close(out[1])
+    os.close(err[1])
+    streams = {out[0]: bytearray(), err[0]: bytearray()}
+    pending = list(streams)
+    while pending:
+        for fd in select.select(pending, [], [])[0]:
+            block = os.read(fd, 65536)
+            if not block:
+                pending.remove(fd)
+                os.close(fd)
+            else:
+                streams[fd].extend(block)
+                if len(streams[fd]) > request['maxBuffer']:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    raise RuntimeError('Python scenario exceeded maxBuffer')
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+
+for line in sys.stdin:
+    print(json.dumps(run(json.loads(line))), flush=True)
+`;
+
+const helperDefinitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0]!;
+function startWorker() {
+  const child = NodeChildProcess.spawn("python3", ["-c", pythonWorker], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  let failure: Error | undefined;
+  child.once("error", (error) => {
+    failure = error;
+  });
+  child.stdin.on("error", () => {});
+  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  child.stdin.write(JSON.stringify(helperDefinitions) + "\n");
+  shutdown.push(async () => {
+    child.stdin.end();
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
+  });
+  return async (
+    args: ReadonlyArray<string>,
+    { input, timeout, maxBuffer = 1024 * 1024 }: ExecOptions,
+  ) => {
+    const suffix = input?.startsWith(helperDefinitions) ?? false;
+    child.stdin.write(
+      JSON.stringify({
+        args,
+        input: suffix ? input?.slice(helperDefinitions.length) : input,
+        suffix,
+        timeout,
+        maxBuffer,
+      }) + "\n",
+    );
+    const line = await lines.next();
+    if (line.done) throw new Error("Python worker closed before returning a result");
+    const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
+    if (status !== 0)
+      throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
+    return stdout;
+  };
+}
+
+const shutdown: Array<() => Promise<void>> = [];
+afterAll(async () => {
+  await Promise.all(shutdown.map((close) => close()));
+});
+const idleWorkers: Array<ReturnType<typeof startWorker>> = [];
+
+async function execFileAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  options: ExecOptions,
+): Promise<string> {
+  if (
+    HostProcess.Platform.defaultValue() === "linux" &&
+    command === "python3" &&
+    (args[0] === "-" || args[0]?.endsWith(".py"))
+  ) {
+    const worker = idleWorkers.pop() ?? startWorker();
+    try {
+      return await worker(args, options);
+    } finally {
+      idleWorkers.push(worker);
+    }
+  }
+  const result = await spawnAsync(command, args, options);
+  if (result.status === 0 && !result.error) return result.stdout;
+  const error = Object.assign(
+    result.error ?? new Error(`Command failed: ${[command, ...args].join(" ")}\n${result.stderr}`),
+    result,
+  );
+  throw error;
+}
+
+function runPython(
+  source: string,
+  args: ReadonlyArray<string>,
+  options: ExecOptions,
+): Promise<string> {
+  return execFileAsync("python3", ["-", ...args], { ...options, input: source });
+}
+
+const fixtures = new Set<string>();
+async function cleanupFixture(root: string): Promise<void> {
+  await NodeFSP.rm(root, { recursive: true, force: true });
+  fixtures.delete(root);
+}
+// Every test removes its own fixture in a finally block. Concurrent tests share this module,
+// so the safety net for an interrupted test runs once the file's tests have all finished.
+afterAll(async () => {
+  for (const root of fixtures) await cleanupFixture(root);
+});
+
+async function fixture() {
+  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const directory = await NodeFSP.mkdtemp(NodePath.join(parent, "native-helper-"));
+  fixtures.add(directory);
+  return { directory, cleanup: () => cleanupFixture(directory) };
+}
+
+// Historical candidates have complete preparation and recovery records but no live
+// stage/attempt binding. Live activation history remains intact in every fixture.
+const historicalWarmFixture = String.raw`
+def historical_warm(identifier, prior, template, phase='rolled-back'):
+    directory = template.parent / identifier
+    selected = dict(staged, handle=identifier)
+    historical_claim = preparation_claim(prior, selected['handle'], identifier,
+        staging / ('historical-' + identifier + '.json'), '0' * 64)
+    historical_intent = dict(intent, transactionId=identifier, expected=prior, staged=selected,
+        continuationReceipt=str(directory / 'continuation.json'))
+    seed_record(directory / 'prepare-intent.json', historical_claim, True)
+    seed_record(directory / 'prepare-dispatched.json', historical_claim, True)
+    seed_record(directory / 'continuation.json', dict(historical_claim, prepared=True), True)
+    seed_record(directory / 'intent.json', historical_intent, True)
+    for name, marker, field in (('previous-pair', 'pair.json', 'expected'), ('advanced-state', 'retained.json', 'previous')):
+        if not (template / name).exists(): continue
+        shutil.copytree(template / name, directory / name)
+        value = read(directory / name / marker)
+        value[field] = prior
+        seed_record(directory / name / marker, value)
+    stable = pathlib.Path(prior['appPath'])
+    previous = stable.with_name(stable.name + '.jones-previous-' + prior['generation'])
+    if not previous.exists(): shutil.copytree(previous_app, previous)
+    seed_record(directory / 'journal.json', {'intent': historical_intent, 'phase': phase,
+        'pairedState': str(directory / 'previous-pair'), 'previousBundle': str(previous),
+        'incomingBundle': str(stable.with_name(stable.name + '.jones-incoming-' + identifier))}, True)
+    return directory
+`;
+
+const activationScenario = String.raw`
+root, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
+extended_migration = fault.startswith('extended-')
+fault = fault.removeprefix('extended-')
+def seed_record(path, value, exclusive=False):
+    # These isolated input records have no observer until synchronous setup ends.
+    # Restore real fsync before every tested transition and durability fault.
+    fsync = os.fsync
+    try:
+        os.fsync = lambda descriptor: None
+        durable(path, value, exclusive)
+    finally: os.fsync = fsync
+# Exercise the real allocation/release protocol with small fixture-only capacity.
+RECOVERY_HEADROOM = 16384
+home, profile = root / 'userdata', root / 'profile'
+home.mkdir(); profile.mkdir()
+database = home / 'state.sqlite'
+with sqlite3.connect(database) as db:
+    db.execute('CREATE TABLE identity (value TEXT)')
+    db.execute("INSERT INTO identity VALUES ('previous-state')")
+(home / 'settings.json').write_text('{"fixture":"previous-settings"}')
+(profile / 'opaque').write_text('same-host-profile')
+previous_app, candidate_app = root / 'Jones Code.app', root / 'candidate.app'
+signing_fault = fault == 'installed-signing-refused'
+bootstrap_digest_fault = fault in ('bootstrap-digest-unreadable', 'bootstrap-directory-unreadable')
+for app in (previous_app, candidate_app):
+    (app / 'Contents' / 'Resources').mkdir(parents=True)
+    (app / 'Contents' / 'MacOS').mkdir()
+    (app / 'Contents' / 'Resources' / 'app.asar').write_text('synthetic-asar')
+    (app / 'Contents' / 'MacOS' / 'Jones').write_text('previous-executable' if app == previous_app else 'candidate-executable')
+    if signing_fault or bootstrap_digest_fault:
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': PRODUCTION_BUNDLE_ID,
+            'CFBundleExecutable': 'Jones',
+            'CFBundleShortVersionString': 'same-preview-version',
+        }))
+if bootstrap_digest_fault:
+    metadata = json.dumps({'version': 'same-preview-version',
+        'jonesSource': {'repository': 'Jones-Systems/Jones-Code', 'sha': 'a' * 40, 'tree': 'b' * 40}}).encode()
+    header = json.dumps({'files': {'package.json': {'offset': '0', 'size': len(metadata)}}}).encode()
+    (previous_app / 'Contents/Resources/app.asar').write_bytes(
+        struct.pack('<IIII', 4, len(header) + 8, len(header) + 4, len(header)) + header + metadata)
+if fault == 'bootstrap-directory-unreadable':
+    unreadable_directory = previous_app / 'Contents/Resources/nested'
+    unreadable_directory.mkdir()
+    (unreadable_directory / 'payload').write_text('must be included in the bundle digest')
+expected = {'protocol': 1, 'owner': 'desktop', 'generation': 'previous', 'transactionId': 'bootstrap',
+    'home': str(root), 'databasePath': str(database), 'profile': str(profile), 'environmentId': 'same-environment',
+    'appPath': str(previous_app), 'executablePath': str(previous_app / 'Contents/MacOS/Jones'),
+    'version': 'same-preview-version', 'sourceSha': 'a' * 40, 'sourceTree': 'b' * 40, 'appDigest': app_digest(previous_app)}
+if signing_fault or bootstrap_digest_fault:
+    expected['bundleIdentifier'] = PRODUCTION_BUNDLE_ID
+if bootstrap_digest_fault: expected.pop('appDigest')
+manifest_path = root / 'runtime' / 'jones-active-install.json'
+rollback_root = manifest_path.parent / 'jones-rollbacks'
+runtime_previous = rollback_root / expected['generation'] / previous_app.name
+seed_record(manifest_path, expected, True)
+transaction_id = 'e' * 64
+tx = root / 'runtime' / 'jones-updates' / 'transactions' / transaction_id
+tx.mkdir(parents=True)
+payload = root / 'native.dmg'; payload.write_text('synthetic-qualified-dmg')
+(root / 'github-artifact.zip').write_text('synthetic-qualified-zip')
+candidate = {'repository': 'Jones-Systems/Jones-Code', 'source': 'c' * 40, 'tree': 'd' * 40,
+    'installedSource': expected['sourceSha'], 'artifactDigest': digest(root / 'github-artifact.zip')}
+staged = {'handle': 'f' * 64, 'receiptPath': str(root / 'mac-app-receipt.json'),
+    'appPath': str(candidate_app), 'executablePath': str(candidate_app / 'Contents/MacOS/Jones'),
+    'version': expected['version'], 'sourceSha': candidate['source'], 'sourceTree': candidate['tree'],
+    'appDigest': app_digest(candidate_app), 'asarDigest': digest(candidate_app / 'Contents/Resources/app.asar'),
+    'executableDigest': digest(candidate_app / 'Contents/MacOS/Jones'), 'startupGateProtocol': 1}
+if 'bundleIdentifier' in expected: staged['bundleIdentifier'] = expected['bundleIdentifier']
+if fault == 'candidate-gate-missing': staged.pop('startupGateProtocol')
+if fault == 'candidate-gate-wrong': staged['startupGateProtocol'] = 2
+if fault == 'candidate-gate-boolean': staged['startupGateProtocol'] = True
+seed_record(staged['receiptPath'], {'app': staged, 'candidate': candidate,
+    'artifact': {'candidate': candidate, 'payloadPath': str(payload), 'receipt': {'sha256': digest(payload)}}}, True)
+staging = manifest_path.parent / 'jones-updates' / 'staging'; staging.mkdir()
+selection_path = staging / (expected['sourceSha'] + '-' + 'e' * 64 + '.json')
+selection = {'schema': 1, 'source': 'jones-actions', 'home': expected['home'], 'profile': expected['profile'],
+             'currentVersion': expected['version'], 'installedSource': expected['sourceSha'], 'active': expected,
+             'artifactDirectory': str(root / 'artifact'), 'app': staged}
+seed_record(selection_path, selection, True)
+selection_digest = digest(selection_path)
+claim = preparation_claim(expected, staged['handle'], transaction_id, selection_path, selection_digest)
+attempt_key = hashlib.sha256((str(selection_path) + '\n' + selection_digest).encode()).hexdigest()
+attempt_path = manifest_path.parent / 'jones-updates' / 'attempt-selections' / (attempt_key + '.json')
+seed_record(attempt_path, {'protocol': 1, 'transactionId': transaction_id, 'stagedHandle': staged['handle'], 'selectionPath': str(selection_path), 'selectionSha256': selection_digest, 'expected': expected}, True)
+seed_record(tx / 'prepare-intent.json', claim, True)
+seed_record(tx / 'prepare-dispatched.json', claim, True)
+continuation = dict(claim, prepared=True)
+seed_record(tx / 'continuation.json', continuation, True)
+intent = {'protocol': 1, 'transactionId': transaction_id, 'expected': expected, 'staged': staged,
+    'continuationReceipt': str(tx / 'continuation.json'), 'processes': [{'pid': 123, 'identity': 'owned-native-process'}],
+    'listener': 'http://127.0.0.1:3777'}
+seed_record(tx / 'intent.json', intent, True)
+launch_services_available = lambda: True
+def launch_services(request): raise AssertionError('Unexpected real launch request')
+events = []
+authority_state = 'active'
+def persisted_transition(operation, guard=None):
+    request = {'operation': operation, 'directory': str(root / 'native-store-authority'), 'environmentId': expected['environmentId'], 'databasePath': str(database), 'guard': guard}
+    script = "import fs from 'node:fs'; const m=await import(process.argv[1]); const r=JSON.parse(fs.readFileSync(0,'utf8')); const v=r.operation==='initialize'?m.initializeNativeStoreAuthority(r.directory,r.environmentId):r.operation==='fence'?m.fenceNativeAuthorityRestore(r.directory,r.environmentId):m.advanceNativeAuthorityRestore(r.directory,r.environmentId,r.databasePath,r.guard); process.stdout.write(JSON.stringify(v));"
+    result = subprocess.run([sys.argv[3], '--input-type=module', '-e', script, sys.argv[4]], input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=True)
+    return json.loads(result.stdout)
+if fault == 'authority-advance-lost': persisted_transition('initialize')
+restore_guard = {'kind': 'fenced', 'environmentId': expected['environmentId'], 'authorityNamespace': 't3-native:11111111-1111-4111-8111-111111111111', 'storeGeneration': 3, 'transitionId': '22222222-2222-4222-8222-222222222222', 'recordSha256': 'a' * 64}
+def synthetic_transition(active, selected, operation, guard=None):
+    global authority_state
+    assert selected == staged
+    # The real home/profile exclusion transactions must remain held at BOTH boundaries.
+    for path, scope in native_writer_lease_paths(active):
+        probe = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1],timeout=0,isolation_level=None); c.execute('BEGIN EXCLUSIVE')"
+        result = subprocess.run([sys.executable, '-c', probe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        assert result.returncode != 0 and b'database is locked' in result.stderr, 'Native writer exclusion released before transition'
+    events.append('authority-' + operation)
+    if operation == 'fence':
+        assert events.count('authority-fence') == 1
+        authority_state = 'fenced'
+        if fault == 'authority-fence-lost': raise RuntimeError('Lost fence response')
+        if fault == 'authority-advance-lost': return persisted_transition('fence')
+        return {'kind': 'absent'} if fault == 'authority-absent' else restore_guard
+    assert events.count('authority-advance') == 1
+    assert read(tx / 'advanced-state-authority-guard.json')['guard'] == guard
+    assert (tx / 'advanced-state/retained.json').exists()
+    with sqlite3.connect(database) as db:
+        assert db.execute('SELECT value FROM identity').fetchone()[0] == 'previous-state'
+    if fault == 'authority-advance-failed': raise RuntimeError('Failed advance')
+    authority_state = 'active'
+    if fault == 'authority-advance-lost':
+        committed = persisted_transition('advance', guard)
+        assert committed['state'] == 'active' and committed['store_generation'] == guard['storeGeneration'] + 1 and committed['transition_id'] is None
+        raise RuntimeError('Lost committed advance response')
+    return {'protocol': 1, 'operation': 'advance', 'state': 'absent'} if guard == {'kind': 'absent'} else {'protocol': 1, 'operation': 'advance', 'state': 'advanced', 'authorityNamespace': guard['authorityNamespace'], 'storeGeneration': guard['storeGeneration'] + 1}
+native_authority_transition = synthetic_transition
+native_state_rename = os.rename
+def observed_state_rename(source, target):
+    if pathlib.Path(source) == database:
+        assert authority_state == 'fenced'
+        assert (tx / 'advanced-state-authority-guard.json').exists()
+        events.append('first-database-replacement')
+    return native_state_rename(source, target)
+os.rename = observed_state_rename
+native_storage_preflight = storage_preflight
+def synthetic_storage_preflight(active, candidate, transaction, clone_required=False):
+    events.append('storage-preflight')
+    if fault == 'storage-refused': raise RuntimeError('Insufficient recovery capacity.')
+    native_space = os.statvfs
+    os.statvfs = lambda path: type('Space', (), {'f_bavail': 1 << 50, 'f_frsize': 1})()
+    try: return native_storage_preflight(active, candidate, transaction, clone_required)
+    finally: os.statvfs = native_space
+storage_preflight = synthetic_storage_preflight
+if fault == 'reserve-denied':
+    def reserve_recovery_capacity(*args): raise OSError('Synthetic ENOSPC before shutdown')
+if fault == 'reserve-release-failed':
+    def release_recovery_reserve(*args): raise OSError('Synthetic uncertain reserve release')
+native_exclusion = acquire_writer_exclusion
+def synthetic_exclusion(active):
+    if fault == 'recovery-lease-busy' and 'candidate-launch' in events: raise RuntimeError('Synthetic competing writer')
+    connections = native_exclusion(active)
+    events.append('exclusive-writers')
+    return connections
+acquire_writer_exclusion = synthetic_exclusion
+native_capacity = recovery_capacity_before_restore
+def synthetic_capacity(active, pair):
+    events.append('recovery-capacity')
+    if fault != 'recovery-space-missing': return native_capacity(active, pair)
+    native_space = os.statvfs
+    os.statvfs = lambda path: type('Space', (), {'f_bavail': 0, 'f_frsize': 1})()
+    try: return native_capacity(active, pair)
+    finally: os.statvfs = native_space
+recovery_capacity_before_restore = synthetic_capacity
+if fault == 'stable-digest-changed':
+    (previous_app / 'Contents/MacOS/Jones').write_text('substituted-binary')
+if fault == 'bootstrap-digest-unreadable':
+    bundle_identity(expected)
+    native_digest = digest
+    def unreadable_executable(path):
+        if pathlib.Path(path) == previous_app / 'Contents/MacOS/Jones':
+            events.append('installed-digest-refused')
+            raise OSError('Synthetic installed executable read failure')
+        return native_digest(path)
+    digest = unreadable_executable
+if fault == 'bootstrap-directory-unreadable':
+    bundle_identity(expected)
+    def deny_listing(list_directory):
+        def list_readable_directory(path='.'):
+            if isinstance(path, (str, os.PathLike)) and pathlib.Path(path) == unreadable_directory:
+                events.append('installed-digest-refused')
+                raise PermissionError('Synthetic installed directory enumeration failure')
+            return list_directory(path)
+        return list_readable_directory
+    os.scandir = deny_listing(os.scandir)
+    os.listdir = deny_listing(os.listdir)
+if signing_fault:
+    from types import SimpleNamespace
+    native_run = subprocess.run
+    def signing_run(argv, **kwargs):
+        if argv[0] not in ('/usr/bin/codesign', '/usr/bin/xcrun', '/usr/sbin/spctl'):
+            return native_run(argv, **kwargs)
+        refusal = argv[0] == '/usr/bin/codesign' and argv[-1] == str(previous_app)
+        if refusal: events.append('installed-signature-refused')
+        return SimpleNamespace(returncode=int(refusal), stdout='', stderr='')
+    subprocess.run = signing_run
+if fault in ('bundle-denied', 'bundle-second-rename-denied', 'rollback-first-rename-denied', 'rollback-second-rename-denied'):
+    native_rename = os.rename
+    def denied_rename(source, target):
+        source = pathlib.Path(source)
+        if (fault == 'bundle-denied' and source == previous_app) or (fault == 'bundle-second-rename-denied' and '.jones-incoming-' in source.name):
+            raise PermissionError('App Management denied bundle replacement')
+        if 'candidate-launch' in events and ((fault == 'rollback-first-rename-denied' and source == previous_app) or (fault == 'rollback-second-rename-denied' and source == runtime_previous)):
+            raise PermissionError('App Management denied bundle rollback')
+        return native_rename(source, target)
+    os.rename = denied_rename
+native_stop = lambda proofs: events.append('stop:' + str(len(proofs)))
+def synthetic_stop(proofs):
+    native_stop(proofs)
+    if 'candidate-launch' in events:
+        assert (tx / 'recovery-reserve.bin').exists(), 'Bulk reserve released before candidate shutdown'
+    if fault == 'state-grew': (home / 'desktop-settings.json').write_bytes(bytes(RECOVERY_HEADROOM))
+    for proof in proofs:
+        if proof.get('pid') == 654: alive(proof)
+    if fault == 'binding-recovery-eperm' and 'candidate-launch' in events:
+        raise KernelProcessError('process-inspection-failed', 'proc_pidpath', 1)
+    if fault == 'candidate-stop' and proofs and proofs[0]['pid'] == 456:
+        raise RuntimeError('Writer quiescence could not be proved.')
+stop_exact = synthetic_stop
+prove_quiescence = lambda active: events.append('quiescence')
+if fault == 'old-quiescence':
+    def fail_quiescence(active): raise RuntimeError('Old native writers remain.')
+    prove_quiescence = fail_quiescence
+native_pair = pair_state
+def synthetic_pair(active, directory, clone_required=False):
+    events.append('pair')
+    if fault in ('snapshot-failed', 'snapshot-restart-refused'): raise RuntimeError('Profile snapshot did not complete.')
+    return native_pair(active, directory, clone_required)
+pair_state = synthetic_pair
+if fault.startswith('control-') or fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+    # Use one time domain across candidate launch, journal I/O and polling.
+    time.monotonic = lambda: 0
+def synthetic_launch(active, descriptor=None):
+    if descriptor is None:
+        events.append('restart-previous')
+        if fault in ('restart-refused', 'snapshot-restart-refused'): raise RuntimeError('Synthetic relaunch refusal')
+        if fault == 'relaunch-eperm': raise KernelProcessError('process-inspection-failed', 'proc_pidpath', 1)
+        return {'pid': 789, 'startSec': 102, 'startUsec': 0, 'executable': active['executablePath']}
+    events.append('candidate-launch')
+    assert (tx / 'previous-pair' / 'pair.json').exists()
+    with sqlite3.connect(database) as db: db.execute("UPDATE identity SET value='advanced-state'")
+    (home / 'settings.json').write_text('{"fixture":"candidate-settings"}')
+    (profile / 'opaque').write_text('advanced-profile')
+    if fault in ('retained-removed', 'retained-changed'):
+        retained = runtime_previous
+        if fault == 'retained-removed': shutil.rmtree(retained)
+        else: (retained / 'Contents/MacOS/Jones').write_text('substituted-binary')
+    if fault == 'untracked-launch': raise RuntimeError('Candidate identity was not captured.')
+    wanted = read(descriptor)
+    receipt = {key: wanted[key] for key in ('protocol', 'startupGateProtocol', 'transactionId', 'stagedHandle', 'home', 'databasePath', 'profile', 'environmentId', 'version', 'sourceSha', 'sourceTree', 'listener')}
+    receipt['resumeHeld'] = True
+    receipt['backendProcess'] = {'pid': 654, 'identity': 'tracked-native-backend'}
+    if fault == 'legacy-receipt':
+        for key in ('protocol', 'startupGateProtocol', 'sourceTree'): receipt.pop(key)
+    if fault == 'gate-mismatch': receipt['startupGateProtocol'] = 2
+    if fault == 'gate-boolean': receipt['startupGateProtocol'] = True
+    if fault == 'protocol-mismatch': receipt['protocol'] = 2
+    if fault == 'tree-mismatch': receipt['sourceTree'] = 'wrong-tree'
+    if fault == 'version-mismatch': receipt['version'] = 'wrong-version'
+    if fault == 'listener-mismatch': receipt['listener'] = 'http://127.0.0.1:4777'
+    if fault == 'invalid-backend': receipt['backendProcess'] = {'pid': True, 'identity': 'unqualified-process'}
+    if fault == 'kernel-receipt': receipt['backendProcess'] = {'pid': 654, 'startSec': 101, 'startUsec': 0, 'executable': '/synthetic/backend'}
+    if fault.startswith('missing-'): receipt.pop(fault.removeprefix('missing-'))
+    if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied', 'copy-removal-failed'): receipt['sourceSha'] = 'wrong-source'
+    if fault.startswith('authority-'): receipt['sourceSha'] = 'wrong-source'
+    if fault == 'resume-dispatched': durable(tx / 'resume-dispatched.json', {'uncertain': True}, True)
+    if fault.startswith('control-'):
+        clock = [0]
+        time.monotonic = lambda: clock[0]
+        def advance_control(delay):
+            assert 0 < delay <= 0.1
+            if fault == 'control-stop-unknown':
+                clock[0] = 1
+                durable(tx / 'trial-receipt.json', dict(receipt, startupGateProtocol=False), True)
+            elif fault == 'control-stop-waiting':
+                raise AssertionError('Accepted stop did not interrupt waiting')
+            else:
+                clock[0] += 1
+                if clock[0] == 2: durable(tx / 'trial-receipt.json', receipt, True)
+        time.sleep = advance_control
+        native_poll = MigrationTrial.poll
+        def inject(trial):
+            assert trial.initial == 1
+            action = 'extend' if fault == 'control-extend' else 'stop'
+            if fault == 'control-expire-validating':
+                clock[0] = 1
+            elif (clock[0] == 0 and fault in ('control-extend', 'control-stop-waiting', 'control-stop-unknown')) or fault == 'control-stop-validated':
+                import socket
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(1)
+                    client.connect(str(trial.path))
+                    request = dict(trial.binding, protocol=1, action=action, requestId='owner')
+                    if action == 'extend': request.update(seconds=2)
+                    else: request.update(confirm=True)
+                    client.sendall(json.dumps(request).encode() + b'\n')
+                    native_poll(trial)
+                    response = json.loads(client.recv(16384))
+                    assert response['result'] == 'accepted' and response['stopAccepted'] == (action == 'stop')
+                    events.append('accepted-' + action)
+                    if fault == 'control-stop-unknown': advance_control(0.1)
+            else: native_poll(trial)
+        MigrationTrial.poll = inject
+        if fault == 'control-expire-launching':
+            clock[0] = 1
+        if fault in ('control-stop-validated', 'control-expire-validating', 'control-expire-launching'):
+            durable(tx / 'trial-receipt.json', receipt, True)
+    elif fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+        elapsed = 0
+        def advance_trial(delay):
+            nonlocal elapsed
+            assert 0 < delay <= 1, 'A stopped candidate must be noticed promptly'
+            assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
+            elapsed += 60
+            if elapsed > (1800 if extended_migration else 900): raise AssertionError('Trial exceeded its startup budget')
+            if fault == 'slow-migration' and elapsed == (1200 if extended_migration else 720):
+                durable(tx / 'trial-receipt.json', receipt, True)
+        time.monotonic = lambda: elapsed
+        time.sleep = advance_trial
+    else:
+        durable(tx / 'trial-receipt.json', receipt, True)
+    return {'pid': 456, 'startSec': 100, 'startUsec': 0, 'executable': active['executablePath']}
+launch = synthetic_launch
+staged_copy_path = previous_app.with_name(previous_app.name + '.jones-incoming-' + transaction_id)
+if fault == 'copy-occupied':
+    staged_copy_path.mkdir()
+    (staged_copy_path / 'keep').write_text('not-this-update')
+if fault == 'copy-partial':
+    native_clone = clone_tree
+    def partial_clone(source, destination, *args, **kwargs):
+        if pathlib.Path(destination) != staged_copy_path: return native_clone(source, destination, *args, **kwargs)
+        (staged_copy_path / 'Contents').mkdir(parents=True)
+        (staged_copy_path / 'Contents/partial').write_text('partial')
+        events.append('copy-stopped')
+        raise OSError('Synthetic copy failure')
+    clone_tree = partial_clone
+if fault == 'copy-removal-failed':
+    native_removal = remove_retention_tree
+    def refused_removal(path, *args, **kwargs):
+        if path != staged_copy_path: return native_removal(path, *args, **kwargs)
+        assert read(tx / 'journal.json')['phase'] == 'rolled-back'
+        events.append('copy-removal-refused')
+        raise PermissionError('Synthetic removal refusal')
+    remove_retention_tree = refused_removal
+def synthetic_identity(pid, deadline=None):
+    events.append('identity:' + str(pid))
+    if pid == 654:
+        if fault == 'dead-backend': return None
+        if fault == 'changed-backend': return 'reused-backend-pid'
+        return 'tracked-native-backend'
+    if pid == 456: return 'tracked-native-app'
+    return None
+process_identity = synthetic_identity
+process_start = lambda pid, deadline=None: ('S', '')
+def synthetic_kernel_sample(pid):
+    events.append('identity:' + str(pid))
+    if pid == 654:
+        if fault == 'dead-backend': raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
+        if fault in ('binding-eperm', 'binding-recovery-eperm'): raise KernelProcessError('process-inspection-failed', 'proc_pidinfo', 1)
+        start = int(time.time()) + 100 if fault == 'changed-backend' else (99 if fault == 'backend-before-candidate' else 101)
+        return {'pid': pid, 'startSec': start, 'startUsec': 0, 'executable': '/synthetic/backend'}, 999 if fault == 'backend-parent' else 456
+    if pid == 456 and (fault == 'candidate-gone' or (fault == 'trial-exit' and time.monotonic() >= 120)):
+        raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
+    return {'pid': pid, 'startSec': 100, 'startUsec': 0, 'executable': expected['executablePath']}, 1
+kernel_process_sample = synthetic_kernel_sample
+kernel_process_identity = lambda pid: synthetic_kernel_sample(pid)[0]
+native_durable = durable
+syncing_marker = None
+def synthetic_durable(destination, value, exclusive=False):
+    global syncing_marker
+    destination = pathlib.Path(destination)
+    if fault == 'resume-grant' and destination.name == 'commit-grant.json': raise RuntimeError('Dispatch outcome uncertain.')
+    if destination == manifest_path and value['sourceSha'] == staged['sourceSha']:
+        assert events[-1] == 'identity:654'
+        events.append('manifest-commit')
+    try:
+        syncing_marker = destination.name
+        native_durable(destination, value, exclusive)
+    finally: syncing_marker = None
+    if fault == 'commit-uncertain' and destination == manifest_path and value['sourceSha'] == staged['sourceSha']:
+        raise RuntimeError('Commit readback interrupted.')
+durable = synthetic_durable
+native_fsync = os.fsync
+def failing_fsync(fd):
+    if stat.S_ISDIR(os.fstat(fd).st_mode) and ((fault == 'authority-guard-sync' and syncing_marker == 'advanced-state-authority-guard.json') or (fault == 'authority-retention-sync' and syncing_marker == 'retained.json')):
+        raise OSError('Synthetic directory fsync failure')
+    return native_fsync(fd)
+os.fsync = failing_fsync
+if fault in ('interrupted-trial', 'interrupted-rollback', 'interrupted-resume'):
+    phase = {'interrupted-trial': 'trial', 'interrupted-rollback': 'rollback-intent', 'interrupted-resume': 'resume-intent'}[fault]
+    durable(tx / 'journal.json', {'intent': intent, 'phase': phase}, True)
+if fault in ('stale-home', 'candidate-gate-missing', 'candidate-gate-wrong', 'candidate-gate-boolean'):
+    if fault == 'stale-home':
+        changed = dict(expected, home='wrong-home')
+        durable(manifest_path, changed)
+    try: activate(tx / 'intent.json')
+    except RuntimeError: pass
+    else: raise RuntimeError('Unqualified candidate or home was accepted.')
+    assert events == []
+    assert not (tx / 'previous-pair').exists()
+    assert not (tx / 'trial-descriptor.json').exists()
+    assert not (tx / 'commit-grant.json').exists()
+    if fault != 'stale-home': assert read(manifest_path) == expected
+    print(json.dumps({'phase': 'refused', 'events': events}))
+else:
+    if extended_migration or fault.startswith('control-'):
+        from types import SimpleNamespace
+        sys.argv = ['helper', '--manifest', str(manifest_path), '--activate', str(tx / 'intent.json')]
+        sys.argv += ['--extended-migration'] if extended_migration else ['--migration-seconds', '1']
+        # Only the CLI sees Darwin and a stable bundle. State recovery uses the real fixture platform.
+        cli = dict(globals(), sys=SimpleNamespace(platform='darwin'), bundle_identity=lambda active: None)
+        exec(${JSON.stringify(jonesNativeHelperSource.slice(jonesNativeHelperSource.indexOf("\nparser = argparse.ArgumentParser()")))}, cli)
+    else:
+        activate(tx / 'intent.json')
+    journal = read(tx / 'journal.json')
+    with sqlite3.connect(database) as db: state = db.execute('SELECT value FROM identity').fetchone()[0]
+    if fault in ('retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'):
+        assert state == 'advanced-state'
+        assert (tx / 'previous-pair' / 'pair.json').exists()
+        assert 'authority-fence' not in events
+        assert 'restart-previous' not in events
+        if fault == 'rollback-second-rename-denied':
+            assert not previous_app.exists()
+            incoming = previous_app.with_name(previous_app.name + '.jones-incoming-' + transaction_id)
+            assert app_digest(incoming) == staged['appDigest']
+        else:
+            assert app_digest(previous_app) == staged['appDigest']
+    if signing_fault: assert app_digest(staged_copy_path) == staged['appDigest'], 'A blocked update lost its staged copy'
+    if fault == 'stable-digest-changed' or bootstrap_digest_fault or signing_fault:
+        assert 'restart-previous' not in events
+        assert 'candidate-launch' not in events
+        assert state == 'previous-state'
+        assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
+        assert 'authority-fence' not in events
+        assert (tx / 'recovery-reserve.bin').exists()
+        assert (tx / 'previous-pair/pair.json').exists() == signing_fault
+        if bootstrap_digest_fault: assert 'installed-digest-refused' in events
+        if signing_fault: assert 'installed-signature-refused' in events
+    if fault in ('storage-refused', 'reserve-denied'):
+        assert events == ['storage-preflight', 'identity:123', 'restart-previous']
+        assert state == 'previous-state'
+        assert read(manifest_path) == expected
+        assert not (tx / 'previous-pair').exists()
+        assert not (tx / 'trial-descriptor.json').exists()
+        assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
+    if fault in ('trial-timeout', 'trial-exit'):
+        assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
+        if fault == 'trial-exit':
+            assert time.monotonic() == 120 and 'Candidate app stopped' in journal['message']
+        else:
+            assert time.monotonic() == (1800 if extended_migration else 900) and 'Candidate did not prove native readiness' in journal['message']
+    if fault.startswith('control-'):
+        if fault == 'control-extend':
+            assert 'accepted-extend' in events and time.monotonic() == 2
+        else:
+            assert read(manifest_path) == expected and 'manifest-commit' not in events
+            assert not (tx / 'commit-grant.json').exists()
+            if fault in ('control-expire-validating', 'control-expire-launching'):
+                assert 'Candidate did not prove native readiness' in journal['message']
+            else:
+                assert 'accepted-stop' in events
+                if fault != 'control-stop-unknown': assert 'Owner requested migration stop' in journal['message']
+            if fault in ('control-stop-validated', 'control-expire-validating', 'control-expire-launching'):
+                assert 'stop:2' in events and journal['backendWriter']['pid'] == 654
+            if fault == 'control-stop-unknown': assert 'authority-fence' not in events and 'backendWriter' not in journal
+    if fault in ('success', 'slow-migration', 'control-extend'):
+        activate(tx / 'intent.json')
+        assert events.count('candidate-launch') == 1
+        descriptor = read(tx / 'trial-descriptor.json')
+        grant = read(tx / 'commit-grant.json')
+        fields = ('protocol', 'startupGateProtocol', 'transactionId', 'stagedHandle', 'home', 'databasePath', 'profile', 'environmentId', 'version', 'sourceSha', 'sourceTree', 'listener')
+        assert descriptor['startupGateProtocol'] == 1
+        assert grant == dict(generation=descriptor['transactionId'], **{key: descriptor[key] for key in fields})
+        assert read(manifest_path)['sourceSha'] == staged['sourceSha']
+        assert read(manifest_path)['appPath'] == expected['appPath']
+        assert pathlib.Path(read(manifest_path)['executablePath']).read_text() == 'candidate-executable'
+        assert journal['previousBundle'] == str(runtime_previous)
+        assert runtime_previous.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
+        assert stat.S_IMODE(rollback_root.stat().st_mode) == stat.S_IMODE(runtime_previous.parent.stat().st_mode) == 0o700
+        marker = rollback_root / '.metadata_never_index'
+        assert marker.is_file() and not marker.is_symlink() and marker.read_bytes() == b''
+        assert not os.path.lexists(previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation']))
+        assert not os.path.lexists(journal['incomingBundle'])
+        assert journal['recoveryReserves']
+        assert all(not pathlib.Path(reserve['path']).exists() for reserve in journal['recoveryReserves']), 'Successful activation retained recovery reserves'
+    if fault.startswith('missing-') or fault in ('legacy-receipt', 'gate-mismatch', 'gate-boolean', 'protocol-mismatch', 'tree-mismatch', 'version-mismatch', 'listener-mismatch', 'invalid-backend', 'dead-backend', 'changed-backend'):
+        assert read(manifest_path) == expected
+        assert not (tx / 'commit-grant.json').exists()
+        assert 'manifest-commit' not in events
+    if fault in ('dead-backend', 'changed-backend'):
+        assert 'stop:1' in events
+        assert 'stop:2' not in events
+        assert events.count('quiescence') >= 3
+    if fault in ('invalid-backend', 'missing-backendProcess'):
+        assert 'identity:654' not in events
+        assert 'identity:True' not in events
+        assert 'stop:2' not in events
+    if journal['phase'] == 'rolled-back':
+        # A later approved cleanup may remove exactly the database files this rollback left behind.
+        left = set_aside(tx, expected)
+        assert {key: value for key, value in journal.items() if key == 'setAside'} == left, (journal, left)
+        if (tx / 'advanced-state').exists(): assert left['setAside']['directory'] == 'advanced-state' and left['setAside']['files'][0]['name'] == 'state.sqlite'
+        assert state == 'previous-state'
+        assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
+        assert (profile / 'opaque').read_text() == ('advanced-profile' if 'candidate-launch' in events else 'same-host-profile')
+        assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
+        assert not os.path.lexists(runtime_previous.parent)
+        # A settled rollback leaves no second app beside the installed one, except what it did not make or could not remove.
+        if fault == 'copy-occupied': assert (staged_copy_path / 'keep').read_text() == 'not-this-update'
+        elif fault == 'copy-removal-failed': assert app_digest(staged_copy_path) == staged['appDigest'] and events.count('copy-removal-refused') == 1
+        else: assert not os.path.lexists(staged_copy_path), 'A settled rollback left its staged copy beside the app'
+        if fault in ('copy-partial', 'copy-occupied'): assert events[-1] == 'restart-previous' and 'candidate-launch' not in events
+        if fault == 'copy-partial': assert 'copy-stopped' in events
+        if fault == 'copy-removal-failed': assert events[-1] == 'restart-previous' and 'relaunch' not in journal
+        if 'preEffect' not in journal and fault not in ('snapshot-failed', 'snapshot-restart-refused', 'state-grew'):
+            with sqlite3.connect(tx / 'advanced-state' / 'state.sqlite') as db:
+                assert db.execute('SELECT value FROM identity').fetchone()[0] == ('previous-state' if fault.startswith('bundle-') else 'advanced-state')
+        else:
+            assert 'candidate-launch' not in events
+    if fault in ('restart-refused', 'snapshot-restart-refused'):
+        assert journal['phase'] == 'rolled-back', journal
+        assert events.count('restart-previous') == 1
+        assert journal['relaunch'] == 'failed'
+        assert ('Jones Code was not reopened automatically: Native reopen could not be proved.' if 'preEffect' in journal else 'Jones Code was not reopened automatically: Synthetic relaunch refusal') in journal['message']
+    if journal['phase'] == 'blocked' and 'candidate-launch' in events:
+        assert state == ('previous-state' if fault in ('authority-retention-sync', 'authority-advance-failed', 'authority-advance-lost') else 'advanced-state')
+        assert (tx / 'previous-pair' / 'state.sqlite').exists() == (fault not in ('authority-retention-sync', 'authority-advance-failed', 'authority-advance-lost'))
+        assert 'restart-previous' not in events
+        if fault != 'recovery-space-missing' and not fault.startswith('authority-'): assert (tx / 'recovery-reserve.bin').exists()
+    if fault == 'recovery-space-missing':
+        assert not (tx / 'advanced-state').exists()
+        assert 'available 0 bytes' in journal['message'] and 'needed ' in journal['message']
+        assert events[-1] == 'recovery-capacity'
+        assert events.index('stop:1', events.index('candidate-launch') + 1) > events.index('candidate-launch')
+        assert events[-2] == 'exclusive-writers'
+    if fault.startswith('authority-'):
+        assert events.count('authority-fence') == 1
+        if fault in ('authority-fence-lost', 'authority-guard-sync'):
+            assert 'first-database-replacement' not in events
+            assert 'authority-advance' not in events
+        elif fault == 'authority-retention-sync': assert 'authority-advance' not in events
+        else:
+            assert events.index('authority-fence') < events.index('first-database-replacement') < events.index('authority-advance')
+            assert events.count('authority-advance') == 1
+        if journal['phase'] == 'blocked':
+            assert 'restart-previous' not in events
+            assert authority_state == ('active' if fault == 'authority-advance-lost' else 'fenced')
+        else: assert events.index('authority-advance') < events.index('restart-previous')
+    if journal['phase'] == 'rolled-back': assert not (tx / 'recovery-reserve.bin').exists()
+    print(json.dumps({'phase': journal['phase'], 'events': events, 'state': state}))
+`;
+
+const manualInstallSetup = String.raw`
+manual_fault = sys.argv[3]
+launch_services_available = lambda: manual_fault != 'launch-unavailable'
+# Synthetic captured PIDs are not live kernel processes; process preflight has its own tests.
+manual_process_preflight = lambda expected, proofs: None
+# A completed old transaction remains historical; manual adoption creates no warm transaction.
+durable(tx / 'journal.json', {'intent': intent, 'phase': 'resumed'}, True)
+installed = dict(expected, version='old-13', sourceSha='3' * 40, sourceTree='4' * 40,
+                 bundleIdentifier='com.jones.code')
+candidate = dict(staged, version='new-16', bundleIdentifier='com.jones.code')
+for value in (installed, candidate):
+    app = pathlib.Path(value['appPath'])
+    with open(app / 'Contents/Info.plist', 'wb') as stream:
+        plistlib.dump({'CFBundleIdentifier': value['bundleIdentifier'], 'CFBundleExecutable': 'Jones',
+                      'CFBundleShortVersionString': value['version']}, stream)
+    payload = json.dumps({'version': value['version'], 'jonesSource': {
+        'repository': 'Jones-Systems/Jones-Code', 'sha': value['sourceSha'], 'tree': value['sourceTree']}}).encode()
+    header = json.dumps({'files': {'package.json': {'offset': '0', 'size': len(payload)}}}).encode()
+    (app / 'Contents/Resources/app.asar').write_bytes(
+        struct.pack('<IIII', 4, len(header) + 8, len(header) + 4, len(header)) + header + payload)
+    value['appDigest'] = app_digest(app)
+plan = {'protocol': 1, 'restart': 'ordinary', 'expectedManifestSha256': digest(manifest_path),
+        'installed': installed, 'candidate': candidate,
+        'artifact': {'path': str(root / 'native.dmg'), 'sha256': digest(root / 'native.dmg')},
+        'processes': [{'pid': 123, 'identity': 'captured-old-process'}]}
+plan_path = root / 'manual-plan.json'
+`;
+
+const cloneRequiredManualScenario = String.raw`
+import ctypes, errno
+from types import SimpleNamespace
+for suffix in ('-wal', '-shm'): pathlib.Path(str(database) + suffix).write_bytes(('previous' + suffix).encode())
+originals = {path.name: path.read_bytes() for path in [database, pathlib.Path(str(database) + '-wal'), pathlib.Path(str(database) + '-shm'), home / 'settings.json']}
+plan['stateRecovery'] = 'clone-required'
+clone_required = manual_fault != 'plan-only'
+if manual_fault == 'flag-only': del plan['stateRecovery']
+if manual_fault == 'unknown-policy': plan['stateRecovery'] = 'copy-allowed'
+durable(plan_path, plan, True)
+plan_hash = digest(plan_path)
+original_manifest = manifest_path.read_bytes()
+events, clone_calls = [], []
+process_identity = lambda pid: None
+stop_exact = lambda proofs: events.append('stopped')
+prove_quiescence = lambda active: events.append('quiescent')
+native_run, native_copy2 = subprocess.run, shutil.copy2
+def no_fallback_run(command, *args, **kwargs):
+    assert command[:3] != ['/bin/cp', '-c', '-p'], 'Strict recovery used cp fallback'
+    return native_run(command, *args, **kwargs)
+def no_recovery_copy(source, target, *args, **kwargs):
+    assert 'previous-pair' not in pathlib.Path(target).parts, 'Strict recovery copied a file'
+    return native_copy2(source, target, *args, **kwargs)
+subprocess.run, shutil.copy2 = no_fallback_run, no_recovery_copy
+failures = {'enotsup': ('state.sqlite', errno.ENOTSUP), 'exdev': ('state.sqlite-wal', errno.EXDEV),
+            'enospc-shm': ('state.sqlite-shm', errno.ENOSPC), 'enospc-settings': ('settings.json', errno.ENOSPC)}
+def fake_clonefile(source, target, flags):
+    source, target = pathlib.Path(os.fsdecode(source)), pathlib.Path(os.fsdecode(target))
+    assert flags == 1
+    clone_calls.append(source.name)
+    if manual_fault in failures and source.name == failures[manual_fault][0]:
+        ctypes.set_errno(failures[manual_fault][1])
+        return -1
+    shutil.copyfile(source, target)
+    return 0
+darwin_clonefile = lambda: fake_clonefile
+if manual_fault == 'clonefile-unavailable':
+    def darwin_clonefile(): raise AttributeError('Synthetic absent clonefile')
+if manual_fault == 'cross-volume':
+    native_stat = pathlib.Path.stat
+    def cross_volume_stat(path, *args, **kwargs):
+        info = native_stat(path, *args, **kwargs)
+        if path == home:
+            values = list(info); values[2] += 1
+            return os.stat_result(values)
+        return info
+    pathlib.Path.stat = cross_volume_stat
+budget = RECOVERY_HEADROOM + tree_storage_size(candidate['appPath'])
+os.statvfs = lambda path: SimpleNamespace(f_bavail=budget - (1 if manual_fault == 'low-space' else 0), f_frsize=1)
+if manual_fault == 'success':
+    try: storage_preflight(expected, candidate, tx)
+    except RuntimeError: pass
+    else: raise AssertionError('Default recovery omitted its full-copy budget')
+native_reserve = reserve_recovery_capacity
+def observed_reserve(active, transaction, storage):
+    if manual_fault == 'reserve-denied': raise OSError(errno.ENOSPC, 'Synthetic reserve refused')
+    reserves = native_reserve(active, transaction, storage)
+    events.append('reserved')
+    return reserves
+reserve_recovery_capacity = observed_reserve
+native_release = release_recovery_reserve
+def observed_release(reserves, purpose=None):
+    if purpose is None and manual_fault in ('cleanup-held', 'cleanup-record-failed'):
+        raise OSError('Synthetic cleanup held')
+    return native_release(reserves, purpose)
+release_recovery_reserve = observed_release
+native_durable = durable
+def cleanup_record_failure(path, value, exclusive=False):
+    if manual_fault == 'cleanup-record-failed' and pathlib.Path(path).name == 'receipt.json' and value.get('recoveryReserveCleanup') == 'held':
+        raise OSError('Synthetic cleanup evidence write failed')
+    return native_durable(path, value, exclusive)
+durable = cleanup_record_failure
+manual_root = manifest_path.parent / 'jones-manual-installs'
+def manual_launch(active, descriptor=None):
+    receipt = read(next(manual_root.glob('*/receipt.json')))
+    assert receipt['phase'] == 'launch-intent'
+    assert all(pathlib.Path(reserve['path']).exists() for reserve in receipt['recoveryReserves'])
+    assert read(manifest_path) == receipt['nextActive'] == active
+    pair = pathlib.Path(receipt['pairedState'])
+    assert read(pair / 'pair.json')['recovery']['method'] == 'clone'
+    assert receipt['recovery']['method'] == 'clone'
+    for name, content in originals.items(): assert (pair / name).read_bytes() == content
+    events.append('launched')
+    if manual_fault == 'launch-unknown': raise RuntimeError('Synthetic unknown launch effect')
+    return {'pid': 456, 'startSec': 100, 'startUsec': 0, 'executable': active['executablePath']}
+launch = manual_launch
+refused = ('flag-only', 'plan-only', 'unknown-policy', 'clonefile-unavailable', 'cross-volume')
+if manual_fault in refused:
+    for apply in (False, True):
+        try: manual_install(plan_path, plan_hash, apply=apply, clone_required=clone_required)
+        except RuntimeError: pass
+        else: raise AssertionError('Strict recovery policy or capability was ignored')
+    assert events == [] and clone_calls == [] and not manual_root.exists()
+    assert manifest_path.read_bytes() == original_manifest
+    assert (previous_app / 'Contents/MacOS/Jones').read_text() == 'previous-executable'
+else:
+    inspected = manual_install(plan_path, plan_hash, clone_required=True)
+    assert inspected['status'] == 'ready' and inspected['stateRecovery'] == 'clone-required'
+    assert not manual_root.exists() and not events
+    try: result = manual_install(plan_path, plan_hash, apply=True, clone_required=True)
+    except (RuntimeError, OSError) as error:
+        assert manual_fault in failures or manual_fault in ('reserve-denied', 'low-space', 'launch-unknown'), str(error)
+        if manual_fault in failures: assert error.errno == failures[manual_fault][1]
+    else:
+        assert manual_fault in ('success', 'cleanup-held', 'cleanup-record-failed')
+        assert result['status'] == 'launched' and result['stateRecovery'] == 'clone-required'
+    receipt_path = next(manual_root.glob('*/receipt.json'))
+    receipt = read(receipt_path)
+    directory = receipt_path.parent
+    assert receipt['stateRecovery'] == 'clone-required'
+    if manual_fault != 'low-space':
+        assert receipt['storage']['requiredBytes'] == budget
+        assert receipt['storage']['stateBytes'] == sum(map(len, originals.values()))
+        assert receipt['storage']['stateRecovery'] == 'clone-required'
+    if manual_fault in failures or manual_fault in ('reserve-denied', 'low-space'):
+        assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'preparing'
+        assert not (directory / 'previous-pair' / 'pair.json').exists()
+        assert not list(root.glob('Jones Code.app.jones-*')) and not runtime_previous.exists()
+        assert manifest_path.read_bytes() == original_manifest
+        assert (previous_app / 'Contents/MacOS/Jones').read_text() == 'previous-executable'
+        if manual_fault in failures:
+            assert events == ['reserved', 'stopped', 'quiescent', 'quiescent']
+            assert not (directory / 'previous-pair' / failures[manual_fault][0]).exists()
+            assert not (directory / 'recovery-journal-reserve.bin').exists()
+            for reserve in receipt['recoveryReserves']:
+                if reserve['purpose'] == 'recovery':
+                    info = pathlib.Path(reserve['path']).stat()
+                    assert (str(info.st_dev), str(info.st_ino), info.st_size) == (reserve['device'], reserve['inode'], reserve['bytes'])
+        else:
+            assert events == [] and clone_calls == []
+            assert not list(directory.glob('*reserve.bin'))
+    else:
+        assert events.index('reserved') < events.index('stopped') < events.index('quiescent') < events.index('launched')
+        assert clone_calls == list(originals)
+        assert read(manifest_path) == receipt['nextActive']
+        assert (directory / 'previous-pair' / 'pair.json').exists()
+        if manual_fault == 'launch-unknown':
+            assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'launch-intent'
+            assert not (directory / 'recovery-journal-reserve.bin').exists()
+            assert (directory / 'recovery-reserve.bin').exists()
+        else:
+            assert receipt['phase'] == 'launched'
+            if manual_fault == 'success': assert not list(directory.glob('*reserve.bin'))
+            else:
+                assert (directory / 'recovery-reserve.bin').exists()
+                assert (receipt.get('recoveryReserveCleanup') == 'held') == (manual_fault == 'cleanup-held')
+    previous_events = list(events)
+    try: manual_install(plan_path, plan_hash, apply=True, clone_required=True)
+    except RuntimeError: pass
+    else: raise AssertionError('The same manual operation replayed')
+    assert events == previous_events
+print(json.dumps({'case': manual_fault, 'passed': True}))
+`;
+
+describe("bench", () => {
+  it.each([5, 20, 60, 120])("inspect cost with %i chained successful updates", async (count) => {
+    const f = await fixture();
+    try {
+      const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
+      const runtime = activationScenario.split("\nif fault in ('interrupted-trial'")[0];
+      const scenario = String.raw`
+${historicalWarmFixture}
+count = ${count}
+with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_lock:
+    retention_lock.write('jones-activation-lock-v1\n'); retention_lock.flush()
+    fcntl.flock(retention_lock, fcntl.LOCK_EX)
+    retention_exclusion_held = True
+    retention_exclusion_descriptor = retention_lock.fileno()
+    activate(tx / 'intent.json')
+    active = read(manifest_path)
+    first = tx
+    chain = []
+    for index in range(count):
+        identifier = hashlib.sha256(str(index).encode()).hexdigest()
+        next_tx = historical_warm(identifier, active, first, phase='resumed')
+        active = dict(active, generation=identifier, transactionId=identifier)
+        chain.append(identifier)
+    manifest_path.write_text(json.dumps(active))
+    results = []
+    for identifier in [transaction_id, *chain[:-1]][:12]:
+        started = time.perf_counter()
+        result = retirement_command('inspect-retirement', active, identifier)
+        results.append((time.perf_counter() - started, result['status'], result.get('reason')))
+    print(json.dumps({'count': count, 'answers': sorted(set((r[1], r[2]) for r in results)), 'medianMs': round(sorted(r[0] for r in results)[len(results)//2] * 1000, 1)}))
+    retention_exclusion_held = False
+`;
+      const out = await runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, "success"], { encoding: "utf8", timeout: 100000, maxBuffer: 1024 * 1024 });
+      await NodeFSP.appendFile('/tmp/claude-0/s/993544269527/scratchpad/reports/d/bench.out', out);
+    } finally {
+      await f.cleanup();
+    }
+  }, 120000);
+});

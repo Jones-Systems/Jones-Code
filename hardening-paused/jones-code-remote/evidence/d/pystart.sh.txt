@@ -1,0 +1,13 @@
+D=/tmp/claude-0/s/993544269527/scratchpad/reports/d
+cat > $D/pystart.py <<PY
+import subprocess,time,sys
+D="$D"
+def t(code,n=7):
+    r=[]
+    for _ in range(n):
+        s=time.perf_counter(); subprocess.run([sys.executable,'-c',code],stdout=subprocess.DEVNULL,check=True); r.append((time.perf_counter()-s)*1000)
+    r.sort(); return r[len(r)//2]
+print('bare python ms',round(t('pass'),1))
+print('helper start+compile+argparse ms',round(t("import sys; sys.platform='darwin'; sys.argv=['h','--help']; exec(compile(open('%s/helper.py').read(),'h','exec'),{'__name__':'__main__'})"%D),1))
+PY
+python3 $D/pystart.py

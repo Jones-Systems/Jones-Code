@@ -1,0 +1,4 @@
+import { writeFileSync } from "node:fs";
+const { jonesNativeHelperSource } = await import(process.argv[2]);
+writeFileSync(process.argv[3], jonesNativeHelperSource);
+console.log(jonesNativeHelperSource.length, jonesNativeHelperSource.split("\n").length);

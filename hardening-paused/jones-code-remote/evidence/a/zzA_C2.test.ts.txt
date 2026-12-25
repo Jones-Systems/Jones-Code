@@ -1,0 +1,91 @@
+import { expect, it } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import { legacyCapabilities } from "./capabilities.testkit.ts";
+import type * as Invocation from "../../mcp/McpInvocationContext.ts";
+import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as Projects from "../../project/ProjectService.ts";
+import * as Peers from "../../peer/PeerMcpClient.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as Links from "../linkedThreads/LinkedThreads.ts";
+import * as OriginDelivery from "./OriginDelivery.ts";
+import * as Coordinator from "./OriginCoordinator.ts";
+import { makeOriginStore } from "./OriginStore.ts";
+import * as OriginBindings from "./OriginPeerBindings.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
+
+const here = EnvironmentId.make("here"), away = EnvironmentId.make("away"), origin = ThreadId.make("origin");
+const scope: Invocation.McpInvocationScope = {
+  environmentId: here, registryIssued: true, issuedAt: 1_700_000_000_000, requestNamespace: "cred",
+  capabilities: new Set(["orchestration"]),
+  thread: { threadId: origin, providerInstanceId: liveThreadShell(origin).providerInstanceId, providerSessionId: "cred" },
+  client: undefined,
+};
+it.effect.each(["model_unavailable", "provider_unavailable", "runtime_mode_escalation_denied", "invalid_request"] as const)(
+  "C2 refusal %s", (code) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem; const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-a-" });
+    const calls: Record<string, number> = {};
+    const peers = Layer.mock(Peers.PeerMcpClient)({
+      call: ({ tool, success }) => Effect.gen(function* () {
+        calls[tool] = (calls[tool] ?? 0) + 1;
+        const decode = Schema.decodeUnknownEffect(success);
+        if (tool === "orchestrator_capabilities")
+          return yield* decode({ ...legacyCapabilities, features: { ...legacyCapabilities.features,
+            remoteAdmissionObservationVersion: Review.REMOTE_ADMISSION_OBSERVATION_VERSION,
+            remoteAdmissionPeerStatusVersion: Review.REMOTE_ADMISSION_PEER_STATUS_VERSION } }).pipe(Effect.orDie);
+        if (tool === "t3_thread_launch")
+          return yield* new OrchestratorMcpFailure({ code, message: "The peer refused before creating anything." });
+        if (tool === "t3_remote_admission_peer_status") {
+          yield* Effect.sleep("50 seconds"); // the long poll of an idle peer
+          return yield* decode({ after: "peer:s:0", receiverEnvironmentId: away, sessionId: "receiver-session", peerLongPoll: true,
+            serverNow: "2026-11-16T00:00:00.000Z", grants: [], attempts: [], notices: [] }).pipe(Effect.orDie);
+        }
+        // Screening off, nothing created: exactly what PeerProtocol.observe answers.
+        if (tool === "t3_remote_admission_observe")
+          return yield* decode({ admission: null, result: { outcome: "unknown", reasonCode: "evidence_incomplete", threadId: null,
+            recordedAt: "2026-11-16T00:00:00.000Z", stages: { creation: "unknown", availability: "unknown", initialMessage: "none", preparation: "unknown", providerProgress: "unknown" } } }).pipe(Effect.orDie);
+        return yield* Effect.die(tool);
+      }),
+    });
+    const services = Layer.mergeAll(NodeCrypto.layer,
+      Layer.mock(Threads.ThreadManagementService)({ getThreadShell: (id) => Effect.succeed(liveThreadShell(id)), getThreadRecords: () => Effect.succeed({ runs: [] } as never) }),
+      Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+      Layer.mock(PeerLinks.PeerLinks)({ disabled: undefined, enabled: Effect.succeed(true), get: () => Effect.succeedNone }),
+      Layer.mock(OriginBindings.OriginPeerBindings)({ current: () => Effect.succeed({ environmentId: away, generation: "generation", receiverSessionId: "receiver-session", limits: OriginBindings.protocolLimits, peerLongPoll: true }) }),
+      peers,
+      Layer.mock(Orchestrator.OrchestratorV2)({ ...unusedCorePorts(), dispatch: () => Effect.die("wake") }),
+      Layer.succeed(SecureRandom.SecureRandom, SecureRandom.make((n) => new Uint8Array(n).fill(7))),
+      Layer.mock(Links.LinkedThreads)({ recordRemoteLaunch: () => Effect.die("no") }));
+    const layer = Layer.merge(Forwarding.layer, Coordinator.layer).pipe(Layer.provideMerge(OriginDelivery.layer), Layer.provide(services), Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(directory, "s.sqlite"))));
+    yield* Effect.gen(function* () {
+      const forwarding = yield* Forwarding.PeerForwarding;
+      const store = makeOriginStore(yield* SqlClient.SqlClient);
+      const launch = Effect.scoped(forwarding.call(scope, ProjectToolkit.tools.t3_thread_launch, away, { title: "Keyed", clientRequestId: "k" })).pipe(Effect.flip);
+      const first = yield* launch;
+      const second = yield* launch;
+      const coordinator = yield* Coordinator.OriginCoordinator;
+      yield* coordinator.reconcile(new Map([[away, "generation"]]));
+      for (let i = 0; i < 240; i++) { yield* TestClock.adjust("25 seconds"); yield* TestClock.withLive(Effect.sleep(8)); }
+      const [row] = yield* store.list();
+      console.log(code, JSON.stringify({ first: [first.code, first.message], second: [second.code, second.message], stateAfter100min: row?.state, calls }, null, 1));
+      expect(row?.state).not.toBe("pending");
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)), 120_000);

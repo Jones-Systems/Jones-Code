@@ -1,0 +1,4 @@
+{"count": 5, "answers": [["refused", "protected-recovery-parent"]], "medianMs": 16.8}
+{"count": 20, "answers": [["refused", "protected-recovery-parent"]], "medianMs": 98.1}
+{"count": 60, "answers": [["refused", "protected-recovery-parent"]], "medianMs": 442.1}
+{"count": 120, "answers": [["refused", "protected-recovery-parent"]], "medianMs": 1376.6}

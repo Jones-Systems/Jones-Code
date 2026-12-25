@@ -1,0 +1,50 @@
+import { afterEach, expect, it } from "vite-plus/test";
+import { makePreparationSupervisor } from "./supervisor.ts";
+import { preparationLifecycle } from "./lifecycle.ts";
+import {
+  actionsFixture, BASELINE, fixtureHost, makePreparationHome, sourceWorkerCommand,
+} from "./zzbKit.testkit.ts";
+
+const homes: Array<{ remove(): Promise<void> }> = [];
+afterEach(async () => { for (const h of homes.splice(0)) await h.remove().catch(() => undefined); });
+
+const run = async (sleep: string) => {
+  process.env.ZZB_SLEEP = sleep;
+  const home = await makePreparationHome();
+  homes.push(home);
+  const actions = await actionsFixture(home);
+  const supervisor = makePreparationSupervisor({
+    baseDir: home.base, cacheRoot: home.cacheRoot, command: sourceWorkerCommand, env: actions.env,
+  });
+  const started = Date.now();
+  const result = await supervisor.run({
+    kind: "stage", candidate: actions.candidate, cacheRoot: home.cacheRoot, dbPath: home.dbPath,
+    activeVersion: BASELINE, host: fixtureHost,
+  } as never).then((o: any) => "staged " + o.kind, (e: Error) => "REFUSED: " + e.message);
+  await supervisor.sweepIfNeeded!();
+  return `candidate cold start ${sleep}s -> ${result} (${Math.round((Date.now() - started) / 1000)}s)`;
+};
+
+it("healthy candidate, fast", async () => { console.log(await run("0")); }, 60_000);
+it("healthy candidate, 40 s cold start", async () => {
+  const line = await run("40"); console.log(line); expect(line).toContain("staged");
+}, 120_000);
+
+it("a stop between the spawning marker and the worker identity holds every later update", async () => {
+  const home = await makePreparationHome();
+  homes.push(home);
+  const jobId = "3b2f9b0e-5c1c-4e0d-9a51-0d4a9a3f5b11";
+  const launch = await preparationLifecycle(home.base, jobId).reserve("sweep");
+  await launch.spawning(); // host loses power here, before started()
+  const actions = await actionsFixture(home);
+  const supervisor = makePreparationSupervisor({
+    baseDir: home.base, cacheRoot: home.cacheRoot, command: sourceWorkerCommand, env: actions.env,
+  });
+  console.log("unreleased after restart:", await supervisor.unreleasedJobs!());
+  await supervisor.sweep().catch(() => undefined);
+  console.log("unreleased after a sweep:", await supervisor.unreleasedJobs!());
+  console.log("next download:", await supervisor.run({
+    kind: "stage", candidate: actions.candidate, cacheRoot: home.cacheRoot, dbPath: home.dbPath,
+    activeVersion: BASELINE, host: fixtureHost,
+  } as never).then(() => "staged", (e: Error) => "REFUSED: " + e.message));
+}, 60_000);
