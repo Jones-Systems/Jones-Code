@@ -1,4 +1,3 @@
-import { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import * as Schema from "effect/Schema";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Registration claims use the same per-acquisition native nonce as ordinary workspace duties.
 import * as NodeCrypto from "node:crypto";
@@ -30,7 +29,7 @@ const encodeNativeDutyOwner = Schema.encodeEffect(NativeDutyOwnerJson);
 const compiledMain3acaCodec35 = Schema.encodeEffect(QueuedHolderJson);
 
 const encodeRegistration = Schema.encodeEffect(DutyHolderJson);
-const encodeOutcome = Schema.encodeEffect(Schema.fromJsonString(WorkspaceRetirementOutcome));
+const encodeOutcome = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 // Settings owns a separate writer lock and can itself enter SQLite. Do not
 // hold a SQL transaction while waiting for that lock. Claim each new binding
