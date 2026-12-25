@@ -174,6 +174,26 @@ server PID with `qualifiedLauncher` and `capability.install` both true. No token
 store is accessed for that readback. Source tests use synthetic state and command
 adapters; they do not prove an installed host's adoption.
 
+### Refresh an old launcher
+
+Server updates never replace the launcher. When the running one is too old to undo an
+update safely, **Install** refuses, names its version and changes nothing. A version it
+cannot identify is refused too. Refresh only the launcher, keep the server version and
+database, then choose **Install** again. How depends on the service:
+
+- `jones-code.service` (systemd user unit) or `com.jones-systems.jones-code.service`
+  (launchd): run `jones host adopt` as above, with the refused build as the launcher
+  artifact and the installed build as the active artifact.
+- A Mac that kept `com.t3tools.t3code.service`, or a system unit with a
+  `runtime/jones-system-adoption.json` receipt: no command does this, because adoption
+  refuses a second time. It is a separately approved change to the service definition.
+  Keep the old definition for undo, stop the service, change only the launcher's version
+  in its program path, and start it again.
+
+Then check that `runtime/jones-launcher-capability.json` has the new `launcherVersion`,
+and that its `launcherPid` is the service's running process. `t3 update` refuses Jones
+builds. `t3 service install` can add a second service beside one with another name.
+
 ### Exact pre-publisher private setup compatibility
 
 Ordinary adoption has one closed exception for the authenticated Linux x64 artifact
