@@ -1569,41 +1569,42 @@ it.effect.each([
       });
       yield* turn.finish("Two suites passed, one is still running.");
       if (tookOver) {
-        // The task's own wake there, which the owner restarts with a message of their own.
+        // The task's work went on after a server restart there, and the owner restarted that run.
         yield* a.orchestrator.dispatch({
           type: "message.dispatch",
-          commandId: CommandId.make("command:wake-there"),
+          commandId: CommandId.make("command:continued-there"),
           createdBy: "agent",
           creationSource: "server",
           threadId: remoteThreadId,
-          messageId: MessageId.make("message:wake-there"),
-          text: "Another suite finished.",
+          messageId: MessageId.make("message:continued-there"),
+          text: "Continue.",
           attachments: [],
           dispatchMode: { type: "start_immediately" },
         });
-        const { messages } = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        const { runId: targetRunId } = yield* turnThatTakesMessages(a, remoteThreadId);
+        const { runs } = yield* a.orchestrator.getThreadProjection(remoteThreadId);
         yield* a.sink.write({
           events: [
             {
-              id: EventId.make("event:wake-of-the-task"),
-              type: "message.updated",
+              id: EventId.make("event:continuation-of-the-task"),
+              type: "run.updated",
               threadId: remoteThreadId,
+              runId: targetRunId,
               occurredAt: now,
               payload: {
-                ...messages.find(({ id }) => id === "message:wake-there")!,
-                delegatedCompletion: { parentRunId: turn.runId, generation: 1, taskIds: [] },
+                ...runs.find(({ id }) => id === targetRunId)!,
+                restartContinuationOfRunId: turn.runId,
               },
             },
           ],
         });
-        const { runId: targetRunId } = yield* turnThatTakesMessages(a, remoteThreadId);
         yield* a.orchestrator.dispatch({
           type: "message.dispatch",
-          commandId: CommandId.make("command:owner-restarts-wake"),
+          commandId: CommandId.make("command:owner-restarts-continuation"),
           createdBy: "user",
           creationSource: "web",
           threadId: remoteThreadId,
-          messageId: MessageId.make("message:owner-restarts-wake"),
+          messageId: MessageId.make("message:owner-restarts-continuation"),
           text: "Never mind the suites. Draft my reply.",
           attachments: [],
           dispatchMode: { type: "restart_active", targetRunId },
