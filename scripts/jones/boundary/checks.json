@@ -655,7 +655,7 @@
         "apps/mobile/src/reactCompilerCoverage.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
-        "apps/mobile/src/jones/mobileOrchestrator/dispatcherChoice.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
@@ -679,7 +679,7 @@
         "apps/mobile/app.config.test.ts"
       ],
       "commands": [
-        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx src/jones/mobileOrchestrator/answerNotices.test.ts src/jones/mobileOrchestrator/answerReplyDrafts.test.ts src/reactCompilerCoverage.test.ts src/jones/mobileOrchestrator/clarificationReply.test.ts src/jones/mobileOrchestrator/composeLayout.test.ts src/jones/mobileOrchestrator/dispatcherChoice.test.tsx src/jones/mobileOrchestrator/dispatcherFailure.test.ts src/jones/mobileOrchestrator/dispatcherSync.test.ts src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts src/jones/mobileOrchestrator/draft.test.ts src/jones/mobileOrchestrator/hiddenItems.test.ts src/jones/mobileOrchestrator/orchestratorTabSwipe.test.ts src/jones/mobileOrchestrator/preambleCadence.test.ts src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/jones/mobileOrchestrator/requestIdentity.test.ts src/jones/mobileOrchestrator/requestRecovery.test.ts src/state/preferences.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx src/jones/mobileOrchestrator/answerNotices.test.ts src/jones/mobileOrchestrator/answerReplyDrafts.test.ts src/reactCompilerCoverage.test.ts src/jones/mobileOrchestrator/clarificationReply.test.ts src/jones/mobileOrchestrator/composeLayout.test.ts src/jones/mobileOrchestrator/dispatcherFailover.test.ts src/jones/mobileOrchestrator/dispatcherFailure.test.ts src/jones/mobileOrchestrator/dispatcherSync.test.ts src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts src/jones/mobileOrchestrator/draft.test.ts src/jones/mobileOrchestrator/hiddenItems.test.ts src/jones/mobileOrchestrator/orchestratorTabSwipe.test.ts src/jones/mobileOrchestrator/preambleCadence.test.ts src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/jones/mobileOrchestrator/requestIdentity.test.ts src/jones/mobileOrchestrator/requestRecovery.test.ts src/state/preferences.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/mobile typecheck",
         "node scripts/mobile-native-static-check.ts",
         "node scripts/jones/check-boundary.ts --strict"
@@ -8234,22 +8234,22 @@
       "id": "jones-phone-git-shown-branch",
       "tests": [
         "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
-        "apps/mobile/src/jones/shownBranch/gitMenu.test.tsx"
+        "apps/mobile/src/features/threads/git/GitConfirmSheet.test.tsx"
       ],
       "commands": [
         "cd apps/mobile-nitro && vp test run src/jones/shownBranch --maxWorkers=1 --no-file-parallelism",
-        "cd apps/mobile && vp test run --project react src/jones/shownBranch --maxWorkers=1 --no-file-parallelism"
+        "cd apps/mobile && vp test run --project react src/features/threads/git/GitConfirmSheet.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
       "id": "jones-web-client-writes",
       "tests": [
-        "apps/web/src/jones/clientWrites/addChatGptAccount.browser.test.tsx",
-        "apps/web/src/jones/clientWrites/settingsNotSaved.test.ts",
+        "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
         "apps/web/src/jones/clientWrites/unsavedFileReload.browser.test.tsx"
       ],
       "commands": [
-        "cd apps/web && vp test run --project unit --project browser src/jones/clientWrites --maxWorkers=1 --no-file-parallelism"
+        "cd apps/web && vp test run --project unit --project browser src/jones/clientWrites src/jones/settings/SortableProviderRows.browser.test.tsx src/jones/settings/settingsNavigationPersistence.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {

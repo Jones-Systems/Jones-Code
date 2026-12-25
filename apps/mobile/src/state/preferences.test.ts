@@ -35,7 +35,11 @@ vi.mock("../lib/runtime", async () => {
 import { createMobilePreferencesState } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";
 import * as MobilePreferences from "../persistence/mobile-preferences";
-import { MobileDatabase, type StoredPreferencesJson } from "../persistence/mobile-database";
+import {
+  MobileDatabase,
+  MobileDatabaseError,
+  type StoredPreferencesJson,
+} from "../persistence/mobile-database";
 import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
 
 function deferred<A>() {
@@ -408,6 +412,113 @@ describe("mobile preferences state", () => {
 
       unmountPreferences();
       registry.dispose();
+    }),
+  );
+});
+
+describe("while the saved preferences cannot be read", () => {
+  const legacyKey = "t3code.preferences";
+  const settings: MobilePreferences.Preferences = {
+    baseFontSize: 17,
+    codeWordBreak: true,
+    navigationTabOrder: ["usage"],
+  };
+
+  /** One phone's storage. Each launch is a new store over it. */
+  function phone(saved: MobilePreferences.Preferences | null) {
+    const secure = new Map<string, string>();
+    const disk = {
+      stored: saved && { payload: JSON.stringify(saved), updatedAt: 10 },
+      failsToLoad: false,
+      failsToSave: false,
+    };
+    const unavailable = (operation: "load-preferences" | "save-preferences") =>
+      Effect.fail(new MobileDatabaseError({ operation, cause: "database unavailable" }));
+    const database = MobileDatabase.of({
+      loadPreferencesJson: Effect.suspend(() =>
+        disk.failsToLoad
+          ? unavailable("load-preferences")
+          : Effect.succeed(Option.fromNullishOr(disk.stored)),
+      ),
+      savePreferencesJson: (payload: string, updatedAt: number) =>
+        Effect.suspend(() => {
+          if (disk.failsToSave) return unavailable("save-preferences");
+          disk.stored = { payload, updatedAt };
+          return Effect.void;
+        }),
+    } as unknown as MobileDatabase["Service"]);
+    const secureStorage = MobileSecureStorage.of({
+      getItem: (key) => Effect.sync(() => secure.get(key) ?? null),
+      setItem: (key, value) => Effect.sync(() => void secure.set(key, value)),
+      removeItem: (key) => Effect.sync(() => void secure.delete(key)),
+    });
+    const launch = <A, E>(run: Effect.Effect<A, E, MobilePreferences.MobilePreferencesStore>) =>
+      run.pipe(
+        Effect.provide(MobilePreferences.layer),
+        Effect.provideService(MobileDatabase, database),
+        Effect.provideService(MobileSecureStorage, secureStorage),
+      );
+    return { disk, launch, secure, stored: () => JSON.parse(disk.stored!.payload) as unknown };
+  }
+  const load = MobilePreferences.MobilePreferencesStore.use((store) => store.load);
+  const save = (patch: Partial<MobilePreferences.Preferences>) =>
+    MobilePreferences.MobilePreferencesStore.use((store) => store.savePatch(patch));
+
+  it.effect("keeps every other setting once the database works again", () =>
+    Effect.gen(function* () {
+      const { disk, launch, secure, stored } = phone(settings);
+      disk.failsToLoad = disk.failsToSave = true;
+      yield* launch(save({ baseFontSize: 19 }));
+      const changes = { baseFontSize: 19, threadListSettledShelfExpanded: true };
+      yield* launch(save({ threadListSettledShelfExpanded: true }));
+      expect(yield* launch(load)).toEqual(changes);
+      disk.failsToLoad = disk.failsToSave = false;
+
+      expect(yield* launch(load)).toEqual({ ...settings, ...changes });
+      expect(stored()).toEqual({ ...settings, ...changes });
+      expect([...secure.keys()]).toEqual([]);
+    }),
+  );
+
+  it.effect("does not replace them when only the read failed", () =>
+    Effect.gen(function* () {
+      const { disk, launch, stored } = phone(settings);
+      yield* launch(
+        Effect.gen(function* () {
+          disk.failsToLoad = true;
+          yield* save({ baseFontSize: 19 });
+          disk.failsToLoad = false;
+          expect(yield* load).toEqual({ ...settings, baseFontSize: 19 });
+        }),
+      );
+      expect(stored()).toEqual({ ...settings, baseFontSize: 19 });
+    }),
+  );
+
+  it.effect("keeps a setting cleared", () =>
+    Effect.gen(function* () {
+      const manualThreadOverride = {
+        environmentId: "synthetic-environment",
+        threadId: "synthetic-thread",
+        enabledAt: "2026-12-01T00:00:00.000Z",
+      };
+      const { disk, launch } = phone({ ...settings, manualThreadOverride });
+      expect(yield* launch(load)).toEqual({ ...settings, manualThreadOverride });
+      disk.failsToLoad = disk.failsToSave = true;
+      yield* launch(save({ manualThreadOverride: undefined }));
+      disk.failsToLoad = disk.failsToSave = false;
+      expect(yield* launch(load)).toEqual(settings);
+    }),
+  );
+
+  it.effect("merges changes into preferences an older app left in secure storage", () =>
+    Effect.gen(function* () {
+      const { disk, launch, secure } = phone(null);
+      secure.set(legacyKey, JSON.stringify(settings));
+      disk.failsToLoad = disk.failsToSave = true;
+      yield* launch(save({ baseFontSize: 19 }));
+      disk.failsToLoad = disk.failsToSave = false;
+      expect(yield* launch(load)).toEqual({ ...settings, baseFontSize: 19 });
     }),
   );
 });
