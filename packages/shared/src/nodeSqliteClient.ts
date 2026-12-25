@@ -373,6 +373,8 @@ parentPort.on("message", (request) => {
   try {
     if (db === undefined || fenced) throw new Error("database connection is unavailable");
     operation = "execute";
+    // An earlier reader lease let go of its snapshot without ending it.
+    if (request.newLease && db.isTransaction) db.exec("ROLLBACK");
     if (request.atomic) {
       db.exec("BEGIN IMMEDIATE");
       atomic = true;
