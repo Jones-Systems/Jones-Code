@@ -9,6 +9,11 @@ import { deviceDisplayLabel } from "@t3tools/contracts/jones/devicePresentation"
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { usePendingSidebarThread } from "../../jones/pendingSends/sidebar";
+import { OutlinedStatusIcon, WokeAlarmIcon } from "../../jones/sidebarAppearance/ThreadStatusIcon";
+import {
+  useThreadStatusIconStyle,
+  useThreadStatusTone,
+} from "../../jones/sidebarAppearance/threadStatusIconStyle";
 import { useSidebarDevicePresentation } from "../../jones/sidebarAppearance/useSidebarDevicePresentation";
 import {
   RecentWorkstreamHoverLine,
@@ -506,6 +511,7 @@ function SnoozeMenuButton(props: {
   const { open, onOpenChange, onSnooze, timestampFormat, environmentId, onDismissWoke } = props;
   const gt = useGT();
   const messages = useMessages();
+  const wokeTone = useThreadStatusTone("woke", "text-info-foreground");
   const presets = open
     ? // oxlint-disable-next-line react/purity -- Presets are resolved only while the menu is open, so each opening reads a fresh time.
       resolveSnoozePresets(new Date(), timestampFormat, environmentId, messages)
@@ -524,9 +530,7 @@ function SnoozeMenuButton(props: {
                 onDoubleClick={(event) => event.stopPropagation()}
                 className={cn(
                   "inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs",
-                  onDismissWoke
-                    ? "text-info-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                  onDismissWoke ? wokeTone : "text-muted-foreground hover:text-foreground",
                 )}
               />
             }
@@ -534,11 +538,7 @@ function SnoozeMenuButton(props: {
         }
         label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
       >
-        {onDismissWoke ? (
-          <AlarmClockFilledIcon className="size-3" />
-        ) : (
-          <ClockIcon className="size-3" />
-        )}
+        {onDismissWoke ? <WokeAlarmIcon /> : <ClockIcon className="size-3" />}
       </SharedTooltipTrigger>
       {/* The popup is portaled but its pointer events still bubble to the sortable row in React. */}
       <MenuPopup side="bottom" align="end" onPointerDown={(event) => event.stopPropagation()}>
@@ -726,7 +726,7 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
   ),
 };
 
-const TOP_STATUS_ICONS = {
+export const TOP_STATUS_ICONS = {
   connection: UnplugIcon,
   working: CircleDashedIcon,
   waiting: CircleDotDashedIcon,
@@ -741,8 +741,12 @@ const TOP_STATUS_ICONS = {
 
 export function TopStatusIcon(props: {
   icon: keyof typeof TOP_STATUS_ICONS;
+  /** The icon sits in a card's status line. */
+  statusLine?: boolean | undefined;
   className?: string | undefined;
 }) {
+  const style = useThreadStatusIconStyle();
+  if (style === "outlined") return <OutlinedStatusIcon {...props} />;
   const Icon = TOP_STATUS_ICONS[props.icon];
   // Icons center on the line box; Inter's caps sit half a pixel above its middle.
   return (
@@ -874,6 +878,7 @@ export function ThreadTopStatusLabel(props: {
   thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
 }) {
   const { topStatus, status, thread } = props;
+  const tone = useThreadStatusTone(topStatus.icon, topStatus.className);
   const durationStart =
     status === "preparing" || status === "working"
       ? resolveWorkingStartedAt(thread)
@@ -881,8 +886,8 @@ export function ThreadTopStatusLabel(props: {
         ? (thread.latestRun?.completedAt ?? null)
         : null;
   return (
-    <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
-      <TopStatusIcon icon={topStatus.icon} />
+    <span className={cn("inline-flex items-center gap-1 font-medium", tone)}>
+      <TopStatusIcon icon={topStatus.icon} statusLine />
       {/* Not a live region: a collapsed sidebar is inert, so
           BackgroundThreadAnnouncer and the open thread's
           timeline speak status changes instead. */}
@@ -1157,6 +1162,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isSelected,
   });
   const isWokeStatus = topStatus?.icon === "woke";
+  const topStatusTone = useThreadStatusTone(topStatus?.icon, topStatus?.className);
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -2299,7 +2305,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     <span
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-medium",
-                        topStatus.className,
+                        topStatusTone,
                       )}
                     >
                       <TopStatusIcon icon={topStatus.icon} />
