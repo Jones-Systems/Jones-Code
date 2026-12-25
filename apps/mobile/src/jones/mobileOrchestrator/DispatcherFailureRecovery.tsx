@@ -719,7 +719,7 @@ function DispatcherFailureCard({
         },
       });
     const makeText = () =>
-      orchestratorRequest(rawText, identity.routingRequestId, undefined, answerReply, preamble);
+      orchestratorRequest(rawText, identity.routingRequestId, answerReply, preamble);
     let text = makeText();
     if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
       setRetryError(gt`The recovered request is too long to send.`);
