@@ -5515,6 +5515,14 @@
       "id": "native-client-build-limits",
       "tests": ["scripts/mobile-native-client.test.ts"],
       "scope": "Local native client builds use a third of the logical CPUs, between one and six jobs, at low priority. T3_NATIVE_CLIENT_JOBS cannot exceed six. xcodebuild also gets single-threaded whole-module Swift compiles, because Xcode sizes those by CPU count and ignores -jobs. The xcodebuild nested in the expo-modules-jsi script phase drops the environment, so a pnpm patch reads its cap (two jobs at most) from a build setting and leaves other builds unchanged. Gradle gets the same worker cap and a low-priority daemon. All heavy build commands start in runBuildTool. The cases stay in the upstream test because they run the upstream command path. Fingerprints, cache keys and output are unchanged."
+    },
+    {
+      "id": "bounded-start-reads",
+      "tests": [
+        "apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts",
+        "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
+      ],
+      "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
     }
   ]
 }
