@@ -1,5 +1,10 @@
 import { withLostConnection } from "../../jones/provider/silenceContinuation/policy.ts";
-import { CurrentPromptStop } from "../../jones/provider/StartAdmission.ts";
+import {
+  CurrentClaudeStart,
+  atClaudeEntry,
+  claudeStartCancelled,
+  CurrentPromptStop,
+} from "../../jones/provider/StartAdmission.ts";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import { STOP_CHILD_BUDGET_MS } from "../../jones/provider/stopBudgets.ts";
 import {
@@ -2322,7 +2327,8 @@ export const makeClaudeQueryRunner = (
       };
       // Waiting for the previous exit, history or MCP disposal can outlive the
       // adapter's admission. Every open, including both reopens, passes here.
-      yield* (input.revalidateStartAdmission ?? Effect.void).pipe(
+      const start = yield* CurrentClaudeStart;
+      const admission = (input.revalidateStartAdmission ?? Effect.void).pipe(
         Effect.mapError(
           (cause) =>
             new ClaudeAgentSdkQueryRunnerError({
@@ -2331,36 +2337,59 @@ export const makeClaudeQueryRunner = (
               nativeOutcome: "not_spawned",
             }),
         ),
+      );
+      const allowance = input.verifyAutoAccount
+        ? checkAutoUsageAccess(input.autoUsageAccess)
+        : Effect.void;
+      const checkLaunch = admission.pipe(
+        Effect.andThen(allowance),
+        // An opaque runner caller has no local invalidation signal. Preserve its
+        // admission callback as well as Auto's final access check.
         Effect.andThen(
-          input.verifyAutoAccount ? checkAutoUsageAccess(input.autoUsageAccess) : Effect.void,
+          !start && input.verifyAutoAccount && input.revalidateStartAdmission
+            ? admission.pipe(Effect.andThen(allowance))
+            : Effect.void,
         ),
         Effect.onError(() => Queue.shutdown(promptQueue).pipe(Effect.andThen(closeStdio))),
       );
+      yield* checkLaunch;
+      let refusedLaunch = false;
       const queryRuntime = yield* Effect.uninterruptibleMask((restore) =>
-        Effect.try({
-          try: () =>
-            withoutClaudeCanUseToolShadowedWarning(() =>
-              sdkQuery({
-                prompt,
-                options: {
-                  ...options,
-                  ...(background.length > 0 && {
-                    mcpServersDelivery: "initialize" as const,
-                    mcpServers: Object.fromEntries(background),
-                    // Use Claude's five-second startup wait as on resume. A positive
-                    // STARTUP_WAIT_MS also delays each live message while a server is pending.
-                    env: {
-                      MCP_CONNECTION_NONBLOCKING: "0",
-                      CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0",
-                      ...options.env,
-                    },
-                  }),
-                  spawnClaudeCodeProcess,
-                },
+        atClaudeEntry(start, restore(checkLaunch), (allowed) =>
+          Effect.try({
+            try: () =>
+              withoutClaudeCanUseToolShadowedWarning(() => {
+                if (!allowed()) {
+                  refusedLaunch = true;
+                  throw new ClaudeAgentSdkQueryRunnerError({
+                    method: "revalidateStartAdmission",
+                    cause: "Claude start cancelled",
+                    nativeOutcome: "not_spawned",
+                  });
+                }
+                refusedLaunch = false;
+                return sdkQuery({
+                  prompt,
+                  options: {
+                    ...options,
+                    ...(background.length > 0 && {
+                      mcpServersDelivery: "initialize" as const,
+                      mcpServers: Object.fromEntries(background),
+                      // Use Claude's five-second startup wait as on resume. A positive
+                      // STARTUP_WAIT_MS also delays each live message while a server is pending.
+                      env: {
+                        MCP_CONNECTION_NONBLOCKING: "0",
+                        CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0",
+                        ...options.env,
+                      },
+                    }),
+                    spawnClaudeCodeProcess,
+                  },
+                });
               }),
-            ),
-          catch: (cause) => queryRunnerError(cause, "query"),
-        }).pipe(
+            catch: (cause) => queryRunnerError(cause, "query"),
+          }),
+        ).pipe(
           Effect.tap((queryRuntime) =>
             restore(
               Effect.gen(function* () {
@@ -2473,7 +2502,7 @@ export const makeClaudeQueryRunner = (
               ),
             ),
           ),
-          Effect.onError(() => closeStdio),
+          Effect.onError(() => Queue.shutdown(promptQueue).pipe(Effect.andThen(closeStdio))),
         ),
       ).pipe(
         Effect.mapError(
@@ -2482,7 +2511,8 @@ export const makeClaudeQueryRunner = (
               method: error.method,
               cause: error.cause,
               nativeOutcome:
-                processExits.length > 0 && processExits.length === knownSpawnFailures
+                refusedLaunch ||
+                (processExits.length > 0 && processExits.length === knownSpawnFailures)
                   ? "not_spawned"
                   : error.method === "verifyAutoAccount" && rejectedQueryRetired
                     ? "retired"
@@ -2592,18 +2622,17 @@ export const makeClaudeQueryRunner = (
             }),
           ),
         ),
-        offer: (message, onQueued) =>
-          Effect.uninterruptibleMask((restore) =>
-            restore(Queue.offer(promptQueue, message)).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  descendants?.work();
-                  onQueued?.();
-                }),
-              ),
-            ),
-          ).pipe(
-            Effect.asVoid,
+        offer: (message, onQueued, canQueue) =>
+          Effect.suspend(() => {
+            // The queue is unbounded. Insertion and its receipt must be in the
+            // same synchronous turn as the cancellation check.
+            if (canQueue && !canQueue()) return Effect.fail(queryRunnerError("cancelled", "offer"));
+            if (!Queue.offerUnsafe(promptQueue, message))
+              return Effect.fail(queryRunnerError("closed", "offer"));
+            onQueued?.();
+            descendants?.work();
+            return Effect.void;
+          }).pipe(
             Effect.tap(() =>
               logProtocolEvent({
                 direction: "outgoing",
@@ -6562,6 +6591,7 @@ interface ActiveClaudeTurnContext {
   awaitingPromptStart?: boolean | undefined;
   runningPublished?: true;
   promptOfferCommitted?: true;
+  promptNeverOffered?: true;
   promptOfferAbandoned?: true;
   // When the current stretch without real progress began; restarts keep it, so the whole stretch
   // stays under one ceiling. Cleared by the first substantive frame.
@@ -13039,6 +13069,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   failure: null,
                   threadDisposition,
                   ...(promptDropped ? { promptDropped: true as const } : {}),
+                  ...(input.context.promptNeverOffered &&
+                    !input.context.nativeWakeStarted &&
+                    !input.context.promptOfferCommitted && { promptNeverOffered: true as const }),
                 };
           yield* Effect.all(
             [
@@ -19330,7 +19363,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* announceAutoFallback(context, querySession);
             });
             // A failed start can restore lastTurn in memory, but cannot retract a persisted turn.
+            const start = yield* CurrentClaudeStart;
             const publishRunning = Effect.gen(function* () {
+              if (start) start.turnId = context.providerTurnId;
               yield* emitProviderEvent({
                 type: "provider_turn.updated",
                 driver: CLAUDE_PROVIDER,
@@ -19366,12 +19401,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return yield* queryRunnerError(refusal, "verifyAutoAllowance");
               }
             });
+            const attached = () =>
+              Ref.getUnsafe(activeTurn) === context &&
+              Ref.getUnsafe(queryContext) === querySession &&
+              !hasClaudeQueryEnded(querySession);
             const stillAttached = Effect.gen(function* () {
-              if (
-                (yield* Ref.get(activeTurn)) !== context ||
-                (yield* Ref.get(queryContext)) !== querySession ||
-                hasClaudeQueryEnded(querySession)
-              ) {
+              if (!attached()) {
+                if (context.runningPublished && querySession.lastTurn === context) {
+                  // A published turn must settle. Do not use the transient
+                  // pre-publication refusal that can start the attempt again.
+                  yield* detachUnsentTurn();
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Claude exited after turn publication and before prompt offer.",
+                  });
+                }
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,
                   detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -19404,13 +19448,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // remains live. Settle the published turn without sending its input.
               yield* revalidateAttached;
               const promptStopped = yield* CurrentPromptStop;
-              if (
-                promptStopped &&
-                (yield* promptStopped(context.providerTurnId).pipe(
-                  Effect.onError(detachUnsentTurn),
-                ))
-              ) {
-                if ((yield* Ref.get(activeTurn)) === context && !querySession.stopping) {
+              const stopBeforeOffer = Effect.gen(function* () {
+                if (
+                  (yield* Ref.get(activeTurn)) === context &&
+                  !querySession.stopping &&
+                  !context.promptOfferCommitted &&
+                  !context.nativeWakeStarted
+                ) {
+                  context.promptNeverOffered = true;
                   yield* finalizeActiveTurn({
                     context,
                     status: "interrupted",
@@ -19419,18 +19464,55 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   });
                 }
                 return false;
-              }
+              });
+              if (
+                promptStopped &&
+                (yield* promptStopped(context.providerTurnId).pipe(
+                  Effect.onError(detachUnsentTurn),
+                ))
+              )
+                return yield* stopBeforeOffer;
               yield* checkAutoOffer;
               yield* stillAttached;
               if (!turnInput.resume) context.awaitingPromptStart = true;
               // The offer is inside the budget too: a write to a wedged CLI never returns.
+              let refusedAtQueue = false;
+              const offer = atClaudeEntry(
+                start,
+                revalidateAttached.pipe(
+                  Effect.andThen(checkAutoOffer),
+                  Effect.andThen(stillAttached),
+                ),
+                (allowed) => {
+                  const canQueue = () => {
+                    if (context.promptOfferCommitted) return false;
+                    refusedAtQueue = !allowed() || !attached();
+                    return !refusedAtQueue;
+                  };
+                  return Effect.suspend(() =>
+                    canQueue()
+                      ? querySession.query.offer(userMessage, commitOffer, canQueue)
+                      : Effect.fail(queryRunnerError("cancelled", "offer")),
+                  );
+                },
+              );
               const hung = yield* Effect.uninterruptibleMask((restore) =>
-                restore(
-                  offerWithinClaudeBudget(querySession.query.offer(userMessage, commitOffer)),
-                ).pipe(
+                restore(offerWithinClaudeBudget(offer)).pipe(
                   Effect.tap((abandoned) => (abandoned ? Effect.void : Effect.sync(commitOffer))),
+                  Effect.catchIf(
+                    () =>
+                      refusedAtQueue &&
+                      !context.promptOfferCommitted &&
+                      (claudeStartCancelled(start) || !attached()),
+                    () =>
+                      claudeStartCancelled(start)
+                        ? Effect.succeed(false)
+                        : stillAttached.pipe(Effect.as(false)),
+                  ),
                 ),
               );
+              if (refusedAtQueue && claudeStartCancelled(start) && !context.promptOfferCommitted)
+                return yield* stopBeforeOffer;
               if (hung) {
                 if (!context.promptOfferCommitted) context.promptOfferAbandoned = true;
                 return true;
@@ -19695,11 +19777,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     threadId: turnInput.threadId,
                     providerThreadId: turnInput.providerThread.id,
                     runId: turnInput.runId,
-                    ...(isClaudeAgentSdkQueryRunnerError(cause) &&
-                    (cause.method === "verifyAutoAccount" || cause.method === "verifyAutoAllowance")
-                      ? { refusedBeforePrompt: true }
-                      : {}),
                     cause,
+                    // Even an Auto refusal cannot prove an attached native wake unsent.
                     ...(attachedStartInputs.has(turnInput) ? {} : { refusedBeforePrompt: true }),
                   }),
               ),
@@ -19757,6 +19836,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 detail: `Claude provider thread ${turnInput.providerThread.id} has no live query.`,
               });
             }
+            // The owned interrupt can arrive after local detachment but before
+            // ingestion. The controller still requires durable proof for this turn.
+            if (
+              turnInput.requireExactActiveTurn &&
+              existing.lastTurn?.providerTurnId === turnInput.providerTurnId &&
+              existing.lastTurn.promptNeverOffered &&
+              (currentTurn === null || currentTurn === existing.lastTurn)
+            )
+              return;
             if (currentTurn?.providerTurnId !== turnInput.providerTurnId) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver: CLAUDE_PROVIDER,

@@ -1376,6 +1376,13 @@ export const layer: Layer.Layer<
         if (input.writeIfRunCurrent !== undefined) {
           const finalWrite = {
             ...keepCursorBackgroundRoster,
+            ...(input.terminal.status === "interrupted" &&
+            input.terminal.driver === "claudeAgent" &&
+            input.terminal.promptNeverOffered &&
+            input.terminal.promptDropped &&
+            providerSettlement === null
+              ? { unofferedClaudeTurnId: input.terminal.providerTurnId }
+              : {}),
             threadId: input.run.threadId,
             runId: input.run.id,
             activeAttemptId: input.writeIfRunCurrent.activeAttemptId,

@@ -7,6 +7,13 @@
 import * as NodeEvents from "node:events";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
+import {
+  atClaudeEntry,
+  ClaudeStopWrites,
+  CurrentClaudeStart,
+  makeClaudeStarts,
+} from "../provider/StartAdmission.ts";
+import { ScopedTaskStop, makeTaskStopStore } from "../remoteDelegation/StopScope.ts";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { beforeEach, vi } from "vite-plus/test";
 import type {
@@ -1028,7 +1035,7 @@ describe("ClaudeAdapter background wake turns", () => {
     readonly freshQueueOnReopen?: boolean;
     readonly forkSession?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["forkSession"];
     readonly allocateSessionId?: Effect.Effect<string>;
-    readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
+    readonly offer?: ClaudeAdapter.ClaudeAgentSdkQuerySession["offer"];
     readonly promptSuggestions?: boolean;
     readonly routeModelCatalog?: ClaudeAdapter.ClaudeAdapterOptions["routeModelCatalog"];
     readonly initialAccount?: ClaudeSdk.AccountInfo;
@@ -1200,12 +1207,12 @@ describe("ClaudeAdapter background wake turns", () => {
                 reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
                 initialAccount: Effect.succeed(options?.initialAccount),
                 readUsage: options?.readUsage ?? Effect.undefined,
-                offer: (message) =>
+                offer: (message, onQueued) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
                   }).pipe(
                     Effect.andThen(changes.notify),
-                    Effect.andThen(options?.offer?.(message) ?? Effect.void),
+                    Effect.andThen(options?.offer?.(message, onQueued) ?? Effect.void),
                   ),
                 setModel: (model) =>
                   Effect.sync(() => {
@@ -1543,6 +1550,220 @@ describe("ClaudeAdapter background wake turns", () => {
       };
     });
 
+    it.effect.each([true, false])(
+      "holds native entry until the Stop transaction resolves, committed = %s",
+      (commit) =>
+        Effect.gen(function* () {
+          const starts = makeClaudeStarts();
+          const claim = { id: "start", lost: () => false };
+          const writes: Array<(committed: boolean) => void> = [];
+          const attempt = {
+            threadId: ThreadId.make("transaction"),
+            runId: RunId.make("run"),
+            attemptId: RunAttemptId.make("attempt"),
+            claim,
+          };
+          yield* starts
+            .during(
+              attempt,
+              Effect.gen(function* () {
+                const start = yield* CurrentClaudeStart;
+                const reached = yield* Deferred.make<void>();
+                const actions: Array<string> = [];
+                yield* starts.stage([], ["another-claim"]);
+                assert.isEmpty(writes);
+                yield* starts.stage([], [claim.id]);
+                const entry = yield* atClaudeEntry(
+                  start,
+                  Effect.sync(() => {
+                    actions.push("readmission");
+                  }),
+                  (allowed) =>
+                    Effect.suspend(() => {
+                      if (!allowed())
+                        return Deferred.succeed(reached, undefined).pipe(
+                          Effect.andThen(Effect.fail("blocked")),
+                        );
+                      actions.push("entry");
+                      return Effect.void;
+                    }),
+                ).pipe(Effect.result, Effect.forkChild);
+                yield* Deferred.await(reached);
+                assert.isEmpty(actions);
+                for (const finish of writes) finish(commit);
+                const outcome = yield* Fiber.join(entry);
+                assert.equal(outcome._tag, commit ? "Failure" : "Success");
+                assert.deepEqual(actions, commit ? [] : ["readmission", "entry"]);
+              }),
+            )
+            .pipe(Effect.provideService(ClaudeStopWrites, writes));
+        }),
+    );
+
+    it.effect.each(["opaque callback", "active claim", "committed cancellation"] as const)(
+      "revocation during the last Auto access read prevents SDK invocation for %s",
+      (mode) =>
+        Effect.gen(function* () {
+          const reading = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          let revoked = false;
+          let calls = 0;
+          const runner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+            Effect.provide(
+              ClaudeAdapter.makeLayerQueryRunner({
+                query: () => {
+                  calls++;
+                  return {
+                    initializationResult: async () => ({}),
+                    close: () => {},
+                  } as unknown as ClaudeSdk.Query;
+                },
+              }).pipe(Layer.provide(PortScanner.layerTest)),
+            ),
+            Effect.provideService(
+              ProviderEventLoggers.ProviderEventLoggers,
+              ProviderEventLoggers.NoOpProviderEventLoggers,
+            ),
+          );
+          const starts = makeClaudeStarts();
+          const threadId = ThreadId.make("auto-launch");
+          const claim = { id: "launch-claim", lost: () => mode === "active claim" && revoked };
+          const open = runner.open({
+            threadId,
+            providerSessionId: ProviderSessionId.make("auto-launch"),
+            options: {
+              resume: WAKE_NATIVE_SESSION,
+              model: "claude-sonnet-4-6",
+              tools: [],
+              permissionMode: "default",
+            },
+            verifyAutoAccount: () => Effect.succeed(true),
+            autoUsageAccess: Deferred.succeed(reading, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.as(true),
+            ),
+            revalidateStartAdmission: Effect.suspend(() =>
+              mode === "opaque callback" && revoked ? Effect.fail(revokedStart) : Effect.void,
+            ),
+          });
+          const opening = yield* (
+            mode === "opaque callback"
+              ? open
+              : starts.during(
+                  {
+                    threadId,
+                    runId: RunId.make("auto-run"),
+                    attemptId: RunAttemptId.make("auto-attempt"),
+                    claim,
+                  },
+                  open,
+                )
+          ).pipe(Effect.result, Effect.forkChild);
+          yield* Deferred.await(reading);
+          if (mode === "committed cancellation") {
+            const writes: Array<(committed: boolean) => void> = [];
+            yield* starts
+              .stage([], [claim.id])
+              .pipe(Effect.provideService(ClaudeStopWrites, writes));
+            for (const finish of writes) finish(true);
+          }
+          revoked = true;
+          yield* Deferred.succeed(resume, undefined);
+          const result = yield* Fiber.join(opening);
+          if (result._tag === "Success") yield* result.success.close;
+          assert.equal(calls, 0);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") assert.equal(result.failure.nativeOutcome, "not_spawned");
+        }),
+    );
+
+    it.effect(
+      "the SDK queue checks cancellation at insertion and only acknowledges accepted offers",
+      () =>
+        Effect.gen(function* () {
+          let prompts: AsyncIterable<SDKUserMessage> | undefined;
+          const runner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+            Effect.provide(
+              ClaudeAdapter.makeLayerQueryRunner({
+                query: ({ prompt }) => {
+                  if (typeof prompt !== "string") prompts = prompt;
+                  return { close: () => {} } as unknown as ClaudeSdk.Query;
+                },
+              }).pipe(Layer.provide(PortScanner.layerTest)),
+            ),
+            Effect.provideService(
+              ProviderEventLoggers.ProviderEventLoggers,
+              ProviderEventLoggers.NoOpProviderEventLoggers,
+            ),
+          );
+          const session = yield* runner.open({
+            threadId: ThreadId.make("queue"),
+            providerSessionId: ProviderSessionId.make("queue"),
+            options: {
+              resume: WAKE_NATIVE_SESSION,
+              model: "claude-sonnet-4-6",
+              tools: [],
+              permissionMode: "default",
+            },
+          });
+          let cancelled = false;
+          let receipts = 0;
+          const queued = () => {
+            receipts++;
+          };
+          const offer = session.offer(
+            ClaudeAdapter.makeClaudeUserMessage({ text: "blocked" }),
+            queued,
+            () => !cancelled,
+          );
+          cancelled = true;
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(offer)));
+          assert.equal(receipts, 0);
+          const allowed = ClaudeAdapter.makeClaudeUserMessage({ text: "allowed" });
+          yield* session.offer(allowed, queued, () => true);
+          assert.equal(receipts, 1);
+          const prompt = yield* Effect.promise(() => prompts![Symbol.asyncIterator]().next());
+          assert.deepEqual(prompt.value, allowed);
+          yield* session.close;
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(session.offer(allowed, queued))));
+          assert.equal(receipts, 1);
+        }),
+    );
+
+    it.effect.each(["acknowledged", "ambiguous"] as const)(
+      "never certifies an %s offer as unsent after a late error",
+      (mode) =>
+        Effect.gen(function* () {
+          const h = yield* makeWakeHarnessWithOptions({
+            offer: (_message, onQueued) =>
+              Effect.suspend(() => {
+                if (mode === "acknowledged") onQueued?.();
+                return Effect.fail(
+                  new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+                    method: "verifyAutoAllowance",
+                    cause: "late response",
+                  }),
+                );
+              }),
+          });
+          const result = yield* h.runtime.startTurn(yield* turnFor(h)).pipe(Effect.result);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.isTrue(isCleanupTurnStartError(result.failure));
+            if (isCleanupTurnStartError(result.failure))
+              assert.notStrictEqual(result.failure.refusedBeforePrompt, true);
+          }
+          assert.lengthOf(h.offeredMessages, 1);
+          yield* h.offerAndWait(makeResultFrame({ uuid: "acknowledged", result: "done" }));
+          yield* h.awaitTerminal(1);
+          assert.isFalse(
+            h
+              .terminalEvents()
+              .some((event) => event.status !== "failed" && event.promptNeverOffered),
+          );
+        }),
+    );
+
     it.effect.each(launchWaits)(
       "revoked admission during %s prevents another Claude launch",
       (phase) =>
@@ -1578,11 +1799,20 @@ describe("ClaudeAdapter background wake turns", () => {
       "before publication",
       "after publication",
       "late refusal",
+      "owned Stop",
+      "stream exit",
     ] as const)(
       "worker cancellation or refusal during %s leaves the Claude prompt unsent",
       (phase) =>
         Effect.gen(function* () {
-          const published = phase === "after publication" || phase === "late refusal";
+          const sql = yield* SqlClient.SqlClient;
+          const published =
+            phase === "after publication" ||
+            phase === "late refusal" ||
+            phase === "owned Stop" ||
+            phase === "stream exit";
+          const ended = yield* Deferred.make<void>();
+          const exit = yield* Deferred.make<void>();
           let revoked = false;
           const gate =
             !published && phase !== "before publication" ? yield* launchBarrier(phase) : undefined;
@@ -1632,6 +1862,7 @@ describe("ClaudeAdapter background wake turns", () => {
                               : clock.monotonicTimeNanos,
                           ),
                         }),
+                        Effect.ensuring(Deferred.succeed(exit, undefined)),
                         Effect.onInterrupt(() =>
                           Effect.sync(() => {
                             interrupted = true;
@@ -1688,13 +1919,28 @@ describe("ClaudeAdapter background wake turns", () => {
             }
             assert.isEmpty(h.offeredMessages);
             const terminal = yield* orchestrator.acquireDomainEvents;
+            const stopId = CommandId.make("stop-claude");
             if (phase === "late refusal") revoked = true;
-            else
-              yield* orchestrator.dispatch({
+            else if (phase === "stream exit") {
+              yield* Queue.shutdown(h.sdkMessages);
+              yield* Deferred.await(ended);
+            } else {
+              const stop = orchestrator.dispatch({
                 type: "thread.stop",
-                commandId: CommandId.make("stop-claude"),
+                commandId: stopId,
                 threadId,
               });
+              yield* phase === "owned Stop"
+                ? stop.pipe(
+                    Effect.provideService(ScopedTaskStop, {
+                      kind: "linked",
+                      originalRunId: (yield* orchestrator.getThreadProjection(threadId)).runs[0]!
+                        .id,
+                      verify: () => Effect.succeed(true),
+                    }),
+                  )
+                : stop;
+            }
             const claim = (yield* outbox.listByCommandId(commandId)).find(
               (row) => row.request.type === "provider-turn.start",
             );
@@ -1702,6 +1948,7 @@ describe("ClaudeAdapter background wake turns", () => {
             if (gate) yield* gate.release;
             if (published) yield* release;
             yield* Fiber.join(start);
+            yield* Deferred.succeed(exit, undefined);
             assert.isEmpty(
               h.offeredMessages,
               "worker allowed an offer after a committed Stop or refusal",
@@ -1716,7 +1963,7 @@ describe("ClaudeAdapter background wake turns", () => {
               );
             }
             const projection = yield* orchestrator.getThreadProjection(threadId);
-            const status = revoked ? "failed" : "interrupted";
+            const status = revoked || phase === "stream exit" ? "failed" : "interrupted";
             assert.deepEqual(
               projection.runs.map((run) => run.status),
               [status],
@@ -1725,6 +1972,24 @@ describe("ClaudeAdapter background wake turns", () => {
               projection.providerTurns.map((turn) => [turn.status, turn.promptDropped]),
               published ? [[status, true]] : [],
             );
+            if (phase === "owned Stop") {
+              yield* worker.drain();
+              const proof = makeTaskStopStore(sql);
+              const turn = projection.providerTurns[0]!;
+              const attempt = projection.attempts[0]!;
+              assert.isNull(attempt.providerSettlement);
+              assert.isTrue(yield* proof.wasNeverOffered(threadId, turn, attempt));
+              assert.isTrue(yield* proof.confirmed(threadId, stopId));
+              yield* sql`UPDATE jones_task_stop_unoffered_prompts SET attempt_id = 'other-attempt'`;
+              assert.isFalse(yield* proof.wasNeverOffered(threadId, turn, attempt));
+              assert.isFalse(yield* proof.confirmed(threadId, stopId));
+              assert.deepEqual(
+                (yield* outbox.listByCommandId(stopId))
+                  .filter((row) => row.request.type === "provider-turn.interrupt-owned")
+                  .map((row) => row.status),
+                ["succeeded"],
+              );
+            }
             gate?.verify();
             assert.equal(interrupted, !published);
             yield* release;
@@ -1755,14 +2020,22 @@ describe("ClaudeAdapter background wake turns", () => {
               );
             }
           }).pipe(
+            Effect.provideService(QueryExitObserver.ClaudeQueryExitObserver, {
+              observe: ({ phase: observation }) =>
+                phase === "stream exit" && observation === "source_exited"
+                  ? Deferred.succeed(ended, undefined).pipe(Effect.andThen(Deferred.await(exit)))
+                  : Effect.void,
+            }),
             Effect.ensuring(gate?.release ?? release),
+            Effect.ensuring(Deferred.succeed(exit, undefined)),
             Effect.provide(
               Replay.layerWithRegistryAndServices({ name: "stop-claude" }, registry, {
                 runEffectWorker: false,
+                databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
               }),
             ),
           );
-        }),
+        }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
     );
     it.effect.each(["match", "mismatch", "output before init"] as const)(
       "new Resume preserves exact SDK proof: %s",
@@ -2588,9 +2861,9 @@ describe("ClaudeAdapter background wake turns", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 
-    it.effect(
-      "keeps a warm Claude query usable after a late Auto refusal through orchestration",
-      () =>
+    it.effect.each(["late Auto refusal", "Stop during final Auto access"] as const)(
+      "keeps a warm Claude query usable after %s through orchestration",
+      (scenario) =>
         Effect.gen(function* () {
           const { home, environment, initialAccount, identity } = yield* boundClaudeHome;
           const digest = accountIdentityDigest("claudeAgent", identity);
@@ -2601,11 +2874,16 @@ describe("ClaudeAdapter background wake turns", () => {
           const runningAttempts = new Set<RunAttemptId | null>();
           let allowanceReads = 0;
           let pauseOffer = false;
+          let offering = false;
+          let published = false;
+          let finalReads = 0;
+          const clock = yield* Clock.Clock;
           const h = yield* makeWakeHarnessWithOptions({
+            freshQueueOnReopen: true,
             environment,
             initialAccount,
             usageAccess: Effect.gen(function* () {
-              if (pauseOffer) {
+              if (pauseOffer && (scenario === "late Auto refusal" || ++finalReads === 2)) {
                 yield* Deferred.succeed(checkingOffer, undefined);
                 yield* Deferred.await(resume);
               }
@@ -2638,14 +2916,32 @@ describe("ClaudeAdapter background wake turns", () => {
                     ),
                   ),
                   startTurn: (turn) =>
-                    session.startTurn({
-                      ...turn,
-                      revalidateStartAdmission: Effect.gen(function* () {
-                        yield* turn.revalidateStartAdmission ?? Effect.void;
-                        // Only the final offer check follows admission after the second native read.
-                        pauseOffer = allowanceReads === 2;
-                      }),
-                    }),
+                    session
+                      .startTurn({
+                        ...turn,
+                        onPromptOffer: (turn.onPromptOffer ?? Effect.void).pipe(
+                          Effect.tap(() =>
+                            Effect.sync(() => {
+                              offering = allowanceReads === 2;
+                            }),
+                          ),
+                        ),
+                        revalidateStartAdmission: Effect.gen(function* () {
+                          yield* turn.revalidateStartAdmission ?? Effect.void;
+                          // Only the final offer check follows admission after the second native read.
+                          pauseOffer =
+                            allowanceReads === 2 && (scenario === "late Auto refusal" || published);
+                        }),
+                      })
+                      .pipe(
+                        Effect.provideService(Clock.Clock, {
+                          ...clock,
+                          monotonicTimeNanos: Effect.suspend(() => {
+                            if (offering) published = true;
+                            return clock.monotonicTimeNanos;
+                          }),
+                        }),
+                      ),
                 })),
               ),
           });
@@ -2706,8 +3002,40 @@ describe("ClaudeAdapter background wake turns", () => {
             });
             yield* complete("first", 1);
             const afterSequence = yield* events.latestSequence({ threadId });
+            const running = yield* orchestrator.acquireDomainEvents;
             const starting = yield* dispatch("refused").pipe(Effect.forkChild);
             yield* Deferred.await(checkingOffer);
+            if (scenario === "Stop during final Auto access") {
+              yield* running.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" && event.payload.status === "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              const terminal = yield* orchestrator.acquireDomainEvents;
+              yield* orchestrator.dispatch({
+                type: "thread.stop",
+                commandId: CommandId.make("auto-stop"),
+                threadId,
+              });
+              yield* Deferred.succeed(resume, undefined);
+              yield* Fiber.join(starting);
+              assert.lengthOf(h.offeredMessages, 1);
+              yield* terminal.pipe(
+                Stream.filter(
+                  (event) => event.type === "run.updated" && event.payload.status === "interrupted",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              const stopped = yield* orchestrator.getThreadProjection(threadId);
+              assert.equal(stopped.providerTurns.at(-1)?.status, "interrupted");
+              assert.isTrue(stopped.providerTurns.at(-1)?.promptDropped);
+              yield* complete("next", 2);
+              return;
+            }
             // An SDK usage update during admission must not open a running turn either.
             yield* h.offerAndWait({
               type: "conversation_reset",
@@ -2762,6 +3090,7 @@ describe("ClaudeAdapter background wake turns", () => {
             );
             assert.lengthOf(h.openedInputs, 1);
           }).pipe(
+            Effect.ensuring(Deferred.succeed(resume, undefined)),
             Effect.provide(
               Replay.layerWithRegistryAndServices({ name: "warm-claude-auto" }, registry, {
                 runEffectWorker: false,
