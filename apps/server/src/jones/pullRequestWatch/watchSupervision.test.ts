@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { withControlledSettings } from "../settingsHealth/ControlledWatch.testkit.ts";
 import {
   type AwaitedWatch,
   type FreshRead,
@@ -609,6 +610,54 @@ describe("superviseWatches", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "keeps sweeping and escalates failed repair while the settings write lock is held",
+    () =>
+      withControlledSettings(({ service }) =>
+        Effect.gen(function* () {
+          const locked = yield* Deferred.make<void>();
+          yield* service
+            .withSettingsSnapshot(() =>
+              Deferred.succeed(locked, undefined).pipe(Effect.andThen(Effect.never)),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(locked);
+
+          let healthy = true;
+          let follows = 0;
+          yield* withLoops(
+            {
+              sweep: Effect.sync(() => healthy),
+              follow: Effect.sync(() => {
+                follows++;
+              }),
+              awaited: Effect.succeed([awaitedWatch()]),
+              setSweepIssue: service.setPullRequestWatchIssue!,
+            },
+            ({ gaveUp, logs }) =>
+              Effect.gen(function* () {
+                yield* pass(5);
+                assert.isAtLeast(follows, 2, "successive sweeps with the warning already clear");
+                assert.deepEqual(yield* service.issues!, []);
+
+                healthy = false;
+                yield* pass(32);
+                assert.lengthOf(gaveUp, 1);
+                assert.lengthOf(replaced(logs), 3);
+                assert.deepEqual(
+                  (yield* service.issues!).map(({ kind }) => kind),
+                  ["pull-request-watch.unavailable"],
+                );
+
+                healthy = true;
+                yield* pass(5);
+                assert.deepEqual(yield* service.issues!, []);
+              }),
+          );
+        }),
+      ).pipe(Effect.scoped),
   );
 
   it.effect("takes a machine that slept for neither a stalled loop nor missed checks", () =>

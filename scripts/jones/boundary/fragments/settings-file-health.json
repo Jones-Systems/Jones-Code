@@ -46,6 +46,10 @@
       "to": "apps/server/src/jones/settingsHealth/SettingsFileHealth.ts"
     },
     {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "apps/server/src/jones/settingsHealth/ControlledWatch.testkit.ts"
+    },
+    {
       "from": "apps/server/src/serverSettings.test.ts",
       "to": "apps/server/src/jones/settingsHealth/ControlledWatch.testkit.ts"
     },

@@ -494,6 +494,7 @@ export class ServerSettingsService extends Context.Service<
     /** Config issues delivered with settings, including problems with the settings file. */
     readonly issues?: Effect.Effect<ReadonlyArray<ServerConfigIssue>>;
 
+    /** Publishes the watcher warning without waiting for a settings write or reload. */
     readonly setPullRequestWatchIssue?: (
       issue: PullRequestWatchUnavailableIssue | null,
     ) => Effect.Effect<void>;
@@ -1071,8 +1072,7 @@ const make = Effect.gen(function* () {
     resolveTextGenerationProvider(applyPolicy(settings), managedProviders.isDriverAllowed);
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
-  type PublishedChange = SettingsChange & { readonly issuesOnly?: true };
-  const changesPubSub = yield* PubSub.unbounded<PublishedChange>();
+  const changesPubSub = yield* PubSub.unbounded<SettingsChange>();
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
@@ -1083,18 +1083,23 @@ const make = Effect.gen(function* () {
   let pullRequestWatchIssue: PullRequestWatchUnavailableIssue | null = null;
   const withWatchIssue = (issues: ReadonlyArray<ServerConfigIssue>) =>
     pullRequestWatchIssue === null ? issues : [...issues, pullRequestWatchIssue];
-  const emitChange = (settings: ServerSettings, issuesOnly = false) =>
-    (issuesOnly ? settingsHealth.issues : settingsHealth.publishedIssues).pipe(
-      Effect.flatMap((issues) =>
-        PubSub.publish(changesPubSub, {
-          settings,
-          issues: withWatchIssue(issues),
-          ...(issuesOnly ? { issuesOnly: true as const } : {}),
-        }),
-      ),
-      Effect.asVoid,
+  const emitChange = (settings: ServerSettings) =>
+    Effect.map(settingsHealth.publishedIssues, (issues) => {
+      PubSub.publishUnsafe(changesPubSub, { settings, issues: withWatchIssue(issues) });
+    });
+  const settingsRevisions = (changes: Stream.Stream<SettingsChange>) =>
+    Stream.filter(changes, (change) => "settings" in change).pipe(
+      Stream.map(({ settings }) => settings),
     );
-  const settingsRevisions = Stream.filter<PublishedChange>((change) => !change.issuesOnly);
+  const setPullRequestWatchIssue = Effect.fn("serverSettings.setPullRequestWatchIssue")(
+    (issue: PullRequestWatchUnavailableIssue | null) =>
+      Effect.sync(() => {
+        if (pullRequestWatchIssue?.message === issue?.message) return;
+        // Keep state and publication in order without waiting for a settings save or reload.
+        pullRequestWatchIssue = issue;
+        PubSub.publishUnsafe(changesPubSub, { pullRequestWatchIssue: issue });
+      }),
+  );
   // Set once the watcher's revalidation exists; a read that recovers an unreadable file runs it.
   let publishRecovery: Effect.Effect<void> = Effect.void;
 
@@ -1426,20 +1431,6 @@ const make = Effect.gen(function* () {
   // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
   let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
     null;
-  const setPullRequestWatchIssue = Effect.fn("serverSettings.setPullRequestWatchIssue")(
-    (issue: PullRequestWatchUnavailableIssue | null) =>
-      writeSemaphore.withPermit(
-        Effect.uninterruptible(
-          Effect.suspend(() => {
-            if (pullRequestWatchIssue?.message === issue?.message) return Effect.void;
-            pullRequestWatchIssue = issue;
-            // Before any settings are loaded, there is no snapshot to update. The first read
-            // includes the issue, and only config subscribers need later issue-only updates.
-            return materialized === null ? Effect.void : emitChange(materialized.value, true);
-          }),
-        ),
-      ),
-  );
   // Odd while a save changes secrets. A read overlapping one may pair the old settings with the
   // new secrets, so it returns the last whole snapshot instead, or waits when there is none.
   let secretWriteGeneration = 0;
@@ -2058,19 +2049,11 @@ const make = Effect.gen(function* () {
     setPullRequestWatchIssue,
     getSettingsForClients,
     get streamChanges() {
-      return Stream.fromPubSub(changesPubSub).pipe(
-        settingsRevisions,
-        Stream.map((change) => change.settings),
-      );
+      return settingsRevisions(Stream.fromPubSub(changesPubSub));
     },
     get subscribeChanges() {
       return PubSub.subscribe(changesPubSub).pipe(
-        Effect.map((subscription) =>
-          Stream.fromSubscription(subscription).pipe(
-            settingsRevisions,
-            Stream.map((change) => change.settings),
-          ),
-        ),
+        Effect.map((subscription) => settingsRevisions(Stream.fromSubscription(subscription))),
       );
     },
     get subscribeChangesWithIssues() {
