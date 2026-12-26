@@ -181,7 +181,9 @@ it.effect("v2 scopes git and pipeline payloads and owns their captured cleanup",
 
 const NICE = "/usr/bin/nice";
 // The ES module namespace is read-only; syncBuiltinESMExports copies changes made here.
-const mutableOS = NodeModule.createRequire(import.meta.url)("node:os") as typeof NodeOS;
+const requireBuiltin = NodeModule.createRequire(import.meta.url);
+const mutableOS = requireBuiltin("node:os") as typeof NodeOS;
+const mutableFS = requireBuiltin("node:fs") as typeof NodeFS;
 const onMac = HostProcess.Platform.defaultValue() === "darwin";
 let root = "";
 let bundle = "";
@@ -255,6 +257,29 @@ describe("atNormalPriority", () => {
     const input = { command: "tool", args: [] };
     const cwd = NodePath.join(root, "gone");
     expect(atNormalPriority(input, { env: { PATH: root }, cwd }, host(-15))).toBe(input);
+  });
+
+  it("still starts the workload when its priority cannot be read or changed", () => {
+    const input = { command: "tool", args: [] };
+    const options = { env: { PATH: root }, cwd: root };
+    const unreadable = () => {
+      throw new Error("getpriority failed");
+    };
+    expect(atNormalPriority(input, options, { ...host(-15), nice: unreadable })).toBe(input);
+
+    const { accessSync } = mutableFS;
+    vi.spyOn(mutableFS, "accessSync").mockImplementation((path, mode) => {
+      if (path === NICE) throw new Error("ENOENT");
+      accessSync(path, mode);
+    });
+    NodeModule.syncBuiltinESMExports();
+    try {
+      expect(atNormalPriority(input, options, host(-15))).toBe(input);
+    } finally {
+      vi.restoreAllMocks();
+      NodeModule.syncBuiltinESMExports();
+    }
+    expect(atNormalPriority(input, options, host(-15))).toMatchObject({ command: NICE });
   });
 
   it("leaves executables in the server's own app bundle, also through a link", () => {

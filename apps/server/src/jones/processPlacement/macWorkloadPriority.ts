@@ -51,6 +51,16 @@ const hostContext = Effect.gen(function* () {
 
 type Environment = Readonly<Record<string, unknown>>;
 
+interface Launch {
+  readonly command: string;
+  readonly args: ReadonlyArray<unknown>;
+}
+
+interface LaunchOptions {
+  readonly env?: Environment | undefined;
+  readonly cwd?: string | undefined;
+}
+
 /** The file execvp would run, or undefined when the launch would fail. */
 function findExecutable(command: string, env: Environment, cwd: string): string | undefined {
   const search = typeof env.PATH === "string" ? env.PATH : DEFAULT_PATH;
@@ -79,14 +89,7 @@ const isDirectory = (path: string) => {
 // A launch that would fail starts unchanged to keep its native error. So does the server's own app
 // bundle, which the host raises by path, and an environment with DYLD_* variables, which macOS
 // strips when a system binary such as `nice` starts.
-/** Starts `command` at nice 0 when a macOS server runs below 0; otherwise returns `input` itself. */
-export function atNormalPriority<
-  Input extends { readonly command: string; readonly args: ReadonlyArray<unknown> },
->(
-  input: Input,
-  options: { readonly env?: Environment | undefined; readonly cwd?: string | undefined },
-  host: PriorityHost = currentHost,
-): Input | { readonly command: string; readonly args: ReadonlyArray<Input["args"][number]> } {
+function raise<Input extends Launch>(input: Input, options: LaunchOptions, host: PriorityHost) {
   // A second increment would push the workload past 0.
   if (host.platform !== "darwin" || input.command === NICE) return input;
   const nice = host.nice();
@@ -100,10 +103,25 @@ export function atNormalPriority<
   if (executable === undefined) return input;
   const bundle = /^.*?\.app\/Contents\//.exec(host.execPath)?.[0];
   if (bundle !== undefined && executable.startsWith(bundle)) return input;
+  if (findExecutable(NICE, env, cwd) === undefined) return input;
   return {
     command: NICE,
     args: ["-n", String(Math.min(-nice, MAX_INCREMENT)), input.command, ...input.args],
   };
+}
+
+/** Starts `command` at nice 0 when a macOS server runs below 0; otherwise returns `input` itself. */
+export function atNormalPriority<Input extends Launch>(
+  input: Input,
+  options: LaunchOptions,
+  host: PriorityHost = currentHost,
+): Input | { readonly command: string; readonly args: ReadonlyArray<Input["args"][number]> } {
+  try {
+    return raise(input, options, host);
+  } catch {
+    // Priority is best effort: a failed lookup, such as a deleted server cwd, must not stop a launch.
+    return input;
+  }
 }
 
 // In-app helpers that share AgentScope: search workers and the browser the user watches.
