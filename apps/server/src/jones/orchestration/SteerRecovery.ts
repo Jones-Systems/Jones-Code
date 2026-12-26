@@ -46,6 +46,22 @@ export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
   );
 }
 
+/**
+ * Whether the worker can still deliver or restore this batch. Its first message is `pending` from
+ * promotion, before any offer, so until the outcome is known an ended run must not report it lost.
+ */
+export function steerBatchOutcomeOpen(
+  effect: OrchestrationEffectV2 | undefined,
+  discarded: ReadonlyMap<string, string>,
+): effect is OrchestrationEffectV2 {
+  return (
+    effect?.request.type === "provider-turn.steer-batch" &&
+    (effect.status === "pending" || effect.status === "running") &&
+    !hasSteerBatchRestoration(effect) &&
+    !discarded.has(effect.id)
+  );
+}
+
 /** Saved instead of a native offer id when a steer was declined before any offer. */
 export const unofferedSteer = "not-offered";
 

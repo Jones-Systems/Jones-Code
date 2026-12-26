@@ -1796,7 +1796,7 @@ describe("messages waiting when Codex moves to another account", () => {
     }).pipe(provideFailoverTest),
   );
 
-  it.live("a save that cannot name the text it is based on never replaces an edited one", () =>
+  it.live("an older client can edit repeatedly, but never replaces a versioned edit", () =>
     Effect.gen(function* () {
       const server = yield* makeServer("queued-versionless", holdingC);
       yield* server.run(
@@ -1805,15 +1805,16 @@ describe("messages waiting when Codex moves to another account", () => {
           const { projection } = yield* moveToC(server, queueOne);
           // The move changed the message too, but not its text, so an older client may save.
           yield* edit(projection, "older-client", { modelSelection: fewerOptions("C") });
-          const refused = yield* Effect.exit(
-            edit(projection, "older-client-again", {}, "SYNTHETIC_QUEUED", "SYNTHETIC_OVERWRITE"),
-          );
-          assert.isTrue(Exit.isFailure(refused));
+          yield* edit(projection, "older-client-again", {}, "SYNTHETIC_QUEUED", "SYNTHETIC_TYPO");
           // A client that names the version it saw goes on editing.
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const current = yield* orchestrator.getThreadProjection(threadId);
           const keep = { modelSelectionExplicit: false } as const;
           yield* edit(current, "newer-client", keep, "SYNTHETIC_QUEUED", "SYNTHETIC_FINAL");
+          const refused = yield* Effect.exit(
+            edit(projection, "older-client-late", {}, "SYNTHETIC_QUEUED", "SYNTHETIC_OVERWRITE"),
+          );
+          assert.isTrue(Exit.isFailure(refused));
         }),
       );
       yield* server.run(resumed);

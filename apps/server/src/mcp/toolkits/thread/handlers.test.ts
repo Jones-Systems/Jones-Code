@@ -29,6 +29,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -46,6 +47,16 @@ import {
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { ThreadToolkit } from "./tools.ts";
+
+it.effect("reads the queue of a linked server from before queue entries had a version", () =>
+  Effect.gen(function* () {
+    const entry = { queuedRunId: RunId.make("run:queued"), text: "Queued", truncated: false };
+    const decode = Schema.decodeUnknownEffect(ThreadToolkit.tools.t3_queue.successSchema);
+    expect(yield* decode(entry)).toEqual(entry);
+    const list = { items: [entry], nextCursor: null };
+    expect(yield* decode(list)).toEqual(list);
+  }),
+);
 
 it.effect("blocks foreign text edits and answers while preserving self controls and readback", () =>
   Effect.gen(function* () {

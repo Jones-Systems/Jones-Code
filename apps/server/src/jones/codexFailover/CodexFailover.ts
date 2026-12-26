@@ -650,7 +650,9 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
         });
         const run = runs[0];
         if (run === undefined) return;
-        if (contentChanged) yield* choices.recordContentEdit(edit.threadId, run.userMessageId);
+        // Older clients never send a version. Counting their edits would allow each only one.
+        if (contentChanged && edit.basedOnUpdatedAt !== undefined)
+          yield* choices.recordContentEdit(edit.threadId, run.userMessageId);
         if (picked) {
           yield* store.deleteQueuedRuns([edit.runId]);
           return yield* choices.set(edit.threadId, run.userMessageId, "picked");

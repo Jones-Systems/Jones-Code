@@ -128,7 +128,8 @@ const ThreadGroupTool = Tool.make("t3_thread_group", {
 
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
-  updatedAt: IsoDateTime,
+  // A linked server from before this field does not send it.
+  updatedAt: Schema.optional(IsoDateTime),
   text: Schema.String,
   truncated: Schema.Boolean,
 });

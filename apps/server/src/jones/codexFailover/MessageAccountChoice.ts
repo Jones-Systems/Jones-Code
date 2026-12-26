@@ -1,8 +1,7 @@
 /**
- * Whether a person picked the account of a waiting message, or the message only inherited its
- * thread's. Stored by message, so it survives edits, promotion to a steer and return to the queue.
- * No choice means unknown (an older client or server); such a message keeps the account it shows.
- * The same row remembers that an edit changed the message, for clients that cannot say what they saw.
+ * How a waiting message got its account, stored by message so it survives edits and steering.
+ * No choice means unknown (an older client or server): the message keeps the account it shows.
+ * The row also marks a versioned edit, which a client that cannot name a version must not undo.
  */
 import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -85,7 +84,7 @@ export const make = (sql: SqlClient.SqlClient) => {
   });
   /**
    * An edit based on an older version could undo a change or an account move it never saw. Without
-   * a version, the client cannot show that it saw an earlier edit, so that edit is kept.
+   * a version, the client cannot show that it saw an earlier versioned edit, so that edit is kept.
    */
   const isOutdated = Effect.fnUntraced(function* (
     edit: Pick<Edit, "basedOnUpdatedAt" | "threadId">,

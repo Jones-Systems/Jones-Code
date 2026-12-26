@@ -73,6 +73,8 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 );
 
 const failedOffers = [
+  "turn ends before offer",
+  "accepted after the turn ended",
   "validation before offer",
   "restart after refusal",
   "ordinary Stop",
@@ -220,6 +222,13 @@ const makeQueuedProviderFixture = ({
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
+                if (failSteer === "turn ends before offer")
+                  return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver,
+                    providerThreadId: turn.providerThread.id,
+                    providerTurnId: turn.providerTurnId,
+                  });
+                if (failSteer === "accepted after the turn ended") return turn.onOffer?.();
                 if (
                   reportsReads &&
                   failSteer !== "validation before offer" &&
@@ -2307,11 +2316,13 @@ it.effect.each(failedOffers)(
               1,
             );
           }
-          for (let attempt = 0; attempt < 5; attempt++) {
+          const endsFirst =
+            failSteer === "turn ends before offer" || failSteer === "accepted after the turn ended";
+          for (let attempt = 0; attempt < (endsFirst ? 0 : 5); attempt++) {
             yield* worker.drain();
             yield* TestClock.adjust("30 seconds");
           }
-          if (failSteer !== "not offered") assert.lengthOf(steered, 1);
+          if (failSteer !== "not offered") assert.lengthOf(steered, endsFirst ? 0 : 1);
           if (
             failSteer === "refused" ||
             failSteer === "unconfirmed" ||
@@ -2352,7 +2363,19 @@ it.effect.each(failedOffers)(
             threadDisposition: "reusable",
           });
           yield* Fiber.join(failed);
+          const isNotice = (item: { readonly type: string }) => item.type === "system_notice";
+          if (endsFirst) {
+            // The run-end reaction, while the worker has not taken the batch yet.
+            yield* orchestrator.reconcileUnconfirmedSteer(threadId, members[0]!);
+            const ended = yield* orchestrator.getThreadProjection(threadId);
+            assert.isEmpty(ended.turnItems.filter(isNotice));
+          }
+          const noticed = yield* until(
+            (event) => event.type === "turn-item.updated" && isNotice(event.payload),
+          );
           yield* worker.drain();
+          if (endsFirst) assert.lengthOf(steered, 1);
+          if (failSteer === "accepted after the turn ended") yield* Fiber.join(noticed);
           if (failSteer === "single") {
             const persisted = yield* orchestrator.getThreadProjection(threadId);
             assert.isTrue(
@@ -2382,6 +2405,7 @@ it.effect.each(failedOffers)(
             },
             failSteer === "not offered" ||
               failSteer === "refused" ||
+              failSteer === "turn ends before offer" ||
               failSteer === "validation before offer"
               ? { queued: members, warned: [] }
               : { queued: [], warned: members },

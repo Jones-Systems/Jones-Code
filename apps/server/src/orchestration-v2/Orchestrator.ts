@@ -286,6 +286,7 @@ import {
   recoveredSteerPromotions,
   retiredSteer,
   restoreSteerBatchAfterProcessLoss,
+  steerBatchOutcomeOpen,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -5467,6 +5468,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
+  const openSteerBatches = new Set<string>();
+  const requeueAfterSteerBatch = (
+    threadId: ThreadId,
+    runId: RunId,
+    effectId: string,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (openSteerBatches.has(effectId)) return Effect.void;
+      openSteerBatches.add(effectId);
+      return effectOutbox.awaitSettled(effectId).pipe(
+        Effect.ensuring(Effect.sync(() => openSteerBatches.delete(effectId))),
+        Effect.andThen(threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [runId]))),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not reconcile a settled steer batch", {
+            threadId,
+            effectId,
+            cause,
+          }),
+        ),
+        Effect.forkIn(mailboxScope),
+        Effect.asVoid,
+      );
+    });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -5595,6 +5620,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const attempts = steersByMessage.get(message.id) ?? [];
       const latest = attempts.at(-1);
       if (message.delegatedCompletion !== undefined) continue;
+      // Jones: the worker restores this batch, or it is looked at again once its effect settles.
+      if (steerBatchOutcomeOpen(latest, discarded) && !(yield* hasRunStop(threadId, run.id))) {
+        if (!orderedOnly) yield* requeueAfterSteerBatch(threadId, run.id, latest.id);
+        continue;
+      }
       const systemDelivery = message.notification !== undefined;
       const lostProcess =
         recovering ||

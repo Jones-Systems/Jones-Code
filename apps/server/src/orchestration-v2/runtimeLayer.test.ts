@@ -11758,21 +11758,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* orchestrator.dispatch({
         type: "queued-run.edit",
         commandId: CommandId.make("runtime-layer-queued-edit-attachments"),
-        basedOnUpdatedAt: afterEdit.messages.find(
-          (message) => message.id === queuedRun.userMessageId,
-        )!.updatedAt,
         threadId,
         runId: queuedRun.id,
         text: "Updated queued text with an attachment.",
         attachments: [kept, shared, dropped],
       });
-      const withAttachments = yield* orchestrator.getThreadProjection(threadId);
       yield* orchestrator.dispatch({
         type: "queued-run.edit",
         commandId: CommandId.make("runtime-layer-queued-edit-drop-attachments"),
-        basedOnUpdatedAt: withAttachments.messages.find(
-          (message) => message.id === queuedRun.userMessageId,
-        )!.updatedAt,
         threadId,
         runId: queuedRun.id,
         text: "Updated queued text with an attachment.",
@@ -11800,9 +11793,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* orchestrator.dispatch({
         type: "queued-run.edit",
         commandId: CommandId.make("runtime-layer-queued-edit-text-only"),
-        basedOnUpdatedAt: afterAttachmentEdit.messages.find(
-          (message) => message.id === queuedRun.userMessageId,
-        )!.updatedAt,
         threadId,
         runId: queuedRun.id,
         text: "Text-only edit keeps attachments.",
@@ -11825,9 +11815,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         .dispatch({
           type: "queued-run.edit",
           commandId: CommandId.make("runtime-layer-queued-edit-empty"),
-          basedOnUpdatedAt: afterTextOnlyEdit.messages.find(
-            (message) => message.id === queuedRun.userMessageId,
-          )!.updatedAt,
           threadId,
           runId: queuedRun.id,
           text: "   ",

@@ -81,8 +81,9 @@ queued runs.
 `queued-run.edit` carries that fact as `modelSelectionExplicit` and its base version as
 `basedOnUpdatedAt`. Never derive the choice by comparing selections. Clients that omit both keep
 the older rule: another account pins the message, and the same account keeps the stored target with
-the options they sent. The table also records that an edit changed a message's text, context or
-files, and a save without a base version is refused from then on.
+the options they sent. The table also records an edit of a message's text, context or files that
+named its base version. A save without one is refused from then on. Older clients never send one, so
+their own edits do not count and they can edit again.
 A refused continuation leaves the saved target visible and applies the existing failure hold.
 
 Account runtimes keep separate provider-thread records while sharing the native conversation,
@@ -269,7 +270,10 @@ An offer that may have been taken is saved as unconfirmed and gets the same noti
 answered with an error that does not reject it, never answered, or its turn failed or was stopped
 before Claude read it. A later read or refusal still wins until the run ends. **Steer all** follows
 its first message, so a same-account restart that carries it must include every message and
-attachment. Stop can interrupt the turn while the worker retries saving the outcome. For providers
+attachment. While its effect is unsettled, the end of the run leaves the batch alone: the worker
+restores it, or it is reconciled once the effect settles. Stop can interrupt the turn while the
+worker retries saving the outcome, and Claude waits at most two seconds for that save when a turn
+ends before it reports the steers itself. For providers
 without read receipts the message already looks complete, so the outbox records this distinction
 before dispatch. Losing a claimed offer before its outcome is saved also produces a notice.
 

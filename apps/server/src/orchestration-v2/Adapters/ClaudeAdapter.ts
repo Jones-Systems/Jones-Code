@@ -12488,12 +12488,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           // Claude keeps a steer it had not read when its turn failed, and may still discard it.
           const unsavedSteers: typeof droppedSteers = [];
+          // Jones: Stop and the end of a turn must not wait for a database that keeps refusing the
+          // save. After the limit this turn reports the remaining steers itself.
+          let saveTimedOut = false;
           for (const entry of droppedSteers) {
             const [, { messageId, liveQuery, onUnconfirmed }] = entry;
             const exited = liveQuery !== currentQuery || hasClaudeQueryEnded(liveQuery);
             if (!stoppedSteers && exited) continue;
             if (stoppedSteers || input.status !== "completed") {
-              if (onUnconfirmed !== undefined && (yield* onUnconfirmed)) continue;
+              if (onUnconfirmed !== undefined && !saveTimedOut) {
+                const saved = yield* onUnconfirmed.pipe(Effect.timeoutOption("2 seconds"));
+                if (Option.getOrElse(saved, () => false)) continue;
+                saveTimedOut = Option.isNone(saved);
+              }
               unsavedSteers.push(entry);
             }
             yield* emitSteerStatus(
@@ -12648,7 +12655,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // Only a CLI proven to echo prompt uuids can leave a steer unconfirmed.
               if (
                 requeuedIfUnread ||
-                (liveQuery.promptEchoMode !== "early" && liveQuery.promptEchoMode !== "result_only")
+                (!saveTimedOut &&
+                  liveQuery.promptEchoMode !== "early" &&
+                  liveQuery.promptEchoMode !== "result_only")
               ) {
                 continue;
               }
