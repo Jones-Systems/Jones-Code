@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   PreviewProfileError,
@@ -25,19 +26,16 @@ const notInstalled = () =>
   });
 
 async function openWindow(executable: string, directory: string, exited: () => void) {
-  // Reserve before spawning so even a restart during launch cannot admit a stream.
-  const marker = NodePath.join(directory, setupMarker);
-  await NodeFSP.mkdir(marker, { mode: 0o700 });
   return new Promise<void>((resolve, reject) => {
     const child = NodeChildProcess.spawn(
-      // The foreground Chrome process owns this directory until it exits. Its detached
-      // parent outlives a server restart and clears only the marker it acquired. A lost
-      // supervisor leaves the profile locked rather than guessing ownership from a PID.
+      // The detached supervisor reserves the profile before starting Chrome. If it is
+      // lost, its host/PID link and Chrome's independent SingletonLock can be reconciled.
       "/bin/sh",
       [
         "-c",
-        '"$@"; result=$?; /bin/rmdir "$0"; exit "$result"',
+        '/bin/ln -sn "$1-$$" "$0" || exit 1; shift; "$@"; result=$?; /bin/rm -f "$0"; exit "$result"',
         setupMarker,
+        NodeOS.hostname(),
         executable,
         "--user-data-dir=" + directory,
         "--no-first-run",
@@ -66,11 +64,7 @@ async function openWindow(executable: string, directory: string, exited: () => v
       child.unref();
       resolve();
     }, 1000);
-    child.once("error", () => {
-      // A failed spawn has no supervisor. Never reclaim a marker after a successful spawn.
-      if (!child.pid) void NodeFSP.rmdir(marker).then(failed, failed);
-      else failed();
-    });
+    child.once("error", failed);
     child.once("exit", failed);
     child.once("exit", exited);
   });

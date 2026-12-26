@@ -9,6 +9,7 @@ export interface ProfileMenuProps {
   readonly profiles: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
+    readonly nameSuffix?: string;
     readonly storeClass?: ServerBrowserStoreClass;
     readonly provisioningState?: string;
   }>;
@@ -29,8 +30,15 @@ export function BrowserProfileMenuItems({ host, profiles, onOpenProfile }: Profi
           onClick={() => onOpenProfile(profile.id)}
         >
           <span className="min-w-0 truncate" dir={textDirection(profile.name)}>
-            {profile.name}
+            {profile.nameSuffix
+              ? profile.name.slice(0, -profile.nameSuffix.length).trimEnd()
+              : profile.name}
           </span>
+          {profile.nameSuffix ? (
+            <span className="shrink-0" dir="ltr">
+              {profile.nameSuffix}
+            </span>
+          ) : null}
           {profile.storeClass === "managed-chrome" ? (
             <Badge variant="secondary">
               {profile.provisioningState === "setup-open" ? gt`Setup open` : gt`Managed Chrome`}

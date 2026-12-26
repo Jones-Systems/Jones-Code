@@ -653,6 +653,12 @@ done
         profile.id,
         "SingletonLock",
       );
+      const marker = NodePath.join(NodePath.dirname(lock), ".jones-setup-open");
+      await NodeFSP.symlink("unknown-owner", marker);
+      await expect(next.setup(profile)).rejects.toThrow("setup window");
+      await NodeFSP.unlink(marker);
+      await NodeFSP.symlink(NodeOS.hostname() + "-2147483647", marker);
+      expect((await profilePresence(directory, profile)).setupOpen).toBe(false);
       await NodeFSP.symlink(NodeOS.hostname() + "-" + process.pid, lock);
       expect((await profilePresence(directory, profile)).setupOpen).toBe(true);
       expect((await profilePresence(directory, profile, true)).setupOpen).toBe(false);
@@ -871,22 +877,65 @@ done
     expect(await findInstalledChrome("linux", [app])).toBeNull();
   });
 
-  it.skipIf(windows)("ends Chrome when the server dies without closing it", async () => {
-    const server = NodeChildProcess.spawn("sleep", ["60"], { stdio: "ignore" });
+  it.skipIf(windows)("refuses a live PID that is not the launcher's parent", async () => {
     const script = NodePath.join(directory, "launch");
-    // A stand-in whose path needs quoting, as "Google Chrome" does.
-    const executable = NodePath.join(directory, "it's chrome");
-    await NodeFSP.writeFile(executable, '#!/bin/sh\necho "$1"\nexec sleep 60\n', { mode: 0o755 });
-    await NodeFSP.writeFile(script, watchdogScript(executable, server.pid!), { mode: 0o755 });
-    const chrome = NodeChildProcess.spawn(script, ["--flag with space"], {
-      stdio: ["ignore", "pipe", "ignore"],
+    await NodeFSP.writeFile(script, watchdogScript("/bin/echo", process.ppid), { mode: 0o700 });
+    const result = NodeChildProcess.spawnSync(script, ["unowned"], {
+      encoding: "utf8",
+      timeout: 3000,
     });
-    const [output] = await once(chrome.stdout, "data");
-    expect(String(output)).toBe("--flag with space\n");
-    expect(chrome.exitCode).toBeNull();
-    // Resolves only if the watcher does not hold Chrome's output open.
+    expect(result.stdout).toBe("");
+    expect(result.status).toBe(1);
+  });
+
+  it.skipIf(windows)("passes both Playwright pipes through the Chrome supervisor", async () => {
+    const script = NodePath.join(directory, "launch");
+    const executable = NodePath.join(directory, "chrome with pipes");
+    await NodeFSP.writeFile(executable, '#!/bin/sh\nread request <&3 && echo "$request" >&4\n', {
+      mode: 0o700,
+    });
+    await NodeFSP.writeFile(script, watchdogScript(executable, process.pid), { mode: 0o700 });
+    const chrome = NodeChildProcess.spawn(script, ["--remote-debugging-pipe"], {
+      stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+      timeout: 3000,
+    });
     const closed = once(chrome, "close");
+    const response = once(chrome.stdio[4]!, "data");
+    const request = chrome.stdio[3];
+    if (!request || !("end" in request)) throw new Error("Missing writable Chrome pipe.");
+    request.end("request\n");
+    expect(String((await response)[0])).toBe("request\n");
+    expect(await closed).toEqual([0, null]);
+  });
+
+  it.skipIf(windows)("ends Chrome when the server dies without closing it", async () => {
+    const script = NodePath.join(directory, "launch");
+    const executable = NodePath.join(directory, "it's chrome");
+    await NodeFSP.writeFile(
+      executable,
+      `#!/usr/bin/env node
+process.on("SIGTERM", () => {console.log("terminated"); process.exit(0)});
+console.log(process.argv[2]);
+setTimeout(() => process.exit(1), 10000);
+`,
+      { mode: 0o755 },
+    );
+    // Wait for the script to be written with the actual parent's PID.
+    const server = NodeChildProcess.spawn(
+      "/bin/sh",
+      ["-c", 'read ready || exit 1; "$@" & wait', "server", script, "--flag with space"],
+      {
+        stdio: ["pipe", "pipe", "ignore"],
+      },
+    );
+    await NodeFSP.writeFile(script, watchdogScript(executable, server.pid!), { mode: 0o755 });
+    server.stdin.end("start\n");
+    const [output] = await once(server.stdout, "data");
+    expect(String(output)).toBe("--flag with space\n");
+    const terminated = once(server.stdout, "data");
+    const closed = once(server.stdout, "end");
     server.kill("SIGKILL");
-    expect(await closed).toEqual([null, "SIGTERM"]);
+    expect(String((await terminated)[0])).toBe("terminated\n");
+    await closed;
   });
 });

@@ -741,6 +741,7 @@ describe("ServerBrowserSurface taking control", () => {
     const viewport = { width: 540, height: 720 };
     await act(() => handlers.onViewport({ ...viewport, inputPending: true } as never));
     await expect.element(screen.getByText(/Wait for the new frame/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reconnect stream" }).query()).not.toBeNull();
     await act(() => handlers.onViewport({ ...viewport, inputPending: false } as never));
     await expect.element(screen.getByText(/Wait for the new frame/)).not.toBeInTheDocument();
   });

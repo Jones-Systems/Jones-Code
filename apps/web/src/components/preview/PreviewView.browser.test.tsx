@@ -729,6 +729,28 @@ describe("BrowserSessionBar", () => {
     expect(open).toHaveBeenCalledWith("home");
   });
 
+  it("keeps duplicate numbers outside truncated managed profile names", async () => {
+    const { profileLabels } = await import("~/jones/browserEngine/serverProfiles");
+    const name = "A managed profile with an exceptionally long name";
+    const profiles = profileLabels(
+      ["one", "two"].map((id) => ({ id, name, storeClass: "managed-chrome" as const })),
+    );
+    await using screen = await render(<BrowserSessionBar {...defaults} profiles={profiles} />);
+    await userEvent.click(screen.getByRole("button", { name: /Mac mini/ }));
+    await userEvent.hover(
+      page.getByRole("menuitem", { name: "Open this page in another profile" }),
+    );
+    await expect.element(page.getByText("New tab on Mac mini")).toBeVisible();
+    for (const suffix of ["(1)", "(2)"]) {
+      const number = page.getByText(suffix, { exact: true }).query();
+      expect(number).not.toBeNull();
+      expect(number!.closest(".truncate")).toBeNull();
+      expect(number!.getBoundingClientRect().right).toBeLessThanOrEqual(
+        number!.parentElement!.getBoundingClientRect().right,
+      );
+    }
+  });
+
   it("labels managed profiles and prevents opening a profile in setup", async () => {
     const open = vi.fn();
     const refresh = vi.fn();

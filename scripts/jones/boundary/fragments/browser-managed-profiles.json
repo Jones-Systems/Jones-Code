@@ -12,6 +12,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+      "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"
+    },
+    {
       "from": "apps/server/src/environment/ServerEnvironment.ts",
       "to": "apps/server/src/jones/browserEngine/installedChrome.ts"
     },

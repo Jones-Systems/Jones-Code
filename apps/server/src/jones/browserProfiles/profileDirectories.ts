@@ -118,8 +118,8 @@ export async function prepareInstalledDirectory(profilesDir: string, id: string)
 export const setupMarker = ".jones-setup-open";
 // Chromium stores a host-PID symlink. Read only the link itself, never its target.
 // Signal 0 checks existence without sending a signal. Only ESRCH proves a stale local lock.
-async function chromeLocked(folder: string) {
-  const lock = NodePath.join(folder, "SingletonLock");
+async function lockHeld(folder: string, name: string, reclaim = false) {
+  const lock = NodePath.join(folder, name);
   const info = await stat(lock);
   if (!info) return false;
   if (!info.isSymbolicLink()) return true;
@@ -136,7 +136,13 @@ async function chromeLocked(folder: string) {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return true;
+    // Never remove Chrome's lock. Only reclaim our own dead supervisor at launch.
+    if (reclaim) {
+      if ((await NodeFSP.readlink(lock)) !== target) return true;
+      await NodeFSP.unlink(lock);
+    }
+    return false;
   }
 }
 
@@ -149,7 +155,7 @@ export async function prepareManagedDirectory(stateDir: string, profile: ServerB
   await NodeFSP.chmod(root, 0o700);
   const folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
   await checkMarker(folder, profile.id, true);
-  if ((await stat(NodePath.join(folder, setupMarker))) || (await chromeLocked(folder)))
+  if ((await lockHeld(folder, "SingletonLock")) || (await lockHeld(folder, setupMarker, true)))
     throw new Error("Quit Chrome (⌘Q) in the setup window before opening this profile.");
   await NodeFSP.chmod(folder, 0o700);
   return folder;
@@ -182,8 +188,8 @@ export async function profilePresence(
   return {
     hasLocalProfileDir: true,
     setupOpen:
-      !!(await stat(NodePath.join(folder, setupMarker))) ||
-      (!ownsStream && (await chromeLocked(folder))),
+      (await lockHeld(folder, setupMarker)) ||
+      (!ownsStream && (await lockHeld(folder, "SingletonLock"))),
     detected1PasswordExtension: (await detected(["Default"])) || (await detected([])),
   };
 }

@@ -37,7 +37,7 @@ export function profileLabels<T extends { readonly name: string }>(profiles: Rea
       name = profile.name + " (" + number++ + ")";
     } while (taken.has(browserProfileNameKey(name)));
     taken.add(browserProfileNameKey(name));
-    return { ...profile, name };
+    return { ...profile, name, nameSuffix: name.slice(profile.name.length).trim() };
   });
 }
 

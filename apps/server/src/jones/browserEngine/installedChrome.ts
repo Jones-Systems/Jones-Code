@@ -68,20 +68,37 @@ export const findManagedChrome = async (
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-/**
- * Unlike the headless shell, Chrome with isolated tabs outlives a server that is killed. The
- * watcher asks it to quit then. It holds none of Chrome's pipes, which would stall a normal close.
- */
+// Keep a direct parent/child chain. A dead server reparents the launcher even if its
+// PID is immediately reused. Only signal the child we spawned, never a looked-up PID.
+const superviseChrome = `
+const [server, executable, ...args] = process.argv.slice(1);
+if (process.ppid !== Number(server)) process.exit(1);
+const pipe = args.includes("--remote-debugging-pipe");
+const chrome = require("node:child_process").spawn(executable, args, {
+  stdio: pipe ? ["inherit", "inherit", "inherit", 3, 4] : "inherit",
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
+});
+if (pipe) {
+  // Only Chrome should hold the Playwright pipes open.
+  const fs = require("node:fs");
+  fs.closeSync(3);
+  fs.closeSync(4);
+}
+const timer = setInterval(() => {
+  if (process.ppid !== Number(server)) {
+    clearInterval(timer);
+    chrome.kill("SIGTERM");
+  }
+}, 500);
+process.on("SIGTERM", () => chrome.kill("SIGTERM"));
+chrome.once("exit", (code) => {
+  clearInterval(timer);
+  process.exitCode = code ?? 1;
+});
+`;
+
 export const watchdogScript = (executable: string, serverPid: number) => `#!/bin/sh
-chrome=$$
-(
-  while kill -0 ${serverPid} 2>/dev/null; do
-    kill -0 "$chrome" 2>/dev/null || exit 0
-    sleep 2
-  done
-  kill -TERM "$chrome" 2>/dev/null
-) </dev/null >/dev/null 2>&1 3>&- 4>&- &
-exec ${quote(executable)} "$@"
+ELECTRON_RUN_AS_NODE=1 exec ${quote(process.execPath)} -e ${quote(superviseChrome)} -- ${serverPid} ${quote(executable)} "$@"
 `;
 
 const nativeBrands = new Map<string, ReadonlyArray<Brand>>();

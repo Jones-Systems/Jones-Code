@@ -1240,6 +1240,14 @@ export function ServerBrowserSurface(props: {
             className="pointer-events-none absolute top-2 left-1/2 z-10 -translate-x-1/2 rounded-md bg-background/95 px-3 py-1 text-xs shadow"
           >
             <T>Resizing… Wait for the new frame before clicking.</T>
+            <Button
+              size="xs"
+              variant="outline"
+              className="pointer-events-auto ml-2"
+              onClick={reconnect}
+            >
+              <T>Reconnect stream</T>
+            </Button>
           </div>
         ) : null}
         {!pdfUrl && agentCursor && control?.controller !== "you" ? (

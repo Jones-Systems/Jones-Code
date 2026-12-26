@@ -1426,6 +1426,65 @@ it.effect("refuses a press aimed at a picture of another page size until a new o
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("retries a lost matching resize frame even after a delayed old-size frame", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      const session = contexts[0]!.sessions.at(-1)!;
+      yield* viewer.input({ type: "takeControl" });
+      const nextFrame = Stream.fromQueue(viewer.output).pipe(
+        Stream.filter((item) => item._tag === "frame"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      (yield* nextFrame).onReceived?.();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const hold = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const capture = vi.fn(async () => {
+        started.resolve();
+        await hold.promise;
+      });
+      heldStill = capture;
+      yield* viewer.input({
+        type: "viewport",
+        setting: { _tag: "freeform", width: 503, height: 659 },
+      });
+      yield* Effect.promise(() => started.promise);
+      session.emit("Page.screencastFrame", {
+        data: makeJpeg(477, 659),
+        sessionId: 31,
+        metadata: { deviceWidth: 477, deviceHeight: 659 },
+      });
+      hold.resolve();
+      // Let the first still go unacknowledged. Recovery cannot require an extra click.
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(450));
+      expect(capture).toHaveBeenCalledTimes(2);
+      const frames = (yield* Queue.takeAll(viewer.output)).filter((item) => item._tag === "frame");
+      expect(frames).toHaveLength(2);
+      for (const frame of frames) {
+        expect(frame.data.toString()).toBe("frame");
+        frame.onReceived?.();
+        yield* frame.ack;
+      }
+      expect(yield* Queue.takeAll(viewer.output)).toContainEqual(
+        expect.objectContaining({ _tag: "viewport", width: 503, height: 659, inputPending: false }),
+      );
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(capture).toHaveBeenCalledTimes(2);
+      yield* viewer.input({
+        type: "viewport",
+        setting: { _tag: "freeform", width: 504, height: 659 },
+      });
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
+      // A disconnected viewer cannot keep a capture loop alive.
+      expect(capture).toHaveBeenCalledTimes(7);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("caps oversized viewer stills to the viewer's negotiated bounds without clip scale", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -4545,6 +4604,34 @@ it.effect(
         });
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("requires an ID for ambiguous legacy profile names", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const report = yield* browser.profileReporter;
+      yield* report({
+        profiles: [
+          { id: "first", name: "Work", kind: "persistent" },
+          { id: "second", name: "work", kind: "persistent" },
+        ],
+        defaultProfileId: "first",
+      });
+      const open = (profileId: string) =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { profileId, reuseExistingTab: false, show: false },
+        });
+      const error = yield* open("WORK").pipe(Effect.flip);
+      expect(error).toMatchObject({ reason: expect.stringContaining("profile ID") });
+      expect(contextRequests).toEqual([]);
+      yield* open("second");
+      expect(contextRequests[0]?.profileId).toBe("second");
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 // Holds the next profile save at its temp-file cleanup, after the rename, until released.
