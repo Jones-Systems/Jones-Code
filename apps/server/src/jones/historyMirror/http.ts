@@ -26,6 +26,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as Config from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { LINK_EXPIRES_AT_HEADER } from "../../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -33,6 +34,7 @@ import { backgroundRead } from "../serverParallelism/readClassification.ts";
 import { type HistoryMirrorControl, makeHistoryMirrorControl } from "./controlStore.ts";
 import * as HistoryMirror from "./HistoryMirror.ts";
 import { makeSourceExport, type SourceExport } from "./sourceExport.ts";
+import { recordSyncLine } from "./syncLog.ts";
 import { encodeKey, KEY_BYTES, signTicket, SOURCE_EPOCH_NAME, sourceKeyName } from "./tickets.ts";
 
 const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -49,10 +51,13 @@ const refuseBusy = (message: string) =>
   );
 
 type Client = EnvironmentAuth.McpClientSession;
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-const respond = (client: Client, body: unknown) =>
-  HttpServerResponse.jsonUnsafe(body, {
+const respond = (client: Client, body: unknown) => respondJson(client, encodeJson(body));
+const respondJson = (client: Client, json: string) =>
+  HttpServerResponse.text(json, {
     status: 200,
+    contentType: "application/json",
     headers: {
       ...headers,
       ...(client.linkExpiresAt === undefined
@@ -171,6 +176,8 @@ const serveSync = Effect.fn("HistoryMirrorHttp.serveSync")(
           since,
           threadIds: request.threadIds,
           limit: request.limit ?? HISTORY_MIRROR_LIMITS.threadsPerPage,
+          acceptsThreadDeltas: request.acceptsThreadDeltas,
+          pageBytes: request.pageBytes,
         });
         const deletedThreadIds =
           request.threadIds === undefined && request.cursor === null
@@ -187,7 +194,8 @@ const serveSync = Effect.fn("HistoryMirrorHttp.serveSync")(
           after.keyId !== keyId
         )
           return refuse(409, "conflict", "The mirror grant changed during the sync; retry.");
-        return respond(client, {
+        const { selectMs, exportMs, messagesSent, messagesInWindow } = page.stats;
+        const body = {
           version: THREAD_HISTORY_MIRROR_VERSION,
           sourceEnvironmentId: yield* environment.getEnvironmentId,
           sourceEpoch: epoch,
@@ -202,7 +210,29 @@ const serveSync = Effect.fn("HistoryMirrorHttp.serveSync")(
           hasMore: page.hasMore,
           readerPolicies,
           mirrorKey: encodeKey(key),
+          ...(request.acceptsThreadDeltas === true
+            ? { threadDeltas: page.threadDeltas, sourceTimings: { selectMs, exportMs } }
+            : {}),
+        };
+        const serializing = performance.now();
+        const json = encodeJson(body);
+        const serializeMs = performance.now() - serializing;
+        const { serverTracePath } = yield* Config.ServerConfig;
+        yield* recordSyncLine(serverTracePath, {
+          role: "source",
+          mirror: request.mirrorEnvironmentId,
+          mode: request.threadIds === undefined ? request.mode : "refetch",
+          selectMs: Math.round(selectMs * 10) / 10,
+          exportMs: Math.round(exportMs * 10) / 10,
+          serializeMs: Math.round(serializeMs * 10) / 10,
+          bytes: Buffer.byteLength(json, "utf8"),
+          threads: page.threads.length,
+          threadDeltas: page.threadDeltas.length,
+          messagesSent,
+          messagesInWindow,
+          hasMore: page.hasMore,
         });
+        return respondJson(client, json);
       }),
     );
     return Option.isNone(admitted) ? exportBusy() : admitted.value;
@@ -334,6 +364,7 @@ const serveQuery = Effect.gen(function* () {
 export const routeLayer = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const services = yield* Effect.context<
+      | Config.ServerConfig
       | EnvironmentAuth.EnvironmentAuth
       | ServerEnvironment.ServerEnvironment
       | ServerSettings.ServerSettingsService

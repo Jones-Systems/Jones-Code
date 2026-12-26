@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,6 +8,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import {
   fixture,
+  fixtureOn,
   threadId,
   projectId,
   selection,
@@ -17,6 +18,13 @@ import { ClaimAbsence } from "./ClaimReconciliation.ts";
 import { Receipts, layer } from "./Receipts.ts";
 import * as Recovery from "./SettlementRecovery.ts";
 import { TargetObservation } from "./TargetPresence.ts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import * as DateTime from "effect/DateTime";
+import * as Config from "../../config.ts";
+import { layerReaderDatabase, traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
+import { NativeObservations } from "./NativeObservations.ts";
+import { evaluate } from "./Runtime.ts";
 
 it.effect("deleting a thread cancels its never-issued settlement script", () =>
   Effect.scoped(
@@ -360,3 +368,179 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+describe("checkout lookups", () => {
+  const probe = () => ({
+    observedAt: DateTime.toEpochMillis(DateTime.nowUnsafe()),
+    status: "complete" as const,
+    paths: [],
+    limits: ["synthetic native adapter"],
+  });
+
+  /** A settled, pushed, clean checkout on a file database, ready to retire. */
+  const settledCheckout = Effect.gen(function* () {
+    const f = yield* fixtureOn(layerReaderDatabase);
+    const setup = Effect.gen(function* () {
+      yield* f.seed;
+      const head = (yield* f.runGit(["rev-parse", "HEAD"], f.linked)).stdout.trim();
+      yield* f.runGit(["update-ref", "refs/remotes/origin/work", head]);
+      yield* f.dispatch({ type: "thread.settle", commandId: CommandId.make("settle"), threadId });
+      const store = yield* Receipts.pipe(Effect.provide(layer));
+      const [intent] = yield* store.recoveryBatch(0);
+      yield* store.startScript(intent!.event_id);
+      yield* store.finishScript(intent!.event_id, "completed", 0);
+    });
+    const run = (input: {
+      readonly ownerCoverage?: { readonly fingerprint: string; readonly paths: readonly string[] };
+      readonly revalidate?: Effect.Effect<void>;
+    }) =>
+      evaluate({
+        worktree: f.linked,
+        projectRoot: f.repo,
+        threadId,
+        cause: "owner_action",
+        execute: input.ownerCoverage !== undefined,
+        ...(input.ownerCoverage ? { ownerCoverage: input.ownerCoverage } : {}),
+        rules: resolveWorktreeCleanup(DEFAULT_SERVER_SETTINGS, projectId),
+        admit: Effect.void,
+        revalidate: input.revalidate ?? Effect.void,
+      }).pipe(
+        Effect.provideService(Config.ServerConfig, { ...f.config, workspaceLifecycle: undefined }),
+        Effect.provideService(NativeObservations, {
+          temporaryRoots: [],
+          services: async () => probe(),
+          processes: async () => probe(),
+          workloads: () => Effect.succeed(probe()),
+        }),
+      );
+    return { f, setup, run };
+  });
+
+  /** Which connection each checkout lookup used, in order. `begin` is the reservation's own write. */
+  const lookupLanes = (queries: ReturnType<typeof traceSqlRouting>["queries"]) =>
+    queries.flatMap(({ query, connection }) =>
+      /FROM orchestration_v2_projection_threads\s+WHERE json_extract\(payload_json,'\$\.worktreePath'\) IN/.test(
+        query,
+      )
+        ? [String(connection)]
+        : /INSERT INTO jones_workspace_retirement_state/.test(query)
+          ? ["begin"]
+          : [],
+    );
+  const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+
+  it.effect(
+    "checkout lookups leave the writer until the retirement begins, then recheck on it",
+    () =>
+      Effect.gen(function* () {
+        const { f, setup, run } = yield* settledCheckout;
+        yield* Effect.gen(function* () {
+          yield* setup;
+          const proposing = traceSqlRouting();
+          const proposal = yield* proposing.trace(run({}));
+          assert.equal(proposal.outcome.state, "proposed", JSON.stringify(proposal.outcome));
+          assert.deepEqual(lookupLanes(proposing.queries), ["reader", "reader"]);
+
+          const retiring = traceSqlRouting();
+          const { outcome } = yield* retiring.trace(
+            run({
+              ownerCoverage: { fingerprint: proposal.outcome.fingerprint!, paths: [] },
+            }),
+          );
+          assert.equal(outcome.state, "retired", JSON.stringify(outcome));
+          assert.isFalse(yield* f.fs.exists(f.linked));
+          const lanes = lookupLanes(retiring.queries);
+          const begin = lanes.indexOf("begin");
+          assert.deepEqual(new Set(lanes.slice(0, begin)), new Set(["reader"]));
+          assert.deepEqual(new Set(lanes.slice(begin + 1)), new Set(["writer"]));
+          assert.isAtLeast(lanes.length - begin - 1, 2);
+        }).pipe(Effect.provide(f.layer));
+      }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+  );
+
+  it.effect.each([
+    { status: "running", state: "not_retired" },
+    { status: "idle", state: "retired" },
+  ] as const)(
+    "a $status thread bound just before the retirement begins: $state",
+    ({ status, state }) =>
+      Effect.gen(function* () {
+        const { f, setup, run } = yield* settledCheckout;
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* setup;
+          const proposal = yield* run({});
+          const late = ThreadId.make("late-thread");
+          let bound = false;
+          // Runs after the last check before `begin`, and again in the recheck after it.
+          const bindOnce = Effect.suspend(() => {
+            if (bound) return Effect.void;
+            bound = true;
+            return orchestrator
+              .dispatch({
+                type: "thread.create",
+                commandId: CommandId.make("late-create"),
+                threadId: late,
+                projectId,
+                createdBy: "user",
+                creationSource: "web",
+                title: "Late",
+                modelSelection: selection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: "work",
+                worktreePath: f.linked,
+              })
+              .pipe(
+                Effect.andThen(
+                  sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.status',${status}) WHERE thread_id=${late}`,
+                ),
+                Effect.asVoid,
+                Effect.orDie,
+              );
+          });
+          const { outcome } = yield* run({
+            ownerCoverage: { fingerprint: proposal.outcome.fingerprint!, paths: [] },
+            revalidate: bindOnce,
+          });
+          assert.isTrue(bound);
+          assert.equal(outcome.state, state, JSON.stringify(outcome));
+          assert.equal(yield* f.fs.exists(f.linked), status === "running");
+          if (status === "running") assert.deepEqual(outcome.reasonCodes, ["final_check_conflict"]);
+        }).pipe(Effect.provide(f.layer));
+      }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+  );
+
+  it.effect("an unreadable thread row still holds the checkout", () =>
+    Effect.gen(function* () {
+      const { f, setup, run } = yield* settledCheckout;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* setup;
+        const proposal = yield* run({});
+        const columns = (yield* sql<{ name: string }>`
+        SELECT name FROM pragma_table_info('orchestration_v2_projection_threads')`).map(
+          ({ name }) => name,
+        );
+        const select = columns.map((name) =>
+          name === "thread_id" ? "'unreadable'" : name === "payload_json" ? "'{'" : `"${name}"`,
+        );
+        yield* sql.unsafe(
+          `INSERT INTO orchestration_v2_projection_threads (${columns.map((name) => `"${name}"`).join(",")})
+         SELECT ${select.join(",")} FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
+          [threadId],
+        );
+        for (const input of [
+          {},
+          { ownerCoverage: { fingerprint: proposal.outcome.fingerprint!, paths: [] } },
+        ]) {
+          const { outcome } = yield* run(input);
+          assert.equal(outcome.state, "held", JSON.stringify(outcome));
+          assert.include(outcome.reasonCodes, "observation_failed");
+        }
+        assert.isTrue(yield* f.fs.exists(f.linked));
+      }).pipe(Effect.provide(f.layer));
+    }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+  );
+});
