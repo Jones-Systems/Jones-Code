@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "ba148309d809c967c8050bbec9b152bcfac0a32c"
+    "commit": "d36eb1d8eb6f3f857a624b91b8f48ee5363ba7e3"
   },
-  "baseline": "ba148309d809c967c8050bbec9b152bcfac0a32c",
+  "baseline": "d36eb1d8eb6f3f857a624b91b8f48ee5363ba7e3",
   "paths": {
     "scripts/jones/boundary/fragments/simulator-apps.json": "jones-owned",
     "apps/mobile/src/features/devices/device-stream.browser.ts": "accepted-shared",
@@ -4060,6 +4060,7 @@
     "apps/server/src/orchestration-v2/assistantStreaming.ts": "hook",
     "apps/server/src/httpCors.ts": "hook",
     "packages/shared/src/orchestrationV2PendingBackgroundWork.ts": "hook",
+    "packages/shared/src/orchestrationV2PendingBackgroundWork.test.ts": "jones-tests-in-upstream",
     "apps/server/src/persistence/DatabaseMaintenance.ts": "hook",
     "packages/ssh/package.json": "hook",
     "apps/desktop/src/app/DesktopApp.ts": "hook",
