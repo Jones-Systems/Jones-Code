@@ -378,15 +378,28 @@ export type VoiceReviewPersonalMembership = NonNullable<
   ThreadRegistryComposedThread["personal_memberships"]
 >[number];
 
-export interface VoiceReviewNativeReadPort {
-  readonly identities: (
-    threads: readonly ThreadRegistryThread[],
-  ) => ReadonlyMap<string, VoiceReviewThreadIdentity>;
-  readonly read: (
-    principal: EnvironmentSessionPrincipalShape,
-    identities: readonly VoiceReviewThreadIdentity[],
-  ) => Promise<readonly VoiceReviewPersonalMembership[]>;
+export interface VoiceReviewResolvedPage {
+  readonly identities: ReadonlyMap<string, VoiceReviewThreadIdentity>;
+  readonly memberships: readonly VoiceReviewPersonalMembership[];
 }
+
+export type VoiceReviewNativeReadPort =
+  | {
+      readonly identities: (
+        threads: readonly ThreadRegistryThread[],
+      ) => ReadonlyMap<string, VoiceReviewThreadIdentity>;
+      readonly read: (
+        principal: EnvironmentSessionPrincipalShape,
+        identities: readonly VoiceReviewThreadIdentity[],
+      ) => Promise<readonly VoiceReviewPersonalMembership[]>;
+    }
+  | {
+      readonly resolvePage: (
+        principal: EnvironmentSessionPrincipalShape,
+        threads: readonly ThreadRegistryThread[],
+        limit: number,
+      ) => Promise<VoiceReviewResolvedPage>;
+    };
 const decodeThreadRegistryMutationReceipt = Schema.decodeUnknownSync(ThreadRegistryMutationReceipt);
 const decodeBrokerRecentList = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -449,6 +462,7 @@ export const makeVoiceReviewBridge = (
     path: string,
     payload?: unknown,
     options?: {
+      readonly token?: string;
       readonly receiptSignal?: AbortSignal;
       readonly allowMissingRoute?: boolean;
       readonly reportForbidden?: boolean;
@@ -463,7 +477,7 @@ export const makeVoiceReviewBridge = (
     // oxlint-disable-next-line effecttsgo/global-timers -- native fetch deadline; cleared on every completion.
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const token = await readToken(trusted.reviewer_token_file);
+      const token = options?.token ?? (await readToken(trusted.reviewer_token_file));
       receiptSignal?.throwIfAborted();
       const body = payload === undefined ? undefined : JSON.stringify(payload);
       if (body !== undefined && Buffer.byteLength(body) > VOICE_REVIEW_MAX_REQUEST_BYTES) {
@@ -523,6 +537,7 @@ export const makeVoiceReviewBridge = (
     entries: readonly VoiceReviewRecentEntry[],
     brokerNow: number,
     deadline: number,
+    token: string,
   ): Promise<readonly VoiceReviewRecentEntry[]> => {
     // The omission annotates each existing branch; the retention conditions themselves are unchanged.
     // A broker result governs its own entry and prevents a legacy read for the same command.
@@ -611,6 +626,7 @@ export const makeVoiceReviewBridge = (
           try {
             raw = await request(trusted, `/v1/commands/${encodeURIComponent(id)}`, undefined, {
               receiptSignal: controller.signal,
+              token,
             });
           } catch (error) {
             if (!controller.signal.aborted) {
@@ -760,13 +776,20 @@ export const makeVoiceReviewBridge = (
   return {
     recent: async (principal: EnvironmentSessionPrincipalShape, limit = 50) => {
       const trusted = authorize(principal, false);
+      const validLimit = checkedLimit(limit);
       const startedAt = now();
+      let token: string;
+      try {
+        token = await readToken(trusted.reviewer_token_file);
+      } catch {
+        throw new VoiceReviewUnavailableError({});
+      }
       const brokerList = decodeBrokerRecentList(
         await request(
           trusted,
-          `/v1/prompt-review/recent?source_id=${encodeURIComponent(trusted.source_id)}&limit=${checkedLimit(limit)}`,
+          `/v1/prompt-review/recent?source_id=${encodeURIComponent(trusted.source_id)}&limit=${validLimit}`,
           undefined,
-          { reportForbidden: true },
+          { reportForbidden: true, token },
         ),
       );
       const readable = brokerList.entries.flatMap((raw) => {
@@ -796,6 +819,7 @@ export const makeVoiceReviewBridge = (
         entries.map((entry) => projectRecentText(entry, entryClock(entry, observedAt))),
         observedAt,
         deadline,
+        token,
       );
       const returningAt = brokerTimeAtReturn(result.server_now, startedAt);
       return {
@@ -829,8 +853,9 @@ export const makeVoiceReviewBridge = (
       limit = 50,
     ) => {
       const trusted = authorize(principal, false);
+      const validLimit = checkedLimit(limit);
       const query = new URLSearchParams({
-        limit: String(checkedLimit(limit)),
+        limit: String(validLimit),
         source_id: trusted.source_id,
       });
       if (cursor !== undefined) query.set("cursor", cursor);
@@ -847,28 +872,39 @@ export const makeVoiceReviewBridge = (
           throw new Error("personal_read_unavailable");
         if (native === undefined)
           return decodeThreadRegistryComposedSnapshot({ ...result, threads: [] });
-        const identities = native.identities(result.threads);
+        let identities: ReadonlyMap<string, VoiceReviewThreadIdentity>;
+        let personalMemberships: readonly VoiceReviewPersonalMembership[];
+        if ("resolvePage" in native) {
+          const resolved = await native.resolvePage(principal, result.threads, validLimit);
+          identities = resolved.identities;
+          personalMemberships = resolved.memberships;
+        } else {
+          identities = native.identities(result.threads);
+          const unique = new Map(
+            result.threads.flatMap((thread) => {
+              const identity = identities.get(thread.thread_key);
+              return identity === undefined ? [] : [[JSON.stringify(identity), identity] as const];
+            }),
+          );
+          personalMemberships =
+            unique.size > 0 ? await native.read(principal, Array.from(unique.values())) : [];
+        }
         if (result.threads.some((thread) => !identities.has(thread.thread_key)))
           unavailable.add("personal_memberships");
-        const unique = new Map(
-          result.threads.flatMap((thread) => {
-            const identity = identities.get(thread.thread_key);
-            return identity === undefined ? [] : [[JSON.stringify(identity), identity] as const];
-          }),
-        );
-        if (unique.size > 0) {
-          const personalMemberships = await native.read(principal, Array.from(unique.values()));
+        if (personalMemberships.length > 0) {
+          const byIdentity = new Map<string, VoiceReviewPersonalMembership[]>();
+          for (const item of personalMemberships) {
+            const key = JSON.stringify([item.environment_id, item.thread_id]);
+            const bucket = byIdentity.get(key);
+            if (bucket === undefined) byIdentity.set(key, [item]);
+            else bucket.push(item);
+          }
           for (const thread of result.threads) {
             const identity = identities.get(thread.thread_key);
             if (identity === undefined) continue;
-            memberships.set(
-              thread.thread_key,
-              personalMemberships.filter(
-                (item) =>
-                  item.environment_id === identity.source_instance_id &&
-                  item.thread_id === identity.native_thread_id,
-              ),
-            );
+            const key = JSON.stringify([identity.source_instance_id, identity.native_thread_id]);
+            const matched = byIdentity.get(key);
+            if (matched !== undefined) memberships.set(thread.thread_key, matched);
           }
         }
       } catch {

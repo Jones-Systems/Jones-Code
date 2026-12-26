@@ -106,6 +106,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -2010,6 +2011,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       yield* awaitAsyncSetup;
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
+      Effect.scoped,
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
@@ -2315,18 +2317,29 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       // A replay can carry an earlier retry's receipt while the same run is preparing again.
       if (!(yield* isPreparing(threadId, runId, input.retryStartedAt))) return;
       if (afterSequence === undefined) return yield* preparingWorkspace;
+      // For ordinary launches only the first status after "preparing" counts: a Stop after the run
+      // is released ends the turn, not the background setup script its worktree still needs.
+      // Jones: delegated existing-worktree launches observe async setup through cancellation even
+      // after the child run is released.
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(
-          Stream.filter(
-            (stored) =>
-              stored.event.type === "run.updated" &&
-              stored.event.payload.id === runId &&
-              (stored.event.payload.status === "interrupted" ||
-                stored.event.payload.status === "cancelled"),
+          Stream.filterMap((stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === runId &&
+            (observeExistingSetup
+              ? stored.event.payload.status === "interrupted" ||
+                stored.event.payload.status === "cancelled"
+              : stored.event.payload.status !== "preparing")
+              ? Result.succeed(stored.event.payload.status)
+              : Result.failVoid,
           ),
           Stream.runHead,
-          Effect.flatMap((event) => (Option.isSome(event) ? Effect.interrupt : Effect.never)),
+          Effect.flatMap((status) =>
+            Option.contains(status, "interrupted") || Option.contains(status, "cancelled")
+              ? Effect.interrupt
+              : Effect.never,
+          ),
         );
       const admittedPreparation =
         input.askedByAgent !== undefined && hostAdmission.enabled

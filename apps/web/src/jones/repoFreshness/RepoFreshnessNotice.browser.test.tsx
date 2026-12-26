@@ -9,7 +9,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ToastProvider } from "../../components/ui/toast";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { RepoFreshnessNotice } from "./RepoFreshnessNotice";
@@ -179,6 +179,124 @@ it("stacks qualifying projects by staleness duration, excludes non-default branc
       .toBeVisible();
   } finally {
     nowSpy.mockRestore();
+    localStorage.removeItem(storageKey);
+  }
+});
+
+it("only runs the 60s minute clock while at least one freshness notice is visible", async () => {
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(FIXED_NOW_MS);
+  const storageKey = "t3code:repo-freshness-dismissals:v1";
+  localStorage.removeItem(storageKey);
+  const registry = AtomRegistry.make();
+  const replay = Atom.make<
+    LiveSubscriptionState<ReadonlyArray<RepoFreshnessProjectHealth>, unknown>
+  >({ status: "live", value: [] });
+  fixture.health.mockReturnValue(replay);
+  fixture.environments = [
+    {
+      environmentId: host,
+      displayLabel: "Test host",
+      serverConfig: { environment: { capabilities: { repoFreshnessHealth: true } } },
+    } as EnvironmentPresentation,
+  ];
+  const intervalSpy = vi.spyOn(window, "setInterval");
+  const clearSpy = vi.spyOn(window, "clearInterval");
+  try {
+    await using _screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastProvider>
+          <RepoFreshnessNotice />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+    const minuteIntervals = () =>
+      intervalSpy.mock.calls.filter(([, delay]) => delay === 60_000).length;
+    expect(minuteIntervals()).toBe(0);
+
+    await act(() =>
+      registry.set(replay, {
+        status: "live",
+        value: [project("Stale repo", 50, { behindSinceMs: FIXED_NOW_MS - 12 * HOUR_MS })],
+      }),
+    );
+    expect(minuteIntervals()).toBe(1);
+
+    const clearsBefore = clearSpy.mock.calls.length;
+    await act(() => registry.set(replay, { status: "live", value: [] }));
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBefore);
+  } finally {
+    intervalSpy.mockRestore();
+    clearSpy.mockRestore();
+    nowSpy.mockRestore();
+    localStorage.removeItem(storageKey);
+  }
+});
+
+it("surfaces a <12h behind repo at 12h and resurfaces a dismissed notice after 12h without new health pushes", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(FIXED_NOW_MS);
+  const storageKey = "t3code:repo-freshness-dismissals:v1";
+  localStorage.removeItem(storageKey);
+  const registry = AtomRegistry.make();
+  const replay = Atom.make<
+    LiveSubscriptionState<ReadonlyArray<RepoFreshnessProjectHealth>, unknown>
+  >({ status: "live", value: [] });
+  fixture.health.mockReturnValue(replay);
+  fixture.environments = [
+    {
+      environmentId: host,
+      displayLabel: "Test host",
+      serverConfig: { environment: { capabilities: { repoFreshnessHealth: true } } },
+    } as EnvironmentPresentation,
+  ];
+  const intervalSpy = vi.spyOn(window, "setInterval");
+  try {
+    await using _screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastProvider>
+          <RepoFreshnessNotice />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+    const minuteIntervals = () =>
+      intervalSpy.mock.calls.filter(([, delay]) => delay === 60_000).length;
+    const heading = () => page.getByRole("button", { name: "1 project behind or blocked on main" });
+
+    // Healthy/empty state runs 0 minute intervals.
+    expect(minuteIntervals()).toBe(0);
+
+    // Push a repo that is only 6h behind: still 0 minute intervals and no visible notice.
+    await act(() =>
+      registry.set(replay, {
+        status: "live",
+        value: [project("Delayed lag", 5, { behindSinceMs: FIXED_NOW_MS - 6 * HOUR_MS })],
+      }),
+    );
+    expect(minuteIntervals()).toBe(0);
+    await expect.element(heading()).not.toBeInTheDocument();
+
+    // Advance 6h with no new health push: notice surfaces at the 12h mark.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6 * HOUR_MS);
+    });
+    await expect.element(heading()).toBeVisible();
+    expect(minuteIntervals()).toBe(1);
+
+    // Dismiss the notice: toast hides and minute interval stops.
+    await act(() => {
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Dismiss notification"]')
+        ?.click();
+    });
+    await expect.element(heading()).not.toBeInTheDocument();
+
+    // Advance 12h with no new health push: dismissed notice resurfaces.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12 * HOUR_MS);
+    });
+    await expect.element(heading()).toBeVisible();
+  } finally {
+    intervalSpy.mockRestore();
     localStorage.removeItem(storageKey);
   }
 });

@@ -1,3 +1,5 @@
+import type { DestructiveSelection } from "./destructiveBatch.ts";
+
 /**
  * Unsent answer drafts, one per pending request, shared by the inline composer, the dock and the
  * pop-out through a same-origin `BroadcastChannel` (window-local without one). Nothing here is
@@ -12,14 +14,31 @@ export interface AnswerDraftQuestion {
   readonly customAnswer?: string;
 }
 
-export interface AnswerDraftEntry {
+interface GuardDraft {
+  readonly selection?: DestructiveSelection;
+  readonly note?: string;
+}
+
+interface DraftVersion {
+  readonly revision: number;
+  readonly writer: string;
+}
+
+// An item without members uses the null key. Keep clocks for unchecked members too,
+// since their IDs disappear from the selection when the user unticks them.
+type SelectionVersions = ReadonlyMap<string, ReadonlyMap<string | null, DraftVersion>>;
+
+export interface AnswerDraftEntry extends DraftVersion {
+  /** Structured-cloned across windows alongside the editing lease. Never persisted. */
+  readonly guardDraft?: GuardDraft;
   readonly answers: Readonly<Record<string, AnswerDraftQuestion>>;
   readonly questionIndex: number;
   /** The surface that last claimed editing. A pop-out stays until it is explicitly docked back. */
   readonly lease: AnswerSurface;
-  /** Counts local writes to this entry; with `writer` it orders concurrent edits across windows. */
-  readonly revision: number;
-  readonly writer: string;
+  /** The draft key includes the hold revision. Only an explicit edit advances its field's clock. */
+  readonly selectionVersions?: SelectionVersions;
+  readonly noteVersion?: DraftVersion;
+  readonly leaseVersion?: DraftVersion;
 }
 
 export function answerDraftKey(environmentId: string, threadId: string, requestId: string): string {
@@ -89,14 +108,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isVersion(value: unknown): value is DraftVersion {
+  return (
+    isRecord(value) && Number.isSafeInteger(value.revision) && typeof value.writer === "string"
+  );
+}
+
+function isSelectionVersions(value: unknown): value is SelectionVersions {
+  if (!(value instanceof Map)) return false;
+  for (const [item, versions] of value) {
+    if (typeof item !== "string" || !(versions instanceof Map)) return false;
+    for (const [member, version] of versions) {
+      if ((member !== null && typeof member !== "string") || !isVersion(version)) return false;
+    }
+  }
+  return true;
+}
+
 function isEntry(value: unknown): value is AnswerDraftEntry {
   return (
     isRecord(value) &&
     isRecord(value.answers) &&
+    (value.guardDraft === undefined ||
+      (isRecord(value.guardDraft) &&
+        (value.guardDraft.selection === undefined || value.guardDraft.selection instanceof Map) &&
+        (value.guardDraft.note === undefined ||
+          (typeof value.guardDraft.note === "string" && value.guardDraft.note.length <= 4000)))) &&
+    (value.selectionVersions === undefined || isSelectionVersions(value.selectionVersions)) &&
+    (value.noteVersion === undefined || isVersion(value.noteVersion)) &&
+    (value.leaseVersion === undefined || isVersion(value.leaseVersion)) &&
     typeof value.questionIndex === "number" &&
     (value.lease === "inline" || value.lease === "dock" || value.lease === "popout") &&
-    typeof value.revision === "number" &&
-    typeof value.writer === "string"
+    isVersion(value)
   );
 }
 
@@ -122,10 +165,110 @@ function decodeMessage(data: unknown): AnswerDraftMessage | null {
 }
 
 /** Whether `incoming` should replace `current`: newer revision wins, the writer id breaks ties. */
-function supersedes(incoming: AnswerDraftEntry, current: AnswerDraftEntry | undefined): boolean {
+function supersedes(incoming: DraftVersion, current: DraftVersion | undefined): boolean {
   if (current === undefined) return true;
   if (incoming.revision !== current.revision) return incoming.revision > current.revision;
   return incoming.writer > current.writer;
+}
+
+function stampSelection(
+  entry: AnswerDraftEntry,
+  initial: DestructiveSelection | undefined,
+  selection: DestructiveSelection,
+  stamp: DraftVersion,
+): SelectionVersions {
+  const previous = entry.guardDraft?.selection ?? initial;
+  const versions = new Map(entry.selectionVersions);
+  for (const [item, selected] of selection) {
+    const before = previous?.get(item);
+    if (before === selected) continue;
+    if (typeof selected === "boolean") {
+      if (selected !== (before ?? true)) versions.set(item, new Map([[null, stamp]]));
+      continue;
+    }
+    const members = new Map(versions.get(item));
+    const prior = before instanceof Set ? before : selected;
+    for (const member of new Set([...prior, ...selected])) {
+      if (prior.has(member) !== selected.has(member)) members.set(member, stamp);
+    }
+    versions.set(item, members);
+  }
+  return versions;
+}
+
+function mergeSelection(base: AnswerDraftEntry, other: AnswerDraftEntry): AnswerDraftEntry {
+  const incoming = other.guardDraft?.selection;
+  if (!incoming || !other.selectionVersions) return base;
+  const current = base.guardDraft?.selection;
+  if (!current) {
+    return {
+      ...base,
+      guardDraft: { ...base.guardDraft, selection: incoming },
+      selectionVersions: other.selectionVersions,
+    };
+  }
+  const selection = new Map(current);
+  const versions = new Map(base.selectionVersions);
+  let changed = false;
+  for (const [item, selected] of incoming) {
+    const edits = other.selectionVersions.get(item);
+    const existing = current.get(item);
+    const prior = versions.get(item);
+    if (typeof selected === "boolean") {
+      const stamp = edits?.get(null);
+      if (!stamp || !supersedes(stamp, prior?.get(null))) continue;
+      selection.set(item, selected);
+      versions.set(item, new Map([[null, stamp]]));
+      changed = true;
+      continue;
+    }
+    if (!(selected instanceof Set)) continue;
+    const members = new Set<string>(existing instanceof Set ? existing : []);
+    // Two initial snapshots supplied without hold defaults may disagree. An
+    // unchecked member stays off until a window explicitly checks it again.
+    for (const member of members) {
+      if (!prior?.has(member) && !edits?.has(member) && !selected.has(member)) {
+        members.delete(member);
+        changed = true;
+      }
+    }
+    const next = new Map(prior);
+    for (const [member, stamp] of edits ?? []) {
+      if (member === null || !supersedes(stamp, prior?.get(member))) continue;
+      if (selected.has(member)) members.add(member);
+      else members.delete(member);
+      next.set(member, stamp);
+      changed = true;
+    }
+    selection.set(item, members);
+    versions.set(item, next);
+  }
+  return changed
+    ? { ...base, guardDraft: { ...base.guardDraft, selection }, selectionVersions: versions }
+    : base;
+}
+
+// A delayed put or hello snapshot can lose the entry tie while carrying the newest
+// deselection. Keep the maximum entry clock for the next write, but merge independent edits.
+function mergeEntry(current: AnswerDraftEntry | undefined, incoming: AnswerDraftEntry) {
+  if (!current) return incoming;
+  const [base, other] = supersedes(incoming, current) ? [incoming, current] : [current, incoming];
+  let merged = mergeSelection(base, other);
+  if (other.leaseVersion && supersedes(other.leaseVersion, base.leaseVersion)) {
+    merged = { ...merged, lease: other.lease, leaseVersion: other.leaseVersion };
+  }
+  if (
+    other.guardDraft?.note !== undefined &&
+    other.noteVersion &&
+    supersedes(other.noteVersion, base.noteVersion)
+  ) {
+    merged = {
+      ...merged,
+      guardDraft: { ...merged.guardDraft, note: other.guardDraft.note },
+      noteVersion: other.noteVersion,
+    };
+  }
+  return merged;
 }
 
 const EMPTY_ENTRY = {
@@ -139,6 +282,8 @@ export type LocalAnswerDraft = Pick<AnswerDraftEntry, "answers" | "questionIndex
 
 export interface AnswerDraftStore {
   get(key: string): AnswerDraftEntry | undefined;
+  /** Supply the hold defaults on first edit so untouched checkboxes don't acquire a clock. */
+  setGuardDraft(key: string, draft: GuardDraft, initialSelection?: DestructiveSelection): void;
   /** Replaces one question's draft. */
   setAnswer(key: string, questionId: string, answer: AnswerDraftQuestion): void;
   /** Replaces every question's draft at once, for adopting an existing draft store's contents. */
@@ -196,7 +341,10 @@ export function createAnswerDraftStore(
       // A closed or unavailable channel leaves the store window-local.
     }
   };
-  const write = (key: string, update: (entry: AnswerDraftEntry) => AnswerDraftEntry) => {
+  const write = (
+    key: string,
+    update: (entry: AnswerDraftEntry, stamp: DraftVersion) => AnswerDraftEntry,
+  ) => {
     const current = entries.get(key);
     const base: AnswerDraftEntry = current ?? {
       ...EMPTY_ENTRY,
@@ -204,7 +352,8 @@ export function createAnswerDraftStore(
       revision: 0,
       writer: windowId,
     };
-    const next = { ...update(base), revision: base.revision + 1, writer: windowId };
+    const stamp = { revision: base.revision + 1, writer: windowId };
+    const next = { ...update(base, stamp), ...stamp };
     entries.set(key, next);
     post({ kind: "put", key, entry: next });
     emit();
@@ -215,7 +364,8 @@ export function createAnswerDraftStore(
     if (message === null || disposed) return;
     if (message.kind === "put") {
       const current = entries.get(message.key);
-      if (!supersedes(message.entry, current)) return;
+      const merged = mergeEntry(current, message.entry);
+      if (merged === current) return;
       // A window that first opens the question claims it with no answers; that is not a cleared draft.
       const local =
         current === undefined && Object.keys(message.entry.answers).length === 0
@@ -224,8 +374,8 @@ export function createAnswerDraftStore(
       entries.set(
         message.key,
         local !== undefined && Object.keys(local.answers).length > 0
-          ? { ...message.entry, ...local }
-          : message.entry,
+          ? { ...merged, ...local }
+          : merged,
       );
       emit();
       return;
@@ -242,8 +392,10 @@ export function createAnswerDraftStore(
     if (message.to !== windowId) return;
     let changed = false;
     for (const [key, entry] of Object.entries(message.entries)) {
-      if (!supersedes(entry, entries.get(key))) continue;
-      entries.set(key, entry);
+      const current = entries.get(key);
+      const merged = mergeEntry(current, entry);
+      if (merged === current) continue;
+      entries.set(key, merged);
       changed = true;
     }
     if (changed) emit();
@@ -254,6 +406,15 @@ export function createAnswerDraftStore(
 
   return {
     get: (key) => entries.get(key),
+    setGuardDraft: (key, patch, initialSelection) =>
+      write(key, (entry, stamp) => ({
+        ...entry,
+        guardDraft: { ...entry.guardDraft, ...patch },
+        ...(patch.selection === undefined
+          ? {}
+          : { selectionVersions: stampSelection(entry, initialSelection, patch.selection, stamp) }),
+        ...(patch.note === undefined ? {} : { noteVersion: stamp }),
+      })),
     setAnswer: (key, questionId, answer) =>
       write(key, (entry) => ({ ...entry, answers: { ...entry.answers, [questionId]: answer } })),
     replaceAnswers: (key, answers) => write(key, (entry) => ({ ...entry, answers })),
@@ -265,11 +426,11 @@ export function createAnswerDraftStore(
       const current = entries.get(key);
       if (current?.lease === surface) return;
       if (current?.lease === "popout" && surface !== "popout" && claim?.force !== true) return;
-      write(key, (entry) => ({ ...entry, lease: surface }));
+      write(key, (entry, stamp) => ({ ...entry, lease: surface, leaseVersion: stamp }));
     },
     dockBack: (key) => {
       if (entries.get(key)?.lease !== "popout") return;
-      write(key, (entry) => ({ ...entry, lease: "dock" }));
+      write(key, (entry, stamp) => ({ ...entry, lease: "dock", leaseVersion: stamp }));
     },
     remove: (key) => {
       if (!entries.delete(key)) return;

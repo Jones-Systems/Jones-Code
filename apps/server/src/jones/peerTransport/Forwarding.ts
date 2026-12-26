@@ -460,6 +460,7 @@ export const make = Effect.gen(function* () {
           tool: "orchestrator_capabilities",
           arguments: {},
           limits,
+          reuseForSession: true,
           success: OrchestratorMcpCapabilitiesResult,
         });
         if (capabilities.features.threadResultRequestVersion !== "t3.thread-result-request/v1")

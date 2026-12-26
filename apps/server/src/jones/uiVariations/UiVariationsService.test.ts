@@ -1,3 +1,8 @@
+import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthOrchestrationReadScope,
+} from "@t3tools/contracts/auth";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   UI_VARIATIONS_COOKIE_NAME,
@@ -14,7 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
-import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import { layerEnvironmentAuth } from "../../peer/PeerLinks.testkit.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerHttp from "../../http.ts";
@@ -109,7 +114,7 @@ describe("UiVariationsService", () => {
 });
 
 describe("UiVariations HTTP and static override", () => {
-  it.effect(
+  it.live(
     "lists variations, selects a variation cookie, serves its index, and restores default",
     () =>
       Effect.gen(function* () {
@@ -130,17 +135,13 @@ describe("UiVariations HTTP and static override", () => {
         const baseConfig = yield* ServerConfig.ServerConfig.pipe(
           Effect.provide(ServerConfig.layerTest(baseDir, baseDir)),
         );
-        const authStub = Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
-          authenticateHttpRequest: (request: HttpServerRequest.HttpServerRequest) =>
-            request.headers.authorization === "Bearer test-token"
-              ? Effect.succeed({
-                  sessionId: "session-1",
-                  subject: "owner",
-                  method: "bearer-access-token",
-                  scopes: [],
-                })
-              : Effect.fail({ _tag: "ServerAuthCredentialError" }),
-        } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]);
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const narrow = yield* auth.issueSession({ scopes: [AuthOrchestrationReadScope] });
+        const reader = yield* auth.issueSession({ scopes: [AuthFilesystemReadScope] });
+        const writer = yield* auth.issueSession({ scopes: [AuthFilesystemWriteScope] });
+        const editor = yield* auth.issueSession({
+          scopes: [AuthFilesystemReadScope, AuthFilesystemWriteScope],
+        });
 
         const routerLayer = Layer.mergeAll(
           UiVariationsHttp.routeLayer,
@@ -148,7 +149,7 @@ describe("UiVariations HTTP and static override", () => {
         ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(
-              authStub,
+              Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth),
               HttpServer.layerServices,
               ServerConfig.layer({ ...baseConfig, staticDir: bundledDir }),
               NodeServices.layer,
@@ -165,10 +166,37 @@ describe("UiVariations HTTP and static override", () => {
         );
         assert.strictEqual(unauth.status, 401);
 
+        for (const [token, route, expected] of [
+          [narrow.token, UI_VARIATIONS_LIST_ROUTE, 403],
+          [reader.token, UI_VARIATIONS_LIST_ROUTE, 200],
+          [reader.token, UI_VARIATIONS_SELECT_ROUTE, 403],
+          [reader.token, UI_VARIATIONS_REMOVE_ROUTE, 403],
+          [writer.token, UI_VARIATIONS_REMOVE_ROUTE, 403],
+        ] as const) {
+          const response = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://localhost${route}`, {
+                headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+                ...(route === UI_VARIATIONS_LIST_ROUTE
+                  ? {}
+                  : {
+                      method: "POST",
+                      body: JSON.stringify({ variationId: "composer-1709" }),
+                    }),
+              }),
+            ),
+          );
+          assert.strictEqual(response.status, expected);
+          assert.strictEqual(response.headers.get("set-cookie"), null);
+          if (expected === 403)
+            assert.notInclude(yield* Effect.promise(() => response.text()), baseDir);
+        }
+        assert.isTrue(yield* fs.exists(variationDir));
+
         const listRes = yield* Effect.promise(() =>
           handler(
             new Request(`http://127.0.0.1${UI_VARIATIONS_LIST_ROUTE}`, {
-              headers: { authorization: "Bearer test-token" },
+              headers: { authorization: `Bearer ${editor.token}` },
             }),
           ),
         );
@@ -183,7 +211,7 @@ describe("UiVariations HTTP and static override", () => {
             new Request(`http://127.0.0.1${UI_VARIATIONS_SELECT_ROUTE}`, {
               method: "POST",
               headers: {
-                authorization: "Bearer test-token",
+                authorization: `Bearer ${editor.token}`,
                 "content-type": "application/json",
               },
               body: JSON.stringify({ variationId: "composer-1709" }),
@@ -230,7 +258,7 @@ describe("UiVariations HTTP and static override", () => {
             new Request(`http://127.0.0.1${UI_VARIATIONS_REMOVE_ROUTE}`, {
               method: "POST",
               headers: {
-                authorization: "Bearer test-token",
+                authorization: `Bearer ${editor.token}`,
                 "content-type": "application/json",
                 cookie: `${UI_VARIATIONS_COOKIE_NAME}=composer-1709`,
               },
@@ -246,6 +274,6 @@ describe("UiVariations HTTP and static override", () => {
         const afterRemove = (yield* Effect.promise(() => removeRes.json())) as UiVariationsSnapshot;
         assert.strictEqual(afterRemove.variations.length, 0);
         assert.strictEqual(afterRemove.activeVariationId, null);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerEnvironmentAuth("ui-variation-auth-")), Effect.scoped),
   );
 });

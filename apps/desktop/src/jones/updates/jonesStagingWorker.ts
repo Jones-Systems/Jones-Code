@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 
 import { JonesActionsError } from "@t3tools/shared/jones/jonesActions";
 
+import { stageJonesMacApp } from "./jonesMacStaging.ts";
 import { runJonesStagingJob, type JonesStagingJob } from "./stagingJobs.ts";
 import {
   JONES_STAGING_WORKER_PROTOCOL,
@@ -51,6 +52,12 @@ process.once("message", (raw: unknown) => {
     )
       throw new Error("Unknown staging worker request.");
     const value = await runJonesStagingJob(job.job, {
+      // The parent forks this worker as the leader of a separate process group.
+      stageApp: (artifact, root, platform, admit) =>
+        stageJonesMacApp(artifact, root, platform, admit, {
+          pid: process.pid,
+          processGroup: process.pid,
+        }),
       admit: () =>
         new Promise<void>((resolve, reject) => {
           const listener = (raw: unknown) => {

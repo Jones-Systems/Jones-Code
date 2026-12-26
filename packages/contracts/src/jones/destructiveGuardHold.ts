@@ -204,6 +204,32 @@ export const DestructiveGuardProposalReceipt = Schema.Struct({
 });
 export type DestructiveGuardProposalReceipt = typeof DestructiveGuardProposalReceipt.Type;
 
+export const GuardApprovalListInput = Schema.Struct({
+  statuses: Schema.optionalKey(Schema.Array(DestructiveGuardHoldStatus)),
+});
+
+export const GuardApprovalListResult = Schema.Struct({
+  holds: Schema.Array(
+    Schema.Struct({
+      holdId: DestructiveGuardHoldId,
+      revision: PositiveInt,
+      status: DestructiveGuardHoldStatus,
+      clientRequestId: DestructiveGuardProposal.fields.clientRequestId,
+      createdAt: IsoDateTime,
+      expiresAt: IsoDateTime,
+      items: DestructiveGuardHold.fields.items,
+      decision: DestructiveGuardHold.fields.decision,
+    }),
+  ),
+});
+
+export const GuardApprovalCancelInput = Schema.Struct({ holdId: DestructiveGuardHoldId });
+export const GuardApprovalCancelResult = Schema.Struct({
+  holdId: DestructiveGuardHoldId,
+  revision: PositiveInt,
+  status: Schema.Literal("cancelled"),
+});
+
 export class DestructiveGuardHoldError extends Schema.TaggedError<DestructiveGuardHoldError>()(
   "DestructiveGuardHoldError",
   {

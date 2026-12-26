@@ -7,7 +7,12 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { readSuperwhisperModeHints, resolveSuperwhisperRoot } from "./rootResolver.ts";
+import {
+  readSuperwhisperModeHints,
+  readSuperwhisperModeHintsWithStats,
+  resolveSuperwhisperRoot,
+} from "./rootResolver.ts";
+import { statTuple } from "./metaParser.ts";
 
 const withHome = (run: (homeDir: string) => Promise<void>) =>
   Effect.gen(function* () {
@@ -186,6 +191,71 @@ describe("Superwhisper root and mode discovery", () => {
       );
       await NodeFSP.symlink(external, NodePath.join(homeDir, "modes"));
       assert.deepEqual(await readSuperwhisperModeHints(recordingsDir), new Map());
+      assert.deepEqual(await readSuperwhisperModeHintsWithStats(recordingsDir), {
+        hints: new Map(),
+        cacheable: false,
+        dirStat: null,
+        files: [],
+      });
     }),
+  );
+
+  it.effect(
+    "returns cacheable descriptor-verified stats only when every mode JSON entry is clean",
+    () =>
+      withHome(async (homeDir) => {
+        const recordingsDir = NodePath.join(homeDir, "recordings");
+        const modes = NodePath.join(homeDir, "modes");
+        await NodeFSP.mkdir(recordingsDir);
+        await NodeFSP.mkdir(modes);
+        const voicePath = NodePath.join(modes, "voice.json");
+        await NodeFSP.writeFile(
+          voicePath,
+          JSON.stringify({ name: "Voice", key: "voice", languageModelID: "" }),
+        );
+        const clean = await readSuperwhisperModeHintsWithStats(recordingsDir);
+        assert.isTrue(clean.cacheable);
+        assert.deepEqual(clean.dirStat, statTuple(await NodeFSP.lstat(modes)));
+        assert.deepEqual(clean.files, [
+          { name: "voice.json", stat: statTuple(await NodeFSP.lstat(voicePath)) },
+        ]);
+        assert.deepEqual(clean.hints, new Map([["voice", false]]));
+
+        // Partial mid-write JSON keeps valid hints from sibling files but marks the read non-cacheable.
+        const partialPath = NodePath.join(modes, "partial.json");
+        await NodeFSP.writeFile(partialPath, '{"name":"Custom"');
+        const partial = await readSuperwhisperModeHintsWithStats(recordingsDir);
+        assert.isFalse(partial.cacheable);
+        assert.isNull(partial.dirStat);
+        assert.deepEqual(partial.files, []);
+        assert.deepEqual(partial.hints, new Map([["voice", false]]));
+
+        // Non-object JSON is also non-cacheable.
+        await NodeFSP.writeFile(partialPath, "[]");
+        const arrayJson = await readSuperwhisperModeHintsWithStats(recordingsDir);
+        assert.isFalse(arrayJson.cacheable);
+        assert.isNull(arrayJson.dirStat);
+        assert.deepEqual(arrayJson.files, []);
+
+        // Replacing partial.json with valid JSON restores cacheability.
+        await NodeFSP.writeFile(
+          partialPath,
+          JSON.stringify({ name: "Custom", key: "custom", languageModelID: "claude" }),
+        );
+        const healed = await readSuperwhisperModeHintsWithStats(recordingsDir);
+        assert.isTrue(healed.cacheable);
+        assert.deepEqual(healed.dirStat, statTuple(await NodeFSP.lstat(modes)));
+        assert.deepEqual(healed.files, [
+          { name: "partial.json", stat: statTuple(await NodeFSP.lstat(partialPath)) },
+          { name: "voice.json", stat: statTuple(await NodeFSP.lstat(voicePath)) },
+        ]);
+        assert.deepEqual(
+          healed.hints,
+          new Map([
+            ["custom", true],
+            ["voice", false],
+          ]),
+        );
+      }),
   );
 });

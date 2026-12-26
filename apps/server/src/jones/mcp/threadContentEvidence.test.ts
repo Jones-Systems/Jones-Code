@@ -22,7 +22,8 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
+  type OrchestratorMcpThreadReadItem,
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
@@ -47,8 +48,8 @@ import { fixture } from "../taskContinuation/testkit.ts";
 import { admitThreadEvidencePage, prepareThreadContentEvidence } from "./threadContentEvidence.ts";
 
 const decodeRead = Schema.decodeUnknownSync(OrchestratorMcpThreadReadInput);
-const encodeResult = Schema.encodeSync(OrchestratorMcpThreadReadResult);
-const decodeResult = Schema.decodeUnknownSync(OrchestratorMcpThreadReadResult);
+const encodeResult = Schema.encodeSync(OrchestratorMcpThreadReadPage);
+const decodeResult = Schema.decodeUnknownSync(OrchestratorMcpThreadReadPage);
 const decodeToolRead = Schema.decodeUnknownSync(
   OrchestratorToolkit.tools.t3_thread_read.parametersSchema,
 );
@@ -91,7 +92,7 @@ const success = (result: ReturnType<typeof prepare>) => {
   if (Result.isFailure(result)) throw result.failure;
   return result.success;
 };
-const available = (value: OrchestratorMcpThreadTimelineItem) => {
+const available = (value: OrchestratorMcpThreadReadItem) => {
   const evidence = value.contentEvidence;
   if (evidence?.availability !== "available") throw new Error("Expected available evidence");
   return evidence;
@@ -135,7 +136,7 @@ const vectors = [
   ],
 ] as const;
 
-function assertCoverage(fragments: ReadonlyArray<OrchestratorMcpThreadTimelineItem>) {
+function assertCoverage(fragments: ReadonlyArray<OrchestratorMcpThreadReadItem>) {
   assert.isAbove(fragments.length, 0);
   const first = available(fragments[0]!);
   let offset = 0;
@@ -553,8 +554,15 @@ describe("native read service content evidence", () => {
             contentEvidence: { ...optIn, expectedRevision },
           });
           assert.equal(f.acknowledgements, 2);
-          assert.deepEqual<ReadonlyArray<OrchestratorMcpThreadTimelineItem>>(
-            current.items.map(({ contentEvidence: _e, ...value }) => value),
+          assert.deepEqual<ReadonlyArray<OrchestratorMcpThreadReadItem>>(
+            OrchestratorMcpService.threadReadPageFor(
+              f.scope,
+              {},
+              {
+                ...current,
+                items: current.items.map(({ contentEvidence: _e, ...value }) => value),
+              },
+            ).items,
             legacy.items,
           );
         }).pipe(Effect.provide(f.layer));

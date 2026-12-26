@@ -33,6 +33,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   OrchestrationV2ProviderGoal,
+  OrchestrationV2ProviderThreadNativeMetadata,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
@@ -104,6 +105,7 @@ import {
   type ExpectedCheckout,
 } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import * as GuardHolds from "../jones/destructiveGuardHold/store.ts";
 import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
@@ -405,6 +407,7 @@ export interface EventSinkV2Shape {
 
   readonly write: (
     input: RuntimeWriteContext & {
+      readonly skipUnchangedNode?: boolean;
       /** Every event was just decoded with the domain schema, so the store may skip encoding it again. */
       readonly decoded?: boolean;
       readonly startRefusalHold?: HoldReservation;
@@ -476,6 +479,11 @@ export interface EventSinkV2Shape {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
       readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
       readonly cancelUnsettledEffects?: EffectCancellation;
+      /**
+       * The roster the provider loaded this thread with, for a write in "starting". What the load
+       * added or dropped is applied to the stored roster; without it the stored roster stays.
+       */
+      readonly loadedFromBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
       /** Like writeWithEffects' keepStoredContextUsage. */
       readonly keepStoredContextUsage?: boolean;
       /** Jones: why this write holds queued runs. */
@@ -488,10 +496,15 @@ export interface EventSinkV2Shape {
     },
     EventSinkV2Error
   >;
-  /** Commits only if the expected attempt and ordinal still own the provider thread, protecting newer attempts. */
+  /**
+   * Commits only if the expected attempt and ordinal still own the provider thread, protecting newer attempts.
+   * Until a newer run that claimed the thread has a provider turn, only the older run hears about
+   * background work, so its roster still commits, onto the newer run's row.
+   */
   readonly writeIfProviderThreadOwner: (
     input: RuntimeWriteContext & {
       readonly guardPendingRequestCancellations?: boolean;
+      readonly skipUnchangedNode?: boolean;
       readonly commandId?: CommandId;
       readonly providerThreadId: ProviderThreadId;
       readonly runId: RunId;
@@ -1188,9 +1201,11 @@ const layerBase: Layer.Layer<
       const update = input.events.find((event) => event.type === "provider-thread.updated");
       if (input.runtimeIdentityBoundary !== undefined) {
         if (update?.type !== "provider-thread.updated") return null;
-        const records = yield* projectionStore.getThreadRecords(update.threadId, [
-          "providerThreads",
-        ]);
+        const records = yield* projectionStore.getThreadRecords(
+          update.threadId,
+          ["providerThreads"],
+          { providerThreadIds: [update.payload.id] },
+        );
         const current =
           records.providerThreads.find((thread) => thread.id === update.payload.id) ?? null;
         const expectedIdentity = input.runtimeIdentityBoundary.expectedProviderThreadIdentity;
@@ -1227,23 +1242,50 @@ const layerBase: Layer.Layer<
               current.driver !== update.payload.driver))
         )
           return null;
-        return input.events.map((event) =>
-          event.type === "provider-thread.updated" && event.payload.id === update.payload.id
-            ? {
-                ...event,
-                payload: {
-                  ...event.payload,
-                  runtimeIdentity:
-                    event.payload.runtimeIdentity === undefined
-                      ? undefined
-                      : {
-                          ...event.payload.runtimeIdentity,
-                          evidenceRevision: (current?.runtimeIdentity?.evidenceRevision ?? 0) + 1,
-                        },
-                },
-              }
-            : event,
-        );
+        return input.events.map((event) => {
+          if (event.type !== "provider-thread.updated" || event.payload.id !== update.payload.id) {
+            return event;
+          }
+          // Preserve stored background-task rosters when publishing a runtime identity boundary
+          // so work that ended while the thread loaded is never reinstated by a stale snapshot.
+          const {
+            pendingBackgroundTasks: _staleTasks,
+            unconfirmedBackgroundTasks: _staleUnconfirmed,
+            ...payloadWithoutRoster
+          } = event.payload;
+          const preservedRoster =
+            current === null
+              ? {
+                  ...(event.payload.pendingBackgroundTasks === undefined
+                    ? {}
+                    : { pendingBackgroundTasks: event.payload.pendingBackgroundTasks }),
+                  ...(event.payload.unconfirmedBackgroundTasks === undefined
+                    ? {}
+                    : { unconfirmedBackgroundTasks: event.payload.unconfirmedBackgroundTasks }),
+                }
+              : {
+                  ...(current.pendingBackgroundTasks === undefined
+                    ? {}
+                    : { pendingBackgroundTasks: current.pendingBackgroundTasks }),
+                  ...(current.unconfirmedBackgroundTasks === undefined
+                    ? {}
+                    : { unconfirmedBackgroundTasks: current.unconfirmedBackgroundTasks }),
+                };
+          return {
+            ...event,
+            payload: {
+              ...payloadWithoutRoster,
+              ...preservedRoster,
+              runtimeIdentity:
+                event.payload.runtimeIdentity === undefined
+                  ? undefined
+                  : {
+                      ...event.payload.runtimeIdentity,
+                      evidenceRevision: (current?.runtimeIdentity?.evidenceRevision ?? 0) + 1,
+                    },
+            },
+          };
+        });
       }
       if (capture === undefined)
         return yield* runtimeEvidenceGuard.retainStoredIdentity(
@@ -1251,9 +1293,9 @@ const layerBase: Layer.Layer<
           input.keepCursorBackgroundRoster,
         );
       const current =
-        (yield* projectionStore.getThreadRecords(capture.threadId, [
-          "providerThreads",
-        ])).providerThreads.find((thread) => thread.id === capture.providerThreadId) ?? null;
+        (yield* projectionStore.getThreadRecords(capture.threadId, ["providerThreads"], {
+          providerThreadIds: [capture.providerThreadId],
+        })).providerThreads.find((thread) => thread.id === capture.providerThreadId) ?? null;
       const mismatch = RuntimeEvidenceGuard.runtimeEvidenceMismatch(current, capture);
       if (mismatch !== undefined || current === null)
         return yield* runtimeEvidenceGuard.rejected({
@@ -1397,6 +1439,11 @@ const layerBase: Layer.Layer<
     const decodeStoredContextUsage = Schema.decodeUnknownEffect(
       Schema.fromJsonString(ThreadTokenUsageSnapshot),
     );
+    const decodeStoredDeliveredInstructions = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(
+        OrchestrationV2ProviderThreadNativeMetadata.fields.deliveredInstructions,
+      ),
+    );
     // The enclosing write span already traces this projection bookkeeping.
     const keepNewerContextUsage = Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
@@ -1407,10 +1454,13 @@ const layerBase: Layer.Layer<
       }
       const rows = yield* sql<{
         readonly context_usage: string | null;
+        readonly delivered_instructions: string | null;
         readonly updated_at: string | null;
       }>`
         SELECT
           json_extract(payload_json, '$.contextUsage') AS context_usage,
+          json_extract(payload_json, '$.nativeMetadata.deliveredInstructions')
+            AS delivered_instructions,
           json_extract(payload_json, '$.updatedAt') AS updated_at
         FROM orchestration_v2_projection_provider_threads
         WHERE provider_thread_id = ${event.payload.id}
@@ -1428,15 +1478,42 @@ const layerBase: Layer.Layer<
         stored.context_usage === null
           ? null
           : yield* decodeStoredContextUsage(stored.context_usage);
+      const { deliveredInstructions: snapshotInstructions, ...nativeMetadata } =
+        event.payload.nativeMetadata ?? {};
+      // A compaction reported after the turn settled drops this record; an older one must not return.
+      const deliveredInstructions =
+        stored.delivered_instructions === null
+          ? undefined
+          : yield* decodeStoredDeliveredInstructions(stored.delivered_instructions);
       return {
         ...event,
         payload: {
           ...event.payload,
           contextUsage,
+          ...(snapshotInstructions === undefined && deliveredInstructions === undefined
+            ? {}
+            : {
+                nativeMetadata: {
+                  ...nativeMetadata,
+                  ...(deliveredInstructions === undefined ? {} : { deliveredInstructions }),
+                },
+              }),
           // Keep the stored report's time, or the next older snapshot would look newer.
           ...(olderSnapshot && storedUpdatedAt !== null ? { updatedAt: storedUpdatedAt } : {}),
         },
       };
+    });
+
+    const readStoredProviderThread = Effect.fnUntraced(function* (id: ProviderThreadId) {
+      const rows = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json
+        FROM orchestration_v2_projection_provider_threads
+        WHERE provider_thread_id = ${id}
+        LIMIT 1
+      `;
+      return rows[0] === undefined
+        ? undefined
+        : yield* ProjectionStore.decodeProviderThreadPayload(rows[0].payload_json);
     });
 
     const decodeStoredGoal = Schema.decodeUnknownEffect(
@@ -1458,6 +1535,34 @@ const layerBase: Layer.Layer<
       if (stored === undefined) return event;
       const goal = stored.goal === null ? null : yield* decodeStoredGoal(stored.goal);
       return { ...event, payload: { ...event.payload, goal } };
+    });
+
+    // Before a run's turn starts, an older run can still store the roster, so the snapshot that
+    // the starting run read earlier must not put ended work back.
+    const keepStoredBackgroundTasks = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+      loadedFrom: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (event.type !== "provider-thread.updated") return event;
+      const loaded = event.payload.pendingBackgroundTasks ?? [];
+      const stored = yield* readStoredProviderThread(event.payload.id);
+      if (stored === undefined) return event;
+      const storedTasks = stored.pendingBackgroundTasks ?? [];
+      if (loaded.length === 0 && storedTasks.length === 0) return event;
+      const idsOf = (tasks: typeof loaded) => new Set(tasks.map((task) => task.taskId));
+      const before = idsOf(loadedFrom ?? loaded);
+      const loadedIds = idsOf(loaded);
+      const storedIds = idsOf(storedTasks);
+      return {
+        ...event,
+        payload: {
+          ...event.payload,
+          pendingBackgroundTasks: [
+            ...storedTasks.filter((task) => !before.has(task.taskId) || loadedIds.has(task.taskId)),
+            ...loaded.filter((task) => !before.has(task.taskId) && !storedIds.has(task.taskId)),
+          ],
+        },
+      };
     });
 
     const normalizeEvents = (
@@ -1594,6 +1699,7 @@ const layerBase: Layer.Layer<
     const progressWriteOptions = new Set([
       "events",
       "effects",
+      "decoded",
       "skipUnchangedProviderNodes",
       "moveTurnItemToEnd",
       "keepStoredContextUsage",
@@ -1624,64 +1730,64 @@ const layerBase: Layer.Layer<
     const commitProgress = (group: ProgressGroup) =>
       publishInOrder(
         (takeLane) =>
-          NodeSqliteClient.withAtomicBatches(sql, (batch) =>
-            Effect.gen(function* () {
-              if (waiting === group) waiting = undefined;
-              const highWater = yield* ProjectionStore.finishProgress(sql);
-              // Jones: progress is prepared outside a transaction, so the deletion fence
-              // runs in each batch. Read presence on a reader: this fiber holds the writer.
-              const fenced = yield* tables("jones_deletion_worktree_admissions").pipe(
-                NodeSqliteClient.readOnly,
-              );
-              const execute = (writes: ProgressWrite[]) => {
-                const statements: Statement.Statement<unknown>[] = fenced
-                  ? [DeletionWriterFence.reservationGuard(sql)]
-                  : [];
-                const rows: number[] = [];
-                for (const write of writes) {
-                  statements.push(...write.prefix);
-                  rows.push(statements.length);
-                  statements.push(write.insert);
-                  statements.push(...write.projections);
-                }
-                statements.push(highWater);
-                return batch(statements).pipe(
-                  Effect.map((results) =>
-                    writes.map(({ event }, i) => {
-                      const row = results[rows[i]!]![0] as
-                        | { sequence: number; ordinal?: number }
-                        | undefined;
-                      if (!row) return undefined;
-                      const normalized =
-                        event.type === "turn-item.updated" && row.ordinal !== undefined
-                          ? { ...event, payload: { ...event.payload, ordinal: row.ordinal } }
-                          : event;
-                      return { sequence: row.sequence, commandId: null, event: normalized };
-                    }),
+          // Jones: progress is prepared outside a transaction, so the deletion fence
+          // runs in each batch. Check table presence on the writer before reserving
+          // the atomic batch so saturated readers cannot stall progress commits.
+          Effect.flatMap(tables("jones_deletion_worktree_admissions"), (fenced) =>
+            NodeSqliteClient.withAtomicBatches(sql, (batch) =>
+              Effect.gen(function* () {
+                if (waiting === group) waiting = undefined;
+                const highWater = yield* ProjectionStore.finishProgress(sql);
+                const execute = (writes: ProgressWrite[]) => {
+                  const statements: Statement.Statement<unknown>[] = fenced
+                    ? [DeletionWriterFence.reservationGuard(sql)]
+                    : [];
+                  const rows: number[] = [];
+                  for (const write of writes) {
+                    statements.push(...write.prefix);
+                    rows.push(statements.length);
+                    statements.push(write.insert);
+                    statements.push(...write.projections);
+                  }
+                  statements.push(highWater);
+                  return batch(statements).pipe(
+                    Effect.map((results) =>
+                      writes.map(({ event }, i) => {
+                        const row = results[rows[i]!]![0] as
+                          | { sequence: number; ordinal?: number }
+                          | undefined;
+                        if (!row) return undefined;
+                        const normalized =
+                          event.type === "turn-item.updated" && row.ordinal !== undefined
+                            ? { ...event, payload: { ...event.payload, ordinal: row.ordinal } }
+                            : event;
+                        return { sequence: row.sequence, commandId: null, event: normalized };
+                      }),
+                    ),
+                  );
+                };
+                yield* takeLane;
+                // Only a definite constraint rollback is safe to retry. Keep the writer
+                // until every member settles so a newer snapshot cannot overtake it.
+                return yield* execute(group.writes).pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      group.writes.length > 1 &&
+                      (error.reason._tag === "UniqueViolation" ||
+                        error.reason._tag === "ConstraintError"),
+                    () =>
+                      Effect.forEach(group.writes, (write) =>
+                        execute([write]).pipe(
+                          Effect.match({
+                            onFailure: (error) => error,
+                            onSuccess: (events) => events[0],
+                          }),
+                        ),
+                      ),
                   ),
                 );
-              };
-              yield* takeLane;
-              // Only a definite constraint rollback is safe to retry. Keep the writer
-              // until every member settles so a newer snapshot cannot overtake it.
-              return yield* execute(group.writes).pipe(
-                Effect.catchIf(
-                  (error) =>
-                    group.writes.length > 1 &&
-                    (error.reason._tag === "UniqueViolation" ||
-                      error.reason._tag === "ConstraintError"),
-                  () =>
-                    Effect.forEach(group.writes, (write) =>
-                      execute([write]).pipe(
-                        Effect.match({
-                          onFailure: (error) => error,
-                          onSuccess: (events) => events[0],
-                        }),
-                      ),
-                    ),
-                ),
-              );
-            }),
+              }),
+            ),
           ),
         (events: ReadonlyArray<ProgressResult>) => {
           const committed = events.filter((event) => event !== undefined && "sequence" in event);
@@ -1713,7 +1819,7 @@ const layerBase: Layer.Layer<
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
         Pick<
           Parameters<EventSinkV2Shape["write"]>[0],
-          "moveTurnItemToEnd" | "decoded" | "replaceProviderSessionSequences"
+          "moveTurnItemToEnd" | "decoded" | "replaceProviderSessionSequences" | "skipUnchangedNode"
         >,
     ) {
       yield* Effect.annotateCurrentSpan({
@@ -1777,16 +1883,16 @@ const layerBase: Layer.Layer<
           // Jones: the deletion fence runs in the commit batch. An open reservation
           // sends the write down the guarded path, which decides whether it applies.
           // Until a batch meets one, preparation stays free of reads, as upstream's is.
-          const openReservation = deletionWriterFence.hasOpenReservation().pipe(
-            NodeSqliteClient.readOnly,
-            Effect.tap((open) => Effect.sync(() => (deletionReservationSeen = open))),
-          );
+          // Check on the writer so saturated readers cannot stall progress commits.
+          const openReservation = deletionWriterFence
+            .hasOpenReservation()
+            .pipe(Effect.tap((open) => Effect.sync(() => (deletionReservationSeen = open))));
           const progress = Effect.gen(function* () {
             if (deletionReservationSeen && (yield* openReservation)) return undefined;
             const insert = yield* prepareInsert(
               event,
               position?.ordinal,
-              input.skipUnchangedProviderNodes,
+              input.skipUnchangedProviderNodes === true || input.skipUnchangedNode === true,
               input.decoded,
             );
             const projections = yield* prepareProjection(
@@ -1888,7 +1994,7 @@ const layerBase: Layer.Layer<
             .append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
               events:
-                input.skipUnchangedProviderNodes === true
+                input.skipUnchangedProviderNodes === true || input.skipUnchangedNode === true
                   ? yield* filterUnchangedProviderNodes(normalized)
                   : normalized,
             })
@@ -2067,10 +2173,16 @@ const layerBase: Layer.Layer<
                 committed: false as const,
                 storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
               };
+            const events =
+              input.expectedStatus === "starting"
+                ? yield* Effect.forEach(identityEvents, (event) =>
+                    keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
+                  )
+                : identityEvents;
             const normalized = yield* normalizeEvents(
               input.guardPendingRequestCancellations === true
-                ? yield* guardRequestCancellations(identityEvents)
-                : identityEvents,
+                ? yield* guardRequestCancellations(events)
+                : events,
               undefined,
               input.keepStoredContextUsage,
             );
@@ -2136,6 +2248,44 @@ const layerBase: Layer.Layer<
       },
     );
 
+    // The enclosing write span already traces this ownership check.
+    const rosterBeforeNewerTurn = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["writeIfProviderThreadOwner"]>[0],
+    ): Effect.fn.Return<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> {
+      const waiting = yield* sql`
+        SELECT 1
+        FROM orchestration_v2_projection_provider_threads p
+        JOIN orchestration_v2_projection_runs r
+          ON r.thread_id = p.thread_id
+         AND r.ordinal = p.last_run_ordinal
+        WHERE p.provider_thread_id = ${input.providerThreadId}
+          AND p.last_run_ordinal > ${input.expectedLastRunOrdinal}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM orchestration_v2_projection_provider_turns t
+            WHERE t.run_attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
+          )
+        LIMIT 1
+      `;
+      if (waiting.length === 0) return [];
+      const stored = yield* readStoredProviderThread(input.providerThreadId);
+      if (stored === undefined) return [];
+      return input.events.flatMap((event) =>
+        event.type === "provider-thread.updated" && event.payload.id === stored.id
+          ? [
+              {
+                ...event,
+                payload: {
+                  ...stored,
+                  pendingBackgroundTasks: event.payload.pendingBackgroundTasks,
+                  updatedAt: event.payload.updatedAt,
+                },
+              },
+            ]
+          : [],
+      );
+    });
+
     const writeIfProviderThreadOwnerEffect = Effect.fn(
       "orchestrationV2.EventSink.writeIfProviderThreadOwner",
     )(function* (input: Parameters<EventSinkV2Shape["writeIfProviderThreadOwner"]>[0]) {
@@ -2166,18 +2316,21 @@ const layerBase: Layer.Layer<
             LIMIT 1
           `;
           const current = rows[0];
-          if (
-            current === undefined ||
-            current.active_attempt_id !== input.activeAttemptId ||
-            current.last_run_ordinal !== input.expectedLastRunOrdinal
-          ) {
+          const owned =
+            current !== undefined && current.active_attempt_id === input.activeAttemptId;
+          const events = !owned
+            ? []
+            : current.last_run_ordinal === input.expectedLastRunOrdinal
+              ? input.events
+              : yield* rosterBeforeNewerTurn(input);
+          if (events.length === 0) {
             return {
               committed: false as const,
               storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
             };
           }
 
-          const identityEvents = yield* guardRuntimeIdentity(input);
+          const identityEvents = yield* guardRuntimeIdentity({ ...input, events });
           if (identityEvents === null)
             return {
               committed: false as const,
@@ -2192,7 +2345,7 @@ const layerBase: Layer.Layer<
             .append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
               events:
-                input.skipUnchangedProviderNodes === true
+                input.skipUnchangedProviderNodes === true || input.skipUnchangedNode === true
                   ? yield* filterUnchangedProviderNodes(normalized)
                   : normalized,
             })
@@ -2690,6 +2843,18 @@ const layerBase: Layer.Layer<
                   })).turnItems.some(WorkspaceInterrupt.isStopRequest)))
             );
           });
+          if (
+            (input.automaticSettlement === true ||
+              input.selfSettlementRevalidate !== undefined ||
+              (ordinaryCommand?.type === "thread.settle" &&
+                GuardHolds.agentSettlement in ordinaryCommand)) &&
+            (yield* GuardHolds.blocksSettlement(tables, input.threadId))
+          )
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "The thread is waiting for a destructive approval.",
+            });
           const prDecision =
             input.automaticSettlement === true && input.commandType === "thread.auto-settle"
               ? input.pullRequestSettlement

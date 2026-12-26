@@ -117,6 +117,8 @@ vi.mock("~/state/environments", () => ({
   }),
   useEnvironmentProviders: () =>
     new Map(testState.groups.map((group) => [group.environmentId, group.providers])),
+  useEnvironmentProvidersIgnoringCheckedAt: () =>
+    new Map(testState.groups.map((group) => [group.environmentId, group.providers])),
 }));
 vi.mock("~/state/presentation", () => ({
   environmentPresentations: {
@@ -140,7 +142,7 @@ vi.mock("~/components/ui/toast", () => ({
   stackedThreadToast: (value: unknown) => value,
 }));
 import { useProviderUpdates } from "~/components/ProviderUpdatesAction";
-import { getProviderUpdateRunOutcome } from "~/components/ProviderUpdateLaunchNotification.logic";
+import { getJonesProviderUpdateRunOutcome as getProviderUpdateRunOutcome } from "./providerRunOutcomes";
 
 const environmentId = "env-wsl" as EnvironmentId;
 

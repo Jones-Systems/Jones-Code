@@ -340,7 +340,7 @@ export function startAppServices(): AppRouter {
   });
   subscribeComposerDraftModelReconciliation({
     registry: appAtomRegistry,
-    threadShellAtom: environmentThreadShells.threadShellAtom,
+    threadShellAtom: environmentThreadShells.quietThreadShellAtom,
     threadRefsAtom: environmentThreadShells.threadRefsAtom,
     shellStateAtom: environmentShell.stateAtom,
     pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,

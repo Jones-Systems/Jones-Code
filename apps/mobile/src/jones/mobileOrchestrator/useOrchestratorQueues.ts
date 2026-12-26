@@ -31,6 +31,10 @@ export const orchestratorViewAtom = Atom.make<OrchestratorQueue | "compose">("co
 const sessionHidesAtom = Atom.make<readonly SubagentHide[]>([]).pipe(Atom.keepAlive);
 const EMPTY_DURABLE_HIDES: readonly DurableOrchestratorHide[] = [];
 const EMPTY_SHELLS: readonly EnvironmentThreadShell[] = [];
+const observedThreadsClockAtom = Atom.make((get) => ({
+  threads: get(steadyNavigationThreadShellsAtom),
+  at: Date.now(),
+}));
 const observedShellsAtom = Atom.make((get) => {
   if (get(steadyShellsHoldingAtom)) return EMPTY_SHELLS;
   const live = new Set(
@@ -59,7 +63,7 @@ const foregroundClock = (() => {
 })();
 
 export function useOrchestratorQueues() {
-  const threads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const { threads, at: threadsObservedAt } = useAtomValue(observedThreadsClockAtom);
   const observedThreads = useAtomValue(observedShellsAtom);
   const storedHides = useAtomValue(mobilePreferencesAtom, (result) =>
     AsyncResult.isSuccess(result)
@@ -73,15 +77,15 @@ export function useOrchestratorQueues() {
   const outbox = useThreadOutboxMessages();
   const minute = useNowMinuteMs();
   const foregroundAt = useSyncExternalStore(foregroundClock.subscribe, foregroundClock.getSnapshot);
-  const [latest, setLatest] = useState(Date.now);
-  const [observedShells, setObservedShells] = useState(() => ({ threads, at: Date.now() }));
-  if (threads !== observedShells.threads) {
-    setObservedShells(() => ({ threads, at: Date.now() }));
+  const [expiredAt, setExpiredAt] = useState(0);
+  const observed = Math.max(minute, foregroundAt, threadsObservedAt, expiredAt);
+  const nextExpiry = nextFinishedExpiry(threads, observed);
+  const afterExpiry = useNowAfter(nextExpiry);
+  const now = Math.max(observed, afterExpiry);
+  // Only advances once a 3-hour deadline actually passes, so the next within-minute expiry arms.
+  if (nextExpiry !== null && afterExpiry >= nextExpiry && expiredAt < afterExpiry) {
+    setExpiredAt(afterExpiry);
   }
-  const observed = Math.max(minute, foregroundAt, observedShells.at);
-  const afterExpiry = useNowAfter(nextFinishedExpiry(threads, Math.max(latest, observed)));
-  const now = Math.max(latest, observed, afterExpiry);
-  if (now !== latest) setLatest(now);
   const eligible = useMemo(
     () =>
       orchestratorQueues(

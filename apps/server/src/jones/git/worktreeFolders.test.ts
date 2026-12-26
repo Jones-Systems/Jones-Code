@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exercise junctions and writes through descriptors retained across Git moves.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1545,6 +1546,50 @@ process.exitCode = 1;
       for (const checkout of [legacy, fromA, fromB, againFromA]) {
         assert.strictEqual(yield* classify(checkout), "ordinary", checkout);
       }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("populates a managed worktree from cache in place using a real recursive clone", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, config, driver, git, repository } = yield* fixture();
+      const cwd = yield* repository(path.join(root, "repo"));
+      yield* fs.makeDirectory(path.join(cwd, "nested", "dir"), { recursive: true });
+      yield* fs.writeFileString(path.join(cwd, "nested", "dir", "file.txt"), "nested content\n");
+      yield* git(cwd, ["add", "."]);
+      yield* git(cwd, ["commit", "-qm", "nested files"]);
+      const cloneCalls: Array<readonly [string, string]> = [];
+      const recursiveClone = (source: string, destination: string) =>
+        Effect.try({
+          try: () => {
+            cloneCalls.push([source, destination]);
+            // `cp -a` preserves nanosecond mtimes like APFS clonefile(2) does.
+            NodeChildProcess.execFileSync("cp", ["-a", source, destination]);
+          },
+          catch: (cause) => new CheckoutCloner.CheckoutCloneError({ source, destination, cause }),
+        });
+      const cache = yield* makeWorktreeCheckoutCache({
+        cacheDir: config.worktreeCheckoutCacheDir,
+        execute: driver.execute,
+      }).pipe(Effect.provideService(CheckoutCloner.CheckoutCloner, recursiveClone));
+      assert.isDefined(cache);
+      yield* cache.build(cwd, 0, "0");
+
+      const fast = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ServerConfig.ServerConfig, config),
+        Effect.provideService(CheckoutCloner.CheckoutCloner, recursiveClone),
+      );
+      const created = yield* fast.createWorktree(
+        { cwd, path: null, refName: "main", newRefName: "cached-real" },
+        { fastCheckout: true },
+      );
+      assert.isNotEmpty(cloneCalls);
+      assert.equal(yield* git(created.worktree.path, ["branch", "--show-current"]), "cached-real");
+      assert.equal(yield* git(created.worktree.path, ["status", "--porcelain"]), "");
+      assert.equal(
+        yield* fs.readFileString(path.join(created.worktree.path, "nested", "dir", "file.txt")),
+        "nested content\n",
+      );
+      assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain", "-z"]), "locked");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

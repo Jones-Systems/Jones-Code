@@ -26,6 +26,7 @@ export interface PrivateSignInControl {
 export function usePrivateSignIn(
   threadRef: ScopedThreadRef,
   snapshot: PreviewSessionSnapshot | null,
+  endOnStream?: () => boolean | undefined,
 ): PrivateSignInControl | null {
   const gt = useGT();
   const messages = useMessages();
@@ -40,6 +41,8 @@ export function usePrivateSignIn(
   const busy = busyTabs.has(key);
   const set = async (active: boolean) => {
     if (busy) return;
+    // On a capable stream, queue the handoff behind typing. Older servers only have the RPC.
+    if (!active && endOnStream?.()) return;
     setBusyTabs((tabs) => new Set(tabs).add(key));
     const result = await setPrivateSignIn({
       environmentId: threadRef.environmentId,

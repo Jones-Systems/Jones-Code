@@ -16,6 +16,32 @@ import {
   type MessageOriginReader,
 } from "../jones/ingressProvenance/turnOriginNote.ts";
 
+type PromptPart = Parameters<typeof withMessageSenderNote>[0] &
+  Parameters<typeof withMessageOriginNote>[0]["message"] &
+  Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy">;
+
+const promptPartText = Effect.fn("ProviderTurnStartService.promptPartText")(function* (
+  part: PromptPart,
+  previousCreatedBy: PromptPart["createdBy"] | undefined,
+  ingressProvenance?: MessageOriginReader | undefined,
+) {
+  const withSender = withMessageSenderNote(
+    part,
+    projectComposerContextForProvider({
+      text: part.text,
+      records: part.context?.records ?? [],
+    }),
+  );
+  const text = yield* withMessageOriginNote({
+    message: part,
+    text: withSender,
+    ingressProvenance,
+  });
+  return part.createdBy === "user" && previousCreatedBy === "agent"
+    ? `User message:\n${text}`
+    : text;
+});
+
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
   function* (input: {
     readonly attempt: OrchestrationV2RunAttempt;
@@ -61,23 +87,12 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const promptMessages = [...carriedSteers, providerMessage];
     const promptParts: Array<string> = [];
     for (let index = 0; index < promptMessages.length; index += 1) {
-      const part = promptMessages[index]!;
-      const withSender = withMessageSenderNote(
-        part,
-        projectComposerContextForProvider({
-          text: part.text,
-          records: part.context?.records ?? [],
-        }),
-      );
-      const text = yield* withMessageOriginNote({
-        message: part,
-        text: withSender,
-        ingressProvenance: input.ingressProvenance,
-      });
       promptParts.push(
-        part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
-          ? `User message:\n${text}`
-          : text,
+        yield* promptPartText(
+          promptMessages[index]!,
+          promptMessages[index - 1]?.createdBy,
+          input.ingressProvenance,
+        ),
       );
     }
     const promptText = promptParts.join("\n\n");

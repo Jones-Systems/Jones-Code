@@ -452,6 +452,7 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
             stage: "candidate_reflog",
             errorClass: expected,
           });
+          if (code === "bound_exceeded") NodeAssert.ok(result.reasons.includes("bound_exceeded"));
           NodeAssert.ok(!JSON.stringify(result).includes("private failure detail"));
         } finally {
           opened.mock.restore();
@@ -493,7 +494,8 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
         const clock = NodeTest.mock.method(performance, "now", () => (calls++ ? 60001 : 0));
         try {
           const expired = await qualify(input);
-          NodeAssert.notEqual(expired.outcome, "retirable");
+          NodeAssert.equal(expired.outcome, "unknown");
+          NodeAssert.deepEqual(expired.reasons, ["observation_failed"]);
           NodeAssert.deepEqual(expired.observationFailure, {
             stage: "registration",
             errorClass: "timeout",

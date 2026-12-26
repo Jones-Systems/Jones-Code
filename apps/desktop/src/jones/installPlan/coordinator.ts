@@ -456,6 +456,15 @@ const decodeExactRequest = Schema.decodeUnknownOption(RequestSchema, {
   onExcessProperty: "error",
 });
 
+type LaptopCopyCandidate = NonNullable<JonesInstallPlanLaptopOperation["expectedCopy"]>;
+
+export interface LaptopCopyRecovery {
+  readonly operationId: string;
+  readonly environmentId: EnvironmentId;
+  readonly target: JonesInstallPlan["target"];
+  readonly expected: LaptopCopyCandidate;
+}
+
 export function createInstallPlanCoordinator(options: {
   readonly store: InstallPlanStore;
   readonly controller: Pick<
@@ -474,7 +483,8 @@ export function createInstallPlanCoordinator(options: {
     | "stagedBuild"
     | "recoveryPreflight"
     | "validateRecoveryReview"
-  >;
+  > &
+    Partial<Pick<JonesDesktopUpdateController, "recoverAdmittedCopy" | "verifiedAdmittedCopy">>;
   readonly localEnvironmentId: () => EnvironmentId | undefined;
   readonly track: <A>(work: () => Promise<A>) => Promise<A>;
   readonly broadcast: (state: JonesInstallPlanState) => void;
@@ -839,10 +849,13 @@ export function createInstallPlanCoordinator(options: {
           (code) => code === "copy-admitted" || code === "copy-unconfirmed",
         );
         let code = copyAdmitted ? "copy-unconfirmed" : "preparation-unconfirmed";
-        if (staged && operation.step === "download") {
-          status = "completed";
-          code = "stage-confirmed";
-        } else if (staged && operation.step === "stop") {
+        const confirmed = copyAdmitted
+          ? staged &&
+            original.expectedCopy !== undefined &&
+            original.expectedCopy.handle === options.controller.stagedBuild?.handle &&
+            options.controller.verifiedAdmittedCopy?.(original.operationId) === true
+          : staged;
+        if (confirmed && (operation.step === "download" || operation.step === "stop")) {
           status = "completed";
           code = "stage-confirmed";
         } else if (
@@ -862,6 +875,12 @@ export function createInstallPlanCoordinator(options: {
         return {
           ...operation,
           ...(worker === undefined ? {} : { worker }),
+          ...(confirmed &&
+          copyAdmitted &&
+          operation.step === "download" &&
+          original.expectedCopy !== undefined
+            ? { createdStagedHandle: original.expectedCopy.handle }
+            : {}),
           result: { status, code, at: now() },
         };
       }),
@@ -3242,6 +3261,58 @@ export function createInstallPlanCoordinator(options: {
   };
   return {
     request: (req: JonesInstallPlanRequest) => handleRequest(req),
+    recoverInterruptedCopy: async (): Promise<void> => {
+      if (
+        disposed ||
+        options.controller.recoverAdmittedCopy === undefined ||
+        options.controller.busy !== null
+      )
+        return;
+      const copy = await options.store
+        .transact(async (snapshot) => {
+          const { document, readOnly } = snapshot;
+          const environment = options.localEnvironmentId();
+          const pending =
+            readOnly === undefined && environment !== undefined
+              ? retainedPlans(document).flatMap((plan) =>
+                  plan.laptop.environmentId === environment &&
+                  (plan === document.current ||
+                    (document.current === null && planHasLaptopRecoveryDuty(plan)))
+                    ? plan.laptop.operations
+                        .filter(
+                          (operation) =>
+                            operation.step === "download" &&
+                            localPending(operation) &&
+                            !active.has(operation.operationId) &&
+                            (operation.result?.code === "copy-admitted" ||
+                              operation.result?.code === "copy-unconfirmed"),
+                        )
+                        .map((operation) => ({ plan, operation }))
+                    : [],
+                )
+              : [];
+          const [candidate, other] = pending;
+          if (candidate === undefined || other !== undefined || environment === undefined)
+            return { ...snapshot, result: undefined };
+          const { worker, expectedCopy, operationId } = candidate.operation;
+          const result: LaptopCopyRecovery | undefined =
+            worker !== undefined &&
+            expectedCopy !== undefined &&
+            (options.workerAbsent ?? workerAbsent)(worker)
+              ? {
+                  operationId,
+                  environmentId: environment,
+                  target: candidate.plan.target,
+                  expected: expectedCopy,
+                }
+              : undefined;
+          return { ...snapshot, result };
+        })
+        .catch(() => undefined);
+      // Hashing and code-signature checks may take time. They never hold the plan journal lock.
+      if (copy !== undefined && !disposed && (await options.controller.recoverAdmittedCopy(copy)))
+        await handleRequest({ type: "read" });
+    },
     // A legacy installStaged/installPrepared caller can bypass the renderer plan.
     // The controller already owns this stage and has excluded competing installs.
     // Consume the same one-shot choice without manufacturing an install grant.
@@ -3294,7 +3365,10 @@ export function createInstallPlanCoordinator(options: {
     dispose: () => {
       disposed = true;
     },
-    recordLaptopAdmission: async (operationId: string): Promise<void> => {
+    recordLaptopAdmission: async (
+      operationId: string,
+      expectedCopy?: LaptopCopyCandidate,
+    ): Promise<void> => {
       await nativeChange(
         ownsLaptopOperation(operationId),
         (plan) => {
@@ -3313,6 +3387,7 @@ export function createInstallPlanCoordinator(options: {
                 entry === operation
                   ? {
                       ...entry,
+                      ...(expectedCopy === undefined ? {} : { expectedCopy }),
                       result: { status: "running", code: "copy-admitted", at: now() },
                     }
                   : entry,

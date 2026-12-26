@@ -579,7 +579,7 @@ describe("Routine trace spans", () => {
       }),
     });
     yield* run.pipe(Effect.withTracer(tracer));
-    return { started, recorded: recorded.filter((record) => !keepRoutineSample(record.spanId)) };
+    return { started, recorded };
   });
 
   it.effect("a healthy Claude turn leaves its per-frame spans out of the trace file", () =>
@@ -595,6 +595,10 @@ describe("Routine trace spans", () => {
         }),
       );
       const names = new Set(recorded.map((record) => record.name));
+      // One routine span in 256 is kept on purpose, chosen by its random ID.
+      const unsampled = new Set(
+        recorded.filter((record) => !keepRoutineSample(record.spanId)).map((record) => record.name),
+      );
       for (const routine of [
         "ClaudeAdapter.handleSdkMessageFrame",
         "ClaudeAdapter.emitProviderEvent",
@@ -602,7 +606,7 @@ describe("Routine trace spans", () => {
         "EffectOutbox.decodeOrchestrationEffectPayloadV2",
       ]) {
         assert.include(started, routine);
-        assert.isFalse(names.has(routine), routine);
+        assert.isFalse(unsampled.has(routine), routine);
       }
       // Marking a span does not hide the work inside it.
       assert.isTrue(names.has("orchestrationV2.EventSink.write"));

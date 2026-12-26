@@ -65,6 +65,84 @@ describe("preview stream control", () => {
     dialog: null,
   };
 
+  it("orders interactive input, keeps the legacy controller gate and ignores malformed extensions", () => {
+    const { client, socket, onControl } = connect();
+    const you = { ...agent, controller: "you" } as const;
+    const control = (fields: object) =>
+      socket.message(JSON.stringify({ type: "control", ...you, ...fields }));
+    control({
+      phase: "invalid",
+      handoffOutcome: 42,
+      holdRemainingMs: -1,
+      droppedInputs: 1.2,
+      lastInputSeq: "late",
+    });
+    expect(onControl).toHaveBeenLastCalledWith({
+      controller: "you",
+      canOperate: true,
+      generation: 1,
+      dialog: null,
+    });
+    control({ controller: "unknown" });
+    expect(onControl).toHaveBeenCalledOnce();
+    const details = {
+      phase: "idle",
+      handoffOutcome: "settled",
+      lastInputSeq: 12,
+      droppedInputs: 2,
+      holdRemainingMs: 0,
+    };
+    control(details);
+    expect(onControl).toHaveBeenLastCalledWith(expect.objectContaining(details));
+    client.send({ type: "text", text: "hello" });
+    client.send({ type: "reload" });
+    client.send({ type: "releaseControl" });
+    control({ phase: "releasing-input" });
+    expect(client.send({ type: "text", text: "too late" })).toBe(false);
+    expect(client.send({ type: "cancelRelease" })).toBe(true);
+    control({ phase: "idle" });
+    expect(client.send({ type: "endPrivateSignIn" })).toBe(true);
+    expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
+      { type: "text", text: "hello", seq: 13 },
+      { type: "reload", seq: 14 },
+      { type: "releaseControl", seq: 15 },
+      { type: "cancelRelease" },
+      { type: "endPrivateSignIn" },
+    ]);
+    control({ controller: "another-viewer" });
+    expect(client.send({ type: "cancelRelease" })).toBe(false);
+    expect(client.send({ type: "endPrivateSignIn" })).toBe(false);
+    client.stop();
+  });
+
+  it("starts a new input sequence on reconnect and honors the new socket's counter", () => {
+    vi.useFakeTimers();
+    const { client, socket } = connect();
+    try {
+      const you = { ...agent, controller: "you" } as const;
+      socket.control({ ...you, lastInputSeq: 40 });
+      client.send({ type: "reload" });
+      expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
+        { type: "reload", seq: 41 },
+      ]);
+      socket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
+      vi.advanceTimersByTime(500);
+      const replacement = FakeSocket.current;
+      expect(replacement).not.toBe(socket);
+      replacement.control(you);
+      client.send({ type: "text", text: "after reconnect" });
+      replacement.control({ ...you, lastInputSeq: 3 });
+      client.send({ type: "releaseControl" });
+      expect(replacement.sent.map((message) => JSON.parse(message))).toEqual([
+        { type: "text", text: "after reconnect", seq: 1 },
+        { type: "releaseControl", seq: 4 },
+      ]);
+    } finally {
+      client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("pauses and resumes frame streaming regardless of control and syncs pause across open/reconnect", () => {
     vi.useFakeTimers();
     try {

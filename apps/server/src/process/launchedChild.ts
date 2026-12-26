@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { atNormalPriority } from "../jones/processPlacement/macWorkloadPriority.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 
 export interface LaunchOptions {
@@ -28,8 +29,13 @@ export type Spawn = (
   options: LaunchOptions,
 ) => NodeChildProcess.ChildProcess | LaunchedChild;
 
-export const spawnNative: Spawn = (command, args, options) =>
-  NodeChildProcess.spawn(command, args, { ...options, stdio: [...options.stdio] });
+export const spawnNative: Spawn = (command, args, options) => {
+  const launch = atNormalPriority({ command, args }, options);
+  return NodeChildProcess.spawn(launch.command, launch.args, {
+    ...options,
+    stdio: [...options.stdio],
+  });
+};
 
 /** A ChildProcess whose streams exist at once and connect when the command starts. */
 class LaunchedChild extends NodeEvents.EventEmitter {

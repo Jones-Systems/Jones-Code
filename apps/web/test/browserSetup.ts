@@ -19,6 +19,8 @@ declare module "vite-plus/test/browser" {
 // Setup runs before those imports.
 localStorage.clear();
 sessionStorage.clear();
+// GT stores the language selected by localization tests in a cookie shared across files.
+document.cookie = "generaltranslation.locale=; Path=/; Max-Age=0";
 await Promise.all(
   (await indexedDB.databases()).map(
     ({ name }) =>

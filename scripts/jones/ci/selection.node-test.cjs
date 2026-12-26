@@ -102,6 +102,24 @@ test("package selection follows imported dependency and test-only edges", () => 
   assert.ok(JSON.parse(rust.test_packages).includes("@t3tools/scripts"));
 });
 
+test("Nitro mobile runs in the package batch when its inputs change", () => {
+  const nitro = "@t3tools/mobile-nitro";
+  const ownChange = select(["apps/mobile-nitro/src/features/files/fileTree.test.ts"], packages);
+  assert.equal(ownChange.test_mobile, false);
+  for (const file of [
+    "apps/mobile-nitro/src/features/files/fileTree.test.ts",
+    "packages/contracts/src/baseSchemas.ts",
+    "apps/mobile/src/i18n/translations/en.json",
+  ]) {
+    assert.ok(JSON.parse(select([file], packages).test_packages).includes(nitro), file);
+  }
+  for (const file of ["apps/mobile/src/app.tsx", "apps/web/src/main.tsx", "docs/README.md"]) {
+    assert.ok(!JSON.parse(select([file], packages).test_packages).includes(nitro), file);
+  }
+  assert.ok(packageBatch(packages).includes(nitro));
+  assert.ok(JSON.parse(select(null, packages).test_packages).includes(nitro));
+});
+
 // Each path below was a real miss found by linux-changes.diff.node-test.mjs:
 // a suite imports it without a package.json dependency, so the upstream
 // selector skipped that suite when only this path changed.

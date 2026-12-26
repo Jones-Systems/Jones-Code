@@ -136,6 +136,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   supportsThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Several named checklists per thread (`checklistId`, `threadChecklist.create`) and chat checklist cards. */
   supportsMultipleThreadChecklists: Schema.optionalKey(Schema.Boolean),
+  supportsEnhancedThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
   /** V2 `message.dispatch` accepts optional `ingressProvenance` and `messageOrigins.*` RPCs expose recorded origins. */
@@ -240,8 +241,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   settledWorktreeRetirement: Schema.optionalKey(Schema.Boolean),
   checkoutRecreation: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),
-  /** Sent by macOS servers, which honor the fastWorktreeCheckout setting. */
+  /** Sent by servers that honor the fastWorktreeCheckout setting. */
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
+  createWorktreeAhead: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlementScope: Schema.optionalKey(Schema.Boolean),
   threadRestartContinuation: Schema.optionalKey(Schema.Boolean),
   projectSettingsOverrides: Schema.optionalKey(Schema.Boolean),
@@ -312,6 +314,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */
   ignoredFileSearch: Schema.optionalKey(Schema.Boolean),
   deviceDisplayName: Schema.optionalKey(Schema.Boolean),
+  /** projects.readFile and projects.writeFile honor `encoding`. Older servers ignore it. */
+  base64FileTransfer: Schema.optionalKey(Schema.Boolean),
   /** Opens Windows drive paths (`C:/x`): on Windows, and on Linux under WSL. Older servers omit it. */
   windowsDrivePaths: Schema.optionalKey(Schema.Boolean),
   environmentIcon: Schema.optionalKey(Schema.Boolean),
@@ -326,6 +330,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   serverBrowser: Schema.optionalKey(Schema.Boolean),
   /** Jones: people can start and end private sign-in on a server browser tab. */
   previewPrivateSignIn: Schema.optionalKey(Schema.Boolean),
+  previewHandoffV2: Schema.optionalKey(Schema.Boolean),
   /** Server links to other environments (`PeerLink`) and its agents can work
       in them. Absent on servers from before linking, which clients must not
       offer linking for. */
@@ -388,6 +393,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    */
   shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
   shellOlderSettled: Schema.optionalKey(Schema.Boolean),
+  /** Answers `server.getWrappedHistory`. */
+  wrappedHistory: Schema.optionalKey(Schema.Boolean),
   htmlPreviewTheme: Schema.optionalKey(Schema.Boolean),
   /** Publishes a pull request refresh when linked-thread answers change; older servers need polling. */
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),

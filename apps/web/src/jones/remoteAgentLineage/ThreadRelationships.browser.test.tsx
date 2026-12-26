@@ -124,6 +124,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
     new Map(
       [...state.configs].map(([id, config]) => [id, (config as { providers: unknown }).providers]),
     )) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() =>
+    new Map(
+      [...state.configs].map(([id, config]) => [id, (config as { providers: unknown }).providers]),
+    )) as never,
 }));
 vi.mock(import("../../lib/archivedThreadsState"), async (original) => ({
   ...(await original()),

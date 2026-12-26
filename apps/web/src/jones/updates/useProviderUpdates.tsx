@@ -9,13 +9,13 @@ import {
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "~/state/presentation";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
-import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
+import { useEnvironmentProvidersIgnoringCheckedAt, useEnvironments } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import type { ProviderUpdateRun } from "@t3tools/client-runtime/provider-update-all";
 import {
   buildLocalEnvironmentUpdateGroups,
   environmentGroupsWithUpdates,
-  type ProviderUpdateRun,
 } from "~/components/ProviderUpdateLaunchNotification.logic";
 import {
   createProviderUpdateController,
@@ -39,7 +39,7 @@ const controller = createProviderUpdateController({
 
 export function useJonesProviderUpdates() {
   const { environments } = useEnvironments();
-  const providersByEnvironment = useEnvironmentProviders();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const propagatedProvidersByEnvironment =
     propagateFleetProviderLatestVersions(providersByEnvironment);
   const permitted = useEnvironmentsWithScope(environments, AuthProvidersManageScope);

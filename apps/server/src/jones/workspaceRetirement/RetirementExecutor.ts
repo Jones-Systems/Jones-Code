@@ -559,7 +559,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           // Qualification already classified these ignored roots as discardable. Git can delete a read-only
           // tree (a Go module cache is 0555 throughout) only once its directories are writable.
           if (request.exact) yield* beforeExactEffect;
-          else
+          else {
             yield* Effect.tryPromise({
               try: () =>
                 makeRootsWritable(
@@ -573,6 +573,10 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
                   cause,
                 }),
             });
+            // The observations above can take a while, and a pin, question or pull request watch
+            // takes no reservation, so the owner's Retire looks once more before removing.
+            if (request.cause === "owner_action") yield* revalidate;
+          }
           if (preserve && kept) {
             kept.forced = true;
             yield* store.finish({ ...receipt, state: "intent" });

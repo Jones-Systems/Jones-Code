@@ -134,6 +134,16 @@ const authenticatePeer = Effect.fn("WorktreePublishHttp.authenticatePeer")(funct
       response: jsonError(403, "denied", "A linked environment session is required."),
     };
   }
+  if (
+    request.method !== "GET" &&
+    request.method !== "HEAD" &&
+    client.value.access === "read-only"
+  ) {
+    return {
+      ok: false as const,
+      response: jsonError(403, "denied", "The linked environment grants read-only access."),
+    };
+  }
   const settings = yield* ServerSettings.ServerSettingsService;
   // Linked environments are always on unless a managed policy turns them off.
   if (settings.managedPolicy?.limits?.linkedEnvironments === false) {

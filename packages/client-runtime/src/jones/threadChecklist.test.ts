@@ -25,6 +25,8 @@ import type { RpcSession } from "../rpc/session.ts";
 import {
   distinctChecklistSections,
   filterThreadChecklistItems,
+  groupChecklistByStatus,
+  supportsEnhancedThreadChecklists,
   applyOptimisticThreadChecklistStatuses,
   createChecklistRowPresses,
   groupThreadChecklistItems,
@@ -70,6 +72,7 @@ describe("threadChecklist client-runtime helpers", () => {
 
   it("toggles statuses cleanly between done and open", () => {
     expect(nextToggledChecklistStatus("open")).toBe("done");
+    expect(nextToggledChecklistStatus("needs_you")).toBe("done");
     expect(nextToggledChecklistStatus("waiting")).toBe("done");
     expect(nextToggledChecklistStatus("blocked")).toBe("done");
     expect(nextToggledChecklistStatus("done")).toBe("open");
@@ -89,15 +92,14 @@ describe("threadChecklist client-runtime helpers", () => {
       "3",
       "4",
     ]);
-    expect(filterThreadChecklistItems(items, "remaining").map((item) => item.id)).toEqual([
-      "2",
-      "3",
-      "4",
-    ]);
-    expect(filterThreadChecklistItems(items, "attention").map((item) => item.id)).toEqual([
-      "2",
-      "3",
-    ]);
+    expect(filterThreadChecklistItems(items, "open").map((item) => item.id)).toEqual(["4"]);
+    expect(filterThreadChecklistItems(items, "waiting").map((item) => item.id)).toEqual(["2"]);
+    expect(filterThreadChecklistItems(items, "blocked").map((item) => item.id)).toEqual(["3"]);
+    const enhanced = [...items, makeItem("5", "needs_you", "UI", 4)];
+    expect(filterThreadChecklistItems(enhanced, "needs_you").map((item) => item.id)).toEqual(["5"]);
+    expect(
+      groupChecklistByStatus(enhanced).flatMap((group) => group.items.map((item) => item.id)),
+    ).toEqual(["5", "3", "4", "2", "1"]);
     expect(filterThreadChecklistItems(items, "done").map((item) => item.id)).toEqual(["1"]);
 
     const groups = groupThreadChecklistItems(items);
@@ -110,6 +112,21 @@ describe("threadChecklist client-runtime helpers", () => {
     ]);
 
     expect(distinctChecklistSections(items)).toEqual(["Backend", "UI"]);
+  });
+
+  it("requires explicit enhanced support independently of multiple lists", () => {
+    const capabilities = {
+      repositoryIdentity: false,
+      supportsThreadChecklists: true,
+      supportsMultipleThreadChecklists: true,
+    };
+    expect(supportsEnhancedThreadChecklists(null)).toBe(false);
+    expect(supportsEnhancedThreadChecklists({ capabilities })).toBe(false);
+    expect(
+      supportsEnhancedThreadChecklists({
+        capabilities: { ...capabilities, supportsEnhancedThreadChecklists: true },
+      }),
+    ).toBe(true);
   });
 
   it("only reports multiple checklists when the server also supports checklists", () => {
@@ -286,6 +303,22 @@ const makeChecklistServer = Effect.fnUntraced(function* (ids: ReadonlyArray<stri
 });
 
 describe("repeated checklist writes", () => {
+  it.effect("stops unsupported writes before a legacy server can discard details", () =>
+    Effect.gen(function* () {
+      const server = yield* makeChecklistServer([]);
+      const add = makeThreadChecklistAddItem();
+      for (const fields of [{ status: "needs_you" as const }, { details: "- Check proof" }]) {
+        const error = yield* Effect.flip(
+          add({ threadId, text: "Review", ...fields }).pipe(server.provide),
+        );
+        expect(error).toMatchObject({ code: "storage_unavailable" });
+      }
+      expect(server.texts()).toEqual([]);
+      yield* add({ threadId, text: "Review", note: "- Check proof" }).pipe(server.provide);
+      expect(server.texts()).toEqual(["Review"]);
+    }),
+  );
+
   it.effect("reports a second press on Remove as removed", () =>
     Effect.gen(function* () {
       const server = yield* makeChecklistServer(["1", "2"]);

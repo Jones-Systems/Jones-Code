@@ -14,6 +14,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
+      "to": "apps/server/src/jones/liveness/keepRunning.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
       "to": "apps/server/src/jones/pullRequestSweep/requestedLookup.ts"
     }
   ]

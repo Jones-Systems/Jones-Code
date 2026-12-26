@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
 import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
+import { publishPrivateFile } from "./privateJournal.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -24,6 +25,7 @@ export {
 
 const JONES_ACTIONS_REPOSITORY = "Jones-Systems/Jones-Code";
 export const JONES_ACTIONS_RECEIPT_FILE = "jones-actions-stage.json";
+export const JONES_ACTIONS_DOWNLOAD_WORKER_FILE = "download-worker.json";
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -608,35 +610,55 @@ function classifyGh(stderr: string, missing = false): JonesActionsError {
   return new JonesActionsError("unavailable");
 }
 
+function waitForGhShutdown(event: Promise<void>, timeoutMs: number): Promise<void> {
+  const timeout = Promise.withResolvers<void>();
+  // oxlint-disable-next-line effecttsgo/global-timers -- The native subprocess may never report exit or close.
+  const timer = setTimeout(timeout.resolve, timeoutMs);
+  return Promise.race([event, timeout.promise]).finally(() => clearTimeout(timer));
+}
+
+function spawnGh(endpoint: string) {
+  return NodeChildProcess.spawn(
+    "gh",
+    ["api", "--hostname", "github.com", "--method", "GET", endpoint],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+}
+
 /** Fixed host and repository. gh alone reads its auth and follows the download redirect. */
-function createGhJonesActionsTransport(): JonesActionsTransport {
+export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTransport {
   const invoke = async (
     endpoint: string,
     destination?: string,
     signal?: AbortSignal,
   ): Promise<unknown> => {
+    if (signal?.aborted) throw new JonesActionsError("unavailable");
     if (!endpoint.startsWith(`${API_ROOT}/`) || /[\r\n]/.test(endpoint))
       throw new JonesActionsError("unqualified");
-    const child = NodeChildProcess.spawn(
-      "gh",
-      ["api", "--hostname", "github.com", "--method", "GET", endpoint],
-      {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        timeout: destination ? 15 * 60 * 1000 : 30000,
-        ...(signal === undefined ? {} : { signal }),
-      },
-    );
+    const child = spawn(endpoint);
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => {
       if (stderr.length < 16384) stderr += chunk.toString("utf8");
     });
-    const completion = new Promise<void>((resolve, reject) => {
-      child.once("error", (error: NodeJS.ErrnoException) =>
-        reject(classifyGh("", error.code === "ENOENT")),
-      );
-      child.once("close", (code) => (code === 0 ? resolve() : reject(classifyGh(stderr))));
+    let isClosed = false;
+    const closed = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<void>();
+    child.on("error", (error: NodeJS.ErrnoException) =>
+      completion.reject(classifyGh("", error.code === "ENOENT")),
+    );
+    child.once("close", (code) => {
+      isClosed = true;
+      closed.resolve();
+      if (code === 0) completion.resolve();
+      else completion.reject(classifyGh(stderr));
     });
+    // Own cancellation through close. A spawn timeout only signals gh, and its abort
+    // listener goes away on exit even when a descendant still holds the pipes.
+    const cancel = () => completion.reject(new JonesActionsError("unavailable"));
+    signal?.addEventListener("abort", cancel, { once: true });
+    child.stderr.on("error", cancel);
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bound this Node transport independently of any caller's clock.
+    const deadline = setTimeout(cancel, destination ? 15 * 60 * 1000 : 30_000);
     let count = 0;
     const limit = new NodeStream.Transform({
       transform(chunk: Buffer, _encoding, callback) {
@@ -657,18 +679,34 @@ function createGhJonesActionsTransport(): JonesActionsTransport {
             limit,
             NodeFS.createWriteStream(destination, { flags: "wx", mode: 0o600 }),
           ),
-          completion,
+          completion.promise,
         ]);
         return undefined;
       }
       const chunks: Buffer[] = [];
       limit.on("data", (chunk: Buffer) => chunks.push(chunk));
-      await Promise.all([NodeStreamPromises.pipeline(child.stdout, limit), completion]);
+      await Promise.all([NodeStreamPromises.pipeline(child.stdout, limit), completion.promise]);
       return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     } catch (error) {
-      // This PID was spawned here; stop bounded failed transports rather than orphaning them.
-      if (!child.killed) child.kill();
+      if (!isClosed) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        // Only signal our own child. A successful kill() does not prove that it exited.
+        const running = () => child.exitCode === null && child.signalCode === null;
+        if (running()) {
+          const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+          child.kill("SIGTERM");
+          await waitForGhShutdown(Promise.race([exited, closed.promise]), 2_000);
+          if (running()) child.kill("SIGKILL");
+        }
+        // Hold the caller's slot through close, with a final bound even for a stuck kernel wait.
+        if (!isClosed) await waitForGhShutdown(closed.promise, 1_000);
+        if (!isClosed) child.unref();
+      }
       throw safeTransportError(error);
+    } finally {
+      clearTimeout(deadline);
+      signal?.removeEventListener("abort", cancel);
     }
   };
   return {
@@ -1029,11 +1067,16 @@ export class JonesActionsClient {
    * `head`, "behind" for the reverse. It says nothing about main membership or channel order.
    * Throws a sanitized `JonesActionsError` when GitHub cannot prove one relation for this pair.
    */
-  async relation(base: string, head: string): Promise<JonesSourceRelationKind> {
+  async relation(
+    base: string,
+    head: string,
+    signal?: AbortSignal,
+  ): Promise<JonesSourceRelationKind> {
     if (source(base) === source(head)) return "identical";
     try {
+      signal?.throwIfAborted();
       const comparison = record(
-        await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`),
+        await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`, signal),
       );
       return provedSourceRelation(comparison, base, head);
     } catch (error) {
@@ -1079,7 +1122,11 @@ export class JonesActionsClient {
   }
 
   /** Download changes only the staging cache; it never extracts or launches the candidate app/runtime. */
-  async stage(candidate: JonesActionsCandidate, cacheRoot: string): Promise<JonesStagedArtifact> {
+  async stage(
+    candidate: JonesActionsCandidate,
+    cacheRoot: string,
+    worker?: { readonly pid: number; readonly bootSession: string },
+  ): Promise<JonesStagedArtifact> {
     validateJonesActionsCandidate(candidate);
     if (Date.parse(candidate.expiresAt) <= this.now()) throw new JonesActionsError("unavailable");
     const run = record(await this.transport.api(`${API_ROOT}/actions/runs/${candidate.runId}`));
@@ -1145,6 +1192,18 @@ export class JonesActionsClient {
     let retainAttempt = false;
     let failure: unknown;
     try {
+      const workerPath = NodePath.join(attempt.attemptRoot, JONES_ACTIONS_DOWNLOAD_WORKER_FILE);
+      if (worker !== undefined)
+        await publishPrivateFile(
+          workerPath,
+          JSON.stringify({
+            protocol: 1,
+            handle: stagedHandle,
+            source: candidate.source,
+            bytes: candidate.artifactBytes,
+            ...worker,
+          }) + "\n",
+        );
       const archive = NodePath.join(working, "github-artifact.zip");
       await this.transport.download(candidate.artifactId, archive);
       const archiveStat = await NodeFSP.lstat(archive);
@@ -1154,6 +1213,8 @@ export class JonesActionsClient {
         (await hashFile(archive)) !== candidate.artifactDigest
       )
         throw new JonesActionsError("integrity");
+      // This proof is only for an interrupted transfer. Extraction uses the qualified archive.
+      if (worker !== undefined) await NodeFSP.unlink(workerPath);
       const entries = await readArtifactZip(archive);
       const receiptEntry = entries.find((entry) => entry.name === "ARTIFACT.json");
       if (!receiptEntry || receiptEntry.bytes > 65536) throw new JonesActionsError("integrity");

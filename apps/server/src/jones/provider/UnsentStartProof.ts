@@ -418,8 +418,9 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
         OR json_extract(payload_json, '$.targetRunId') = ${run.id}
         OR json_extract(payload_json, '$.runAttemptId') = ${attempt.id}
         OR json_extract(payload_json, '$.messageId') = ${message.id}
+        OR (event_type = 'message.updated' AND json_extract(payload_json, '$.id') = ${message.id})
         OR json_extract(payload_json, '$.id') IN
-          (${run.id}, ${attempt.id}, ${run.rootNodeId}, ${message.id}, ${run.providerThreadId})
+          (${run.id}, ${attempt.id}, ${run.rootNodeId}, ${run.providerThreadId})
         OR json_extract(payload_json, '$.nodeId') = ${run.rootNodeId}
         OR json_extract(payload_json, '$.scopeId') = ${scopeId}
       `;

@@ -17,20 +17,12 @@ export function settingsFileIssuesOf(
 }
 
 /**
- * Config issues come from two sources: keybindings events carry keybindings issues, and settings
- * events carry `settings.*` issues. Each event replaces only its own source's entries. Returns
- * `current` when nothing changed, so screens keep the same reference.
+ * The issue that says the environment stopped watching pull requests, if it has one. It is not a
+ * settings-file problem, so a screen reports it separately. The next config patch that leaves it
+ * out clears it.
  */
-export function replaceIssues(
-  current: ReadonlyArray<ServerConfigIssue>,
-  next: ReadonlyArray<ServerConfigIssue>,
-  source: "keybindings" | "settings",
-): ReadonlyArray<ServerConfigIssue> {
-  const fromSource = (issue: ServerConfigIssue) =>
-    isSettingsFileIssue(issue) === (source === "settings");
-  const merged = [...current.filter((issue) => !fromSource(issue)), ...next.filter(fromSource)];
-  const unchanged =
-    merged.length === current.length &&
-    merged.every((issue, index) => JSON.stringify(issue) === JSON.stringify(current[index]));
-  return unchanged ? current : merged;
+export function pullRequestWatchIssueOf(
+  issues: ReadonlyArray<ServerConfigIssue> | undefined,
+): ServerConfigIssue | undefined {
+  return issues?.find((issue) => issue.kind === "pull-request-watch.unavailable");
 }

@@ -189,6 +189,8 @@ export const layer = HttpApiBuilder.group(
           return json(202, { deliveryId: result.deliveryId }, result.outcome);
         case "not_found":
           return json(404, { error: "hook_not_found" }, "not_found");
+        case "invalid_replay_key":
+          return json(400, { error: "invalid_replay_key" }, "invalid_replay_key");
         case "rejected_signature":
           return json(401, { error: "invalid_signature" }, "rejected_signature");
         case "disabled":

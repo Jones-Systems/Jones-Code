@@ -17,6 +17,7 @@ import Sidebar from "../../components/Sidebar";
 import { NonSortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
 import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "../../components/sidebar/sidebarRowLayout";
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   personalWorkstreamsController,
   usePersonalWorkstreams,
@@ -334,6 +335,23 @@ const LONG_NAME = "Agents - Workflow, Models & Coordination";
 const BADGE_STORAGE_KEY = `jones:thread-board-environment-badge:v1:${environmentId}`;
 
 const fixtures = vi.hoisted(() => ({ device: true }));
+const devicePresentation = (id: EnvironmentId) =>
+  fixtures.device
+    ? {
+        environmentId: id,
+        label: "Laptop",
+        displayLabel: "Laptop",
+        entry: { target: { label: "Laptop" } },
+        serverConfig: null,
+        connection: { phase: "available" },
+      }
+    : null;
+const devicePresentationAtom = Atom.make<ReturnType<typeof devicePresentation>>(
+  devicePresentation(environmentId),
+).pipe(Atom.keepAlive);
+const syncDevice = () => {
+  appAtomRegistry.set(devicePresentationAtom, devicePresentation(environmentId));
+};
 const thread = makeThreadFixture({
   environmentId,
   id: ThreadId.make("recent-workstream-thread"),
@@ -362,15 +380,17 @@ vi.mock(import("../../state/environments"), async (original) => {
   return {
     ...actual,
     useEnvironment: ((id) =>
-      fixtures.device
-        ? {
-            environmentId: id,
-            label: "Laptop",
-            displayLabel: "Laptop",
-            serverConfig: null,
-            connection: { phase: "available" },
-          }
-        : null) as typeof actual.useEnvironment,
+      id === null ? null : devicePresentation(id)) as typeof actual.useEnvironment,
+  };
+});
+vi.mock(import("../../state/presentation"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationAtom: (() => devicePresentationAtom) as never,
+    },
   };
 });
 vi.mock(import("../../state/entities"), async (original) => ({
@@ -398,6 +418,7 @@ function clientState(filter: "all" | "recent" = "all"): Disposable {
   return {
     [Symbol.dispose]: () => {
       fixtures.device = true;
+      syncDevice();
       sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
       localStorage.removeItem(BADGE_STORAGE_KEY);
     },
@@ -445,9 +466,11 @@ function setPersonalState(names: Record<string, string>, assigned: string | null
 }
 
 const sidebar = () => (
-  <SidebarProvider>
-    <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-  </SidebarProvider>
+  <AppAtomRegistryProvider>
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>
+  </AppAtomRegistryProvider>
 );
 
 it("names the thread's Workstream in Recent, and follows a rename, a move and an unassignment", async () => {
@@ -543,9 +566,11 @@ function rowProps(
   };
 }
 const row = (overrides: Partial<ComponentProps<typeof NonSortableThreadRow>> = {}, width = 300) => (
-  <ul data-jones-thread-board style={{ width } as CSSProperties}>
-    <NonSortableThreadRow {...rowProps(overrides)} />
-  </ul>
+  <AppAtomRegistryProvider>
+    <ul data-jones-thread-board style={{ width } as CSSProperties}>
+      <NonSortableThreadRow {...rowProps(overrides)} />
+    </ul>
+  </AppAtomRegistryProvider>
 );
 const truncated = (element: HTMLElement) => element.scrollWidth > element.clientWidth;
 
@@ -621,6 +646,7 @@ it.each(layouts)(
     await iconOnly.unmount();
 
     fixtures.device = false;
+    syncDevice();
     await using absent = await renderTest(row({ ...layout, environmentLabel: null }));
     expect(label(absent.container)?.textContent).toBe("App Flow Setup");
     expect(bar(absent.container)).toBeNull();

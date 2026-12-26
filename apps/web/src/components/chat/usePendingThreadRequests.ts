@@ -15,7 +15,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useRef, useState, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   type ComposerThreadDraftState,
@@ -439,7 +439,35 @@ export function usePendingThreadRequests(input: {
   };
   const onDismissUserInputStable = useStableCallback(onDismissUserInput);
 
+  const pendingAutoAdvanceRef = useRef<{
+    readonly requestKey: string;
+    readonly timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const clearPendingAutoAdvance = () => {
+    const pending = pendingAutoAdvanceRef.current;
+    if (pending !== null) {
+      clearTimeout(pending.timer);
+      pendingAutoAdvanceRef.current = null;
+    }
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears a pending option auto-advance timer when the active request changes or unmounts
+  useEffect(() => {
+    const pending = pendingAutoAdvanceRef.current;
+    if (pending !== null && pending.requestKey !== activePendingRequestKey) {
+      clearTimeout(pending.timer);
+      pendingAutoAdvanceRef.current = null;
+    }
+    return () => {
+      const active = pendingAutoAdvanceRef.current;
+      if (active !== null) {
+        clearTimeout(active.timer);
+        pendingAutoAdvanceRef.current = null;
+      }
+    };
+  }, [activePendingRequestKey]);
+
   const setActivePendingUserInputQuestionIndex = (nextQuestionIndex: number) => {
+    clearPendingAutoAdvance();
     if (!activePendingUserInput) {
       return;
     }
@@ -542,16 +570,30 @@ export function usePendingThreadRequests(input: {
     const answers = buildPendingUserInputAnswers(activePendingUserInput.questions, drafts, {
       notes,
     });
-    if (answers) void onRespondToUserInput(activePendingUserInput.requestId, answers);
-    else
-      setActivePendingUserInputQuestionIndex(
-        derivePendingUserInputProgress(
-          activePendingUserInput.questions,
-          drafts,
-          fresh.activePendingQuestionIndex,
-          { notes },
-        ).firstUnansweredIndex,
-      );
+    if (answers) {
+      clearPendingAutoAdvance();
+      void onRespondToUserInput(activePendingUserInput.requestId, answers);
+    } else {
+      const nextIndex = derivePendingUserInputProgress(
+        activePendingUserInput.questions,
+        drafts,
+        fresh.activePendingQuestionIndex,
+        { notes },
+      ).firstUnansweredIndex;
+      if (notes) {
+        setActivePendingUserInputQuestionIndex(nextIndex);
+      } else {
+        clearPendingAutoAdvance();
+        // Live questions replace the choice when the user types an own answer right after picking.
+        const scheduledRequestKey = activePendingRequestKey;
+        const timer = setTimeout(() => {
+          if (pendingAutoAdvanceRef.current?.timer !== timer) return;
+          pendingAutoAdvanceRef.current = null;
+          setActivePendingUserInputQuestionIndex(nextIndex);
+        }, 200);
+        pendingAutoAdvanceRef.current = { requestKey: scheduledRequestKey, timer };
+      }
+    }
     return true;
   };
   const onSelectActivePendingUserInputOptionStable = useStableCallback(
@@ -605,11 +647,13 @@ export function usePendingThreadRequests(input: {
         isSubmittingUserInput(environmentId, activeThreadId, activePendingUserInput.requestId)
       )
         return;
+      if (value.length > 0) clearPendingAutoAdvance();
       changeAnswer(questionId, value);
     },
   );
 
   const onAdvanceActivePendingUserInput = () => {
+    clearPendingAutoAdvance();
     if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
       return;
     }

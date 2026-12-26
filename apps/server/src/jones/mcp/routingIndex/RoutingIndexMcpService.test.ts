@@ -27,7 +27,7 @@ import * as Workstreams from "../../workstreams/personal/service.ts";
 import * as RoutingIndex from "./RoutingIndexMcpService.ts";
 import { requireSettledSearch, RoutingIndexHandlersLive } from "./handlers.ts";
 import { rankThreads, type RoutingCandidate } from "./ranking.ts";
-import { lookupTextBatch, ownerMessageBatch } from "./reads.ts";
+import { lookupTextBatch, ownerMessageBatch, routingIndexThreadsQuery } from "./reads.ts";
 import { RoutingIndexToolkit } from "./tools.ts";
 
 const stamp = "2026-12-19T10:00:00.000Z";
@@ -51,6 +51,7 @@ const definition = (id: string, description?: string) =>
 
 it.effect("seeks owner excerpts by index and hydrates only matched winners", () => {
   const hydrated: ReadonlyArray<ThreadId>[] = [];
+  let listActiveThreadsCalls = 0;
   const replay = ProviderReplay.layerWithRegistryAndServices(
     { name: "routing-index" },
     ProviderRegistry.layerFromAdapters([]),
@@ -60,6 +61,10 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
       runContinuationWorker: false,
       wrapProjectionStore: (store) => ({
         ...store,
+        listActiveThreads: (...args) => {
+          listActiveThreadsCalls++;
+          return store.listActiveThreads(...args);
+        },
         getShellSnapshot: (options) => {
           if (options?.location === "active" && options.threadIds) hydrated.push(options.threadIds);
           return store.getShellSnapshot(options);
@@ -83,12 +88,72 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const store = yield* Projection.ProjectionStoreV2;
-    for (const [id, projectId, settledOverride] of [
-      [target, project, null],
-      [ThreadId.make("other"), otherProject, null],
-      [settled, project, "settled"],
-      [dispatcher, project, null],
-      [caller, project, null],
+    const slotBound = ThreadId.make("slot-bound");
+    const slotPrevious = ThreadId.make("slot-previous");
+    const subagent = ThreadId.make("subagent");
+    const sideChat = ThreadId.make("side-chat");
+    const workflowStep = ThreadId.make("workflow-step");
+    const delegated = ThreadId.make("delegated");
+    const archived = ThreadId.make("archived");
+    for (const [id, projectId, settledOverride, extra] of [
+      [target, project, null, {}],
+      [ThreadId.make("other"), otherProject, null, {}],
+      [settled, project, "settled", {}],
+      [dispatcher, project, null, {}],
+      [caller, project, null, {}],
+      [slotBound, project, null, {}],
+      [slotPrevious, project, null, {}],
+      [
+        subagent,
+        project,
+        null,
+        {
+          lineage: {
+            parentThreadId: target,
+            relationshipToParent: "subagent" as const,
+            rootThreadId: target,
+          },
+        },
+      ],
+      [
+        sideChat,
+        project,
+        null,
+        {
+          lineage: {
+            parentThreadId: target,
+            relationshipToParent: null,
+            rootThreadId: target,
+            sideChat: true,
+          },
+        },
+      ],
+      [
+        workflowStep,
+        project,
+        null,
+        {
+          lineage: {
+            parentThreadId: target,
+            relationshipToParent: null,
+            rootThreadId: target,
+            workflowStep: true,
+          },
+        },
+      ],
+      [
+        delegated,
+        project,
+        null,
+        {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("remote"),
+            threadId: target,
+            title: "Parent",
+          },
+        },
+      ],
+      [archived, project, null, { archivedAt: now }],
     ] as const) {
       yield* store.apply({
         id: EventId.make(`event:${id}:created`),
@@ -117,9 +182,13 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
           settledOverride,
           settledAt: null,
           lastVisitedAt: null,
+          ...extra,
         },
       });
     }
+    yield* sql`INSERT INTO jones_dispatcher_slots
+      (slot_id, thread_id, thread_created_at, project_id, previous_thread_id, revision, updated_at)
+      VALUES ('primary', ${slotBound}, ${stamp}, ${project}, ${slotPrevious}, 2, ${stamp})`;
     const workstreams = yield* Workstreams.PersonalWorkstreams;
     yield* workstreams.put(definition("routing", "Team operations"));
     yield* workstreams.put(definition("empty"));
@@ -223,6 +292,19 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
     );
     expect(lookupPlan).not.toContain("TEMP B-TREE");
 
+    const threadsPlan = routingIndexThreadsQuery(sql, {
+      projectId: project,
+      includeSettled: false,
+      excludeThreadIds: [caller, slotBound, slotPrevious],
+    }).compile();
+    const threadsSteps = yield* sql.unsafe<{ detail: string }>(
+      `EXPLAIN QUERY PLAN ${threadsPlan[0]}`,
+      threadsPlan[1],
+    );
+    expect(threadsSteps.map(({ detail }) => detail).join("\n")).toMatch(
+      /(?:SEARCH|SCAN) t USING (?:COVERING )?INDEX /,
+    );
+
     const index = yield* RoutingIndex.RoutingIndexMcpService;
     const result = yield* index.read({ query: "deployment", limit: 1 }, caller);
     expect(result).toMatchObject({
@@ -273,8 +355,106 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
     });
     expect(filtered.totalUnsettled).toBe(0);
     expect(hydrated).toHaveLength(4);
+    expect(listActiveThreadsCalls).toBe(0);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "lists active threads when the Dispatcher slot is unbound or has no previous thread",
+  () => {
+    const replay = ProviderReplay.layerWithRegistryAndServices(
+      { name: "routing-index-null-slot" },
+      ProviderRegistry.layerFromAdapters([]),
+      {
+        useProductionThreadManagement: true,
+        runEffectWorker: false,
+        runContinuationWorker: false,
+      },
+    );
+    const workstreams = Workstreams.layer.pipe(
+      Layer.provide(
+        ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "routing-index-null-slot-" }),
+      ),
+      Layer.provide(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("local")),
+        }),
+      ),
+      Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const layer = RoutingIndex.layer.pipe(
+      Layer.provideMerge(workstreams),
+      Layer.provideMerge(replay),
+    );
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* Projection.ProjectionStoreV2;
+      const slotBound = ThreadId.make("slot-bound-only");
+      for (const id of [target, caller, slotBound]) {
+        yield* store.apply({
+          id: EventId.make(`event:null-slot:${id}:created`),
+          type: "thread.created",
+          threadId: id,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id,
+            projectId: project,
+            title: id,
+            providerInstanceId: model,
+            modelSelection: { instanceId: model, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            forkedFrom: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            deletedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+          },
+        });
+      }
+
+      const index = yield* RoutingIndex.RoutingIndexMcpService;
+
+      // Unbound slot (no jones_dispatcher_slots row): previousThreadId is null.
+      const unboundWithCaller = yield* index.read({}, caller);
+      expect(unboundWithCaller.threads.map((row) => row.threadId)).toEqual([slotBound, target]);
+      const unboundWithoutCaller = yield* index.read({});
+      expect(unboundWithoutCaller.threads.map((row) => row.threadId)).toEqual([
+        caller,
+        slotBound,
+        target,
+      ]);
+
+      // Bound slot with previous_thread_id = NULL: excludes bound thread and caller, keeps others.
+      yield* sql`INSERT INTO jones_dispatcher_slots
+      (slot_id, thread_id, thread_created_at, project_id, previous_thread_id, revision, updated_at)
+      VALUES ('primary', ${slotBound}, ${stamp}, ${project}, NULL, 1, ${stamp})`;
+      const boundNullPreviousWithCaller = yield* index.read({}, caller);
+      expect(boundNullPreviousWithCaller.threads.map((row) => row.threadId)).toEqual([target]);
+      const boundNullPreviousWithoutCaller = yield* index.read({});
+      expect(boundNullPreviousWithoutCaller.threads.map((row) => row.threadId)).toEqual([
+        caller,
+        target,
+      ]);
+
+      // Defensive SQL query guard: nullish values in excludeThreadIds must never collapse NOT IN.
+      const defensiveRows = yield* routingIndexThreadsQuery(sql, {
+        includeSettled: false,
+        excludeThreadIds: [caller, null as unknown as ThreadId, undefined as unknown as ThreadId],
+      });
+      expect(defensiveRows.map((row) => row.threadId)).toEqual([slotBound, target]);
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 it.effect("requires orchestration capability before exposing owner text", () =>
   Effect.gen(function* () {

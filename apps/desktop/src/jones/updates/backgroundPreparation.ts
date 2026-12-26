@@ -129,6 +129,7 @@ export interface JonesBackgroundPreparationOptions {
   readonly reclaim: (handle: string) => Promise<JonesReclaimResult>;
   /** Unledgered historical stage handles; the reclaim job's reference proof still decides. */
   readonly historicalHandles?: () => Promise<ReadonlyArray<string>>;
+  readonly sweepPartialDownloads?: () => Promise<unknown>;
   readonly now?: () => number;
   readonly settleMs?: number;
   readonly backoffMs?: number;
@@ -300,6 +301,13 @@ export class JonesBackgroundPreparation {
       if ((this.#reclaimRetryAt.get(handle) ?? 0) > this.#now()) continue;
       await this.#controller.reclaimExclusive(() => this.#reclaim(handle)).catch(() => undefined);
     }
+    const sweep = this.#options.sweepPartialDownloads;
+    if (sweep !== undefined && !this.#closed && !this.#laptopWorkActive())
+      await this.#controller
+        .reclaimExclusive(async () => {
+          await sweep();
+        })
+        .catch(() => undefined);
     // Bounded sweep of older stages no selection, attempt, plan or retained install names.
     const historical = await (this.#options.historicalHandles?.() ?? Promise.resolve([])).catch(
       (): ReadonlyArray<string> => [],

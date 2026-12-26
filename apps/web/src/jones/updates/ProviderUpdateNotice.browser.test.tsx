@@ -54,6 +54,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => ({ environments: fleet.environments })) as never,
   useEnvironmentProviders: () => fleet.providers,
+  useEnvironmentProvidersIgnoringCheckedAt: () => fleet.providers,
 }));
 vi.mock(import("~/state/presentation"), async (original) => ({
   ...(await original()),

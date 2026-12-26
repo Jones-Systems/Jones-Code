@@ -5,6 +5,7 @@ import {
   applyUsageLimitSourceCheckStamps,
   expandCompactServerConfig,
   expandProviderModelCapabilities,
+  replaceServerConfigIssues,
   type ServerConfig,
   type ServerConfigStreamEvent,
 } from "@t3tools/contracts/server";
@@ -12,7 +13,6 @@ import { applyServerSettingsWirePatch } from "@t3tools/contracts/settings";
 import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
-import { replaceIssues } from "../jones/settingsFileIssues.ts";
 
 export interface ServerConfigProjection {
   readonly config: ServerConfig;
@@ -194,7 +194,7 @@ export function expandServerConfigStreamEvent(
     }
     case "settingsPatched": {
       if (currentConfig === undefined) return event;
-      const { set, reset, ...telemetryStatus } = event.payload;
+      const { set, reset, ...extras } = event.payload;
       return {
         version: 1,
         type: "settingsUpdated",
@@ -203,7 +203,7 @@ export function expandServerConfigStreamEvent(
             set,
             ...(reset === undefined ? {} : { reset }),
           }),
-          ...telemetryStatus,
+          ...extras,
         },
       };
     }
@@ -255,7 +255,11 @@ export function applyServerConfigProjection(
         config: {
           ...projection.config,
           keybindings: reuseUnchanged(projection.config.keybindings, event.payload.keybindings),
-          issues: replaceIssues(projection.config.issues, event.payload.issues, "keybindings"),
+          issues: replaceServerConfigIssues(
+            projection.config.issues,
+            event.payload.issues,
+            "keybindings",
+          ),
         },
         latestEvent: event,
         source: "live",
@@ -284,7 +288,11 @@ export function applyServerConfigProjection(
         const issues =
           event.payload.settingsIssues === undefined
             ? projection.config.issues
-            : replaceIssues(projection.config.issues, event.payload.settingsIssues, "settings");
+            : replaceServerConfigIssues(
+                projection.config.issues,
+                event.payload.settingsIssues,
+                "settings",
+              );
         // A host sends its telemetry status with the push when the status changed.
         const observability = reuseUnchanged(projection.config.observability, {
           ...projection.config.observability,

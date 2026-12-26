@@ -1,4 +1,5 @@
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import * as DateTime from "effect/DateTime";
 import { Profiler } from "react";
 import {
@@ -593,5 +594,27 @@ describe("sidebar profile state", () => {
       expect(session().newThreadWorkstreamId ?? null).toBeNull();
       expect(readDraftProfileId(draftId)).toBe("home");
     });
+  });
+
+  it("does not subscribe to secondTick when no thread has a snooze wake deadline", async () => {
+    await using _fixture = await setupTest();
+    const secondSpy = vi.spyOn(secondTick, "subscribe");
+    try {
+      await render({ layout: "current", threads: [thread], filter: "all", selected: null });
+      expect(secondSpy).not.toHaveBeenCalled();
+
+      await render({
+        threads: [
+          {
+            ...thread,
+            snoozedAt: completed,
+            snoozedUntil: "2099-01-01T00:00:00.000Z",
+          },
+        ],
+      });
+      expect(secondSpy).toHaveBeenCalled();
+    } finally {
+      secondSpy.mockRestore();
+    }
   });
 });

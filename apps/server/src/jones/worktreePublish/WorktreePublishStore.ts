@@ -28,6 +28,15 @@ const FENCES_TABLE = "jones_worktree_takeover_fences";
 const stringArrayJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const projectIdArrayJson = Schema.fromJsonString(Schema.Array(ProjectId));
 const preflightJson = Schema.fromJsonString(WorktreePublishPreflight);
+// Kept beside the claimed preflight and read only by recovery; clients never see it.
+const executionEvidence = {
+  destinationFingerprint: Schema.optionalKey(Schema.String),
+  sentSnapshot: Schema.optionalKey(Schema.NullOr(WorktreePublishResult)),
+};
+const executionEvidenceJson = Schema.fromJsonString(Schema.Struct(executionEvidence));
+const claimedPreflightJson = Schema.fromJsonString(
+  Schema.Struct({ ...WorktreePublishPreflight.fields, ...executionEvidence }),
+);
 const resultJson = Schema.fromJsonString(WorktreePublishResult);
 
 const decodeStringArray = Schema.decodeUnknownSync(stringArrayJson);
@@ -36,6 +45,8 @@ const decodeProjectIds = Schema.decodeUnknownSync(projectIdArrayJson);
 const encodeProjectIds = Schema.encodeSync(projectIdArrayJson);
 const decodePreflight = Schema.decodeUnknownSync(preflightJson);
 const encodePreflight = Schema.encodeSync(preflightJson);
+const encodeClaimedPreflight = Schema.encodeSync(claimedPreflightJson);
+const decodeExecutionEvidence = Schema.decodeUnknownSync(executionEvidenceJson);
 const decodeResult = Schema.decodeUnknownSync(resultJson);
 const encodeResult = Schema.encodeSync(resultJson);
 
@@ -126,6 +137,13 @@ export interface StoredWorktreePublishRequest {
   readonly requestDigest: string;
   readonly policyRevision: number | null;
   readonly scratchPath: string | null;
+  /** The repository an execution pushes to; null before one starts, and for older executions. */
+  readonly destinationFingerprint: string | null;
+  /**
+   * The result of a snapshot push, saved right before it is sent. Null when nothing was sent yet;
+   * undefined for an execution of an older server, which did not record it.
+   */
+  readonly sentSnapshot: WorktreePublishResult | null | undefined;
 }
 
 function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
@@ -162,12 +180,15 @@ function rowToStored(row: RequestRow): StoredWorktreePublishRequest {
     expiresAt: row.expires_at,
     terminalAt: row.terminal_at,
   };
+  const evidence = row.preflight_json === null ? {} : decodeExecutionEvidence(row.preflight_json);
   return {
     item,
     idempotencyKey: row.idempotency_key,
     requestDigest: row.request_digest,
     policyRevision: row.policy_revision,
     scratchPath: row.scratch_path,
+    destinationFingerprint: evidence.destinationFingerprint ?? null,
+    sentSnapshot: evidence.sentSnapshot,
   };
 }
 
@@ -532,13 +553,19 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     readonly policyRevision: number;
     readonly approvedUntrackedPaths: readonly string[];
     readonly preflight: WorktreePublishPreflight;
+    readonly destinationFingerprint?: string;
     readonly fence: PreparingFenceInput | null;
     /** The branch this execution pushes; a takeover's fence scope applies when omitted. */
     readonly fencedBranch?: FencedBranchScope | null;
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const approvedJson = encodeStringArray([...input.approvedUntrackedPaths]);
-    const encodedPreflight = encodePreflight(input.preflight);
+    const encodedPreflight = encodeClaimedPreflight({
+      ...input.preflight,
+      ...(input.destinationFingerprint === undefined
+        ? {}
+        : { destinationFingerprint: input.destinationFingerprint, sentSnapshot: null }),
+    });
     const fenceInput = input.fence;
     const fencedBranch = input.fencedBranch ?? fenceInput;
     const claim = Effect.gen(function* () {
@@ -591,26 +618,75 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return outcome;
   });
 
-  const markPublished = Effect.fn("WorktreePublishStore.markPublished")(function* (input: {
+  /** False when the request is no longer executing. Its snapshot must not be sent then. */
+  const recordSentSnapshot = Effect.fn("WorktreePublishStore.recordSentSnapshot")(
+    function* (input: { readonly requestId: string; readonly result: WorktreePublishResult }) {
+      const rows = yield* sql`
+        UPDATE jones_worktree_publish_requests
+        SET preflight_json = json_set(
+          preflight_json, '$.sentSnapshot', json(${encodeResult(input.result)})
+        )
+        WHERE request_id = ${input.requestId} AND status = 'executing'
+        RETURNING request_id
+      `;
+      return rows.length === 1;
+    },
+  );
+
+  /**
+   * Records how an execution ended, together with the handover fence it rests on. Writes nothing
+   * and returns false when either is no longer as the caller saw it: another server on this
+   * database may have ended the request or reclaimed the branch.
+   */
+  const settleExecution = Effect.fn("WorktreePublishStore.settleExecution")(function* (input: {
     readonly requestId: string;
-    readonly result: WorktreePublishResult;
+    /**
+     * The revision the caller read. Null for the server that ran the push: what the remote
+     * confirmed to it outweighs a failure recorded while the push was still on its way.
+     */
+    readonly revision: number | null;
+    readonly fence: WorktreeTakeoverFence | null;
+    readonly outcome: { readonly result: WorktreePublishResult } | { readonly failureCode: string };
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
-    const encoded = encodeResult(input.result);
-    yield* sql`
+    const { requestId, revision, fence, outcome } = input;
+    const result = "result" in outcome ? outcome.result : null;
+    const rows = yield* sql`
       UPDATE jones_worktree_publish_requests
-      SET status = 'published',
-          result_json = ${encoded},
-          failure_code = NULL,
+      SET status = ${result === null ? "failed" : "published"},
+          result_json = ${result === null ? null : encodeResult(result)},
+          failure_code = ${"failureCode" in outcome ? outcome.failureCode : null},
           scratch_path = NULL,
           revision = revision + 1,
           updated_at = ${now},
           terminal_at = ${now}
-      WHERE request_id = ${input.requestId} AND status = 'executing'
+      WHERE request_id = ${requestId}
+        AND (
+          (${revision} IS NULL AND status IN ('executing', 'failed'))
+          OR (revision = ${revision} AND status = 'executing')
+        )
+        AND (
+          ${fence?.fenceId ?? null} IS NULL
+          OR EXISTS (
+            SELECT 1 FROM jones_worktree_takeover_fences
+            WHERE fence_id = ${fence?.fenceId ?? null}
+              AND state = ${fence?.state ?? null}
+              AND generation = ${fence?.generation ?? null}
+          )
+        )
+      RETURNING request_id
     `;
+    if (rows.length === 0) return false;
+    if (fence !== null && result !== null) {
+      yield* sql`
+        UPDATE jones_worktree_takeover_fences
+        SET state = 'held', handoff_sha = ${result.sha}, updated_at = ${now}
+        WHERE fence_id = ${fence.fenceId}
+      `;
+    }
     bumpChange();
-    return yield* findById(input.requestId);
-  });
+    return true;
+  }, sql.withTransaction);
 
   const markFailed = Effect.fn("WorktreePublishStore.markFailed")(function* (input: {
     readonly requestId: string;
@@ -670,6 +746,29 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     },
   );
 
+  /** Takes back an execution that sent nothing, so its owner can review the request again. */
+  const returnToPending = Effect.fn("WorktreePublishStore.returnToPending")(function* (
+    requestId: string,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    // A request has one fence at most, so the unused one goes and a new approval can add its own.
+    yield* sql`
+      DELETE FROM jones_worktree_takeover_fences
+      WHERE request_id = ${requestId} AND state = 'preparing'
+    `;
+    yield* sql`
+      UPDATE jones_worktree_publish_requests
+      SET status = 'pending',
+          decision = NULL,
+          decided_by = NULL,
+          approved_untracked_json = '[]',
+          revision = revision + 1,
+          updated_at = ${now}
+      WHERE request_id = ${requestId} AND status = 'executing'
+    `;
+    bumpChange();
+  }, sql.withTransaction);
+
   const markDenied = Effect.fn("WorktreePublishStore.markDenied")(function* (input: {
     readonly requestId: string;
     readonly denyReason: string | null;
@@ -720,13 +819,13 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return rows.map((row) => rowToStored(row).item);
   });
 
-  const listExecutingRequests = Effect.fn("WorktreePublishStore.listExecutingRequests")(
+  const listExecutingRequestIds = Effect.fn("WorktreePublishStore.listExecutingRequestIds")(
     function* () {
       if (!(yield* tableExists(REQUESTS_TABLE))) return [];
-      const rows = yield* sql<RequestRow>`
-      SELECT * FROM jones_worktree_publish_requests WHERE status = 'executing'
+      const rows = yield* sql<Pick<RequestRow, "request_id">>`
+      SELECT request_id FROM jones_worktree_publish_requests WHERE status = 'executing'
     `;
-      return rows.map(rowToStored);
+      return rows.map((row) => row.request_id);
     },
   );
 
@@ -772,20 +871,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
       LIMIT 100
     `;
     return rows.map(rowToFence);
-  });
-
-  const markFenceHeld = Effect.fn("WorktreePublishStore.markFenceHeld")(function* (
-    fenceId: string,
-    handoffSha: string,
-  ) {
-    const now = DateTime.formatIso(yield* DateTime.now);
-    yield* sql`
-      UPDATE jones_worktree_takeover_fences
-      SET state = 'held', handoff_sha = ${handoffSha}, updated_at = ${now}
-      WHERE fence_id = ${fenceId} AND state = 'preparing'
-    `;
-    bumpChange();
-    return yield* findFenceById(fenceId);
   });
 
   const requestFenceRelease = Effect.fn("WorktreePublishStore.requestFenceRelease")(
@@ -867,18 +952,19 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     insertRequest,
     savePreflight,
     claimExecution,
-    markPublished,
+    recordSentSnapshot,
+    settleExecution,
     markFailed,
     finalizeFailedExecution,
+    returnToPending,
     markDenied,
     markCancelled,
     listOwnerRequests,
-    listExecutingRequests,
+    listExecutingRequestIds,
     findActiveFenceForBranch,
     findFenceByRequestId,
     findFenceById,
     listActiveFences,
-    markFenceHeld,
     requestFenceRelease,
     reclaimFence,
   };

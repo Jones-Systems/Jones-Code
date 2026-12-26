@@ -23,7 +23,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { describe, expect, it, vi } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as Config from "../../config.ts";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
@@ -54,6 +55,11 @@ import { finishInterrupted } from "./RetirementExecutor.ts";
 import { readReservation } from "./Reservation.ts";
 import { participantGuard } from "./ParticipantGuard.ts";
 import { fixtureSql } from "./Retirement.testkit.ts";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Expose the native ESM functions to scoped spies for case-insensitive directory identity and filesystem call counts.
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof NodeFSP>()),
+}));
 
 const caller = ThreadId.make("caller");
 const threadId = ThreadId.make("candidate");
@@ -142,6 +148,10 @@ const setup = Effect.gen(function* () {
     source: "web",
     scheduled: false,
     otherPath: null as string | null,
+    extraBindings: [] as { threadId: ThreadId; worktreePath: string }[],
+    otherThread: null as null | Partial<OrchestrationV2ThreadShell>,
+    unreadableThread: false,
+    pathListings: Infinity,
     processCwd: null as null | { platform: "linux" | "darwin"; path: string },
     removal: "normal" as "normal" | "deregister" | "missing child" | "redirect",
     attached: true,
@@ -220,15 +230,25 @@ const setup = Effect.gen(function* () {
     // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Inject mismatched prompts, bindings and pending cards that normal commands cannot create.
     Layer.mock(Projections.ProjectionStoreV2)({
       getThread: () => Effect.succeed(thread as never),
-      getThreadShell: () => Effect.succeed(thread as never),
+      getThreadShell: (id) =>
+        state.unreadableThread
+          ? Effect.fail(new Projections.ProjectionStoreReadError({ threadId: id }))
+          : Effect.succeed(
+              (id === "other" && state.otherThread ? state.otherThread : thread) as never,
+            ),
       getCheckpointContext: () => Effect.succeed({ runs: [], checkpoints: [] } as never),
       getThreadWorktreePaths: (options) =>
-        Effect.succeed([
-          { threadId, worktreePath: worktree },
-          ...(options?.includeArchived && state.otherPath
-            ? [{ threadId: ThreadId.make("other"), worktreePath: state.otherPath }]
-            : []),
-        ]),
+        Effect.suspend(() =>
+          state.pathListings-- > 0
+            ? Effect.succeed([
+                { threadId, worktreePath: worktree },
+                ...(options?.includeArchived && state.otherPath
+                  ? [{ threadId: ThreadId.make("other"), worktreePath: state.otherPath }]
+                  : []),
+                ...state.extraBindings,
+              ])
+            : Effect.fail(new Projections.ProjectionStoreReadError({ threadId })),
+        ),
       getRunMessage: (_, runId) =>
         Effect.succeed({
           id: runId === state.runId ? state.messageId : "prompt",
@@ -1202,10 +1222,10 @@ it.effect.each(["thread", "claim", "unresolved thread", "unresolved claim"] as c
     }),
 );
 
-const bridgePath = (f: { base: string; worktree: string; repo: string }) =>
+const bridgePath = (f: { base: string; worktree: string; repo: string }, target = f.worktree) =>
   Effect.promise(async () => {
     const alias = NodePath.join(f.base, "alias");
-    await NodeFSP.symlink(f.worktree, alias);
+    await NodeFSP.symlink(target, alias);
     await NodeFSP.symlink(f.repo, NodePath.join(f.worktree, "bridge"));
     await command(f.worktree, ["add", "bridge"]);
     await command(f.worktree, ["commit", "-m", "Tracked link"]);
@@ -1843,3 +1863,244 @@ it.effect.each(owedCheckouts)(
       expect((yield* f.propose()).state).toBe("proposed");
     }),
 );
+
+describe("Settings Retire for a checkout a thread still needs", () => {
+  const needs = [
+    ["thread is waiting for an answer", { pendingRuntimeRequest: ownerRequest }],
+    ["thread is watching a pull request", { pullRequests: [watchedPullRequest] }],
+    ["thread is pinned", { pinnedAt: owedSince }],
+    ["thread is waiting on another thread", { blockedOnThreadWait: true }],
+    ["thread is running or has pending work", { runningSubagentCount: 1 }],
+  ] as const satisfies ReadonlyArray<readonly [string, Partial<OrchestrationV2ThreadShell>]>;
+  const nothingNeeded = {
+    pendingRuntimeRequest: null,
+    pullRequests: [],
+    pinnedAt: null,
+    blockedOnThreadWait: false,
+    runningSubagentCount: 0,
+  };
+  type Fixture = Effect.Success<typeof setup>;
+  const propose = (f: Fixture) => f.settings({ action: "propose" });
+  const retire = (f: Fixture, fingerprint: string) =>
+    f.settings({
+      action: "retire",
+      threadId,
+      worktreePath: f.worktree,
+      expectedFingerprint: fingerprint,
+      coveredPaths: [],
+    });
+  const proposed = Effect.fn(function* (f: Fixture) {
+    Object.assign(f.thread, { title: "Candidate" });
+    const entry = (yield* propose(f)).entries[0]!;
+    expect(entry.retirement).toMatchObject({ state: "proposed" });
+    return entry.retirement!.fingerprint!;
+  });
+  const keptEntry = (reason: string, keptFor: object) => ({
+    counts: { removed: 0, kept: 1, failed: 0 },
+    entries: [
+      {
+        outcome: "kept",
+        reason: reason.charAt(0).toUpperCase() + reason.slice(1),
+        threadId,
+        retirement: { keptFor: [keptFor] },
+      },
+    ],
+  });
+
+  it.effect.each(needs)("keeps it while the %s, then offers it again", ([reason, need]) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const fingerprint = yield* proposed(f);
+      Object.assign(f.thread, need);
+      const kept = keptEntry(reason, { threadId, title: "Candidate", reason });
+      const listed = yield* propose(f);
+      expect(listed).toMatchObject(kept);
+      expect(listed.entries[0]!.retirement).toMatchObject({ state: "held", fingerprint: null });
+      expect(yield* retire(f, fingerprint)).toMatchObject(kept);
+      expect(f.calls).toEqual([]);
+      Object.assign(f.thread, nothingNeeded);
+      expect(yield* proposed(f)).toBe(fingerprint);
+    }),
+  );
+
+  it.effect("still retires a checkout whose thread has an open pull request nobody watches", () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const { watch: _, ...unwatched } = watchedPullRequest;
+      Object.assign(f.thread, { pullRequests: [unwatched] });
+      const report = yield* retire(f, yield* proposed(f));
+      expect(report.entries).toMatchObject([{ outcome: "removed" }]);
+      expect(f.calls).toHaveLength(1);
+    }),
+  );
+
+  it.effect.each(["same path", "folder inside", "link to it", "intermediate symlink"] as const)(
+    "keeps it for another thread bound by the %s",
+    (binding) =>
+      Effect.gen(function* () {
+        const f = yield* setup;
+        let path = f.worktree;
+        if (binding === "intermediate symlink") path = yield* bridgePath(f);
+        else if (binding === "folder inside") path = NodePath.join(f.worktree, "nested");
+        else if (binding === "link to it") {
+          const link = NodePath.join(f.base, "alias");
+          yield* Effect.promise(() => NodeFSP.symlink(f.worktree, link));
+          path = link;
+        }
+        const fingerprint = yield* proposed(f);
+        f.state.otherPath = path;
+        f.state.otherThread = completed({ title: "Other", pinnedAt: owedSince });
+        const kept = keptEntry("thread is pinned", {
+          threadId: "other",
+          title: "Other",
+          reason: "thread is pinned",
+        });
+        const { entries } = yield* f.settings({ action: "propose", threadId });
+        expect(entries).toMatchObject(kept.entries);
+        expect(yield* retire(f, fingerprint)).toMatchObject(kept);
+        expect(f.calls).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "keeps a differently cased intermediate checkout on a case-insensitive filesystem",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* setup;
+        const upper = NodePath.join(f.base, "CHECKOUT");
+        const path = yield* bridgePath(f, upper);
+        if (!(yield* Effect.promise(() => Filesystem.exists(upper)))) {
+          // On a case-sensitive host the same spelling can name a genuinely different directory.
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(upper);
+            await NodeFSP.symlink(f.repo, NodePath.join(upper, "bridge"));
+          });
+          expect(
+            yield* Effect.promise(() => Filesystem.dependsOnCheckout(path, [f.worktree])),
+          ).toBe(false);
+        }
+        f.state.otherPath = path;
+        f.state.otherThread = completed({ title: "Other", pinnedAt: owedSince });
+        // Both spellings now identify one directory. The final realpath is still the outside repo.
+        const lstat = NodeFSP.lstat;
+        const stat = vi
+          .spyOn(NodeFSP, "lstat")
+          .mockImplementation((name, options) =>
+            lstat(name === upper ? f.worktree : name, options),
+          );
+        try {
+          const report = yield* f.settings({ action: "propose", threadId });
+          expect(report).toMatchObject(
+            keptEntry("thread is pinned", { threadId: "other", title: "Other" }),
+          );
+          expect(
+            yield* Effect.promise(() => Filesystem.dependsOnCheckout(path, [f.worktree])),
+          ).toBe(true);
+        } finally {
+          stat.mockRestore();
+        }
+      }),
+  );
+
+  it.effect("walks each distinct binding once across a bulk proposal", () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      Object.assign(f.thread, { pinnedAt: owedSince });
+      const alias = NodePath.join(f.base, "alias");
+      yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
+      f.state.otherPath = alias;
+      f.state.extraBindings.push({ threadId: ThreadId.make("duplicate"), worktreePath: alias });
+      for (let i = 0; i < 8; i++) {
+        const worktreePath = NodePath.join(f.base, `checkout-${i}`);
+        yield* Effect.promise(() => NodeFSP.mkdir(worktreePath));
+        f.state.extraBindings.push({ threadId: ThreadId.make(`thread-${i}`), worktreePath });
+      }
+      const readlink = vi.spyOn(NodeFSP, "readlink");
+      const realpath = vi.spyOn(NodeFSP, "realpath");
+      try {
+        const { entries } = yield* propose(f);
+        expect(entries[0]?.retirement?.keptFor?.map((t) => t.threadId)).toEqual([
+          threadId,
+          "other",
+          "duplicate",
+        ]);
+        expect(entries.slice(2).map((entry) => entry.retirement?.keptFor?.length)).toEqual(
+          Array(8).fill(1),
+        );
+        expect(readlink.mock.calls.filter(([path]) => path === alias)).toHaveLength(1);
+        // Allow one root lookup and up to two physical path checks per binding, including links.
+        expect(realpath.mock.calls.length).toBeLessThanOrEqual(3 * entries.length);
+      } finally {
+        realpath.mockRestore();
+        readlink.mockRestore();
+      }
+    }),
+  );
+
+  it.effect.each(["the same thread", "another thread"] as const)(
+    "looks again right before removal and keeps it when %s is pinned meanwhile",
+    (who) =>
+      Effect.gen(function* () {
+        const f = yield* setup;
+        const fingerprint = yield* proposed(f);
+        // The last step before Git removes the checkout.
+        const lastStep = vi.spyOn(Removal, "makeRootsWritable").mockImplementation(async () => {
+          if (who === "the same thread") Object.assign(f.thread, { pinnedAt: owedSince });
+          else {
+            f.state.otherPath = f.worktree;
+            f.state.otherThread = completed({ title: "Other", pinnedAt: owedSince });
+          }
+          return { changed: 0, skipped: [] };
+        });
+        try {
+          const report = yield* retire(f, fingerprint);
+          expect(lastStep).toHaveBeenCalledOnce();
+          expect(f.calls).toEqual([]);
+          expect(report).toMatchObject(
+            keptEntry("thread is pinned", {
+              threadId: who === "the same thread" ? threadId : "other",
+            }),
+          );
+          expect(yield* Effect.promise(() => readReservation(f.bound))).toBeNull();
+        } finally {
+          lastStep.mockRestore();
+        }
+      }),
+  );
+
+  it.effect.each(["thread", "folder"] as const)("keeps it when a bound %s cannot be read", (what) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const fingerprint = yield* proposed(f);
+      if (what === "thread") f.state.unreadableThread = true;
+      else {
+        const dangling = NodePath.join(f.base, "dangling");
+        yield* Effect.promise(() => NodeFSP.symlink(NodePath.join(f.base, "gone"), dangling));
+        f.state.otherPath = dangling;
+      }
+      const kept =
+        what === "thread"
+          ? keptEntry("thread could not be read", { threadId, title: null })
+          : keptEntry("thread's folder could not be checked", { threadId: "other", title: null });
+      const { entries } = yield* f.settings({ action: "propose", threadId });
+      expect(entries).toMatchObject(kept.entries);
+      expect(yield* retire(f, fingerprint)).toMatchObject(kept);
+      expect(f.calls).toEqual([]);
+    }),
+  );
+
+  it.effect("keeps it when the threads bound to it cannot be listed", () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const fingerprint = yield* proposed(f);
+      for (const run of [propose(f), retire(f, fingerprint)]) {
+        // The report's own listing succeeds; the check's listing does not.
+        f.state.pathListings = 1;
+        expect((yield* run).entries).toMatchObject([
+          { outcome: "kept", retirement: { reasonCodes: ["checkout_need_unavailable"] } },
+        ]);
+      }
+      expect(f.calls).toEqual([]);
+    }),
+  );
+});

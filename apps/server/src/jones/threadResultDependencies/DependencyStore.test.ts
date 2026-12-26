@@ -1,8 +1,16 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Statement from "effect/sql/Statement";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import * as Changes from "./DependencyChanges.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { makeDependencyStore } from "./DependencyStore.ts";
 import { roster } from "./Projection.ts";
 import { notification } from "./Wake.ts";
 import * as Fixture from "./testkit.ts";
@@ -10,13 +18,14 @@ import * as Fixture from "./testkit.ts";
 const deliverQueuedWake = Effect.fnUntraced(function* (
   f: Effect.Success<typeof Fixture.seed>,
   key: string,
+  ordinal = 2,
 ) {
   const input = yield* f.send(key);
   yield* f.sql.withTransaction(
     f.store.answer(f.receiver.id, input.requestId, "fulfilled", "Delivered result", null),
   );
   const dependency = (yield* f.store.get(`dependency:${key}`))!;
-  const run = f.run(`${key}-wake`, f.waiter.id, "queued", 2);
+  const run = f.run(`${key}-wake`, f.waiter.id, "queued", ordinal);
   const wake = { ...f.message(`${key}-wake-message`, run), notification: notification(dependency) };
   yield* f.sink.commitCommand({
     commandId: CommandId.make(`accept:${key}-wake`),
@@ -42,6 +51,51 @@ const deliverQueuedWake = Effect.fnUntraced(function* (
   });
   return { dependency, run: { ...run, userMessageId: wake.id }, wake };
 });
+
+const readerLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "dependency-reads-" });
+    return Fixture.layerFromPath(path.join(directory, "state.sqlite"));
+  }),
+).pipe(Layer.provide(NodeServices.layer));
+
+it.effect("routes standalone dependency reads to SQLite readers and sees uncommitted answers", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    yield* deliverQueuedWake(f, "wake");
+    const input = yield* f.send("pending");
+    const store = makeDependencyStore(f.sql, makeJonesTablePresence(f.sql));
+    const { queries, trace } = traceSqlRouting();
+    const id = "dependency:pending";
+    const request = store.requestByOperation(input.originEnvironmentId, input.operationId);
+    yield* Effect.gen(function* () {
+      assert.isTrue(yield* store.available);
+      assert.isAbove(yield* store.sequence, 0);
+      assert.equal(yield* store.waiterGeneration(f.waiter.id), 0);
+      assert.isFalse(yield* store.fenced(input.originEnvironmentId, input.operationId));
+      assert.equal((yield* store.get(id))?.state, "awaiting");
+      assert.equal((yield* request)?.state, "pending");
+      assert.lengthOf(yield* store.dependencies(f.waiter.id), 2);
+      assert.lengthOf(yield* store.dependenciesForThreads([f.waiter.id, f.receiver.id]), 2);
+      assert.include(yield* store.changedThreads(0), f.waiter.id);
+      assert.equal((yield* store.duties(f.waiter.id)).outgoing, 2);
+      assert.equal((yield* store.duties(f.receiver.id)).owed, 1);
+    }).pipe(trace);
+    assert.isNotEmpty(queries);
+    assert.deepEqual([...new Set(queries.map((row) => row.connection))], ["reader"]);
+
+    yield* f.sql.withTransaction(
+      Effect.gen(function* () {
+        yield* store.answer(f.receiver.id, input.requestId, "fulfilled", "answer", null);
+        assert.equal((yield* store.get(id))?.state, "resolved");
+        assert.equal((yield* request)?.result, "answer");
+        assert.equal((yield* store.duties(f.receiver.id)).owed, 0);
+      }),
+    );
+  }).pipe(Effect.provide(readerLayer)),
+);
 
 it.effect(
   "a completed foreground retains explicit result waiting; active work suppresses only presentation",
@@ -804,4 +858,162 @@ it.effect("Stop fences late local and linked waits for only the captured run", (
       successor.id,
     );
   }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect(
+  "dependenciesForThreads hydrates wake holds in one indexed query, batches wakeRuns, and avoids full scans in shell snapshots",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const otherWaiter = {
+        ...f.waiter,
+        id: ThreadId.make("waiter-two"),
+        title: "waiter-two",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("waiter-two"),
+        },
+      };
+      const otherRun = f.run("waiter-two-run", otherWaiter.id, "completed", 1);
+      yield* f.sink.write({
+        events: [
+          f.event({ type: "thread.created", threadId: otherWaiter.id, payload: otherWaiter }),
+          f.event({
+            type: "run.created",
+            threadId: otherWaiter.id,
+            runId: otherRun.id,
+            payload: otherRun,
+          }),
+        ],
+      });
+      yield* f.send("active-one");
+      const releasedInput = yield* f.send("released-one");
+      yield* f.sql.withTransaction(
+        f.store.release(f.waiter.id, releasedInput.localDependency!.dependencyId),
+      );
+      const heldInput = yield* f.send("held-one");
+      yield* f.sql.withTransaction(
+        f.store.answer(f.receiver.id, heldInput.requestId, "fulfilled", "Held answer", null),
+      );
+      yield* f.sql`INSERT INTO jones_peer_wake_holds (dependency_id, generation, refused_run_id, waiter_epoch, state, created_sequence)
+        VALUES (${heldInput.localDependency!.dependencyId}, 0, 'refused-run', 0, 'held', 1)`;
+      const otherInput = {
+        ...f.requestInput("other-waiter"),
+        originThreadId: otherWaiter.id,
+        originLabel: otherWaiter.title,
+        localDependency: {
+          dependencyId: "dependency:other-waiter",
+          waiterRunId: otherRun.id,
+          waiterGeneration: 0,
+          targetLabel: f.receiver.title,
+        },
+      };
+      yield* f.send("other-waiter", f.receiverRun, otherInput);
+      // Insert an orphaned dependency row whose waiter thread does not exist in projections.
+      yield* f.sql`INSERT INTO jones_thread_result_dependencies
+        (dependency_id, waiter_thread_id, target_thread_id, target_label, operation_id, state, observation_json, changed_sequence, created_at, updated_at)
+        VALUES ('dependency:orphan', 'missing-waiter', ${f.receiver.id}, 'Receiver', 'op:orphan', 'awaiting', '"receiver_working"', 1, '2026-10-26T16:00:00.000Z', '2026-10-26T16:00:00.000Z')`;
+
+      // Prime table presence before counting per-call SQL statements.
+      yield* f.store.dependencies(f.waiter.id);
+
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const capture: Statement.Transformer = (statement) => {
+        const [query, params] = statement.compile();
+        statements.push([query, params]);
+        return Effect.succeed(statement);
+      };
+
+      const activeBatch = yield* f.store
+        .dependenciesForThreads([f.waiter.id, otherWaiter.id, ThreadId.make("missing-waiter")], {
+          activeOnly: true,
+        })
+        .pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+      assert.lengthOf(
+        statements,
+        1,
+        "dependenciesForThreads must execute a single LEFT JOIN query",
+      );
+      assert.sameMembers(
+        activeBatch.map((item) => item.dependencyId),
+        ["dependency:active-one", "dependency:held-one", "dependency:other-waiter"],
+      );
+      assert.equal(
+        activeBatch.find((item) => item.dependencyId === "dependency:held-one")?.wakeHold,
+        "held",
+      );
+      assert.isUndefined(
+        activeBatch.find((item) => item.dependencyId === "dependency:active-one")?.wakeHold,
+      );
+      const [batchQuery, batchParams] = statements[0]!;
+      const plan = yield* f.sql.unsafe<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${batchQuery}`,
+        batchParams,
+      );
+      assert.isTrue(
+        plan.some(({ detail }) =>
+          detail.includes("USING INDEX jones_thread_result_dependencies_waiter"),
+        ),
+        `Expected waiter/state index plan, got: ${plan.map((row) => row.detail).join(" | ")}`,
+      );
+
+      // Multi-thread shell snapshot must use the targeted batched read rather than scanning all rows.
+      statements.length = 0;
+      const snapshot = yield* f.projection
+        .getShellSnapshot({ threadIds: [f.waiter.id, otherWaiter.id] })
+        .pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+      const depQueries = statements
+        .map(([query]) => query)
+        .filter((query) => query.includes("FROM jones_thread_result_dependencies"));
+      assert.lengthOf(depQueries, 1);
+      assert.include(depQueries[0]!, "json_each");
+      assert.include(depQueries[0]!, "LEFT JOIN jones_peer_wake_holds");
+      assert.equal(
+        snapshot.threads.find((thread) => thread.id === f.waiter.id)?.pendingBackgroundTasks
+          ?.length,
+        2,
+      );
+      assert.equal(
+        snapshot.threads.find((thread) => thread.id === otherWaiter.id)?.pendingBackgroundTasks
+          ?.length,
+        1,
+      );
+
+      // Batch wakeRuns across multiple delivered dependencies in calculateDuties.
+      const wakeOne = yield* deliverQueuedWake(f, "batched-wake-1", 2);
+      const wakeTwo = yield* deliverQueuedWake(f, "batched-wake-2", 3);
+      statements.length = 0;
+      const dutiesBefore = yield* f.store
+        .duties(f.waiter.id)
+        .pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+      assert.equal(dutiesBefore.outgoing, 4);
+      const wakeQueries = statements
+        .map(([query]) => query)
+        .filter((query) => query.includes("FROM orchestration_v2_projection_messages"));
+      assert.lengthOf(wakeQueries, 1);
+      assert.include(wakeQueries[0]!, "json_each");
+      const dutiesAfterCancel = yield* f.store.dutiesAfterQueuedWakeCancellations(
+        f.waiter.id,
+        new Set([wakeOne.run.id, wakeTwo.run.id]),
+      );
+      assert.equal(dutiesAfterCancel.outgoing, 2);
+
+      // Missing jones_peer_wake_holds table degrades cleanly via JonesTablePresence.
+      const withoutHolds = makeDependencyStore(f.sql, (table) =>
+        table === "jones_peer_wake_holds"
+          ? Effect.succeed(false)
+          : makeJonesTablePresence(f.sql)(table),
+      );
+      statements.length = 0;
+      const degraded = yield* withoutHolds
+        .dependenciesForThreads([f.waiter.id, otherWaiter.id], { activeOnly: true })
+        .pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+      assert.isTrue(statements.every(([query]) => !query.includes("jones_peer_wake_holds")));
+      assert.isTrue(degraded.every((item) => item.wakeHold === undefined));
+      assert.sameMembers(
+        degraded.map((item) => item.dependencyId),
+        ["dependency:active-one", "dependency:held-one", "dependency:other-waiter"],
+      );
+    }).pipe(Effect.provide(Fixture.layer)),
 );

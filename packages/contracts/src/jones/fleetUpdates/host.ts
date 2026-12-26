@@ -170,6 +170,8 @@ export const FleetFollowerStatus = Schema.Struct({
   notBefore: Schema.optionalKey(Schema.String),
   operationId: Schema.optionalKey(FleetOperationId),
   planDirective: Schema.optionalKey(FleetPlanDirective),
+  /** The Laptop source this host is proven newer than, so it waits. Omitted by older hosts. */
+  newerThanSource: Schema.optionalKey(FleetSourceSha),
 });
 export type FleetFollowerStatus = typeof FleetFollowerStatus.Type;
 

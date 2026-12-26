@@ -1,4 +1,9 @@
 import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  authScopeRequiredResponse,
+} from "@t3tools/contracts/auth";
+import {
   UI_VARIATIONS_LIST_ROUTE,
   UI_VARIATIONS_REMOVE_ROUTE,
   UI_VARIATIONS_SELECT_ROUTE,
@@ -28,20 +33,33 @@ const MAX_BODY_BYTES = ByteSize.bytes(8 * 1024);
 const decodeSelectInput = Schema.decodeUnknownEffect(UiVariationSelectInputSchema);
 const decodeRemoveInput = Schema.decodeUnknownEffect(UiVariationRemoveInputSchema);
 
-const authenticateBrowserOrBearer = Effect.gen(function* () {
+const authorize = Effect.fn("UiVariations.authorize")(function* (action: "read" | "write") {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
-  return yield* Effect.option(auth.authenticateHttpRequest(request));
-});
-
-const handleList = Effect.gen(function* () {
-  const session = yield* authenticateBrowserOrBearer;
+  const session = yield* Effect.option(auth.authenticateHttpRequest(request));
   if (session._tag === "None") {
     return HttpServerResponse.jsonUnsafe(
       { code: "unauthenticated", message: "Authentication required." },
       { status: 401, headers: NO_STORE_HEADERS },
     );
   }
+  // Every successful response includes the host directory and variation paths.
+  const required =
+    action === "read"
+      ? [AuthFilesystemReadScope]
+      : [AuthFilesystemReadScope, AuthFilesystemWriteScope];
+  const missing = required.find((permission) => !session.value.scopes.includes(permission));
+  return missing === undefined
+    ? null
+    : HttpServerResponse.jsonUnsafe(
+        { code: "scope_required", ...authScopeRequiredResponse(missing) },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+});
+
+const handleList = Effect.gen(function* () {
+  const denied = yield* authorize("read");
+  if (denied) return denied;
   const request = yield* HttpServerRequest.HttpServerRequest;
   const service = yield* UiVariationsService.UiVariationsService;
   const variations = yield* service.list;
@@ -58,13 +76,8 @@ const handleList = Effect.gen(function* () {
 });
 
 const handleSelect = Effect.gen(function* () {
-  const session = yield* authenticateBrowserOrBearer;
-  if (session._tag === "None") {
-    return HttpServerResponse.jsonUnsafe(
-      { code: "unauthenticated", message: "Authentication required." },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
+  const denied = yield* authorize("write");
+  if (denied) return denied;
   const request = yield* HttpServerRequest.HttpServerRequest;
   const parsed = yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY_BYTES),
@@ -108,13 +121,8 @@ const handleSelect = Effect.gen(function* () {
 });
 
 const handleRemove = Effect.gen(function* () {
-  const session = yield* authenticateBrowserOrBearer;
-  if (session._tag === "None") {
-    return HttpServerResponse.jsonUnsafe(
-      { code: "unauthenticated", message: "Authentication required." },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
+  const denied = yield* authorize("write");
+  if (denied) return denied;
   const request = yield* HttpServerRequest.HttpServerRequest;
   const parsed = yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY_BYTES),

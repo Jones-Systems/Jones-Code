@@ -123,7 +123,7 @@ export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefi
 
 // Older peers reject beforePosition during parameter validation.
 const BEFORE_POSITION_REFUSAL =
-  /^Invalid parameters for tool 't3_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
+  /^Invalid parameters for tool 't3_thread_read': (?:Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: |Expected no excess property\s+at \["beforePosition"\])/;
 export const refusesBeforePosition = (failure: {
   readonly code: string;
   readonly message: string;
@@ -243,6 +243,7 @@ const make = Effect.gen(function* () {
           timeoutMs: chunk,
           ...(input.remoteTaskSend === undefined ? {} : { remoteTaskSend: input.remoteTaskSend }),
           ...(untilDelegatedWorkSettled === undefined ? {} : { untilDelegatedWorkSettled }),
+          ...(input.untilOutput === undefined ? {} : { untilOutput: input.untilOutput }),
           ...(input.observeBlockingQuestions === undefined
             ? {}
             : { observeBlockingQuestions: input.observeBlockingQuestions }),
@@ -306,31 +307,52 @@ const make = Effect.gen(function* () {
         options?.handoffFingerprintInput,
         tool.name === INSTALL_STATUS_TOOL ? false : options?.recordLinkMetadata,
       );
-    const peerCapabilities = forward<OrchestratorMcpCapabilitiesResult>(
-      scope,
-      "orchestrator_capabilities",
-      OrchestratorMcpCapabilitiesInput,
-      OrchestratorMcpCapabilitiesResult,
-      environmentId,
-      {},
-      true,
-    );
+    const peerCapabilities = (reuseForSession?: true) =>
+      forward<OrchestratorMcpCapabilitiesResult>(
+        scope,
+        "orchestrator_capabilities",
+        OrchestratorMcpCapabilitiesInput,
+        OrchestratorMcpCapabilitiesResult,
+        environmentId,
+        {},
+        true,
+        options?.expectedGeneration,
+        undefined,
+        undefined,
+        undefined,
+        reuseForSession,
+      );
+    // Treat session-cached capabilities as a positive fast-path only: if a required feature is
+    // missing, re-probe live so a peer upgrade/restart on the same link generation cannot deadlock.
+    const requirePeerCapability = (
+      check: (
+        capabilities: OrchestratorMcpCapabilitiesResult,
+      ) => Effect.Effect<void, OrchestratorMcpFailure>,
+    ) =>
+      peerCapabilities(true).pipe(
+        Effect.flatMap((capabilities) =>
+          check(capabilities).pipe(
+            Effect.catchIf(
+              (failure) => failure.code === "capability_denied",
+              () => peerCapabilities().pipe(Effect.flatMap(check)),
+            ),
+          ),
+        ),
+      );
     const requireGateScripts = changesGateScript(tool.name, params)
-      ? Effect.flatMap(peerCapabilities, requireLinkedGateScripts)
+      ? requirePeerCapability(requireLinkedGateScripts)
       : Effect.void;
     const requireDispatcher =
       tool.name === "t3_dispatcher_get" || tool.name === "t3_dispatcher_rotate"
-        ? peerCapabilities.pipe(
-            Effect.flatMap(({ features }) =>
-              features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
-                ? Effect.void
-                : Effect.fail(
-                    new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message: "This linked environment does not support Dispatcher slots.",
-                    }),
-                  ),
-            ),
+        ? requirePeerCapability(({ features }) =>
+            features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
+              ? Effect.void
+              : Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: "This linked environment does not support Dispatcher slots.",
+                  }),
+                ),
           )
         : Effect.void;
     const newest = newestPage(tool.name, params);

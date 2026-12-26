@@ -871,8 +871,12 @@ it.effect.each(["startup", "change"] as const)(
       let failedReads = 0;
       const failDependencyReads: Statement.Transformer = (statement, make) =>
         Effect.sync(() => {
-          const read = "SELECT d.* FROM jones_thread_result_dependencies d ";
-          if (!failing || !statement.compile()[0].startsWith(read)) return statement;
+          const query = statement.compile()[0];
+          const isDependencyRead =
+            /^SELECT d\.\*(?:, h\.state AS wake_hold_state)?\s+FROM jones_thread_result_dependencies d\b/.test(
+              query,
+            ) && query.includes("EXISTS (SELECT 1 FROM orchestration_v2_projection_threads");
+          if (!failing || !isDependencyRead) return statement;
           failedReads++;
           return make`SELECT * FROM unavailable_dependencies`;
         });

@@ -342,6 +342,9 @@ export const make = (input: {
             model: turn.modelSelection.model,
             cwd: turn.runtimePolicy.cwd,
             providerThreadId: turn.providerThread.id,
+            pendingBackgroundTaskIds: (turn.providerThread.pendingBackgroundTasks ?? []).map(
+              (task) => task.taskId,
+            ),
             raw: turn,
           });
           // Jones: as the Codex adapter does, an accepted start dispatches and acknowledges the
