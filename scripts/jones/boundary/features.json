@@ -5196,19 +5196,6 @@
         "apps/server/src/resourceTelemetry/HostResources.test.ts"
       ],
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
-    },
-    {
-      "id": "preview-privacy",
-      "tests": [
-        "apps/server/src/preview/ServerBrowser.test.ts",
-        "apps/server/src/mcp/toolkits/preview/handlers.test.ts",
-        "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
-        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
-        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
-        "apps/server/src/provider/AgentContextBudget.test.ts",
-        "packages/contracts/src/previewAutomation.test.ts"
-      ],
-      "scope": "Agents refuse a secretRef anywhere in preview tool input before any browser sees it, without repeating it. preview_private_sign_in and a viewer takeControl with privacyMode private hide a server browser tab from agents: status keeps only its id, control and recording state in every caller's tabs list, t3_preview_list drops its address, every other agent operation fails with privateTakeover, and recordings drop its frames. Only a person's release of control or the tab closing ends it; a disconnect does not. preview_save_download copies a retained download by id into the calling thread's attachments. Jones cases sit in the shared ServerBrowser and preview handler tests because they exercise the real broker, viewer and toolkit harnesses; the per-package test file budget is full. Desktop automation hosts, clients and thread-deletion retention of saved downloads are not covered."
     }
   ]
 }

@@ -24,9 +24,9 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-15 by the write mode of `ToolCatalog.golden.test.ts`
-on `work/preview-private-takeover-and-durable-downloads`, based on
-`24ee03f89a`. The catalog now contains 189 tools. The additions are
-`preview_private_sign_in` and `preview_save_download`.
+from `34409d2be825279c9606fa2e6fdbbf969c060862` on
+`origin/t3/restore-on-write-defaults`, based on `886d58bb55`.
+The catalog now contains 187 tools. The sole addition is `t3_thread_always_show`.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

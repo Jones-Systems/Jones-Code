@@ -36,8 +36,6 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 import { handlers as recordingOperationHandlers } from "../../../jones/previewRecordingOperation/mcp.ts";
-import { handlers as privacyHandlers } from "../../../jones/previewPrivacy/mcp.ts";
-import { refuseSecretRefInput } from "../../../jones/previewPrivacy/secretRefGuard.ts";
 
 /** Whether a preview the agent
  * said nothing about surfaces is the user's `browserAutoShowFloatingPreview`
@@ -62,11 +60,10 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   tabId?: PreviewTabId,
 ): Effect.fn.Return<
   { result: A; toolIcon?: ToolActivityIcon },
-  import("@t3tools/contracts").PreviewAutomationError | OrchestratorMcpFailure,
+  import("@t3tools/contracts").PreviewAutomationError,
   McpInvocationContext.McpInvocationContext | PreviewAutomationBroker.PreviewAutomationBroker
 > {
   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
-  yield* refuseSecretRefInput(input);
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   let targetTabId = tabId;
   const result = yield* broker.invoke<A>({
@@ -198,7 +195,6 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 
 const handlers = {
   ...recordingOperationHandlers,
-  ...privacyHandlers,
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
   ),
@@ -243,24 +239,21 @@ const handlers = {
     );
   }),
   preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
-    // Jones: refused before decoding, whose errors can quote a field's value.
-    refuseSecretRefInput(input).pipe(
-      Effect.andThen(
-        // The flat schema offers modifiers to every action; decoding would silently drop them.
-        input.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)
-          ? Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: `${action} does not take modifiers; only press does.`,
-              }),
-            )
-          : decodeActInput[action](input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
-              ),
-            ),
-      ),
+    // The flat schema offers modifiers to every action; decoding would silently drop them.
+    (input.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)
+      ? Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${action} does not take modifiers; only press does.`,
+          }),
+        )
+      : decodeActInput[action](input).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+          ),
+        )
+    ).pipe(
       Effect.flatMap((decoded) =>
         invokeTargeted<object>(
           action,
