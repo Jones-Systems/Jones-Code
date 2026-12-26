@@ -1,9 +1,9 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise the host script with synthetic Apple tools on every platform.
 import * as NodeVM from "node:vm";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { DeviceDetail, DeviceDetailInput } from "@t3tools/contracts/device";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import type * as DeviceHost from "../../device/DeviceHost.ts";
@@ -21,6 +21,9 @@ const phone: DeviceHost.HostDevice = {
 };
 const target = { hostId: "mini", deviceId: phone.id };
 const nodePath = "/remote/bin/node";
+const decodeInput = Schema.decodeUnknownEffect(DeviceDetailInput);
+const decodeDetail = Schema.decodeUnknownEffect(DeviceDetail);
+const encodeDetail = Schema.encodeEffect(DeviceDetail);
 
 const serviceWithRunner = (run: DeviceHost.DeviceHostReady["run"]) => {
   const unused = () => Effect.die("Unexpected device operation");
@@ -56,8 +59,9 @@ const serviceWithRunner = (run: DeviceHost.DeviceHostReady["run"]) => {
     stopAgent: Effect.void,
   };
   return DeviceService.makeWithHosts(new Map([[host.id, host]])).pipe(
-    Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true })),
-    Effect.provide(NodeCrypto.layer),
+    Effect.provide(
+      Layer.merge(ServerSettings.layerTest({ enableDeviceSupport: true }), NodeCrypto.layer),
+    ),
   );
 };
 
@@ -81,18 +85,20 @@ it.effect("only an opted-in detail request runs inventory on the resolved SSH ho
           : { code: 0, stdout: '[{"id":"test.app","name":"Example","version":"2"}]', stderr: "" },
       );
     });
-    const decodeInput = Schema.decodeUnknownSync(DeviceDetailInput);
-    const decodeDetail = Schema.decodeUnknownSync(DeviceDetail);
-    const plain = yield* service.detail(decodeInput(target));
-    expect(decodeDetail(plain)).not.toHaveProperty("installedApps");
+    const plain = yield* service.detail(yield* decodeInput(target));
+    expect(yield* decodeDetail(plain)).not.toHaveProperty("installedApps");
     const optedOut = yield* service.detail({ ...target, includeInstalledApps: false });
     expect(optedOut).not.toHaveProperty("installedApps");
-    const request = decodeInput({ ...target, includeInstalledApps: true });
+    const request = yield* decodeInput({ ...target, includeInstalledApps: true });
     const failed = yield* service.detail(request);
-    expect(decodeDetail(failed)).toEqual({ ...plain, readAt: failed.readAt, installedApps: null });
+    expect(yield* decodeDetail(failed)).toEqual({
+      ...plain,
+      readAt: failed.readAt,
+      installedApps: null,
+    });
     expect(failed.settings.appearance).toBe("dark");
     const retry = yield* service.detail(request);
-    expect(decodeDetail(Schema.encodeSync(DeviceDetail)(retry)).installedApps).toEqual([
+    expect((yield* decodeDetail(yield* encodeDetail(retry))).installedApps).toEqual([
       { id: "test.app", name: "Example", version: "2" },
     ]);
     const after = yield* service.action({ ...target, type: "launchApp", appId: "test.app" });

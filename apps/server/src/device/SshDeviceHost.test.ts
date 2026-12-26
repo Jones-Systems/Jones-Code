@@ -178,7 +178,7 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     expect(forwards).toBe(1);
     const restored = yield* host.current;
     expect(restored).not.toBeNull();
-    expect(restored?.agentDevice).toBeUndefined();
+    expect(restored?.releaseAgentSession).toBeUndefined();
     expect(yield* host.ensureReady(() => Effect.void)).toBe(restored);
     rejectConfig = false;
     yield* host.ensureAgentReady(() => Effect.void);

@@ -641,8 +641,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             Effect.gen(function* () {
               const current = yield* host.current;
               yield* setHostStatus(host.id, {
-                status:
-                  summary.kind === "ssh" && current && !current.agentDevice ? "ready" : "failed",
+                status: summary.kind === "ssh" && current ? "ready" : "failed",
                 detail:
                   (error._tag === "DeviceHostError" && actionableHostFailure(error)) ||
                   error.message,
