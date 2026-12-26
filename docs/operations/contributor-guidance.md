@@ -581,8 +581,7 @@ retirement or zsh case skips instead of passing. No branch
 protection or ruleset enforces it today; this contract does.
 
 `Test Swap CLI` runs the serial `@jones/server-swap-cli` suite alongside `Test`
-when Linux selection includes that package. It installs only the swap CLI and
-its dependencies. `Check` requires the result from each job.
+when Linux selection includes that package. `Check` requires the result from each job.
 
 Every other check is advisory:
 
@@ -775,8 +774,8 @@ to `off` to restore full qualification on every main push.
 
 #### Node modules image
 
-The nine Linux jobs that run a full workspace install (Lint, Typecheck, Build,
-Test, Test Desktop, Test Mobile, Test Client Runtime, Test Web and Test Server)
+The ten Linux jobs that run a full workspace install (Lint, Typecheck, Build,
+Test, Test Swap CLI, Test Desktop, Test Mobile, Test Client Runtime, Test Web and Test Server)
 set up dependencies through
 [`jones-setup-vp`](../../.github/actions/jones-setup-vp/action.yml). On a
 GitHub-hosted Linux runner it restores one SquashFS image of every pnpm

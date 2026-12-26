@@ -649,8 +649,6 @@ jobs:
 
       - name: Setup Vite+
         uses: ./.github/actions/jones-setup-vp
-        with:
-          install-args: --frozen-lockfile --filter=@jones/server-swap-cli...
 
       - name: Test swap CLI
         working-directory: apps/server-swap-cli

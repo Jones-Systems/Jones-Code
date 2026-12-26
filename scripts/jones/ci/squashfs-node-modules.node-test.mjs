@@ -1198,29 +1198,32 @@ NodeTest.describe("workflow contract", () => {
     },
   );
 
-  NodeTest.test("ci.yml hooks the nine full-install Linux jobs and no others", () => {
+  NodeTest.test("ci.yml hooks only the listed full-install Linux jobs", () => {
+    const fullInstallJobs = [
+      "lint",
+      "typecheck",
+      "build",
+      "test",
+      "test_swap_cli",
+      "test_desktop",
+      "test_mobile",
+      "test_client_runtime",
+      "test_web",
+      "test_server",
+    ];
     const hooked = [...ci.matchAll(/uses: \.\/\.github\/actions\/jones-setup-vp/g)].length;
-    NodeAssert.equal(hooked, 9);
+    NodeAssert.equal(hooked, fullInstallJobs.length);
     NodeAssert.match(
       ci,
       /\n# [^\n]*JONES_CI_SQUASHFS_NM[^\n]*\nenv:\n {2}JONES_CI_SQUASHFS_NM: \$\{\{ vars\.JONES_CI_SQUASHFS_NM \}\}\n/,
     );
     // What stays on setup-vp: filtered installs, macOS and the native matrix.
     NodeAssert.equal([...ci.matchAll(/uses: voidzero-dev\/setup-vp@/g)].length, 4);
-    for (const jobName of [
-      "lint",
-      "typecheck",
-      "build",
-      "test",
-      "test_desktop",
-      "test_mobile",
-      "test_client_runtime",
-      "test_web",
-      "test_server",
-    ]) {
+    for (const jobName of fullInstallJobs) {
       const block = ci.split(new RegExp(`^  ${jobName}:\\n`, "m"))[1].split(/^  [a-z_]+:\n/m)[0];
       NodeAssert.match(block, /runs-on: ubuntu-24\.04/, jobName);
       NodeAssert.match(block, /uses: \.\/\.github\/actions\/jones-setup-vp/, jobName);
+      NodeAssert.doesNotMatch(block, /^ +install-args:/m, jobName);
     }
   });
 
