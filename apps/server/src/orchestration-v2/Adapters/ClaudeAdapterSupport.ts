@@ -17,6 +17,7 @@ import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
 } from "@t3tools/contracts/providerInstance";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
@@ -178,6 +179,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  /** Recheck the initiating turn after runner setup, including each MCP reopen. */
+  readonly revalidateStartAdmission?: ProviderAdapterTurnInput["revalidateStartAdmission"];
   readonly forgetMcpTimeouts?: () => void;
   readonly retryMcpInBackground?: (name: string) => boolean;
   readonly mcpSession?: McpProviderSessionConfig | undefined;

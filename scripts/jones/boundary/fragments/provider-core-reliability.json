@@ -46,6 +46,10 @@
       "to": "packages/client-runtime/src/jones/preparedThreadTurn.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/provider/StartAdmission.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     },
@@ -55,6 +59,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/provider/StartAdmission.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     },
     {

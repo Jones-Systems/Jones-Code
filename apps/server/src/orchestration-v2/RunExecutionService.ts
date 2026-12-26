@@ -1,3 +1,4 @@
+import { refusedClaudePrompt } from "../jones/provider/StartAdmission.ts";
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
 import {
   isRecoverableTerminal,
@@ -3339,17 +3340,22 @@ export const layer: Layer.Layer<
           ),
           Effect.catchCause((cause) => {
             const usageLimit = routedCodexUsageFailure(cause);
+            // Read the final snapshot after the event consumer has been interrupted.
+            const refusedTurn = Ref.get(latestRootProviderTurn).pipe(
+              Effect.flatMap((turn) => refusedClaudePrompt(Cause.squash(cause), input.run, turn)),
+            );
             const finalize = Effect.logError("orchestration V2 provider turn start failed", {
               runId: input.run.id,
               cause,
             }).pipe(
-              Effect.andThen(Ref.get(latestProviderThread)),
-              Effect.flatMap((providerThread) =>
+              Effect.andThen(Effect.all([Ref.get(latestProviderThread), refusedTurn])),
+              Effect.flatMap(([providerThread, dropped]) =>
                 Ref.get(latestTurnItemOrdinal).pipe(
                   Effect.flatMap((latestItemOrdinal) =>
                     Ref.get(openRunOwnedSubagents).pipe(
                       Effect.flatMap((openSubagents) =>
                         writeFinalRunEvents({
+                          ...dropped,
                           run: input.run,
                           rootNode: input.rootNode,
                           checkpointScope: input.checkpointScope,

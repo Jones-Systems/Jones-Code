@@ -731,18 +731,18 @@ export const layer: Layer.Layer<
           );
       const isCurrentAttemptInStatus = (expectedStatus: OrchestrationV2Run["status"]) =>
         isCurrentAttemptIn([expectedStatus]);
+      const interruptRequests = () =>
+        projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+          turnItemTypes: ["run_interrupt_request"],
+          turnItemRunIds: [input.runId],
+        });
       const loadRunInterruptRequest = () =>
-        projectionStore
-          .getThreadRecords(input.threadId, ["turnItems"], {
-            turnItemTypes: ["run_interrupt_request"],
-            turnItemRunIds: [input.runId],
-          })
-          .pipe(
-            Effect.map(({ turnItems }) =>
-              turnItems.find((item) => item.type === "run_interrupt_request"),
-            ),
-            Effect.catchCause(() => Effect.undefined),
-          );
+        interruptRequests().pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.find((item) => item.type === "run_interrupt_request"),
+          ),
+          Effect.catchCause(() => Effect.undefined),
+        );
       const readStop = Effect.fnUntraced(
         function* (providerTurnId: ProviderTurnId | null) {
           const run = yield* projectionStore.getRun(input.threadId, input.runId);
@@ -764,6 +764,18 @@ export const layer: Layer.Layer<
       return {
         isCurrentAttemptInStatus,
         wasStopped: readStop(null),
+        promptStopped: (providerTurnId: ProviderTurnId) =>
+          interruptRequests().pipe(
+            Effect.map(({ turnItems }) =>
+              turnItems.some(
+                (item) =>
+                  item.type === "run_interrupt_request" &&
+                  item.status !== "cancelled" &&
+                  item.providerThreadId === input.providerThreadId &&
+                  item.providerTurnId === providerTurnId,
+              ),
+            ),
+          ),
         queuedStartStop: (providerTurnId: ProviderTurnId) => {
           const wasStopped = readStop(providerTurnId);
           return {
@@ -5499,6 +5511,9 @@ export const layer: Layer.Layer<
       const withNativeStartContext = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
           Effect.provideService(RequiredNativeSession, requiredNativeSession),
+          Effect.provideService(StartAdmission.CurrentPromptStop, (id) =>
+            runControls.promptStopped(id).pipe(Effect.mapError(admissionError)),
+          ),
           Effect.provideService(CodexPendingStartStop, runControls.wasStopped),
           Effect.provideService(CodexQueuedStartStop, runControls.queuedStartStop),
         );

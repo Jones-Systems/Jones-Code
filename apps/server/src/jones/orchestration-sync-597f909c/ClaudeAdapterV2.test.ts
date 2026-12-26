@@ -92,6 +92,7 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -990,6 +991,7 @@ describe("ClaudeAdapter background wake turns", () => {
     });
 
   const makeWakeHarnessWithOptions = (options?: {
+    readonly open?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["open"];
     readonly close?: (
       sdkMessages: Queue.Queue<SDKMessage>,
     ) => ClaudeAdapter.ClaudeAgentSdkQuerySession["close"];
@@ -1122,6 +1124,7 @@ describe("ClaudeAdapter background wake turns", () => {
           open: (input) =>
             Effect.gen(function* () {
               openedInputs.push(input);
+              if (options?.open) return yield* options.open(input);
               openedOptions = input.options;
               if (
                 input.verifyAutoAccount &&
@@ -1425,6 +1428,342 @@ describe("ClaudeAdapter background wake turns", () => {
       close: (messages) => Queue.shutdown(messages),
     });
 
+    const revokedStart = new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ClaudeAdapter.CLAUDE_PROVIDER,
+      detail: "Start revoked.",
+    });
+    const launchWaits = ["previous exit", "first disposal", "second disposal"] as const;
+    const launchBarrier = Effect.fnUntraced(function* (phase: (typeof launchWaits)[number]) {
+      const after = phase === "second disposal" ? 2 : 1;
+      const registrations = Array.from({ length: after }, () => Promise.withResolvers<void>());
+      const blocked = Promise.withResolvers<void>();
+      const resumed = Promise.withResolvers<void>();
+      const cli = Object.assign(new NodeEvents.EventEmitter(), {
+        exitCode: null,
+        pid: Number.MAX_SAFE_INTEGER,
+      });
+      let calls = 0;
+      let disposed = 0;
+      const runner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+        Effect.provide(
+          ClaudeAdapter.makeLayerQueryRunner({
+            query: ({ options }) => {
+              const attempt = calls++;
+              if (phase === "previous exit") {
+                options!.spawnClaudeCodeProcess!({
+                  command: "claude",
+                  args: [],
+                  env: {},
+                  signal: new AbortController().signal,
+                });
+              }
+              return {
+                initializationResult: async () => ({}),
+                setMcpServers: () => {
+                  if (attempt >= after)
+                    return Promise.resolve({ added: [], removed: [], errors: {} });
+                  registrations[attempt]!.resolve();
+                  return new Promise<ClaudeSdk.McpSetServersResult>(() => {});
+                },
+                close: () => {},
+                [Symbol.asyncDispose]: async () => {
+                  if (attempt + 1 === after) {
+                    blocked.resolve();
+                    await resumed.promise;
+                  }
+                  disposed++;
+                },
+              } as unknown as ClaudeSdk.Query;
+            },
+          }).pipe(Layer.provide(PortScanner.layerTest)),
+        ),
+        Effect.provideService(
+          ProviderEventLoggers.ProviderEventLoggers,
+          ProviderEventLoggers.NoOpProviderEventLoggers,
+        ),
+      );
+      const query = {
+        threadId: ThreadId.make("stop-claude"),
+        providerSessionId: ProviderSessionId.make("stop-claude"),
+        options: {
+          resume: WAKE_NATIVE_SESSION,
+          model: "claude-sonnet-4-6",
+          tools: [],
+          permissionMode: "default",
+          ...(phase === "previous exit"
+            ? {
+                spawnClaudeCodeProcess: () => cli as unknown as SpawnedProcess,
+              }
+            : {
+                mcpServers: { offline: { type: "http", url: "http://localhost:3900/mcp/" } },
+              }),
+        },
+      } satisfies ClaudeAdapter.ClaudeAgentSdkQueryOpenInput;
+      if (phase === "previous exit") {
+        const first = yield* runner.open(query);
+        yield* first.close;
+      }
+      const open: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["open"] = (input) =>
+        Effect.gen(function* () {
+          const opening = runner.open({
+            ...query,
+            revalidateStartAdmission: input.revalidateStartAdmission,
+          });
+          // Start immediately up to the previous-exit wait before releasing the test driver.
+          const unexpected = yield* phase === "previous exit"
+            ? Effect.gen(function* () {
+                const next = yield* opening.pipe(Effect.forkChild({ startImmediately: true }));
+                blocked.resolve();
+                return yield* Fiber.join(next);
+              })
+            : opening;
+          yield* unexpected.close;
+          return yield* Effect.die("Opened Claude after Stop");
+        });
+      return {
+        open,
+        wait: Effect.gen(function* () {
+          if (phase !== "previous exit") {
+            for (const registration of registrations) {
+              yield* Effect.promise(() => registration.promise);
+              yield* TestClock.adjust("90 seconds");
+            }
+          }
+          yield* Effect.promise(() => blocked.promise);
+          assert.equal(calls, after);
+        }),
+        release: Effect.sync(() => {
+          if (phase === "previous exit") cli.emit("exit", 0, null);
+          resumed.resolve();
+        }),
+        verify: () => {
+          assert.equal(calls, after, "opened Claude after Stop");
+          if (phase !== "previous exit") assert.equal(disposed, after);
+        },
+      };
+    });
+
+    it.effect.each(launchWaits)(
+      "revoked admission during %s prevents another Claude launch",
+      (phase) =>
+        Effect.gen(function* () {
+          const gate = yield* launchBarrier(phase);
+          const h = yield* makeWakeHarnessWithOptions({ open: gate.open });
+          let revoked = false;
+          const start = yield* h.runtime
+            .startTurn({
+              ...(yield* turnFor(h)),
+              revalidateStartAdmission: Effect.suspend(() =>
+                revoked ? Effect.fail(revokedStart) : Effect.void,
+              ),
+            })
+            .pipe(Effect.result, Effect.forkChild);
+          yield* gate.wait;
+          revoked = true;
+          yield* gate.release;
+          const result = yield* Fiber.join(start);
+          gate.verify();
+          assert.isEmpty(h.offeredMessages);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.isTrue(
+              isCleanupTurnStartError(result.failure) && result.failure.refusedBeforePrompt,
+            );
+          }
+        }),
+    );
+
+    it.effect.each([
+      ...launchWaits,
+      "before publication",
+      "after publication",
+      "late refusal",
+    ] as const)(
+      "worker cancellation or refusal during %s leaves the Claude prompt unsent",
+      (phase) =>
+        Effect.gen(function* () {
+          const published = phase === "after publication" || phase === "late refusal";
+          let revoked = false;
+          const gate =
+            !published && phase !== "before publication" ? yield* launchBarrier(phase) : undefined;
+          const h = yield* makeWakeHarnessWithOptions({ ...gate, freshQueueOnReopen: true });
+          const blocked = yield* Deferred.make<void>();
+          const resumed = yield* Deferred.make<void>();
+          const release = Deferred.succeed(resumed, undefined);
+          const barrier = Deferred.succeed(blocked, undefined).pipe(
+            Effect.andThen(Deferred.await(resumed)),
+          );
+          // The offer budget takes its monotonic timestamp just after running publication.
+          // Hold it until ingestion and the Stop command have committed independently.
+          const clock = yield* Clock.Clock;
+          let offering = false;
+          let interrupted = false;
+          const registry = ProviderAdapterRegistry.layerSingle({
+            ...h.adapter,
+            openSession: (input) =>
+              h.adapter.openSession(input).pipe(
+                Effect.map((session) => ({
+                  ...session,
+                  startTurn: (turn) =>
+                    session
+                      .startTurn({
+                        ...turn,
+                        revalidateStartAdmission: Effect.suspend(() =>
+                          revoked
+                            ? Effect.fail(revokedStart)
+                            : (turn.revalidateStartAdmission ?? Effect.void),
+                        ),
+                        onPromptOffer: (turn.onPromptOffer ?? Effect.void).pipe(
+                          Effect.andThen(
+                            phase === "before publication"
+                              ? barrier
+                              : Effect.sync(() => {
+                                  offering = true;
+                                }),
+                          ),
+                        ),
+                      })
+                      .pipe(
+                        Effect.provideService(Clock.Clock, {
+                          ...clock,
+                          monotonicTimeNanos: Effect.suspend(() =>
+                            offering
+                              ? barrier.pipe(Effect.andThen(clock.monotonicTimeNanos))
+                              : clock.monotonicTimeNanos,
+                          ),
+                        }),
+                        Effect.onInterrupt(() =>
+                          Effect.sync(() => {
+                            interrupted = true;
+                          }),
+                        ),
+                      ),
+                })),
+              ),
+          });
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            const threadId = ThreadId.make("stop-claude");
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("create-stop-claude"),
+              threadId,
+              projectId: ProjectId.make("stop-claude"),
+              title: "Stop Claude",
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* worker.drain();
+            const commandId = CommandId.make("start-claude");
+            const committed = yield* orchestrator.acquireDomainEvents;
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId,
+              threadId,
+              messageId: MessageId.make("message-claude"),
+              text: "do not send",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const start = yield* worker.drain().pipe(Effect.forkChild);
+            yield* gate?.wait ?? Deferred.await(blocked);
+            if (published) {
+              yield* committed.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" && event.payload.status === "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+            }
+            assert.isEmpty(h.offeredMessages);
+            const terminal = yield* orchestrator.acquireDomainEvents;
+            if (phase === "late refusal") revoked = true;
+            else
+              yield* orchestrator.dispatch({
+                type: "thread.stop",
+                commandId: CommandId.make("stop-claude"),
+                threadId,
+              });
+            const claim = (yield* outbox.listByCommandId(commandId)).find(
+              (row) => row.request.type === "provider-turn.start",
+            );
+            assert.equal(claim?.status, published ? "running" : "cancelled");
+            if (gate) yield* gate.release;
+            if (published) yield* release;
+            yield* Fiber.join(start);
+            assert.isEmpty(
+              h.offeredMessages,
+              "worker allowed an offer after a committed Stop or refusal",
+            );
+            if (published) {
+              yield* terminal.pipe(
+                Stream.filter(
+                  (event) => event.type === "run.updated" && event.payload.status !== "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+            }
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            const status = revoked ? "failed" : "interrupted";
+            assert.deepEqual(
+              projection.runs.map((run) => run.status),
+              [status],
+            );
+            assert.deepEqual(
+              projection.providerTurns.map((turn) => [turn.status, turn.promptDropped]),
+              published ? [[status, true]] : [],
+            );
+            gate?.verify();
+            assert.equal(interrupted, !published);
+            yield* release;
+            if (published) {
+              revoked = false;
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("allowed"),
+                threadId,
+                messageId: MessageId.make("allowed"),
+                text: "allowed",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              assert.lengthOf(h.offeredMessages, 1);
+              assert.include(JSON.stringify(h.offeredMessages[0]?.message), "allowed");
+              const completed = yield* orchestrator.acquireDomainEvents;
+              yield* h.offerAndWait(makeResultFrame({ uuid: "allowed", result: "done" }));
+              yield* completed.pipe(
+                Stream.filter(
+                  (event) => event.type === "run.updated" && event.payload.status === "completed",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+            }
+          }).pipe(
+            Effect.ensuring(gate?.release ?? release),
+            Effect.provide(
+              Replay.layerWithRegistryAndServices({ name: "stop-claude" }, registry, {
+                runEffectWorker: false,
+              }),
+            ),
+          );
+        }),
+    );
     it.effect.each(["match", "mismatch", "output before init"] as const)(
       "new Resume preserves exact SDK proof: %s",
       (mode) =>

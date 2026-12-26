@@ -1,4 +1,5 @@
 import { withLostConnection } from "../../jones/provider/silenceContinuation/policy.ts";
+import { CurrentPromptStop } from "../../jones/provider/StartAdmission.ts";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import { STOP_CHILD_BUDGET_MS } from "../../jones/provider/stopBudgets.ts";
 import {
@@ -2319,8 +2320,22 @@ export const makeClaudeQueryRunner = (
           Deferred.doneUnsafe(spawnObserved, Effect.void);
         }
       };
-      // History reads and a registration retry can outlive the grant checked by the adapter.
-      if (input.verifyAutoAccount) yield* checkAutoUsageAccess(input.autoUsageAccess);
+      // Waiting for the previous exit, history or MCP disposal can outlive the
+      // adapter's admission. Every open, including both reopens, passes here.
+      yield* (input.revalidateStartAdmission ?? Effect.void).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ClaudeAgentSdkQueryRunnerError({
+              method: "revalidateStartAdmission",
+              cause,
+              nativeOutcome: "not_spawned",
+            }),
+        ),
+        Effect.andThen(
+          input.verifyAutoAccount ? checkAutoUsageAccess(input.autoUsageAccess) : Effect.void,
+        ),
+        Effect.onError(() => Queue.shutdown(promptQueue).pipe(Effect.andThen(closeStdio))),
+      );
       const queryRuntime = yield* Effect.uninterruptibleMask((restore) =>
         Effect.try({
           try: () =>
@@ -18233,6 +18248,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             yield* turnInput.revalidateStartAdmission ?? Effect.void;
             if (accountDigest !== undefined) yield* requireAutoUsageAccess;
             const querySession = yield* queryRunner.open({
+              revalidateStartAdmission: turnInput.revalidateStartAdmission,
               threadId: turnInput.threadId,
               providerSessionId: input.providerSessionId,
               options: queryOptions,
@@ -19337,6 +19353,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
             };
+            const checkAutoOffer = Effect.gen(function* () {
+              if (!autoGuard) return;
+              // Admission and the attached turn's events can outlive the allowance check.
+              // Keep all asynchronous admission work ahead of this final read.
+              const refusal = yield* claudeAutoOfferRefusal(autoGuard).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.onError(detachUnsentTurn),
+              );
+              if (refusal) {
+                yield* detachUnsentTurn();
+                return yield* queryRunnerError(refusal, "verifyAutoAllowance");
+              }
+            });
+            const stillAttached = Effect.gen(function* () {
+              if (
+                (yield* Ref.get(activeTurn)) !== context ||
+                (yield* Ref.get(queryContext)) !== querySession ||
+                hasClaudeQueryEnded(querySession)
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+                });
+              }
+            });
             // True when the offer never returned within the pre-start budget and was abandoned.
             const offerUserMessage = Effect.gen(function* () {
               if (userMessage === null) return false;
@@ -19344,27 +19385,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 Effect.onError(detachUnsentTurn),
               );
               if (autoGuard) {
-                // Admission and the attached turn's events can outlive the allowance check.
-                // Keep all asynchronous admission work ahead of this final read.
                 yield* revalidateAttached;
-                const refusal = yield* claudeAutoOfferRefusal(autoGuard).pipe(
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.onError(detachUnsentTurn),
-                );
-                if (refusal) {
-                  yield* detachUnsentTurn();
-                  return yield* queryRunnerError(refusal, "verifyAutoAllowance");
-                }
-                if (
-                  (yield* Ref.get(activeTurn)) !== context ||
-                  (yield* Ref.get(queryContext)) !== querySession ||
-                  hasClaudeQueryEnded(querySession)
-                ) {
-                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CLAUDE_PROVIDER,
-                    detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
-                  });
-                }
+                yield* checkAutoOffer;
+                yield* stillAttached;
               }
               // Read when offered: an adopted native session can replace the opened id.
               yield* startUserTurnForWakeReports(context.nativeThreadId);
@@ -19377,6 +19400,28 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
               yield* publishRunning;
               const offerStartedAtMs = yield* silenceNowMs;
+              // Stop after publication can queue an interrupt while the start claim
+              // remains live. Settle the published turn without sending its input.
+              yield* revalidateAttached;
+              const promptStopped = yield* CurrentPromptStop;
+              if (
+                promptStopped &&
+                (yield* promptStopped(context.providerTurnId).pipe(
+                  Effect.onError(detachUnsentTurn),
+                ))
+              ) {
+                if ((yield* Ref.get(activeTurn)) === context && !querySession.stopping) {
+                  yield* finalizeActiveTurn({
+                    context,
+                    status: "interrupted",
+                    completedAt: yield* DateTime.now,
+                    promptDropped: true,
+                  });
+                }
+                return false;
+              }
+              yield* checkAutoOffer;
+              yield* stillAttached;
               if (!turnInput.resume) context.awaitingPromptStart = true;
               // The offer is inside the budget too: a write to a wedged CLI never returns.
               const hung = yield* Effect.uninterruptibleMask((restore) =>

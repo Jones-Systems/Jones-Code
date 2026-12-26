@@ -1,9 +1,13 @@
-import { resumeTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
-import type { RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ProviderAdapterTurnStartError,
+  resumeTurnInput,
+} from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderTurnId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderAdapterError,
@@ -14,6 +18,8 @@ import type { GoalContinuityContext } from "@t3tools/provider-core/server/jones/
 import type { NativeProviderExecutionGuard } from "@t3tools/provider-core/server/jones/runtimeTypes";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 
 // Codex emits this locally when admission fails before thread/start enqueue.
 // oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
@@ -29,6 +35,45 @@ export class UnappliedEnsureThread extends Error {
 export const CurrentRevalidation = Context.Reference<
   Effect.Effect<void, ProviderAdapterError> | undefined
 >("jones/provider/CurrentStartRevalidation", { defaultValue: () => undefined });
+
+// After a running turn is published, Stop can target that turn without
+// cancelling its start claim. Only the owner of this turn can check that intent.
+export const CurrentPromptStop = Context.Reference<
+  ((providerTurnId: ProviderTurnId) => Effect.Effect<boolean, ProviderAdapterError>) | undefined
+>("jones/provider/CurrentPromptStop", { defaultValue: () => undefined });
+
+const isStartError = Schema.is(ProviderAdapterTurnStartError);
+
+// A published turn cannot be detached from the event log. End only this
+// attempt's proven unsent prompt, without claiming a native settlement.
+export const refusedClaudePrompt = Effect.fnUntraced(function* (
+  error: unknown,
+  run: OrchestrationV2Run,
+  turn: OrchestrationV2ProviderTurn | null,
+) {
+  if (
+    turn?.status !== "running" ||
+    turn.runAttemptId !== run.activeAttemptId ||
+    turn.nodeId !== run.rootNodeId ||
+    !isStartError(error) ||
+    error.driver !== "claudeAgent" ||
+    !error.refusedBeforePrompt ||
+    error.threadId !== run.threadId ||
+    error.runId !== run.id ||
+    error.providerThreadId !== turn.providerThreadId
+  )
+    return {};
+  const completedAt = yield* DateTime.now;
+  return {
+    completedAt,
+    abandonedProviderTurn: {
+      ...turn,
+      completedAt,
+      status: "failed" as const,
+      promptDropped: true as const,
+    },
+  };
+});
 
 // Issued only by the manager's original lifecycle reservation while publishing
 // its actual native result. It permits one exact predecessor-bound successor.
