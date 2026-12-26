@@ -353,6 +353,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     yield* receivedCount(12);
     expect(received.at(-1)).toBe("probe");
     expect(received).not.toContain(13);
+    yield* releasedCount(13);
     expect(released).toContain(13);
     // The same viewer may see the stream again after release, but not a queued private frame.
     const stale = frame(14);

@@ -223,13 +223,12 @@ function BrowserMiniPlayer({
             className="pointer-events-auto absolute inset-0 flex flex-col overflow-hidden rounded-[inherit]"
             style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
           >
-            {canOperate === true ? (
-              <PrivateSignInBar
-                threadRef={threadRef}
-                snapshot={snapshot}
-                className="visible z-20 bg-background"
-              />
-            ) : null}
+            <PrivateSignInBar
+              canEnd={canOperate === true}
+              threadRef={threadRef}
+              snapshot={snapshot}
+              className="visible z-20 bg-background"
+            />
             <ServerBrowserSurface
               ref={serverSurfaceRef}
               environmentId={threadRef.environmentId}

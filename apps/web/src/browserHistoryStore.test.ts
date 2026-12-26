@@ -140,6 +140,27 @@ describe("useBrowserHistoryStore", () => {
     expect(useBrowserHistoryStore.getState().byProjectKey["proj-a"]?.[0]?.title).toBe("My App");
   });
 
+  it("keeps public titles before and after private sign-in without saving the private title", () => {
+    useBrowserHistoryStore.getState().registerThreadProject(threadRef, "proj-a");
+    const url = "https://account.test/";
+    recordVisitForThread(threadRef, url, 1);
+    settle(url, "Before");
+    const title = () => useBrowserHistoryStore.getState().byProjectKey["proj-a"]?.[0]?.title;
+    expect(title()).toBe("Before");
+    applyPreviewServerSnapshot(threadRef, {
+      tabId: "tab_a",
+      threadId: threadRef.threadId,
+      privateSignIn: true,
+      navStatus: { _tag: "Success", url, title: "Private title" },
+      canGoBack: false,
+      canGoForward: false,
+      updatedAt: new Date(++settledAt).toISOString(),
+    });
+    expect(title()).toBe("Before");
+    settle(url, "After");
+    expect(title()).toBe("After");
+  });
+
   it("never titles history from an Incognito page, whichever settles first", () => {
     useBrowserHistoryStore.getState().registerThreadProject(threadRef, "proj-a");
     settle("http://a.test/", "Private A", "tab_incognito", threadRef, INCOGNITO_BROWSER_PROFILE_ID);

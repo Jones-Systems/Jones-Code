@@ -40,6 +40,7 @@ export interface SessionInput {
   readonly stream: StreamState | null;
   readonly control: PreviewStreamControl | null;
   readonly privateSignIn: boolean;
+  readonly privateWarning?: string | undefined;
   readonly canClose?: boolean;
   readonly tunnelHost: string | null;
   readonly desktopAgent?: boolean;
@@ -56,6 +57,15 @@ export function navigationBlockReason(control: PreviewStreamControl | null, m: M
 
 export function resolveSessionState(input: SessionInput, m: M = mSource): SessionState {
   const { host, stream } = input;
+  if (input.privateSignIn && input.privateWarning) {
+    const end = { action: "endPrivateSignIn", label: m(msg("End private sign-in")) } as const;
+    return {
+      status: input.privateWarning,
+      ...(stream === "disconnected"
+        ? { action: "reconnect" as const, label: m(msg("Reconnect")), secondary: end }
+        : end),
+    };
+  }
   if (stream === "disconnected")
     return {
       status: m(msg`Reconnecting to ${{ host }}…`),

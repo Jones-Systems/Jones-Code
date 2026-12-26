@@ -1,3 +1,8 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { BrowserTabMenu } from "./BrowserTabMenu";
+
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -55,4 +60,68 @@ it("gives the webview only web addresses from the route, on open and on a later 
   } finally {
     act(() => root.unmount());
   }
+});
+
+const { show, run } = vi.hoisted(() => ({ show: vi.fn(), run: vi.fn() }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: unknown) => {
+    show(props);
+    return null;
+  },
+}));
+vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
+vi.mock("../../state/preview", () => ({
+  previewEnvironment: { close: { permissionAtom: () => true } },
+}));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => run }));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+vi.mock("./useOpenLocalPreview", () => ({
+  useOpenLocalPreview: () => vi.fn(),
+}));
+
+it("offers private sign-in actions only to the owner or a permitted claimant", () => {
+  const end = vi.fn(),
+    claim = vi.fn();
+  const menu = (controller: PreviewStreamControl["controller"], canOperate: boolean) => {
+    const control = { controller, canOperate, generation: 1, dialog: null };
+    renderToStaticMarkup(
+      <BrowserTabMenu
+        environmentId={EnvironmentId.make("env")}
+        tab={{
+          threadId: "thread",
+          tabId: "tab",
+          runtime: "server",
+          privateSignIn: true,
+          navStatus: { _tag: "Idle" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2026-07-13T00:00:00.000Z",
+        }}
+        streaming={false}
+        control={control}
+        onEndPrivateSignIn={end}
+        onTakeControl={claim}
+      />,
+    );
+    const props = show.mock.calls.at(-1)![0];
+    return {
+      titles: props.actions.map((a: { title: string }) => a.title),
+      press: (event: string) => props.onPressAction({ nativeEvent: { event } }),
+    };
+  };
+  const blocked = menu("another-viewer", false);
+  expect(blocked.titles).not.toContain("End private sign-in");
+  expect(blocked.titles).toContain("Private sign-in is active in another viewer.");
+  blocked.press("end-private");
+  const unclaimed = menu("unclaimed", true);
+  expect(unclaimed.titles).toContain("Take control");
+  unclaimed.press("end-private");
+  unclaimed.press("take-control");
+  expect(claim).toHaveBeenCalledOnce();
+  expect(end).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  const owner = menu("you", true);
+  expect(owner.titles).toContain("End private sign-in");
+  owner.press("end-private");
+  expect(end).toHaveBeenCalledOnce();
 });

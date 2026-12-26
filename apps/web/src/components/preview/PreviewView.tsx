@@ -342,12 +342,12 @@ export function PreviewView({
         reportNavigationFailure();
         return null;
       }
-      rememberPreviewUrl(threadRef, resolvedUrl);
+      if (isHistoryProfile(activeProfileId)) rememberPreviewUrl(threadRef, resolvedUrl);
       return activeProfileId;
     }
     if (runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
-      rememberPreviewUrl(threadRef, resolvedUrl);
+      if (isHistoryProfile(activeProfileId)) rememberPreviewUrl(threadRef, resolvedUrl);
       focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
@@ -370,9 +370,9 @@ export function PreviewView({
       : null;
   };
 
-  // Incognito visits stay out of the project's persisted history.
+  // Neither recents nor persisted history should remember a sign-in address.
   const isHistoryProfile = (profileId: string | null) =>
-    profileId !== null && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
+    !snapshot?.privateSignIn && profileId !== null && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
 
   const handleSubmitUrl = async (next: string) => {
     try {
@@ -1147,6 +1147,7 @@ export function PreviewView({
           desktopAgent={controller === "agent"}
           tunnelHost={remoteDesktop && moveTarget === "server" ? serverBrowserName : null}
           privateSignIn={snapshot.privateSignIn === true}
+          privateWarning={privateSignIn?.warning}
           canClose={canClose}
           busy={privateSignIn?.busy}
           profileHost={serverBrowser ? serverBrowserName : host}

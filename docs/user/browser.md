@@ -60,6 +60,7 @@ Agents can open tabs, navigate, click, type, inspect accessibility snapshots, an
   - Agents see whatever is on the page and its open pop-ups when you end it, so leave or close pages that show a password or code first. Your sign-in stays in the browser profile, and other tabs that use the profile are signed in too.
   - Agents never learn of a file that was downloading at any point while the tab was private, even if it finishes later. One that has not begun when you end private sign-in counts as a normal download, so wait for it to begin.
   - It covers T3 Code's browser tools. It is not a barrier against an agent that runs commands on the same computer.
+  - If you see **Other viewers may see this page**, the older server blocks agents only. End the handoff and update the server before entering sensitive information.
   - Private sign-in requires a streamed tab and a server that supports exclusive access. Use a Managed Chrome tab or open the Browser on the web. Native desktop tabs and tabs loaded over the preview tunnel cannot be private.
 - **Downloads**: A file downloaded in a streamed tab goes when that tab closes or the server restarts. An agent can keep one, up to 50 MB, by saving it to its thread, where it stays until the thread is deleted. Agents save only from their own thread's tabs, and never while you have control. Nothing is saved automatically.
 - **Pop-ups**: A pop-up from a tab you can see opens where that tab is. A pop-up from a tab the agent keeps in the background stays there too.
