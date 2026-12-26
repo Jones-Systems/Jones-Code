@@ -1,14 +1,17 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Exercises real Node archive/cache I/O with a fixed injected qualification clock.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import {
   JonesActionsClient,
   JonesActionsError,
+  createGhJonesActionsTransport,
   JONES_ACTIONS_RECEIPT_FILE,
   jonesCandidateHandle,
   readJonesArtifactMetadata,
@@ -2837,6 +2840,130 @@ describe("Jones artifact metadata envelope", () => {
   ])("rejects a malformed %s header", async (_label, malform) => {
     const bytes = zip([{ name: "ARTIFACT.json", content: metadata }, ...companions]);
     await expectIntegrity(malform(bytes) ?? bytes);
+  });
+});
+
+describe("gh transport shutdown", () => {
+  const endpoint = `${ROOT}/commits/main`;
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function start(script: string, signal?: AbortSignal) {
+    const child = NodeChildProcess.spawn(process.execPath, ["-e", script], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const events: string[] = [];
+    child.once("exit", () => events.push("exit"));
+    const closed = new Promise<void>((resolve) => {
+      child.once("close", () => {
+        events.push("close");
+        resolve();
+      });
+    });
+    onTestFinished(async () => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+    });
+    const result = createGhJonesActionsTransport(() => child)
+      .api(endpoint, signal)
+      .catch((error: unknown) => {
+        events.push("rejected");
+        return error;
+      });
+    await NodeEvents.EventEmitter.once(child.stdout, "data");
+    return { child, events, result };
+  }
+
+  it("refuses a pre-aborted request before spawning gh", async () => {
+    const spawn = vi.fn(() => {
+      throw new Error("unexpected gh spawn");
+    });
+    await expect(
+      createGhJonesActionsTransport(spawn).api(endpoint, AbortSignal.abort()),
+    ).rejects.toEqual(new JonesActionsError("unavailable"));
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("holds the request until a delayed SIGTERM exit and pipe closure", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const controller = new AbortController();
+    const { child, events, result } = await start(
+      `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 50));
+       setTimeout(() => process.exit(1), 5000);
+       process.stdout.write("ready");`,
+      controller.signal,
+    );
+    controller.abort();
+    expect(await result).toEqual(new JonesActionsError("unavailable"));
+    expect(events).toEqual(["exit", "close", "rejected"]);
+    expect(child.exitCode).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["abort", "deadline"])(
+    "escalates %s to SIGKILL when gh ignores SIGTERM",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const controller = new AbortController();
+      const { child, events, result } = await start(
+        `process.on("SIGTERM", () => {});
+       setTimeout(() => process.exit(1), 5000);
+       process.stdout.write("ready");`,
+        mode === "abort" ? controller.signal : undefined,
+      );
+      if (mode === "abort") controller.abort();
+      else await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(child.killed).toBe(true);
+      expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
+      expect(events).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toEqual(new JonesActionsError("unavailable"));
+      expect(child.signalCode).toBe("SIGKILL");
+      expect(events).toEqual(["exit", "close", "rejected"]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("bounds the final wait when even SIGKILL produces no exit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const controller = new AbortController();
+    const { child, events, result } = await start(
+      `setTimeout(() => process.exit(1), 5000); process.stdout.write("ready");`,
+      controller.signal,
+    );
+    using kill = vi.spyOn(child, "kill").mockReturnValue(true);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+    expect(events).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual(new JonesActionsError("unavailable"));
+    expect(events).toEqual(["rejected"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes inherited pipes on abort even after the direct child exited", async () => {
+    const controller = new AbortController();
+    const descendant = `
+      process.stdout.on("error", () => process.exit(0));
+      setInterval(() => process.stdout.write("."), 10);
+      setTimeout(() => process.exit(1), 5000);`;
+    const { child, events, result } = await start(
+      `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}],
+         { stdio: ["ignore", "inherit", "inherit"] }).unref();
+       process.stdout.write("ready");`,
+      controller.signal,
+    );
+    if (child.exitCode === null) await NodeEvents.EventEmitter.once(child, "exit");
+    expect(events).toEqual(["exit"]);
+    controller.abort();
+    expect(await result).toEqual(new JonesActionsError("unavailable"));
+    expect(events).toEqual(["exit", "close", "rejected"]);
+    expect(child.stdout.readableEnded).toBe(false);
   });
 });
 

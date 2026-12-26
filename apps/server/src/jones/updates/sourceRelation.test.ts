@@ -185,12 +185,15 @@ describe("JonesSourceRelation", () => {
       first.resolve("ahead");
       second.reject(new Error("late abort"));
       yield* Effect.yieldNow;
-      expect((yield* h.relation(HEAD, OTHER)).relation).toBe("behind");
+      const resumed = yield* Effect.all([h.relation(HEAD, OTHER), h.relation(OTHER, HEAD)], {
+        concurrency: "unbounded",
+      });
+      expect(resumed.map((result) => result.relation)).toEqual(["behind", "behind"]);
       // A late answer cannot replace the timeout's backoff or populate the cache.
       expect((yield* h.relation(BASE, HEAD)).relation).toBe("unknown");
       h.advance(30_000);
       expect((yield* h.relation(BASE, HEAD)).relation).toBe("behind");
-      expect(h.calls).toHaveLength(4);
+      expect(h.calls).toHaveLength(5);
     }),
   );
 
