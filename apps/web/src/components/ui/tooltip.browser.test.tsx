@@ -306,3 +306,34 @@ it("describes a focused trigger with its tooltip, next to the trigger's own desc
   await userEvent.keyboard("{Tab}");
   await expect.element(trigger).toHaveAccessibleDescription("Own hint.");
 });
+
+it("keeps an interactive shared tooltip open when focus enters its link and closes when focus leaves both", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <SharedTooltipTrigger
+        interactive
+        label={
+          <a href="#issue-1" onClick={(event) => event.preventDefault()}>
+            Issue link
+          </a>
+        }
+        render={<button type="button" />}
+      >
+        Issue badge
+      </SharedTooltipTrigger>
+      <button type="button">Outside</button>
+    </SharedTooltipProvider>,
+  );
+
+  const trigger = screen.getByRole("button", { name: "Issue badge" });
+  trigger.element().focus();
+  const link = page.getByRole("link", { name: "Issue link" });
+  await expect.element(link).toBeVisible();
+
+  link.element().focus();
+  await expect.element(link).toHaveFocus();
+  await expect.element(link).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Outside" }));
+  await expect.element(link).not.toBeInTheDocument();
+});

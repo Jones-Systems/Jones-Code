@@ -4631,7 +4631,8 @@
     "packages/provider-copilot/package.json": "hook",
     "packages/provider-copilot/vite.config.ts": "hook",
     "packages/source-control-bitbucket-data-center/package.json": "hook",
-    "packages/source-control-bitbucket-data-center/vite.config.ts": "hook"
+    "packages/source-control-bitbucket-data-center/vite.config.ts": "hook",
+    "apps/web/src/components/ui/tooltip.browser.test.tsx": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

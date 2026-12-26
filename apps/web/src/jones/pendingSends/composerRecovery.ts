@@ -70,17 +70,21 @@ export function createPendingComposerRecovery(
 }
 
 /**
- * Notifies the user that a send did not replace their newer draft.
- * Returns true only when the Copy action can fully restore the failed message
- * (non-uncertain failure, text present, and every attachment copyable), so the
- * caller may safely dismiss the pending send retry entry.
+ * Returns true only when Copy reproduces the full failed message (text or copyable attachments,
+ * no uncopyable attachment, and no non-inline/top-level context lost), allowing row dismissal.
  */
 export function notifyFailedSendKeptDraft(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly draftText: string;
   readonly outgoingMessageContext:
-    | { readonly records?: ReadonlyArray<ComposerContextRecord> }
+    | {
+        readonly records?: ReadonlyArray<ComposerContextRecord>;
+        readonly checkoutRecreation?: unknown;
+        readonly checkoutRecovery?: unknown;
+        readonly ownerAnswer?: unknown;
+        readonly guest?: unknown;
+      }
     | undefined;
   readonly attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>;
   readonly m: M;
@@ -101,13 +105,26 @@ export function notifyFailedSendKeptDraft(input: {
     return false;
   }
   const hasText = draftText.trim().length > 0;
+  let hasUnrestorableContext =
+    outgoingMessageContext !== undefined &&
+    (outgoingMessageContext.checkoutRecreation !== undefined ||
+      outgoingMessageContext.checkoutRecovery !== undefined ||
+      outgoingMessageContext.ownerAnswer !== undefined ||
+      outgoingMessageContext.guest !== undefined);
   const inlineContextIds = new Set(collectInlineContextIds(draftText));
   const failedRecords: ComposerContextRecord[] = [];
   const screenshotContextIds = new Set<string>();
+  const contextAttachmentIds = new Set<string>();
   for (const candidate of outgoingMessageContext?.records ?? []) {
     const record = asKnownContextRecord(candidate);
-    if (record?.kind === "image" || record?.kind === "file") continue;
-    if (!inlineContextIds.has(candidate.contextId)) continue;
+    if (record?.kind === "image" || record?.kind === "file") {
+      contextAttachmentIds.add(record.attachmentId);
+      continue;
+    }
+    if (!inlineContextIds.has(candidate.contextId)) {
+      hasUnrestorableContext = true;
+      continue;
+    }
     failedRecords.push(candidate);
     if (record?.kind === "preview-annotation" && record.screenshotContextId) {
       screenshotContextIds.add(record.screenshotContextId);
@@ -115,6 +132,7 @@ export function notifyFailedSendKeptDraft(input: {
   }
   const failedFiles = new Map<string, File>();
   const standaloneReferences: string[] = [];
+  const copiedAttachmentIds = new Set<string>();
   let allAttachmentsCopyable = true;
   for (const attachment of attachments) {
     const record = copyableAttachmentContextRecord(attachment, readAttachmentUpload(attachment.id));
@@ -123,6 +141,7 @@ export function notifyFailedSendKeptDraft(input: {
       continue;
     }
     failedRecords.push(record);
+    copiedAttachmentIds.add(record.attachmentId);
     if (attachment.file) failedFiles.set(record.attachmentId, attachment.file);
     if (!inlineContextIds.has(record.contextId) && !screenshotContextIds.has(record.contextId)) {
       standaloneReferences.push(
@@ -134,12 +153,21 @@ export function notifyFailedSendKeptDraft(input: {
       );
     }
   }
-  const canRestoreByCopy = hasText && allAttachmentsCopyable;
+  for (const attachmentId of contextAttachmentIds) {
+    if (!copiedAttachmentIds.has(attachmentId)) {
+      hasUnrestorableContext = true;
+      break;
+    }
+  }
+  const hasContent = hasText || attachments.length > 0;
+  const canRestoreByCopy = hasContent && allAttachmentsCopyable && !hasUnrestorableContext;
   // Attachments sent beside the text get a chip, so the copy carries every one of them.
   const failedText =
     standaloneReferences.length === 0
       ? draftText
-      : `${draftText}\n${standaloneReferences.join(" ")}`;
+      : hasText
+        ? `${draftText}\n${standaloneReferences.join(" ")}`
+        : standaloneReferences.join(" ");
   const failedFragment =
     failedRecords.length === 0
       ? null

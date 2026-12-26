@@ -325,7 +325,9 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
           active.sideOffset === content.sideOffset &&
           active.collisionAvoidance === content.collisionAvoidance &&
           active.variant === content.variant &&
-          active.className === content.className
+          active.className === content.className &&
+          active.selectable === content.selectable &&
+          active.interactive === content.interactive
         ) {
           return;
         }
@@ -334,7 +336,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
       hide,
       blur(anchor, next) {
         const intoPopup = next instanceof Node && popupRef.current?.contains(next) === true;
-        if (intoPopup && current.current?.selectable) return;
+        if (intoPopup && (current.current?.selectable || current.current?.interactive)) return;
         // A menu moves focus to the item under the pointer, which blurs the trigger it just left.
         const guard = safePolygon.current;
         if (
@@ -419,6 +421,17 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             onMouseLeave={(event) => {
               const next = event.relatedTarget;
               if (next instanceof Node && state.anchor.contains(next)) return;
+              api.hide(state.anchor);
+            }}
+            onBlur={(event) => {
+              if (!state.selectable && !state.interactive) return;
+              const next = event.relatedTarget;
+              if (
+                next instanceof Node &&
+                (popupRef.current?.contains(next) || state.anchor.contains(next))
+              ) {
+                return;
+              }
               api.hide(state.anchor);
             }}
           >
