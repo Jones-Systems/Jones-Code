@@ -428,7 +428,9 @@ export const layerExecutor: Layer.Layer<
               const run = yield* projectionStore.getRun(effect.threadId, handoffRunId);
               if (run?.status !== "starting") return;
               yield* detach.pipe(
-                Effect.catch((cause) => failUnreleasedHandoff(effect.threadId, run, cause)),
+                Effect.catch((cause) =>
+                  failUnreleasedHandoff(effect.threadId, run, cause, request.handoffProviderThread),
+                ),
               );
             }).pipe(
               Effect.mapError(
@@ -1118,7 +1120,9 @@ export const layerExecutor: Layer.Layer<
                               released.failure,
                               handoff,
                             );
+                            return { settled: true as const };
                           }
+                          return undefined;
                         }).pipe(
                           Effect.mapError(
                             (cause) =>

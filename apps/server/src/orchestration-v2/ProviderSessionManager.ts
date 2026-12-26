@@ -61,9 +61,9 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   type RunId,
-  type ProviderThreadId,
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -932,7 +932,9 @@ export const layerWithOptions = (
         });
         const readThread = (threadId: ThreadId, id: string) =>
           projectionStore
-            .getThreadRecords(threadId, ["providerThreads"])
+            .getThreadRecords(threadId, ["providerThreads"], {
+              providerThreadIds: [ProviderThreadId.make(id)],
+            })
             .pipe(
               Effect.map((records) => records.providerThreads.find((thread) => thread.id === id)),
             );
@@ -5295,9 +5297,11 @@ export const layerWithOptions = (
                   driver: runtime.driver,
                   detail: "The captured runtime no longer owns this attachment.",
                 });
-              const records = yield* projectionStore.getThreadRecords(input.threadId, [
-                "providerThreads",
-              ]);
+              const records = yield* projectionStore.getThreadRecords(
+                input.threadId,
+                ["providerThreads"],
+                { providerThreadIds: [expected.id] },
+              );
               const current = records.providerThreads.find((row) => row.id === expected.id);
               const generation = current?.runtimeIdentity?.runtimeGeneration;
               const binding =
@@ -5364,9 +5368,11 @@ export const layerWithOptions = (
                   detail: "The captured control runtime attachment changed.",
                 });
               if (strictProjection) {
-                const records = yield* projectionStore.getThreadRecords(ownerThreadId, [
-                  "providerThreads",
-                ]);
+                const records = yield* projectionStore.getThreadRecords(
+                  ownerThreadId,
+                  ["providerThreads"],
+                  { providerThreadIds: [provider.id] },
+                );
                 const current = records.providerThreads.find((row) => row.id === provider.id);
                 if (
                   current?.providerSessionId !== providerSessionId ||
@@ -7212,8 +7218,178 @@ export const layerWithOptions = (
             readonly conversationKey: string;
           },
         ) {
+          const startTransferRetirement = Effect.fn(
+            "ProviderSessionManager.startTransferRetirement",
+          )(function* (params: {
+            readonly record: RetirementLedger.Retirement;
+            readonly entry: LiveSessionEntry;
+            readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+            readonly complete: boolean;
+            readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
+          }) {
+            const { record, entry, providerThreads, complete, idleUnloadFibers } = params;
+            const nativeRetired = Deferred.makeUnsafe<void>();
+            const receipts: Array<RuntimeRetirementReceipt> = [];
+            let producerExited = false;
+            let cleaned = false;
+            const cleanupPermit = Semaphore.makeUnsafe(1);
+            const finishRetirement = Effect.gen(function* () {
+              yield* Deferred.await(nativeRetired);
+              if (cleaned) return;
+              if (producerExited) {
+                yield* Deferred.await(entry.eventPumpSettled);
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  onlyIfRuntime: entry.runtime,
+                  reason: "manual_shutdown",
+                  detachedThreadId: input.threadId,
+                });
+              }
+              yield* threadAttachment.withLock(
+                threadAttachmentKey(input),
+                Ref.update(sessions, (current) => {
+                  const latest = current.get(sessionKey(input.providerSessionId));
+                  if (
+                    latest?.runtime !== entry.runtime ||
+                    latest.scope !== entry.scope ||
+                    latest.attachedThreadIds.has(input.threadId) ||
+                    latest.loadedProviderThreadKeyByThread.has(input.threadId)
+                  )
+                    return current;
+                  const completedThreadTransfers = new Map(latest.completedThreadTransfers);
+                  completedThreadTransfers.set(input.threadId, {
+                    source: entry.runtime,
+                    bindings: record.bindings,
+                    providerThreadId: input.providerThreadId,
+                    replacementProviderSessionId: input.replacementProviderSessionId,
+                  });
+                  return new Map(current).set(sessionKey(input.providerSessionId), {
+                    ...latest,
+                    completedThreadTransfers,
+                  });
+                }),
+              );
+              for (const receipt of receipts) yield* physicalEvidence.invalidate(receipt.binding);
+              yield* retirements.complete(record);
+              if (input.revokeMcpCredential === true) yield* clearMcpSession(input.threadId);
+              yield* scheduleIdleReleaseInternal(input.providerSessionId, {
+                onlyIfRuntime: entry.runtime,
+              });
+              cleaned = true;
+            }).pipe(
+              cleanupPermit.withPermits(1),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeBindingError({
+                    driver: entry.runtime.driver,
+                    detail: "The captured writer retired, but its manager cleanup is incomplete.",
+                    cause,
+                  }),
+              ),
+            );
+            for (const binding of record.bindings)
+              recoveryRetirements.retain(binding, finishRetirement);
+            yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                const retire = entry.runtime.retireThreadForTransfer;
+                yield* Effect.gen(function* () {
+                  yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
+                    discard: true,
+                  });
+                  if (
+                    retire === undefined ||
+                    !complete ||
+                    record.bindings.length !== providerThreads.length
+                  )
+                    return yield* Effect.fail("The captured Codex writer cannot prove retirement.");
+                  for (const providerThread of providerThreads) {
+                    const expected = record.bindings.find(
+                      (binding) => binding.providerThreadId === providerThread.id,
+                    );
+                    if (expected === undefined)
+                      return yield* Effect.fail("The source binding was not captured.");
+                    const receipt = yield* retire({
+                      providerThread,
+                      allowProducerRetirement: record.sessionWide,
+                    });
+                    if (!RetirementLedger.receiptMatches(expected, receipt.binding))
+                      return yield* Effect.fail(
+                        "The writer retirement receipt does not match the captured source.",
+                      );
+                    producerExited ||= receipt.evidence === "producer_exited";
+                    receipts.push(receipt);
+                  }
+                  yield* Deferred.succeed(nativeRetired, undefined);
+                  for (const receipt of receipts) yield* recoveryRetirements.complete(receipt);
+                  yield* finishRetirement;
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Deferred.fail(
+                      record.completion,
+                      new RetirementLedger.WriterRetirementError({
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                    ),
+                  ),
+                  Effect.forkDetach({ startImmediately: true }),
+                );
+              }),
+            );
+          });
           const prior = retirements.find(input.providerSessionId, input.threadId);
           if (prior !== undefined) {
+            const polled = yield* Deferred.poll(prior.completion);
+            const priorFailed =
+              Option.isSome(polled) && Exit.isFailure(yield* Effect.exit(polled.value));
+            const liveEntry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            // Retry a failed transfer release while keeping the retirement fence continuously up.
+            if (
+              prior.kind === "transfer" &&
+              priorFailed &&
+              liveEntry?.runtime === prior.source &&
+              liveEntry.scope === prior.scope
+            ) {
+              const retried = yield* threadAttachment.withLock(
+                threadAttachmentKey(input),
+                Effect.sync(() => retirements.retry(prior)),
+              );
+              if (retried !== undefined) {
+                const stored = yield* projectionStore.getThreadRecords(
+                  input.threadId,
+                  ["providerThreads"],
+                  {
+                    providerThreadIds: retried.bindings.map((binding) => binding.providerThreadId),
+                  },
+                );
+                const retryThreads = retried.bindings.flatMap((binding) => {
+                  const match = stored.providerThreads.find(
+                    (candidate) => candidate.id === binding.providerThreadId,
+                  );
+                  return match === undefined ? [] : [match];
+                });
+                yield* startTransferRetirement({
+                  record: retried,
+                  entry: liveEntry,
+                  providerThreads: retryThreads,
+                  complete: retryThreads.length === retried.bindings.length,
+                  idleUnloadFibers: [],
+                });
+                if (options === undefined || input.handoffProviderThread !== undefined)
+                  yield* RetirementAdmission.awaitWriterRetirement(
+                    retried,
+                    UNLOAD_THREAD_TIMEOUT_MS,
+                  );
+                return true;
+              }
+              const latest = retirements.find(input.providerSessionId, input.threadId);
+              if (
+                latest !== undefined &&
+                (options === undefined || input.handoffProviderThread !== undefined)
+              )
+                yield* RetirementAdmission.awaitWriterRetirement(latest, UNLOAD_THREAD_TIMEOUT_MS);
+              return true;
+            }
             if (options === undefined)
               yield* RetirementAdmission.awaitWriterRetirement(prior, UNLOAD_THREAD_TIMEOUT_MS);
             return true;
@@ -7372,114 +7548,13 @@ export const layerWithOptions = (
             return true;
           }
           const { record, idleUnloadFibers } = captured;
-          const nativeRetired = Deferred.makeUnsafe<void>();
-          const receipts: Array<RuntimeRetirementReceipt> = [];
-          let producerExited = false;
-          let cleaned = false;
-          const cleanupPermit = Semaphore.makeUnsafe(1);
-          const finishRetirement = Effect.gen(function* () {
-            yield* Deferred.await(nativeRetired);
-            if (cleaned) return;
-            if (producerExited) {
-              yield* Deferred.await(entry.eventPumpSettled);
-              yield* releaseEntry({
-                providerSessionId: input.providerSessionId,
-                onlyIfRuntime: entry.runtime,
-                reason: "manual_shutdown",
-                detachedThreadId: input.threadId,
-              });
-            }
-            yield* threadAttachment.withLock(
-              threadAttachmentKey(input),
-              Ref.update(sessions, (current) => {
-                const latest = current.get(sessionKey(input.providerSessionId));
-                if (
-                  latest?.runtime !== entry.runtime ||
-                  latest.scope !== entry.scope ||
-                  latest.attachedThreadIds.has(input.threadId) ||
-                  latest.loadedProviderThreadKeyByThread.has(input.threadId)
-                )
-                  return current;
-                const completedThreadTransfers = new Map(latest.completedThreadTransfers);
-                completedThreadTransfers.set(input.threadId, {
-                  source: entry.runtime,
-                  bindings: record.bindings,
-                  providerThreadId: input.providerThreadId,
-                  replacementProviderSessionId: input.replacementProviderSessionId,
-                });
-                return new Map(current).set(sessionKey(input.providerSessionId), {
-                  ...latest,
-                  completedThreadTransfers,
-                });
-              }),
-            );
-            for (const receipt of receipts) yield* physicalEvidence.invalidate(receipt.binding);
-            yield* retirements.complete(record);
-            if (input.revokeMcpCredential === true) yield* clearMcpSession(input.threadId);
-            yield* scheduleIdleReleaseInternal(input.providerSessionId, {
-              onlyIfRuntime: entry.runtime,
-            });
-            cleaned = true;
-          }).pipe(
-            cleanupPermit.withPermits(1),
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeBindingError({
-                  driver: entry.runtime.driver,
-                  detail: "The captured writer retired, but its manager cleanup is incomplete.",
-                  cause,
-                }),
-            ),
-          );
-          for (const binding of record.bindings)
-            recoveryRetirements.retain(binding, finishRetirement);
-          yield* Effect.uninterruptible(
-            Effect.gen(function* () {
-              const retire = entry.runtime.retireThreadForTransfer;
-              yield* Effect.gen(function* () {
-                yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
-                  discard: true,
-                });
-                if (
-                  retire === undefined ||
-                  !complete ||
-                  record.bindings.length !== providerThreads.length
-                )
-                  return yield* Effect.fail("The captured Codex writer cannot prove retirement.");
-                for (const providerThread of providerThreads) {
-                  const expected = record.bindings.find(
-                    (binding) => binding.providerThreadId === providerThread.id,
-                  );
-                  if (expected === undefined)
-                    return yield* Effect.fail("The source binding was not captured.");
-                  const receipt = yield* retire({
-                    providerThread,
-                    allowProducerRetirement: record.sessionWide,
-                  });
-                  if (!RetirementLedger.receiptMatches(expected, receipt.binding))
-                    return yield* Effect.fail(
-                      "The writer retirement receipt does not match the captured source.",
-                    );
-                  producerExited ||= receipt.evidence === "producer_exited";
-                  receipts.push(receipt);
-                }
-                yield* Deferred.succeed(nativeRetired, undefined);
-                for (const receipt of receipts) yield* recoveryRetirements.complete(receipt);
-                yield* finishRetirement;
-              }).pipe(
-                Effect.catchCause((cause) =>
-                  Deferred.fail(
-                    record.completion,
-                    new RetirementLedger.WriterRetirementError({
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
-                  ),
-                ),
-                Effect.forkDetach({ startImmediately: true }),
-              );
-            }),
-          );
+          yield* startTransferRetirement({
+            record,
+            entry,
+            providerThreads,
+            complete,
+            idleUnloadFibers,
+          });
           if (options === undefined)
             yield* RetirementAdmission.awaitWriterRetirement(record, UNLOAD_THREAD_TIMEOUT_MS);
           return true;
@@ -8641,6 +8716,28 @@ export const layerWithOptions = (
             if (input.requireWriterRetirement === true) {
               yield* detachForTransfer(input);
               return;
+            }
+            if (
+              (input.retireOnAccountTransfer === true ||
+                input.handoffProviderThread !== undefined) &&
+              currentEntry !== undefined
+            ) {
+              const priorTransfer = retirements.find(
+                input.providerSessionId,
+                input.threadId,
+                "transfer",
+              );
+              if (
+                priorTransfer !== undefined &&
+                priorTransfer.source === currentEntry.runtime &&
+                priorTransfer.scope === currentEntry.scope
+              ) {
+                const polled = yield* Deferred.poll(priorTransfer.completion);
+                if (Option.isSome(polled) && Exit.isFailure(yield* Effect.exit(polled.value))) {
+                  yield* detachForTransfer(input);
+                  return;
+                }
+              }
             }
             if (currentEntry !== undefined) {
               const projection = yield* projectionStore

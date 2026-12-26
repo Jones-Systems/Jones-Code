@@ -184,7 +184,7 @@ import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
+import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -1149,85 +1149,6 @@ export const layer: Layer.Layer<
         return "settled" as const;
       },
     );
-
-    /** Joined steers stay queued until the provider takes the prompt, so a failed start loses none. */
-    const settleJoinedSteers = Effect.fn("ProviderTurnStartService.settleJoinedSteers")(function* (
-      run: OrchestrationV2Run,
-      steers: Effect.Success<ReturnType<typeof joinWaitingSteers>>["steers"],
-    ) {
-      const { threadId, providerInstanceId } = run;
-      const { runs, attempts, nodes, messages } = yield* projectionStore.getThreadRecords(
-        threadId,
-        ["runs", "attempts", "nodes", "messages"],
-        {
-          runStatuses: ["queued"],
-          attemptIds: steers.flatMap(({ queued }) => queued.activeAttemptId ?? []),
-          nodeIds: steers.flatMap(({ queued }) => queued.rootNodeId ?? []),
-          messageIds: steers.map(({ message }) => message.id),
-        },
-      );
-      const now = yield* DateTime.now;
-      const settled = { status: "cancelled" as const, completedAt: now };
-      const events: Array<OrchestrationV2DomainEvent> = [];
-      for (const steer of steers) {
-        const queued = runs.find(
-          (candidate) =>
-            candidate.id === steer.queued.id && candidate.steerWhenReadyRunId === run.id,
-        );
-        const attempt = attempts.find((candidate) => candidate.id === queued?.activeAttemptId);
-        const node = nodes.find((candidate) => candidate.id === queued?.rootNodeId);
-        // One edited while the prompt was in flight stays queued and is steered in as edited.
-        const message = messages.find(
-          (candidate) =>
-            candidate.id === steer.message.id &&
-            DateTime.Equivalence(candidate.updatedAt, steer.message.updatedAt),
-        );
-        if (!queued || !attempt || !node || !message) continue;
-        const delivered = {
-          ...Struct.omit(message, ["followsThreadSelection"]),
-          runId: run.id,
-          nodeId: run.rootNodeId,
-          updatedAt: now,
-        };
-        const item: OrchestrationV2TurnItem = {
-          ...Struct.omit(delivered, ["role", "streaming", "createdAt"]),
-          id: idAllocator.derive.userTurnItem({ messageId: message.id }),
-          providerThreadId: run.providerThreadId,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          // The write places it after the run's other items.
-          ordinal: 0,
-          status: "completed",
-          title: null,
-          startedAt: now,
-          completedAt: now,
-          type: "user_message",
-          messageId: message.id,
-          inputIntent: "promoted_queued_to_steer",
-        };
-        const cancelled = {
-          ...Struct.omit(queued, ["steerWhenReadyRunId"]),
-          ...settled,
-          queuePosition: null,
-        };
-        for (const update of [
-          { type: "run.updated", runId: queued.id, payload: cancelled },
-          { type: "run-attempt.updated", runId: queued.id, payload: { ...attempt, ...settled } },
-          { type: "node.updated", runId: queued.id, payload: { ...node, ...settled } },
-          { type: "message.updated", runId: run.id, payload: delivered },
-          { type: "turn-item.updated", runId: run.id, payload: item },
-        ] as const)
-          events.push({
-            ...update,
-            id: yield* idAllocator.allocate.event({ threadId }),
-            threadId,
-            providerInstanceId,
-            occurredAt: now,
-          });
-      }
-      if (events.length > 0) yield* eventSink.write({ events });
-    });
 
     /**
      * Moves the provider thread onto a compaction prepared while it worked. A compaction run then
@@ -5880,11 +5801,9 @@ export const layer: Layer.Layer<
               driver: session.driver,
               providerThreadId: runningProviderThread.id,
             });
-          // A resume has no text of its own; any other start may have steers joined to it.
-          const ownText = turnInput.resume ? userText : turnInput.message.text;
           const requestText = resumeWithContext
             ? `Continue where you left off.${outputSuffix}`
-            : ownText;
+            : userText;
           const startInput = continuationPrompt(turnInput, {
             sameNativeThread,
             noteContinuation: noteContinuation || missedAttachments.length > 0,
@@ -6207,26 +6126,10 @@ export const layer: Layer.Layer<
             capturedAdmission.nativeCreationGuard,
           )
         : admittedSession;
-      // Read last, so a steer edited or cancelled during startup is not sent as it was.
-      const alone = { steers: [], promptText: userText, attachments: promptAttachments };
-      const prompt =
-        attempt.reason === "initial" &&
-        !manualResume &&
-        run.outputSchema === undefined &&
-        run.restartContinuationOfRunId === undefined
-          ? yield* joinWaitingSteers({
-              run,
-              providerMessage,
-              promptText: userText,
-              attachments: promptAttachments,
-              session,
-              ingressProvenance: Option.getOrUndefined(ingressProvenance),
-            }).pipe(
-              Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
-              // The run is already running; left queued, they are steered in once its turn starts.
-              Effect.orElseSucceed(() => alone),
-            )
-          : alone;
+      // Jones: send only this run's prompt at start instead of joining waiting steers.
+      // Deferred steers remain queued and are promoted from current queue state once the
+      // provider turn is live, preventing double-delivery on terminal-first snapshots,
+      // stale delivery of messages cancelled/edited during startup, and bypassing holds.
       const launch = runExecution.startRootRun({
         goalContinuityContext: dispatchContinuity,
         checkContinuity: () =>
@@ -6308,13 +6211,10 @@ export const layer: Layer.Layer<
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
-        ...(prompt.steers.length === 0
-          ? {}
-          : { onPromptAccepted: settleJoinedSteers(run, prompt.steers) }),
         message: {
           messageId: message.id,
-          text: prompt.promptText,
-          attachments: prompt.attachments,
+          text: userText,
+          attachments: promptAttachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,
           creationSource: message.creationSource,
@@ -6808,9 +6708,34 @@ export const layer: Layer.Layer<
           const providerThread =
             unreleasedProviderThread === undefined
               ? undefined
-              : projection.providerThreads.find(
+              : (projection.providerThreads.find(
                   (candidate) => candidate.id === unreleasedProviderThread.id,
-                );
+                ) ??
+                (yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
+                  providerThreadIds: [unreleasedProviderThread.id],
+                })).providerThreads.find(
+                  (candidate) => candidate.id === unreleasedProviderThread.id,
+                ));
+          const restoreActiveProviderThread =
+            unreleasedProviderThread !== undefined &&
+            providerThread !== undefined &&
+            projection.thread.activeProviderThreadId !== unreleasedProviderThread.id
+              ? [
+                  {
+                    id: yield* idAllocator.allocate.event({ threadId }),
+                    type: "thread.metadata-updated" as const,
+                    threadId,
+                    runId,
+                    providerInstanceId: unreleasedProviderThread.providerInstanceId,
+                    occurredAt: now,
+                    payload: {
+                      ...projection.thread,
+                      activeProviderThreadId: unreleasedProviderThread.id,
+                      updatedAt: now,
+                    },
+                  } satisfies OrchestrationV2DomainEvent,
+                ]
+              : undefined;
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -6829,6 +6754,9 @@ export const layer: Layer.Layer<
                     updatedAt: now,
                   },
                 }),
+            ...(restoreActiveProviderThread === undefined
+              ? {}
+              : { additionalEvents: restoreActiveProviderThread }),
             providerInstanceId: run.providerInstanceId,
             itemProviderThreadId: run.providerThreadId,
             item: {

@@ -272,13 +272,29 @@ export const replayServer = (
       external: options?.external ?? false,
       environment: {},
     };
+    // Preserve connection identity for the same physical server incarnation (matching production
+    // OpenCode2Server.withConnection), minting a new object only when a managed server exits.
+    const staticConnection =
+      options?.external === true || options?.processExit !== undefined
+        ? {
+            ...connection,
+            ...(options?.external ? {} : { processExit: options.processExit! }),
+          }
+        : undefined;
+    let cached:
+      | {
+          readonly exits: number;
+          readonly connection: typeof connection & { readonly processExit?: Effect.Effect<void> };
+        }
+      | undefined;
     const lend = () => {
+      if (staticConnection !== undefined) return staticConnection;
       const exits = controller.exits;
+      if (cached !== undefined && cached.exits === exits) return cached.connection;
       const exited = Effect.suspend(() => (controller.exits > exits ? Effect.void : Effect.never));
-      return {
-        ...connection,
-        ...(options?.external ? {} : { processExit: options?.processExit ?? exited }),
-      };
+      const next = { ...connection, processExit: exited };
+      cached = { exits, connection: next };
+      return next;
     };
     const borrowers = options?.borrowers;
     return OpenCode2Server.OpenCode2Server.of({

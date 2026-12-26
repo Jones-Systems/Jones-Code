@@ -17946,20 +17946,113 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     disposes: "wake" | "cohort" = "wake",
     planning?: QueuedAction.Planning,
   ) {
-    const {
-      thread: currentThread,
-      runs: [queuedRun],
-      messages,
-    } = yield* loadQueuedActionProjection(
+    const dedupeById = <A extends { readonly id: string }>(rows: ReadonlyArray<A>) =>
+      Array.from(new Map(rows.map((row) => [row.id, row] as const)).values());
+    const projection = yield* withQueuedActionPlanning(
       command,
-      ["runs", "messages"],
-      {
-        runIds: [command.runId],
-        messageRunIds: [command.runId],
-        messageRoles: ["user"],
-      },
+      Effect.gen(function* () {
+        const base = yield* loadProjectionForCommand(command, ["runs", "messages"], {
+          runIds: [command.runId],
+          messageRunIds: [command.runId],
+          messageRoles: ["user"],
+        });
+        const queuedRun = base.runs[0];
+        if (queuedRun === undefined || queuedRun.status !== "queued") {
+          return {
+            thread: base.thread,
+            runs: base.runs,
+            messages: base.messages,
+            nodes: [] as ReadonlyArray<OrchestrationV2ExecutionNode>,
+            attempts: [] as ReadonlyArray<OrchestrationV2RunAttempt>,
+            subagents: [] as ReadonlyArray<OrchestrationV2Subagent>,
+            replacement: undefined as OrchestrationV2ConversationMessage | undefined,
+          };
+        }
+        const queuedMessage = base.messages.find(
+          (candidate) => candidate.id === queuedRun.userMessageId,
+        );
+        const ownership = queuedMessage?.delegatedCompletion;
+        const parentRunIds = ownership === undefined ? [] : [ownership.parentRunId];
+        const details = yield* loadProjectionForCommand(
+          command,
+          ["runs", "nodes", "attempts", "subagents"],
+          {
+            nodeIds: queuedRun.rootNodeId === null ? [] : [queuedRun.rootNodeId],
+            attemptIds: queuedRun.activeAttemptId === null ? [] : [queuedRun.activeAttemptId],
+            runIds: parentRunIds,
+            subagentRunIds: parentRunIds,
+          },
+        );
+        const current =
+          ownership === undefined
+            ? undefined
+            : details.runs.find((run) => run.id === ownership.parentRunId)?.delegatedCompletion
+                ?.delivery;
+        // A superseded wake can dispose the last outstanding claims. Load its parent's exact
+        // replacement message, run, root node, and attempt inside the same planning snapshot so
+        // cohort disposal cancels it and commit-time QueuedActionBasis validates both runs.
+        // Settlement already cancels each queued wake itself.
+        const replacementMessage =
+          ownership !== undefined &&
+          disposes === "wake" &&
+          current != null &&
+          current.generation > ownership.generation &&
+          current.messageId !== queuedRun.userMessageId
+            ? (yield* loadProjectionForCommand(command, ["messages"], {
+                messageRoles: ["user"],
+                messageIds: [current.messageId],
+              })).messages[0]
+            : undefined;
+        const validReplacementMessage =
+          replacementMessage !== undefined &&
+          replacementMessage.delegatedCompletion?.parentRunId === ownership?.parentRunId &&
+          replacementMessage.delegatedCompletion?.generation === current?.generation &&
+          replacementMessage.runId !== null &&
+          replacementMessage.runId !== queuedRun.id
+            ? replacementMessage
+            : undefined;
+        const replacementRun =
+          validReplacementMessage === undefined
+            ? undefined
+            : (yield* loadProjectionForCommand(command, ["runs"], {
+                runIds: [validReplacementMessage.runId!],
+              })).runs.find(
+                (run) =>
+                  run.id === validReplacementMessage.runId &&
+                  run.userMessageId === validReplacementMessage.id &&
+                  run.status === "queued",
+              );
+        const replacementDetails =
+          replacementRun === undefined
+            ? undefined
+            : yield* loadProjectionForCommand(command, ["nodes", "attempts"], {
+                nodeIds: replacementRun.rootNodeId === null ? [] : [replacementRun.rootNodeId],
+                attemptIds:
+                  replacementRun.activeAttemptId === null ? [] : [replacementRun.activeAttemptId],
+              });
+        return {
+          thread: base.thread,
+          runs: dedupeById([
+            ...base.runs,
+            ...details.runs,
+            ...(replacementRun === undefined ? [] : [replacementRun]),
+          ]),
+          messages: dedupeById([
+            ...base.messages,
+            ...(replacementRun === undefined || validReplacementMessage === undefined
+              ? []
+              : [validReplacementMessage]),
+          ]),
+          nodes: dedupeById([...details.nodes, ...(replacementDetails?.nodes ?? [])]),
+          attempts: dedupeById([...details.attempts, ...(replacementDetails?.attempts ?? [])]),
+          subagents: details.subagents,
+          replacement: replacementRun === undefined ? undefined : validReplacementMessage,
+        };
+      }),
       planning,
     );
+    const currentThread = projection.thread;
+    const queuedRun = projection.runs.find((candidate) => candidate.id === command.runId);
     if (queuedRun === undefined || queuedRun.status !== "queued") {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -17967,48 +18060,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Run ${command.runId} is not queued.`,
       });
     }
-    const queuedMessage = messages.find((candidate) => candidate.id === queuedRun.userMessageId);
-    const parentRunIds =
-      queuedMessage?.delegatedCompletion === undefined
-        ? []
-        : [queuedMessage.delegatedCompletion.parentRunId];
-    const projection = yield* loadProjectionForCommand(
-      command,
-      ["runs", "nodes", "attempts", "subagents"],
-      {
-        nodeIds: queuedRun.rootNodeId === null ? [] : [queuedRun.rootNodeId],
-        attemptIds: queuedRun.activeAttemptId === null ? [] : [queuedRun.activeAttemptId],
-        runIds: parentRunIds,
-        subagentRunIds: parentRunIds,
-      },
+    const queuedMessage = projection.messages.find(
+      (candidate) => candidate.id === queuedRun.userMessageId,
     );
     const now = yield* DateTime.now;
     const ownership = queuedMessage?.delegatedCompletion;
     if (ownership !== undefined) {
-      const current = projection.runs.find((run) => run.id === ownership.parentRunId)
-        ?.delegatedCompletion?.delivery;
-      // A superseded wake can dispose the last outstanding claims. Read its parent's
-      // exact replacement so cohort disposal can cancel that run alongside the named one.
-      // Settlement already cancels each queued wake itself.
-      const replacement =
-        disposes === "wake" &&
-        current != null &&
-        current.generation > ownership.generation &&
-        current.messageId !== queuedRun.userMessageId
-          ? (yield* loadProjectionForCommand(command, ["messages"], {
-              messageRoles: ["user"],
-              messageIds: [current.messageId],
-            })).messages[0]
-          : undefined;
-      const cancelsReplacement =
-        replacement?.delegatedCompletion?.parentRunId === ownership.parentRunId &&
-        replacement.delegatedCompletion.generation === current?.generation &&
-        projection.runs.some(
-          (run) =>
-            run.id === replacement.runId &&
-            run.userMessageId === replacement.id &&
-            run.status === "queued",
-        );
+      const replacement = projection.replacement;
+      const cancelsReplacement = replacement !== undefined;
       yield* disposeDelegatedCompletionCohort({
         command,
         events,
@@ -21973,6 +22032,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const protectsExecution = outsideScope.some(({ run_id }) => run_id === target?.id);
     const runsOutsideStop =
       outsideScope.length === 0 ? undefined : new Set(outsideScope.map(({ run_id }) => run_id));
+    const endStaleNativeSubagents = Effect.fn("Orchestrator.endStaleNativeSubagents")(function* (
+      now: DateTime.Utc,
+    ) {
+      // Record and item are written together, so an active record without a live item lost its end.
+      const staleNative = projection.subagents.filter(
+        (subagent) =>
+          subagent.origin === "provider_native" &&
+          subagent.runId !== null &&
+          isOrchestrationV2WorkActive(subagent.status) &&
+          !projection.turnItems.some(
+            (item) => item.type === "subagent" && item.subagentId === subagent.id,
+          ),
+      );
+      if (staleNative.length === 0) return;
+      const { nodes } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["nodes"], {
+          nodeIds: staleNative.map((subagent) => subagent.id),
+        })
+        .pipe(mapDispatchError(command));
+      const threadProjection = {
+        nodes,
+        subagents: projection.subagents,
+        turnItems: projection.turnItems,
+      };
+      yield* endNativeSubagentTrees({
+        command,
+        events,
+        dying: staleNative.map((subagent) => ({
+          projection: threadProjection,
+          subagent: nativeSubagentRef(subagent),
+        })),
+        childThreadIds: new Set(),
+        now,
+      });
+    });
     if (target !== undefined && !protectsExecution) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
@@ -21998,8 +22092,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        if (runsOutsideStop === undefined)
+        if (runsOutsideStop === undefined) {
+          if (!hasLiveRun({ runs: [target] })) {
+            yield* endStaleNativeSubagents(yield* DateTime.now);
+          }
           yield* cancelIdleOrphansBestEffort(command, events, projection);
+        }
         yield* stopRetainedPredecessor;
         yield* stopDelegatedTasks;
         return interrupted.value;
@@ -22045,37 +22143,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(ended ? { cleanup: true as const } : {}),
       });
     }
-    // Record and item are written together, so an active record without a live item lost its end.
-    const staleNative = (target === undefined ? projection.subagents : []).filter(
-      (subagent) =>
-        subagent.origin === "provider_native" &&
-        subagent.runId !== null &&
-        isOrchestrationV2WorkActive(subagent.status) &&
-        !projection.turnItems.some(
-          (item) => item.type === "subagent" && item.subagentId === subagent.id,
-        ),
-    );
-    if (staleNative.length > 0) {
-      const { nodes } = yield* projectionStore
-        .getThreadRecords(command.threadId, ["nodes"], {
-          nodeIds: staleNative.map((subagent) => subagent.id),
-        })
-        .pipe(mapDispatchError(command));
-      const threadProjection = {
-        nodes,
-        subagents: projection.subagents,
-        turnItems: projection.turnItems,
-      };
-      yield* endNativeSubagentTrees({
-        command,
-        events,
-        dying: staleNative.map((subagent) => ({
-          projection: threadProjection,
-          subagent: nativeSubagentRef(subagent),
-        })),
-        childThreadIds: new Set(),
-        now,
-      });
+    if (target === undefined) {
+      yield* endStaleNativeSubagents(now);
     }
     yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
     yield* cancelIdleOrphansBestEffort(command, events, projection);
@@ -27772,7 +27841,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             if (run === undefined) return;
             const pending = projection.runs
               .filter(
-                (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
+                (queued) =>
+                  queued.status === "queued" &&
+                  queued.queueHeld !== true &&
+                  queued.steerWhenReadyRunId === run.id,
               )
               .toSorted(
                 (left, right) =>

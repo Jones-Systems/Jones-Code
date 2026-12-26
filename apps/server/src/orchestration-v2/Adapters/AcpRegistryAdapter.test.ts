@@ -1478,8 +1478,8 @@ describe("AcpRegistryAdapter", () => {
           }),
         },
       });
-      const planMode = "T3 Code interaction mode: Plan";
-      const defaultMode = "T3 Code interaction mode: Default";
+      const planMode = "Jones Code interaction mode: Plan";
+      const defaultMode = "Jones Code interaction mode: Default";
       yield* reg.thread.turn("one");
       yield* reg.thread.turn("two", { runtimePolicy: { interactionMode: "plan" } });
       assert.include(prompts[0], defaultMode);

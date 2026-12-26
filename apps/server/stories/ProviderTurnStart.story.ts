@@ -363,8 +363,13 @@ describe("Regressions: Provider turn startup", () => {
     "[#64835] an import with $carriesOver to carry over, whose load fails, moves to a fresh session: $recovers",
     ({ recovers }) => {
       const thread = Thread.ref("imported-session");
+      // Jones: an inconclusive resume failure holds the binding (643ca57cac), so a failed
+      // load must carry its matching session and unapplied source id to retry or fall back;
+      // and an established Codex conversation is never replaced by a summary (f53a51d193), so
+      // fallback is checked on a driver that permits summary replacement.
+      const driver = ProviderDriverKind.make(recovers ? "claudeAgent" : "codex");
       const ref = {
-        driver: ProviderDriverKind.make("codex"),
+        driver,
         nativeId: "original",
         strength: "strong",
       } as const;
@@ -372,17 +377,20 @@ describe("Regressions: Provider turn startup", () => {
         Story.call(Provider.resumeThread, { threadId: thread, nativeThreadId: ref.nativeId }),
         Story.fail(
           Provider.resumeThread,
-          ({ driver, providerThreadId }) =>
+          ({ driver: callDriver, providerThreadId, providerSessionId, nativeThreadId }) =>
             new ProviderAdapter.ProviderAdapterResumeThreadError({
-              driver,
+              driver: callDriver,
               providerThreadId,
-              providerSessionId: ProviderSessionId.make("import"),
+              providerSessionId: providerSessionId ?? ProviderSessionId.make("import"),
+              ...(nativeThreadId === undefined ? {} : { unappliedSourceNativeId: nativeThreadId }),
             }),
         ),
       ];
       return Story.make({
         name: "imported-session",
-        providers: { codex: { scriptResumeThread: true } },
+        providers: recovers
+          ? { claude: { driver: "claudeAgent", scriptResumeThread: true } }
+          : { codex: { scriptResumeThread: true } },
       })(
         Story.when(Thread.create(thread, { importedNativeThread: { ref } })),
         ...(recovers

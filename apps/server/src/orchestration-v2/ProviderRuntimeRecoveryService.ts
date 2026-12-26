@@ -891,7 +891,15 @@ export const make = Effect.gen(function* () {
           runs.push(run);
           continue;
         }
-        if (run.queueHeld === true && retryableRuns.length === 0) continue;
+        if (
+          run.queueHeld === true &&
+          run.steerWhenReadyRunId === undefined &&
+          retryableRuns.length === 0
+        )
+          continue;
+        // Holding across a restart clears any pre-restart deferred-steer binding so the
+        // held message cannot be auto-promoted before the user releases it.
+        const { steerWhenReadyRunId: _steerWhenReady, ...heldRun } = run;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -900,7 +908,7 @@ export const make = Effect.gen(function* () {
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
           payload: {
-            ...run,
+            ...heldRun,
             status: "queued",
             queueHeld: true,
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
