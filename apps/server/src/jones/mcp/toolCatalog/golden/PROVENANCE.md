@@ -80,6 +80,10 @@ On 2026-12-25 EST, write mode on `work/slot-pool-safety`, after it merged
 together name the one leaf that `releaseQuarantined` frees, and the descriptions
 of `targetN` and `ceilingC` say exactly what they limit. No other tool changed.
 
+On 2026-12-25 EST, write mode on `work/browser-handoff-broker-cli` based on
+`main` at `42c5cfee38` added `preview_select_tab` and extended the inputs of
+`preview_snapshot` and `preview_wait_for` for diagnostics and handoff checks.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that

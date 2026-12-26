@@ -1,4 +1,4 @@
-{"schema":"jones.mcp-tool-catalog/v1","tools":194}
+{"schema":"jones.mcp-tool-catalog/v1","tools":195}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"5f0725c46f593f8c8fc50dbb28bfabf0231b5ecb68f69d0db7fef822228c2942","name":"ci_logs"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"df18b72b0e0dfb941d424e78373238c3ce192048ae74606ef229fa630d1f5f3e","name":"ci_rerun"}
 {"enabledWhen":"always","inputSchemaSha256":"7795e9d1c416ca5efe56e9cc77e3c482fc8de55fbb6e70686663759c6a4d8715","name":"comment_on_issue"}
@@ -45,10 +45,11 @@
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9192dd83638450d76ec3edfac6ff0fb29de713499fc2fb3b30f45b003be4213e","name":"preview_recording_stop"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"88df90787bac088dd9461463c0ec140844e8a57790dd12d430fa931b3cce3ed2","name":"preview_resize"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"0a0eda7fb9f68d62cff415185e80480528a05c9bbc0c83b70db1b432b4bc1ede","name":"preview_save_download"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"76d0b5eab762ba05cab0413902178578b5c01134428198c26ba43a419f71d853","name":"preview_select_tab"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"31c100bbfecf30fa8312fddfa218f01047424120c798ab2ffd84274a7806dc0b","name":"preview_set_appearance"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"eb0fbe2dfb006c578428139d473a669acff1fd07f20a32ca6c926d5592d92e7a","name":"preview_snapshot"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"48b6361b14fcfb5e26ab71f72dac363cc6fa63881250bfa3afe70839a38cf3c9","name":"preview_snapshot"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9192dd83638450d76ec3edfac6ff0fb29de713499fc2fb3b30f45b003be4213e","name":"preview_status"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"be2d994ce6cb98c66516c486975daf37eb57eb82db34bd42b3474c40f0f1e6f4","name":"preview_wait_for"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"bd0665e4a4aa77a9642c56ea65e8388aed4608cff0e7930e47fc6f54f78fcf2b","name":"preview_wait_for"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"efa39cf4f9194369afa21e2f856fe7183acdcdef3b8cb229b6f77130eafc9bd5","name":"pull_request_create"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"f9aa5b190e3e0e423a84b336c4e76f5859734f5521b102075748fef975f7d365","name":"pull_request_list"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"b63806a10aba47bb977e2ed82efcdd31936152c662de80f7b34ed204b58147aa","name":"pull_request_merge"}

@@ -1,4 +1,9 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  EnvironmentPreviewOpenRequest,
+  EnvironmentPreviewOpenResult,
+} from "@t3tools/contracts/environmentHttp";
+import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
+import type { PreviewCliStatusResult } from "@t3tools/contracts/jones/browserHandoff";
 import type { PreviewError } from "@t3tools/contracts/preview";
 import { type BrowserLinkTarget, DEFAULT_BROWSER_LINK_TARGET } from "@t3tools/contracts/settings";
 import {
@@ -19,14 +24,17 @@ export class ThreadBrowser extends Context.Service<
   {
     /**
      * Opens `url` in a new, shown tab of the thread's browser, as the user opening it would, and
-     * returns `"app"`. A desktop app's server follows its "Open links in" setting instead, so it
+     * returns the receipt when the browser runtime is present. A desktop app's server follows its "Open links in" setting, so it
      * can return `"system"` with no tab, and the caller opens the page on the host. The thread
      * need not be stored yet: drafts have terminals too.
      */
-    readonly open: (input: {
-      readonly threadId: ThreadId;
-      readonly url: string;
-    }) => Effect.Effect<BrowserLinkTarget, PreviewError>;
+    readonly open: (
+      input: EnvironmentPreviewOpenRequest,
+    ) => Effect.Effect<
+      BrowserLinkTarget | EnvironmentPreviewOpenResult,
+      PreviewError | ServerBrowserOperationError
+    >;
+    readonly status?: (threadId?: string) => PreviewCliStatusResult | undefined;
   }
 >()("t3/preview/ThreadBrowser") {}
 
@@ -49,17 +57,20 @@ const make = Effect.gen(function* () {
   const open: ThreadBrowser["Service"]["open"] = Effect.fn("ThreadBrowser.open")(function* (input) {
     const target = yield* linkTarget;
     if (target === "system") return target;
+    const runtime = previews.runtime?.();
+    if (runtime) return yield* runtime.open(input);
     // A server tab with no automation owner: every client can show it, and no agent holds it.
     yield* previews.open({
       threadId: input.threadId,
       url: input.url,
+      ...(input.profileId ? { profileId: input.profileId } : {}),
       runtime: "server",
       reveal: true,
     });
     return target;
   });
 
-  return ThreadBrowser.of({ open });
+  return ThreadBrowser.of({ open, status: (threadId) => previews.runtime?.()?.status(threadId) });
 });
 
 export const layer = Layer.effect(ThreadBrowser, make);

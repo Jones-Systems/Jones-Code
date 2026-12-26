@@ -8512,6 +8512,19 @@
       ]
     },
     {
+      "id": "jones-browser-handoff-resilience",
+      "tests": [
+        "apps/server/src/cli/browser.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/cli/browser.test.ts apps/server/src/preview/ServerBrowser.test.ts",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/contracts typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-preview-tab-handoff",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
