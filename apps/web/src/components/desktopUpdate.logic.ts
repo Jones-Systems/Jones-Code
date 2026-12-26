@@ -20,6 +20,7 @@ import {
 } from "../jones/updates/localDesktopUpdate";
 
 export type DesktopUpdateButtonAction = "download" | "install" | "none";
+export { getJonesDesktopDownloadMessage };
 
 const DEFAULT_DESKTOP_RELEASE_REPOSITORY = "pingdotgg/t3code";
 const GITHUB_REPOSITORY_SEGMENT = /^[A-Za-z0-9._-]+$/u;

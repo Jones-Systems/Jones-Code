@@ -356,8 +356,23 @@ describe("exact-source action", () => {
     expect(container.querySelector("button")?.getAttribute("aria-disabled")).toBe("true");
     await click("Downloading…");
     expect(world.requests).toHaveLength(1);
-    await world.set(hostState({ phase: "downloading", revision: 2, message: "Downloading build" }));
+    const downloading = hostState({
+      phase: "downloading",
+      revision: 2,
+      message: "Downloading build",
+      capability: { ...hostState().capability, downloadProgress: 1 },
+      downloadProgress: {
+        receivedBytes: 512,
+        totalBytes: 1024,
+        bytesPerSecond: 256,
+        stalled: false,
+      },
+    });
+    await world.set(downloading);
+    expect(container.textContent).not.toContain("512 B");
+    await world.set({ ...downloading, provenance: build(target) });
     expect(buttons()).toEqual(["Downloading…"]);
+    expect(container.textContent).toContain("512 B of 1.0 KB, 256 B/s");
     await act(async () => {
       await world.set(stagedTarget(3));
       finish(AsyncResult.success(stagedTarget(3)));
