@@ -5,7 +5,10 @@
     "apps/server/src/jones/device/simulatorBootQueue.raw.cjs",
     "apps/server/src/jones/device/simulatorBootQueue.ts"
   ],
-  "hookPaths": ["apps/web/src/components/device/DevicePanel.tsx"],
+  "hookPaths": [
+    "apps/web/src/components/device/DevicePanel.tsx",
+    "apps/web/src/components/device/DevicePanel.browser.test.tsx"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
