@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { withControlledSettings } from "../settingsHealth/ControlledWatch.testkit.ts";
 import {
   type AwaitedWatch,
   type FreshRead,
@@ -468,6 +469,7 @@ const superviseScripted = <E>(
         follow: Effect.void,
         awaited: Effect.succeed([]),
         wasRead: () => false,
+        setSweepIssue: () => Effect.void,
         ...loops,
         sweep: Effect.suspend(() => {
           sweeps++;
@@ -570,6 +572,92 @@ describe("superviseWatches", () => {
           assert.isAtMost(replaced(logs).length, 8);
         }),
     ),
+  );
+
+  it.effect("reports an environment outage with no waiting threads and clears it on recovery", () =>
+    Effect.suspend(() => {
+      let healthy = false;
+      const issues: Array<{ readonly kind: string; readonly message: string } | null> = [];
+      const loops = {
+        sweep: Effect.sync(() => healthy),
+        setSweepIssue: (issue: (typeof issues)[number]) =>
+          Effect.sync(() => {
+            // The config issue publisher emits only changes in its current issue.
+            if (issue !== (issues.at(-1) ?? null)) issues.push(issue);
+          }),
+      };
+      return withLoops(loops, ({ gaveUp, logs }) =>
+        Effect.gen(function* () {
+          yield* pass(22);
+          assert.isEmpty(issues);
+          yield* pass(10);
+          assert.lengthOf(replaced(logs), 3);
+          assert.isEmpty(gaveUp);
+          assert.lengthOf(issues, 1);
+          const outage = issues[0];
+          assert.strictEqual(outage?.kind, "pull-request-watch.unavailable");
+          yield* pass(40);
+          assert.deepEqual(issues, [outage]);
+
+          healthy = true;
+          yield* pass(5);
+          assert.deepEqual(issues, [outage, null]);
+
+          healthy = false;
+          yield* pass(32);
+          assert.deepEqual(issues, [outage, null, outage]);
+          assert.isEmpty(gaveUp);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "keeps sweeping and escalates failed repair while the settings write lock is held",
+    () =>
+      withControlledSettings(({ service }) =>
+        Effect.gen(function* () {
+          const locked = yield* Deferred.make<void>();
+          yield* service
+            .withSettingsSnapshot(() =>
+              Deferred.succeed(locked, undefined).pipe(Effect.andThen(Effect.never)),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(locked);
+
+          let healthy = true;
+          let follows = 0;
+          yield* withLoops(
+            {
+              sweep: Effect.sync(() => healthy),
+              follow: Effect.sync(() => {
+                follows++;
+              }),
+              awaited: Effect.succeed([awaitedWatch()]),
+              setSweepIssue: service.setPullRequestWatchIssue!,
+            },
+            ({ gaveUp, logs }) =>
+              Effect.gen(function* () {
+                yield* pass(5);
+                assert.isAtLeast(follows, 2, "successive sweeps with the warning already clear");
+                assert.deepEqual(yield* service.issues!, []);
+
+                healthy = false;
+                yield* pass(32);
+                assert.lengthOf(gaveUp, 1);
+                assert.lengthOf(replaced(logs), 3);
+                assert.deepEqual(
+                  (yield* service.issues!).map(({ kind }) => kind),
+                  ["pull-request-watch.unavailable"],
+                );
+
+                healthy = true;
+                yield* pass(5);
+                assert.deepEqual(yield* service.issues!, []);
+              }),
+          );
+        }),
+      ).pipe(Effect.scoped),
   );
 
   it.effect("takes a machine that slept for neither a stalled loop nor missed checks", () =>

@@ -136,6 +136,7 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   compactProviderModelCapabilities,
+  replaceServerConfigIssues,
   serverConfigSnapshotDigest,
   serverConfigSnapshotUnchangedEvent,
   serverProviderCheckStamps,
@@ -344,7 +345,11 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makeDestinationShellLaunch } from "./jones/cleanup/RuntimeUseTerminal.ts";
-import { subscribeSettingsChanges } from "./jones/settingsHealth/SettingsFileHealth.ts";
+import {
+  applySettingsChange,
+  type SettingsRevision,
+  subscribeSettingsChanges,
+} from "./jones/settingsHealth/SettingsFileHealth.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
@@ -633,14 +638,29 @@ export const withLateConfigDiscovery = <E, R>(
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
-            return [{ ...current, ...event.payload }, [event]];
+            return [
+              {
+                ...current,
+                ...event.payload,
+                issues: replaceServerConfigIssues(
+                  current.issues,
+                  event.payload.issues,
+                  "keybindings",
+                ),
+              },
+              [event],
+            ];
           case "providerStatuses":
             return [{ ...current, providers: event.payload.providers }, [event]];
           case "settingsUpdatedWithLabel": {
-            const { settings, settingsIssues: _, ...telemetryStatus } = event.event.payload;
+            const { settings, settingsIssues, ...telemetryStatus } = event.event.payload;
             const updated = {
               ...current,
               settings,
+              issues:
+                settingsIssues === undefined
+                  ? current.issues
+                  : replaceServerConfigIssues(current.issues, settingsIssues, "settings"),
               observability: { ...current.observability, ...telemetryStatus },
             };
             if (event.label === current.environment.label) return [updated, [event.event]];
@@ -995,7 +1015,7 @@ const withCompactServerConfigStream = (options: {
           ];
         }
         case "settingsUpdated": {
-          const { settings: nextSettings, settingsIssues: _, ...telemetryStatus } = event.payload;
+          const { settings: nextSettings, ...extras } = event.payload;
           if (!options.sparseSettings || lastSentSettings === undefined) {
             return [nextSettings, [event]];
           }
@@ -1007,7 +1027,7 @@ const withCompactServerConfigStream = (options: {
                 type: "settingsPatched",
                 payload: {
                   ...diffServerSettingsWire(lastSentSettings, nextSettings),
-                  ...telemetryStatus,
+                  ...extras,
                 },
               },
             ],
@@ -2522,8 +2542,8 @@ export const layerServerConfigWsRpc = (options: {
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const tokenAccounting = yield* TokenAccountingService.TokenAccountingService;
-      // Jones: settings.json problems join the keybindings issues clients already receive.
-      const settingsFileIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
+      // Jones: environment issues from the settings stream join keybindings issues in snapshots.
+      const settingsConfigIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
         serverSettings.issues ?? Effect.succeed([]);
       // Jones: while settings.json is unreadable, the snapshot carries the last settings and the issue.
       const settingsForClients = serverSettings.getSettingsForClients ?? serverSettings.getSettings;
@@ -2646,7 +2666,7 @@ export const layerServerConfigWsRpc = (options: {
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
-          issues: [...keybindingsConfig.issues, ...(yield* settingsFileIssues)],
+          issues: [...keybindingsConfig.issues, ...(yield* settingsConfigIssues)],
           providers,
           ...discovery,
           observability: {
@@ -2917,7 +2937,7 @@ export const layerServerConfigWsRpc = (options: {
               const keybindingsChanges = omitKeybindings
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
-              // Jones: each change arrives with the settings.json issues it was published with.
+              // Jones: each settings update carries the config issues it was published with.
               const settingsChanges = yield* subscribeSettingsChanges(serverSettings);
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
@@ -3032,32 +3052,40 @@ export const layerServerConfigWsRpc = (options: {
               const snapshotObservability = telemetryObservability(
                 serverConfig.observability.telemetry,
               );
-              // Seeded from the snapshot this subscription sent first, so it always has a value.
-              const lastSettings = yield* Ref.make(serverConfig.settings);
               const telemetryUpdates = analytics.statusChanges.pipe(
                 Stream.map(telemetryObservability),
-                Stream.dropWhile((extra) => Equal.equals(extra, snapshotObservability)),
-                // A status change still reaches the client when the settings read fails: it goes
-                // out with the last settings this subscription saw.
-                Stream.mapEffect((extra) =>
+                Stream.dropWhile((telemetry) => Equal.equals(telemetry, snapshotObservability)),
+                Stream.mapEffect((telemetry) =>
                   serverSettings.getSettings.pipe(
-                    Effect.tap((settings) => Ref.set(lastSettings, settings)),
-                    Effect.catch(() => Ref.get(lastSettings)),
-                    Effect.map((settings) => ({ settings, extra })),
+                    Effect.option,
+                    Effect.map((settings) => ({
+                      settings: Option.getOrUndefined(settings),
+                      telemetry,
+                    })),
                   ),
                 ),
               );
-              const settingsUpdates = Stream.merge(
-                settingsChanges.pipe(
-                  Stream.tap(({ settings }) => Ref.set(lastSettings, settings)),
-                  // Jones: a telemetry push omits the issues, so the client keeps the ones it has.
-                  Stream.map(({ settings, issues }) => ({
-                    settings,
-                    extra: { settingsIssues: issues },
-                  })),
+              const settingsUpdates = Stream.merge(settingsChanges, telemetryUpdates).pipe(
+                // Track settings in send order. Watcher warnings and telemetry read failures
+                // reuse the last settings this subscription sent, including a reload's fallback.
+                Stream.mapAccum(
+                  (): SettingsRevision => ({
+                    settings: serverConfig.settings,
+                    issues: serverConfig.issues.filter(
+                      ({ kind }) => !kind.startsWith("keybindings."),
+                    ),
+                  }),
+                  (previous, change) => {
+                    const next =
+                      "telemetry" in change
+                        ? { ...previous, settings: change.settings ?? previous.settings }
+                        : applySettingsChange(previous, change);
+                    // Telemetry pushes omit issues so the client keeps the ones it has.
+                    const extra =
+                      "telemetry" in change ? change.telemetry : { settingsIssues: next.issues };
+                    return [next, [{ settings: next.settings, extra }]];
+                  },
                 ),
-                telemetryUpdates,
-              ).pipe(
                 Stream.map(({ settings, extra }) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,

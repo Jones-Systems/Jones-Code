@@ -20,6 +20,7 @@ import {
   READS_LIMIT_MS,
   superviseWatches,
   type WatchFailure,
+  type WatchLoops,
   watchFailedMessage,
 } from "../jones/pullRequestWatch/watchSupervision.ts";
 import { makeWakeSender } from "../jones/pullRequestWatch/wakeSender.ts";
@@ -71,6 +72,7 @@ import {
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -340,6 +342,7 @@ export class PullRequestWatchSource extends Context.Service<
 /** @public */
 export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource")(function* (
   source: PullRequestWatchSource["Service"],
+  setSweepIssue: WatchLoops<never>["setSweepIssue"] = () => Effect.void,
 ) {
   const pullRequests = makeHostReadsAnswer(source);
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -1337,6 +1340,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       awaited,
       readFresh,
       wasRead: ({ groupKey }) => lastReads.has(groupKey),
+      setSweepIssue,
       giveUp: (failures) =>
         bounded(giveUpOnWatcher(failures), PASS_LIMIT_MS).pipe(
           Effect.map(Option.getOrElse((): ReadonlySet<ThreadId> => new Set())),
@@ -1478,4 +1482,11 @@ export const makeFromSource = Effect.flatMap(PullRequestWatchSource, makeWithSou
 /** @public */
 export const make = Effect.flatMap(PullRequestService.PullRequestService, makeWithSource);
 
-export const layer = Layer.effect(PullRequestWatchReactor, make);
+export const layer = Layer.effect(
+  PullRequestWatchReactor,
+  Effect.gen(function* () {
+    const source = yield* PullRequestService.PullRequestService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    return yield* makeWithSource(source, settings.setPullRequestWatchIssue);
+  }),
+);
