@@ -240,7 +240,9 @@ function BrowserMiniPlayer({
               privateSignIn={snapshot.privateSignIn === true}
               followSize={false}
               controlPosition="bottom"
-              onControl={(control) => setCanOperate(control?.canOperate)}
+              onControl={(control) =>
+                setCanOperate(control?.canOperate && control.controller !== "unclaimed")
+              }
               onViewport={(viewport) =>
                 useStreamedSourceSize.setState(
                   (state) =>

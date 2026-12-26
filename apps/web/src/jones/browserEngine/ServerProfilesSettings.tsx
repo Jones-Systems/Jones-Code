@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/browserProfile";
 import type { ServerBrowserStoreClass } from "@t3tools/contracts/jones/browserProfiles";
 import { useGT, useMessages } from "gt-react";
+import { profileLabels } from "./serverProfiles";
 import { useEffect, useState } from "react";
 import { SettingsSection } from "~/components/settings/settingsLayout";
 import { Badge } from "~/components/ui/badge";
@@ -53,6 +54,7 @@ export function ServerProfilesSettings({
   const [name, setName] = useState("");
   const [storeClass, setStoreClass] = useState<ServerBrowserStoreClass>("built-in");
   const profiles = data?.profiles.filter((profile) => !profile.archived) ?? [];
+  const labels = profileLabels(profiles);
   const setupOpen = profiles.some((profile) => profile.provisioningState === "setup-open");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Chrome closes outside the renderer. Refresh only while a setup is active.
   useEffect(() => {
@@ -101,6 +103,7 @@ export function ServerProfilesSettings({
     >
       <div className="min-w-0 grow basis-40">
         <Input
+          autoFocus={id !== null}
           aria-label={id ? gt`New profile name` : gt`Profile name`}
           placeholder={gt`Profile name`}
           maxLength={BROWSER_PROFILE_NAME_MAX_LENGTH}
@@ -177,7 +180,8 @@ export function ServerProfilesSettings({
             <p>{gt`You need browser access to change profiles on this computer.`}</p>
           ) : null}
           {profiles.length === 0 ? <p>{gt`No active profiles.`}</p> : null}
-          {profiles.map((profile) => {
+          {profiles.map((profile, index) => {
+            const label = labels[index]!.name;
             const { id } = profile;
             const managed = profile.storeClass === "managed-chrome";
             const active = data.defaultProfileId === id;
@@ -185,7 +189,7 @@ export function ServerProfilesSettings({
             return (
               <div key={id} className="space-y-2 border-b border-border pb-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <bdi className="min-w-0 font-medium wrap-anywhere">{profile.name}</bdi>
+                  <bdi className="min-w-0 font-medium wrap-anywhere">{label}</bdi>
                   <Badge variant="secondary">
                     {id === INCOGNITO_BROWSER_PROFILE_ID
                       ? gt`Temporary`
@@ -209,10 +213,11 @@ export function ServerProfilesSettings({
                   editor(id)
                 ) : confirmArchive === id ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-xs">{gt`Archive ${{ name: profile.name }}? Its data will stay on ${{ host }}.`}</p>
+                    <p className="text-xs">{gt`Archive ${{ name: label }}? Close all tabs using this profile first. Its data will stay on ${{ host }}.`}</p>
                     <Button
                       variant="outline"
                       size="xs"
+                      aria-label={gt`Confirm archive of ${{ name: label }}`}
                       disabled={disabled || settingUp}
                       onClick={() =>
                         void run(() => archive({ environmentId, input: { profileId: id } }))
@@ -233,16 +238,19 @@ export function ServerProfilesSettings({
                       <Button
                         variant="outline"
                         size="sm"
+                        aria-label={gt`Open setup window on ${{ host }} for ${{ name: label }}`}
+                        className="h-auto max-w-full whitespace-normal"
                         disabled={disabled || settingUp || !data.managedChromeAvailable}
                         onClick={() =>
                           void run(() => setup({ environmentId, input: { profileId: id } }))
                         }
-                      >{gt`Open setup window on ${{ host }}`}</Button>
+                      >{gt`Open setup window`}</Button>
                     ) : null}
                     {!active && !managed && id !== INCOGNITO_BROWSER_PROFILE_ID ? (
                       <Button
                         variant="ghost"
                         size="xs"
+                        aria-label={gt`Set default to ${{ name: label }}`}
                         disabled={disabled}
                         onClick={() =>
                           void run(() => setDefault({ environmentId, input: { profileId: id } }))
@@ -254,6 +262,7 @@ export function ServerProfilesSettings({
                         <Button
                           variant="ghost"
                           size="xs"
+                          aria-label={gt`Rename ${{ name: label }}`}
                           disabled={disabled}
                           onClick={() => {
                             setConfirmArchive(null);
@@ -264,6 +273,7 @@ export function ServerProfilesSettings({
                         <Button
                           variant="ghost"
                           size="xs"
+                          aria-label={gt`Archive ${{ name: label }}`}
                           disabled={disabled || settingUp}
                           onClick={() => setConfirmArchive(id)}
                         >{gt`Archive`}</Button>
@@ -274,15 +284,29 @@ export function ServerProfilesSettings({
               </div>
             );
           })}
-          {editing === null ? editor(null) : null}
-          <p className="text-xs text-muted-foreground">
-            {data.managedChromeAvailable
-              ? gt`Sign in and install 1Password in the setup window. Quit Chrome (⌘Q) on ${{ host }} to resume streamed browsing. Sign-ins stay on ${{ host }}.`
-              : gt`Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.`}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {gt`Managed Chrome is never the agent default. Agents can use it only when explicitly selected or already open in a thread tab. Private sign-in blocks agents from that tab.`}
-          </p>
+          {editing === null ? (
+            <>
+              {editor(null)}
+              <p className="text-xs text-muted-foreground">
+                {storeClass === "managed-chrome"
+                  ? gt`Create the profile, then open its setup window on ${{ host }} to sign in. Installing 1Password is optional.`
+                  : storeClass === "isolated-chrome"
+                    ? gt`Use Google Chrome on ${{ host }} with a separate profile that starts signed out.`
+                    : gt`Use the built-in browser with separate browsing data on ${{ host }}.`}
+              </p>
+            </>
+          ) : null}
+          {!data.managedChromeAvailable ? (
+            <p className="text-xs text-muted-foreground">{gt`Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.`}</p>
+          ) : profiles.some((profile) => profile.storeClass === "managed-chrome") ? (
+            <p className="text-xs text-muted-foreground">{gt`Close all tabs using a profile before setup. Quit Chrome (⌘Q) on ${{ host }} to resume streamed browsing. Sign-ins stay on ${{ host }}.`}</p>
+          ) : null}
+          {storeClass === "managed-chrome" ||
+          profiles.some((profile) => profile.storeClass === "managed-chrome") ? (
+            <p className="text-xs text-muted-foreground">
+              {gt`Managed Chrome is never the agent default. Agents can use it only when explicitly selected or already open in a thread tab. Private sign-in blocks agents from that tab.`}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </SettingsSection>

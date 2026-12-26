@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Shared with the Promise-based Playwright pool.
+import * as NodeOS from "node:os";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ServerBrowserProfile } from "@t3tools/contracts/jones/browserProfiles";
@@ -114,6 +115,31 @@ export async function prepareInstalledDirectory(profilesDir: string, id: string)
   await prepareChromeFolder(root, id, DateTime.formatIso(DateTime.nowUnsafe()));
 }
 
+export const setupMarker = ".jones-setup-open";
+// Chromium stores a host-PID symlink. Read only the link itself, never its target.
+// Signal 0 checks existence without sending a signal. Only ESRCH proves a stale local lock.
+async function chromeLocked(folder: string) {
+  const lock = NodePath.join(folder, "SingletonLock");
+  const info = await stat(lock);
+  if (!info) return false;
+  if (!info.isSymbolicLink()) return true;
+  const target = await NodeFSP.readlink(lock).catch((error: unknown) => {
+    if (!missing(error)) throw error;
+    return undefined;
+  });
+  if (target === undefined) return false;
+  const match = /^(.+)-(\d+)$/.exec(target);
+  if (!match || match[1] !== NodeOS.hostname()) return true;
+  const pid = Number(match[2]);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 const managedParts = ["server-browser", "managed-chrome", "profiles"];
 export async function prepareManagedDirectory(stateDir: string, profile: ServerBrowserProfile) {
   if (profile.storeClass !== "managed-chrome" || !/^managed-[a-f0-9-]{36}$/.test(profile.id))
@@ -123,11 +149,17 @@ export async function prepareManagedDirectory(stateDir: string, profile: ServerB
   await NodeFSP.chmod(root, 0o700);
   const folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
   await checkMarker(folder, profile.id, true);
+  if ((await stat(NodePath.join(folder, setupMarker))) || (await chromeLocked(folder)))
+    throw new Error("Quit Chrome (⌘Q) in the setup window before opening this profile.");
   await NodeFSP.chmod(folder, 0o700);
   return folder;
 }
 
-export async function profilePresence(stateDir: string, profile: ServerBrowserProfile) {
+export async function profilePresence(
+  stateDir: string,
+  profile: ServerBrowserProfile,
+  ownsStream = false,
+) {
   const managed = profile.storeClass === "managed-chrome";
   const parts = managed
     ? managedParts
@@ -149,6 +181,9 @@ export async function profilePresence(stateDir: string, profile: ServerBrowserPr
     !!(await directory(folder, [...parts, "Extensions", extension]).catch(() => undefined));
   return {
     hasLocalProfileDir: true,
+    setupOpen:
+      !!(await stat(NodePath.join(folder, setupMarker))) ||
+      (!ownsStream && (await chromeLocked(folder))),
     detected1PasswordExtension: (await detected(["Default"])) || (await detected([])),
   };
 }

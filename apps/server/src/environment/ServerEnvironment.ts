@@ -396,6 +396,7 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       previewPrivateSignIn: true,
+      previewExclusivePrivateSignIn: true,
       previewManagedProfiles: true,
       previewManagedChrome: (yield* Effect.promise(() => findManagedChrome(hostPlatform))) !== null,
       previewHandoffV2: true,

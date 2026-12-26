@@ -19,6 +19,9 @@ const id = Schema.Trimmed.check(
   Schema.isMaxLength(64),
   Schema.isPattern(/^[^\p{Cc}]+$/u),
 );
+/** Compare active names across storage types, including names imported by older clients. */
+export const browserProfileNameKey = (name: string) => name.trim().normalize("NFKC").toLowerCase();
+
 const name = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(48));
 export const ServerBrowserProfile = Schema.Struct({
   id,

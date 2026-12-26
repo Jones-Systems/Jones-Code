@@ -426,10 +426,10 @@ export class PreviewInvalidUrlError extends Schema.TaggedError<PreviewInvalidUrl
 
 export class PreviewControlRequiredError extends Schema.TaggedError<PreviewControlRequiredError>()(
   "PreviewControlRequiredError",
-  { tabId: Schema.String },
+  { tabId: Schema.String, profileMessage: Schema.optionalKey(Schema.String) },
 ) {
   override get message() {
-    return "Take control of the server browser and use its viewer controls.";
+    return this.profileMessage ?? "Take control of the server browser and use its viewer controls.";
   }
 }
 

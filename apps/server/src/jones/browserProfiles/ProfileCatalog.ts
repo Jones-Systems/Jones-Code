@@ -10,6 +10,7 @@ import {
   isBuiltInBrowserProfileId,
 } from "@t3tools/contracts/browserProfile";
 import {
+  browserProfileNameKey,
   PreviewProfileError,
   ServerBrowserProfile,
   type PreviewCreateProfileInput,
@@ -49,6 +50,8 @@ const missing = () => new PreviewProfileError({ message: "Choose an active brows
 
 interface ManagedHost {
   readonly available: () => Promise<boolean>;
+  readonly ownsStream?: (id: string) => boolean;
+  readonly inUse?: (id: string) => Effect.Effect<boolean>;
   readonly setupOpen: (id: string) => boolean;
   readonly setup: (profile: ServerBrowserProfile) => Promise<"opened" | "already-open">;
 }
@@ -186,11 +189,14 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
   // Setup may wait on Chrome. Keep unrelated catalog edits free while protecting this ID
   // from archive through the entire check, launch and publication of its setup state.
   const lifecycle = new Map<string, Semaphore.Semaphore>();
-  const withLifecycle = <A>(id: string, operation: Effect.Effect<A, PreviewProfileError>) =>
-    Effect.suspend(() => {
+  const withLifecycle = <A, E>(
+    id: string,
+    operation: Effect.Effect<A, E>,
+  ): Effect.Effect<A, E | PreviewProfileError> =>
+    Effect.suspend<A, E | PreviewProfileError, never>(() => {
       const profile = find(id);
       if (!profile || profile.archived) return Effect.fail(missing());
-      if (profile.storeClass !== "managed-chrome") return operation;
+      if (isBuiltInBrowserProfileId(id)) return operation;
       let gate = lifecycle.get(id);
       if (!gate) {
         gate = Semaphore.makeUnsafe(1);
@@ -198,23 +204,40 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
       }
       return gate.withPermits(1)(Effect.uninterruptible(operation));
     });
+  const presence = (profile: ServerBrowserProfile) =>
+    Effect.tryPromise({
+      try: () => profilePresence(stateDir, profile, host.ownsStream?.(profile.id)),
+      catch: unavailable,
+    });
+  const setupOpen = (profile: ServerBrowserProfile) =>
+    host.setupOpen(profile.id)
+      ? Effect.succeed(true)
+      : presence(profile).pipe(Effect.map((state) => state.setupOpen === true));
+  const requireIdle = Effect.fn("ProfileCatalog.requireIdle")(function* (id: string) {
+    if (host.inUse && (yield* host.inUse(id)))
+      return yield* new PreviewProfileError({
+        message: "Close all tabs using this profile first.",
+      });
+  });
   const summary = Effect.fn("ProfileCatalog.summary")(function* (
     profile: ServerBrowserProfile,
   ): Effect.fn.Return<ServerBrowserProfileSummary, PreviewProfileError> {
-    const { hasLocalProfileDir, detected1PasswordExtension } = yield* Effect.tryPromise({
-      try: () => profilePresence(stateDir, profile),
-      catch: unavailable,
-    });
+    const {
+      hasLocalProfileDir,
+      detected1PasswordExtension,
+      setupOpen: persistedSetup,
+    } = yield* presence(profile);
     if (profile.storeClass !== "managed-chrome") return { ...profile, hasLocalProfileDir };
     return {
       ...profile,
       hasLocalProfileDir,
       detected1PasswordExtension,
-      provisioningState: host.setupOpen(profile.id)
-        ? "setup-open"
-        : hasLocalProfileDir
-          ? "ready"
-          : "uninitialized",
+      provisioningState:
+        persistedSetup || host.setupOpen(profile.id)
+          ? "setup-open"
+          : hasLocalProfileDir
+            ? "ready"
+            : "uninitialized",
     };
   });
   const update = Effect.fn("ProfileCatalog.update")(
@@ -232,16 +255,31 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     Effect.uninterruptible,
     lock.withPermits(1),
   );
+  const nameTaken = (name: string, except?: string) =>
+    active().some(
+      (profile) =>
+        profile.id !== except &&
+        browserProfileNameKey(profile.name) === browserProfileNameKey(name),
+    );
+  const duplicateName = () =>
+    new PreviewProfileError({
+      message: "An active profile already uses this name. Choose a different name.",
+    });
   const changeProfile = (profileId: string, name?: string) =>
     update((before) =>
       Effect.gen(function* () {
         const profile = find(profileId);
         if (!profile || profile.archived || isBuiltInBrowserProfileId(profileId))
           return yield* missing();
-        if (name === undefined && host.setupOpen(profileId))
+        if (
+          name === undefined &&
+          profile.storeClass === "managed-chrome" &&
+          (yield* setupOpen(profile))
+        )
           return yield* new PreviewProfileError({
             message: "Quit Chrome (⌘Q) before archiving this profile.",
           });
+        if (name !== undefined && nameTaken(name, profileId)) return yield* duplicateName();
         const edited = name === undefined ? { ...profile, archived: true } : { ...profile, name };
         const next = {
           profiles: before.profiles.map((p) => (p.id === profileId ? edited : p)),
@@ -281,14 +319,22 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
         createdAt: yield* now,
       };
       yield* update((before) =>
-        Effect.succeed([{ ...before, profiles: [...before.profiles, profile] }, profile] as const),
+        nameTaken(name)
+          ? Effect.fail(duplicateName())
+          : Effect.succeed([
+              { ...before, profiles: [...before.profiles, profile] },
+              profile,
+            ] as const),
       );
       return yield* result(profile);
     }),
     renameProfile: ({ profileId, name }: typeof PreviewRenameProfileInput.Type) =>
       changeProfile(profileId, name).pipe(Effect.flatMap(result)),
     archiveProfile: ({ profileId }: ProfileInput) =>
-      withLifecycle(profileId, changeProfile(profileId)).pipe(
+      withLifecycle(
+        profileId,
+        requireIdle(profileId).pipe(Effect.andThen(changeProfile(profileId))),
+      ).pipe(
         Effect.tap(() => Effect.sync(() => lifecycle.delete(profileId))),
         Effect.flatMap(result),
       ),
@@ -316,6 +362,8 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
             const profile = find(profileId);
             if (!profile || profile.archived || profile.storeClass !== "managed-chrome")
               return yield* missing();
+            yield* requireIdle(profileId);
+            if (yield* setupOpen(profile)) return { profileId, status: "already-open" as const };
             const status = yield* Effect.tryPromise({
               try: () => host.setup(profile),
               catch: (cause) =>
@@ -333,6 +381,8 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
   };
   return {
     rpc,
+    withLifecycle,
+    setupOpen,
     find,
     active,
     defaultId: () => current?.defaultProfileId ?? DEFAULT_BROWSER_PROFILE_ID,

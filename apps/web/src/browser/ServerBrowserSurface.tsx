@@ -329,6 +329,7 @@ export function ServerBrowserSurface(props: {
     offerDownload(download, resolve),
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
+  const [inputPending, setInputPending] = useState(false);
   const [framesStalled, setFramesStalled] = useState(false);
   const privateBlocked = privateSignIn && control?.canOperate === false;
   const waitingForControl = privateSignIn && control?.controller === "unclaimed";
@@ -680,6 +681,7 @@ export function ServerBrowserSurface(props: {
       painter = null;
       hasFreshFrameRef.current = false;
       viewportRef.current = null;
+      setInputPending(false);
       setAgentCursor(null);
       setFresh(false);
       setFramesStalled(false);
@@ -722,6 +724,7 @@ export function ServerBrowserSurface(props: {
         onSelectMenu: setSelectMenu,
         onViewport: (viewport) => {
           viewportRef.current = viewport;
+          setInputPending(viewport.inputPending === true);
           viewportChanged(viewport);
         },
         onControl: (next) => {
@@ -1231,6 +1234,14 @@ export function ServerBrowserSurface(props: {
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
         />
+        {!pdfUrl && !privateBlocked && inputPending && control?.controller === "you" ? (
+          <div
+            role="status"
+            className="pointer-events-none absolute top-2 left-1/2 z-10 -translate-x-1/2 rounded-md bg-background/95 px-3 py-1 text-xs shadow"
+          >
+            <T>Resizing… Wait for the new frame before clicking.</T>
+          </div>
+        ) : null}
         {!pdfUrl && agentCursor && control?.controller !== "you" ? (
           <AgentCursorMark
             {...agentCursor}

@@ -5536,7 +5536,7 @@ export const layerWsRpc = (
           [WS_METHODS.previewResize]: (input) => previewManager.resize(input, currentSessionId),
           [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input, currentSessionId),
           [WS_METHODS.previewClose]: (input) => previewManager.close(input, currentSessionId),
-          [WS_METHODS.previewList]: (input) => previewManager.list(input),
+          [WS_METHODS.previewList]: (input) => previewManager.list(input, currentSessionId),
           [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
           [WS_METHODS.previewListProfiles]: (input) => serverBrowser.listProfiles(input),
           [WS_METHODS.previewCreateProfile]: (input) => serverBrowser.createProfile(input),
@@ -5549,7 +5549,10 @@ export const layerWsRpc = (
           "preview.setPrivateSignIn": (input) =>
             serverBrowser.setPrivateSignIn(input, currentSessionId),
           [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
-          [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+          [WS_METHODS.subscribePreviewEvents]: (_input) =>
+            previewManager.events.pipe(
+              Stream.mapEffect((event) => previewManager.eventFor(event, currentSessionId)),
+            ),
           [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
             threadViewers.watchPreviewTheme(threadId, theme),
           [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),

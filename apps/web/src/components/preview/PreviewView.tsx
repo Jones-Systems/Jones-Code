@@ -295,7 +295,7 @@ export function PreviewView({
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
-  const showEmptyState = navStatus._tag === "Idle";
+  const showEmptyState = navStatus._tag === "Idle" && !snapshot?.privateSignIn;
   const controller = desktopOverlay?.controller ?? "none";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const serverLockedAspectRatio = lockedViewportAspectRatio(serverAspectRatio, viewport);
@@ -1112,7 +1112,10 @@ export function PreviewView({
                   : blocked
               }
               privateSignIn={
-                privateSignIn?.active && control?.canOperate === false ? null : privateSignIn
+                privateSignIn?.active &&
+                (control?.canOperate === false || control?.controller === "unclaimed")
+                  ? null
+                  : privateSignIn
               }
               profileLabel={identity ? [identity.profile, host].join(" · ") : null}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {

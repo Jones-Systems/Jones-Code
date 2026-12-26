@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts/jones/browserProfiles";
 import type { BrowserContext } from "playwright-core";
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
-import { prepareManagedDirectory } from "../browserProfiles/profileDirectories.ts";
+import { prepareManagedDirectory, setupMarker } from "../browserProfiles/profileDirectories.ts";
 import { findManagedChrome, installedChromeType, watchdogScript } from "./installedChrome.ts";
 
 type Options = ConstructorParameters<typeof ServerBrowserContexts>[0];
@@ -24,13 +24,29 @@ const notInstalled = () =>
       "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
   });
 
-function openWindow(executable: string, directory: string, exited: () => void) {
+async function openWindow(executable: string, directory: string, exited: () => void) {
+  // Reserve before spawning so even a restart during launch cannot admit a stream.
+  const marker = NodePath.join(directory, setupMarker);
+  await NodeFSP.mkdir(marker, { mode: 0o700 });
   return new Promise<void>((resolve, reject) => {
     const child = NodeChildProcess.spawn(
-      executable,
-      ["--user-data-dir=" + directory, "--no-first-run", "--no-default-browser-check"],
+      // The foreground Chrome process owns this directory until it exits. Its detached
+      // parent outlives a server restart and clears only the marker it acquired. A lost
+      // supervisor leaves the profile locked rather than guessing ownership from a PID.
+      "/bin/sh",
+      [
+        "-c",
+        '"$@"; result=$?; /bin/rmdir "$0"; exit "$result"',
+        setupMarker,
+        executable,
+        "--user-data-dir=" + directory,
+        "--no-first-run",
+        "--no-default-browser-check",
+      ],
       {
         stdio: "ignore",
+        cwd: directory,
+        detached: true,
         env: { ...process.env, BREAKPAD_DUMP_LOCATION: NodePath.join(directory, "Crash Reports") },
       },
     );
@@ -50,7 +66,11 @@ function openWindow(executable: string, directory: string, exited: () => void) {
       child.unref();
       resolve();
     }, 1000);
-    child.once("error", failed);
+    child.once("error", () => {
+      // A failed spawn has no supervisor. Never reclaim a marker after a successful spawn.
+      if (!child.pid) void NodeFSP.rmdir(marker).then(failed, failed);
+      else failed();
+    });
     child.once("exit", failed);
     child.once("exit", exited);
   });
@@ -126,6 +146,14 @@ export class ManagedChrome {
     return this.windows.has(id);
   }
 
+  ownsStream(id: string) {
+    return this.warm.has(id) || this.pending.has(id) || this.retiring.has(id);
+  }
+
+  inUse(id: string) {
+    return this.openingTabs.has(id) || this.pending.has(id) || !!this.warm.get(id)?.pages().length;
+  }
+
   async setup(profile: ServerBrowserProfile) {
     const id = profile.id;
     const existing = this.windows.get(id);
@@ -133,10 +161,17 @@ export class ManagedChrome {
       await existing;
       return "already-open" as const;
     }
+    const assertIdle = () => {
+      if (this.inUse(id))
+        throw new PreviewProfileError({
+          message: "Close all tabs using this profile before opening setup.",
+        });
+    };
+    assertIdle();
     const opened = (async () => {
       const chrome = await this.requireChrome();
-      await this.pending.get(id)?.catch(() => undefined);
       await this.retiring.get(id);
+      assertIdle();
       await this.warm.get(id)?.close();
       const directory = await prepareManagedDirectory(this.stateDir, profile);
       if (this.closing) throw setupBusy();

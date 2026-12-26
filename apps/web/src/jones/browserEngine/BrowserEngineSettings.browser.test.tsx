@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- same settings harness as the other Jones switches */
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { profileLabels } from "./serverProfiles";
 import { ServerProfilesSettings } from "./ServerProfilesSettings";
 import { previewEnvironment } from "~/state/preview";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -83,6 +84,12 @@ vi.mock("~/state/use-atom-command", async (original) => ({
   useAtomCommand: (method: unknown) => (args: unknown) => server.command(method, args),
 }));
 
+it("distinguishes existing duplicates without colliding with numbered names", () => {
+  const profiles = ["Work", "work", "Work (1)"].map((name, id) => ({ id, name }));
+  expect(profileLabels(profiles).map((p) => p.name)).toEqual(["Work (2)", "work (3)", "Work (1)"]);
+  expect(profiles[0]!.name).toBe("Work");
+});
+
 it("operates on the selected server and keeps managed profiles out of default and clear actions", async () => {
   const environmentId = EnvironmentId.make("mini");
   server.available = true;
@@ -100,23 +107,31 @@ it("operates on the selected server and keeps managed profiles out of default an
     .element(screen.getByRole("button", { name: /Set default|Clear/ }))
     .not.toBeInTheDocument();
   const target = { environmentId, input: { profileId: "managed-1" } };
-  await screen.getByRole("button", { name: "Open setup window on Mac mini" }).click();
+  const setup = screen.getByRole("button", { name: "Open setup window on Mac mini for Work" });
+  const button = setup.element();
+  expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(
+    button.parentElement!.getBoundingClientRect().right + 1,
+  );
+  await setup.click();
   expect(server.command).toHaveBeenCalledWith(previewEnvironment.openProfileSetupWindow, target);
-  await screen.getByRole("button", { name: "Rename" }).click();
-  await screen.getByRole("textbox", { name: "New profile name" }).fill("Office");
+  await screen.getByRole("button", { name: "Rename Work" }).click();
+  const field = screen.getByRole("textbox", { name: "New profile name" });
+  await expect.element(field).toHaveFocus();
+  await field.fill("Office");
   await screen.getByRole("button", { name: "Save" }).click();
   expect(server.command).toHaveBeenCalledWith(previewEnvironment.renameProfile, {
     environmentId,
     input: { ...target.input, name: "Office" },
   });
-  await screen.getByRole("button", { name: "Archive" }).click();
+  await screen.getByRole("button", { name: "Archive Work" }).click();
+  await expect.element(screen.getByText(/Close all tabs using this profile first/)).toBeVisible();
   expect(server.command).not.toHaveBeenCalledWith(previewEnvironment.archiveProfile, target);
   await screen.getByRole("button", { name: "Cancel" }).click();
   await expect
-    .element(screen.getByRole("button", { name: "Confirm archive" }))
+    .element(screen.getByRole("button", { name: "Confirm archive of Work" }))
     .not.toBeInTheDocument();
-  await screen.getByRole("button", { name: "Archive" }).click();
-  await screen.getByRole("button", { name: "Confirm archive" }).click();
+  await screen.getByRole("button", { name: "Archive Work" }).click();
+  await screen.getByRole("button", { name: "Confirm archive of Work" }).click();
   expect(server.command).toHaveBeenCalledWith(previewEnvironment.archiveProfile, target);
   await screen.getByRole("textbox", { name: "Profile name" }).fill("  Home  ");
   await screen.getByRole("button", { name: "Create profile" }).click();
@@ -125,6 +140,10 @@ it("operates on the selected server and keeps managed profiles out of default an
     input: { name: "Home", storeClass: "built-in" },
   });
   expect(server.refresh).toHaveBeenCalledTimes(4);
+  await expect.element(screen.getByText(/Use the built-in browser/)).toBeVisible();
+  await screen.getByRole("combobox", { name: "Profile storage" }).click();
+  await screen.getByRole("option", { name: "Managed Chrome" }).click();
+  await expect.element(screen.getByText(/Installing 1Password is optional/)).toBeVisible();
 });
 
 it.each([true, false])(
@@ -136,7 +155,7 @@ it.each([true, false])(
       <ServerProfilesSettings environmentId={EnvironmentId.make("remote")} host="Remote" />,
     );
     await expect
-      .element(screen.getByRole("button", { name: "Open setup window on Remote" }))
+      .element(screen.getByRole("button", { name: "Open setup window on Remote for Work" }))
       .toBeDisabled();
     await expect
       .element(screen.getByText(available ? "Setup open" : /Managed Chrome requires/))

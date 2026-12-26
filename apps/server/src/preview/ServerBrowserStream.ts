@@ -201,7 +201,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       // Frames are frequent and share the session span.
       const sendFrame = Effect.fnUntraced(function* (frame: Frame, now: number) {
         // A frame may have been waiting for credit when another session started signing in.
-        if (viewer.mayView?.() === false) return yield* frame.ack;
+        if (viewer.mayView?.() === false || frame.isCurrent?.() === false) return yield* frame.ack;
         // Viewers ack every binary message and cannot decode an empty one, so it paints
         // nothing and its ack times the link without an image on it.
         const probing = window.idle();
@@ -219,7 +219,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         Effect.flatMap(([output, now]) => {
           switch (output._tag) {
             case "frame": {
-              if (streamPaused || viewer.mayView?.() === false) {
+              if (streamPaused || viewer.mayView?.() === false || output.isCurrent?.() === false) {
                 return Effect.forkScoped(output.ack).pipe(Effect.asVoid);
               }
               // A waiting frame is older, so a newer one replaces it and never follows it.
@@ -310,8 +310,8 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
     }),
   ).pipe(
     Effect.catchTags({
-      ServerBrowserLaunchError: (error) =>
-        Effect.logWarning("server preview browser failed to start", { cause: error.cause }).pipe(
+      ServerBrowserLaunchError: () =>
+        Effect.logWarning("server preview browser failed to start").pipe(
           Effect.as(HttpServerResponse.text("Service Unavailable", { status: 503 })),
         ),
     }),

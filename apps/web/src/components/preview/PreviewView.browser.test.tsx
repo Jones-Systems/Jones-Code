@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   reload: vi.fn(async () => true),
   endOnStream: vi.fn(() => false),
   surface: vi.fn<(props: { onControl: (control: PreviewStreamControl) => void }) => void>(),
+  legacyServer: false,
   privateSignIn: false,
   tabId: "tab-1",
   setPrivateSignIn: vi.fn(),
@@ -145,6 +146,7 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
             "tab-1": {
               threadId: "thread-1",
               tabId: "tab-1",
+              ...(mocks.privateSignIn ? { privateSignIn: true, headless: true } : {}),
               runtime: mocks.idleDesktopTab ? "desktop" : "server",
               navStatus: { _tag: "Idle" },
               canGoBack: false,
@@ -156,6 +158,7 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
             [mocks.tabId]: {
               threadId: "thread-1",
               tabId: mocks.tabId,
+              headless: mocks.streamedServerTab,
               runtime: mocks.nativeServerTab || mocks.streamedServerTab ? "server" : "desktop",
               viewport: mocks.fixedViewport
                 ? { _tag: "freeform", width: 800, height: 600 }
@@ -195,12 +198,21 @@ vi.mock(import("~/connection/catalog"), async (original) => {
 vi.mock(import("~/state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const actual = await original();
-  const config = Atom.make({
+  const legacy = Atom.make({
     environment: { platform: {}, capabilities: { previewPrivateSignIn: true } },
+  });
+  const config = Atom.make({
+    environment: {
+      platform: {},
+      capabilities: { previewPrivateSignIn: true, previewExclusivePrivateSignIn: true },
+    },
   });
   return {
     ...actual,
-    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => (mocks.legacyServer ? legacy : config)) as never,
+    },
   };
 });
 vi.mock(import("~/state/use-atom-command"), async (original) => {
@@ -315,6 +327,7 @@ function setup() {
   mocks.streamedServerTab = false;
   mocks.fixedViewport = false;
   mocks.crashed = false;
+  mocks.legacyServer = false;
   mocks.privateSignIn = false;
   mocks.tabId = "tab-1";
   mocks.serverEpoch = null;
@@ -460,7 +473,7 @@ describe("PreviewView", () => {
 
   it("lets a blocked operator close the private tab without revealing it or ending sign-in", async () => {
     setup();
-    mocks.streamedServerTab = mocks.privateSignIn = true;
+    mocks.idleServerTab = mocks.streamedServerTab = mocks.privateSignIn = true;
     await using screen = await render(view());
     await act(() =>
       mocks.surface.mock.calls.at(-1)![0].onControl({
@@ -499,6 +512,22 @@ describe("PreviewView", () => {
     expect(mocks.endOnStream).toHaveBeenCalledOnce();
     expect(mocks.setPrivateSignIn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [false, /Private sign-in requires a streamed tab/],
+    [true, /Update the server for exclusive private sign-in/],
+  ] as const)(
+    "explains why private sign-in is disabled (legacy server %s)",
+    async (legacy, reason) => {
+      setup();
+      mocks.legacyServer = mocks.streamedServerTab = legacy;
+      mocks.nativeServerTab = !legacy;
+      await using screen = await render(view());
+      await userEvent.click(screen.getByRole("button", { name: "Preview menu" }));
+      await expect.element(page.getByRole("menuitem", { name: reason })).toBeDisabled();
+      expect(mocks.setPrivateSignIn).not.toHaveBeenCalled();
+    },
+  );
 
   it("starts private sign-in from the menu and says so until the person ends it", async () => {
     setup();

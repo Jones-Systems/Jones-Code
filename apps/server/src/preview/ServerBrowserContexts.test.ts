@@ -557,7 +557,12 @@ describe("installed Chrome", () => {
     await pool.contextFor(managedProfile(3));
     expect(opened[0]!.close).not.toHaveBeenCalled();
     expect(opened[1]!.close).toHaveBeenCalledOnce();
+    await expect(pool.setup(first)).rejects.toThrow("Close");
+    expect(opened[0]!.close).not.toHaveBeenCalled();
     release();
+    const releaseReservation = pool.reserve(first.id);
+    await expect(pool.setup(first)).rejects.toThrow("Close");
+    releaseReservation();
     expect(await pool.contextFor(first)).toBe(opened[0]);
     const opening = pool.setup(first);
     await expect(pool.contextFor(first)).rejects.toThrow("setup window");
@@ -586,6 +591,80 @@ describe("installed Chrome", () => {
     expect(opened).toHaveLength(4);
     await pool.close();
   });
+
+  it.skipIf(windows)(
+    "reconciles a setup window left by a previous server before admitting the profile",
+    async () => {
+      const profile = managedProfile(1);
+      const executable = NodePath.join(directory, "setup fixture");
+      // Bounded even if the test fails before signalling the foreground process.
+      await NodeFSP.writeFile(
+        executable,
+        `#!/bin/sh
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  [ -e release ] && exit 0
+  sleep 1
+done
+`,
+        { mode: 0o700 },
+      );
+      const create = () =>
+        new ManagedChrome(
+          {
+            profilesDir: NodePath.join(directory, "server-browser", "profiles"),
+            executable: async () => "/shell",
+            chrome: { version: "159", platform: "darwin" },
+          },
+          () => ({
+            contextFor: async () => makeEngineContext() as unknown as BrowserContext,
+            close: async () => {},
+          }),
+          async () => ({ executable, version: "159" }),
+        );
+      const first = create();
+      await first.setup(profile);
+      await first.close();
+      const next = create();
+      try {
+        expect(await profilePresence(directory, profile)).toMatchObject({ setupOpen: true });
+        await expect(next.contextFor(profile)).rejects.toThrow("setup window");
+        await expect(next.setup(profile)).rejects.toThrow("setup window");
+      } finally {
+        const folder = NodePath.join(
+          directory,
+          "server-browser",
+          "managed-chrome",
+          "profiles",
+          profile.id,
+        );
+        await NodeFSP.writeFile(NodePath.join(folder, "release"), "");
+        await vi.waitFor(
+          async () => {
+            expect((await profilePresence(directory, profile)).setupOpen).toBe(false);
+          },
+          { timeout: 3000 },
+        );
+      }
+      const lock = NodePath.join(
+        directory,
+        "server-browser",
+        "managed-chrome",
+        "profiles",
+        profile.id,
+        "SingletonLock",
+      );
+      await NodeFSP.symlink(NodeOS.hostname() + "-" + process.pid, lock);
+      expect((await profilePresence(directory, profile)).setupOpen).toBe(true);
+      expect((await profilePresence(directory, profile, true)).setupOpen).toBe(false);
+      await expect(next.contextFor(profile)).rejects.toThrow("setup window");
+      await NodeFSP.unlink(lock);
+      // No local process can have this PID on macOS or Linux, so a crash can recover.
+      await NodeFSP.symlink(NodeOS.hostname() + "-2147483647", lock);
+      expect((await profilePresence(directory, profile)).setupOpen).toBe(false);
+      await next.contextFor(profile);
+      await next.close();
+    },
+  );
 
   it("requires Aqua for managed availability and rejects a setup process that immediately exits", async () => {
     const profile = managedProfile(1);

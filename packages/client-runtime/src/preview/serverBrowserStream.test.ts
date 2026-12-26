@@ -49,15 +49,26 @@ describe("preview stream control", () => {
   const connect = () => {
     const onFrame = vi.fn();
     const onControl = vi.fn();
+    const onViewport = vi.fn();
     const client = createPreviewStreamClient(target, {
       onFrame,
       onControl,
-      onViewport: vi.fn(),
+      onViewport,
       onConnectedChange: vi.fn(),
       onUnauthorized: vi.fn(),
     });
-    return { client, socket: FakeSocket.current, onFrame, onControl };
+    return { client, socket: FakeSocket.current, onFrame, onControl, onViewport };
   };
+  it("keeps resize feedback when provided and accepts legacy viewports", () => {
+    const { client, socket, onViewport } = connect();
+    for (const status of [{}, { inputPending: true }, { inputPending: false }]) {
+      const viewport = { width: 800, height: 600, ...status };
+      socket.message(JSON.stringify({ type: "viewport", ...viewport }));
+      expect(onViewport).toHaveBeenLastCalledWith(viewport);
+    }
+    client.stop();
+  });
+
   const agent: PreviewStreamControl = {
     canOperate: true,
     controller: "agent",

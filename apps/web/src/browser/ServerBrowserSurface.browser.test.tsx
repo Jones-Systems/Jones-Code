@@ -734,6 +734,17 @@ describe("ServerBrowserSurface taking control", () => {
     return { ...surface, control };
   };
 
+  it("shows when clicks must wait for the resized page", async () => {
+    const { screen } = await watch("you");
+    await using _screen = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    const viewport = { width: 540, height: 720 };
+    await act(() => handlers.onViewport({ ...viewport, inputPending: true } as never));
+    await expect.element(screen.getByText(/Wait for the new frame/)).toBeVisible();
+    await act(() => handlers.onViewport({ ...viewport, inputPending: false } as never));
+    await expect.element(screen.getByText(/Wait for the new frame/)).not.toBeInTheDocument();
+  });
+
   it("does not take control while a person only looks", async () => {
     const { screen, canvas } = await watch("agent");
     await using _screen = screen;

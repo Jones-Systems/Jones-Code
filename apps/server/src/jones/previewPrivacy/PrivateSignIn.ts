@@ -28,6 +28,7 @@ interface Family {
  */
 export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   readonly tabs: ReadonlyMap<string, Tab>;
+  readonly isStreamed?: (tab: Tab) => boolean;
   readonly controllerSession?: (tab: Tab) => string | undefined;
   /** Tells clients whether the tab is private, also while its page is still being opened. */
   readonly publish: (tabKey: string, isPrivate: boolean) => Promise<void>;
@@ -89,10 +90,16 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 
   return {
     isPrivate,
+    owner: (key: string) => {
+      const family = families.get(key);
+      return family?.private ? (family.exclusivePrivateViewerSessionId ?? null) : undefined;
+    },
     mayView: (key: string, sessionId: string) => {
       const family = families.get(key);
       return !family?.private || family.exclusivePrivateViewerSessionId === sessionId;
     },
+    owns: (key: string, sessionId: string) =>
+      families.get(key)?.exclusivePrivateViewerSessionId === sessionId,
     mayClaim: (key: string, sessionId: string) => {
       const owner = families.get(key)?.exclusivePrivateViewerSessionId;
       return owner === undefined || owner === sessionId;
@@ -109,6 +116,8 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       if (family.exclusivePrivateViewerSessionId === undefined) {
         family.exclusivePrivateViewerSessionId = sessionId;
         for (const tab of openTabs(family)) host.changed(tab, true);
+        // Publish again so the new owner receives the current navigation state.
+        void publish(family);
       }
     },
     assertAgentMayUse,
@@ -178,6 +187,17 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 
     start: async (tabKey: string, sessionId?: string) => {
       const family = familyOf(tabKey);
+      if (
+        host.isStreamed &&
+        [...family.keys].some((key) => {
+          const tab = host.tabs.get(key);
+          return !tab || !host.isStreamed?.(tab);
+        })
+      )
+        throw new BrowserControlInterrupted({
+          message:
+            "Private sign-in requires a streamed tab. Close native tabs in this group and use a streamed browser.",
+        });
       const owners = new Set([
         sessionId,
         family.exclusivePrivateViewerSessionId,
@@ -204,22 +224,22 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       ]);
     },
 
-    end: (tabKey: string, sessionId?: string): Promise<void> => {
+    end: (tabKey: string, sessionId: string): Promise<void> => {
       const family = families.get(tabKey);
       if (!family?.private) return family?.ending?.done ?? Promise.resolve();
-      if (
-        family.exclusivePrivateViewerSessionId !== undefined &&
-        family.exclusivePrivateViewerSessionId !== sessionId
-      )
-        return Promise.reject(new BrowserControlInterrupted());
+      const owned = () =>
+        families.get(tabKey) === family && family.exclusivePrivateViewerSessionId === sessionId;
+      if (!owned()) return Promise.reject(new BrowserControlInterrupted());
       const { starts, ending } = family;
       if (ending?.starts === starts) return ending.done;
       const done = (async () => {
         // A release from an earlier sign-in may still be draining viewer input.
         if (ending) await ending.done;
         if (family.starts !== starts) return;
+        if (!owned()) throw new BrowserControlInterrupted();
         await Promise.all(openTabs(family).map(host.releaseViewer));
         if (family.starts !== starts) return;
+        if (!owned()) throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
         family.private = false;
         delete family.exclusivePrivateViewerSessionId;

@@ -129,7 +129,10 @@ type ServerBrowserContextsLike = Pick<
   ServerBrowserContexts,
   "contextFor" | "scratchPage" | "connectDesktopPage" | "clearProfile" | "close"
 > & {
-  readonly managed?: Pick<ManagedChrome, "setupOpen" | "setup" | "reserve" | "available">;
+  readonly managed?: Pick<
+    ManagedChrome,
+    "setupOpen" | "setup" | "reserve" | "available" | "inUse" | "ownsStream"
+  >;
   /** Names the browser that holds a context, for people. */
   readonly engineLabel?: (context: BrowserContext) => string | undefined;
   readonly engineInfo?: (context: BrowserContext) => PreviewTabEngineInfo | undefined;
@@ -274,12 +277,18 @@ export class ServerBrowserLaunchError extends Schema.TaggedError<ServerBrowserLa
 export type ServerBrowserViewerOutput =
   | {
       readonly _tag: "frame";
+      readonly isCurrent?: () => boolean;
       readonly data: Uint8Array;
       readonly ack: Effect.Effect<void>;
       /** Called once the viewer has the frame, unlike `ack`, which a fast link runs early. */
       readonly onReceived?: () => void;
     }
-  | { readonly _tag: "viewport"; readonly width: number; readonly height: number }
+  | {
+      readonly _tag: "viewport";
+      readonly width: number;
+      readonly height: number;
+      readonly inputPending?: boolean;
+    }
   | {
       readonly _tag: "control";
       readonly canOperate: boolean;
@@ -604,7 +613,8 @@ interface ServerDownload {
   readonly sizeBytes: number;
   readonly url: string;
   readonly completedAt: string;
-  /** Jones: private sign-in overlapped it, so only people get to know about it. */
+  /** A download that crossed a private interval must not pass to a later controller. */
+  readonly privateOwner?: string;
   readonly private: boolean;
 }
 
@@ -724,11 +734,11 @@ const make = Effect.gen(function* () {
   const tabs = new Map<string, ServerTab>();
   const handoff = makeTabHandoff();
   /** Where a tab is, when its status still names a page or file that it was only heading for. */
-  const unfinishedNavStatus = (tab: ServerTab | undefined): PreviewNavStatus | undefined => {
+  const publicNavStatus = (tab: ServerTab | undefined): PreviewNavStatus | undefined => {
     if (!tab || tab.crash) return undefined;
     const url = tab.page.url();
     if (url === "about:blank") return { _tag: "Idle" };
-    if (!tab.loading || url.startsWith("chrome-error://")) return undefined;
+    if (url.startsWith("chrome-error://")) return undefined;
     return {
       _tag: "Success",
       url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
@@ -737,6 +747,7 @@ const make = Effect.gen(function* () {
   };
   const privacy = makePrivateSignIn<ServerTab>({
     tabs,
+    isStreamed: (tab) => tab.desktop === null,
     controllerSession: (tab) =>
       [...tab.viewers].find((viewer) => viewer.id === tab.control.controller)?.sessionId,
     publish: (key, privateSignIn) => {
@@ -747,7 +758,7 @@ const make = Effect.gen(function* () {
             threadId: ThreadId.make(threadId),
             tabId,
             privateSignIn,
-            navStatus: privateSignIn ? undefined : unfinishedNavStatus(tabs.get(key)),
+            navStatus: privateSignIn ? undefined : publicNavStatus(tabs.get(key)),
           })
           .pipe(Effect.ignore),
       );
@@ -767,6 +778,7 @@ const make = Effect.gen(function* () {
       if (tab.control.controller !== null || tab.closing) throw new BrowserControlInterrupted();
     },
     changed: (tab, isPrivate) => {
+      tab.lastReport = null;
       for (const viewer of tab.viewers) {
         if (isPrivate) viewer.sequence.beginPrivateSignIn();
         viewer.privacyChanged();
@@ -807,6 +819,18 @@ const make = Effect.gen(function* () {
     config.stateDir,
     {
       available: async () => contexts.managed?.available() ?? false,
+      ownsStream: (id) => contexts.managed?.ownsStream(id) === true,
+      inUse: (id) =>
+        manager
+          .profileInUse(id)
+          .pipe(
+            Effect.map(
+              (open) =>
+                open ||
+                !!contexts.managed?.inUse(id) ||
+                [...tabs.values()].some((tab) => tab.profileId === id && !tab.closing),
+            ),
+          ),
       setupOpen: (id) => contexts.managed?.setupOpen(id) === true,
       setup: async (profile) => {
         if (hasPrivateTab(profile.id))
@@ -1041,12 +1065,7 @@ const make = Effect.gen(function* () {
       .then((history) => {
         // A status the dead page still had in flight must not replace the crash.
         if (tab.crash) return;
-        if (
-          isPrivate &&
-          navStatus._tag !== "Success" &&
-          !privacy.isPrivate(tabKey(tab.threadId, tab.tabId))
-        )
-          return;
+        if (isPrivate && !privacy.isPrivate(tabKey(tab.threadId, tab.tabId))) return;
         if (
           navStatus._tag === "Success" &&
           (tab.navigationGeneration !== generation || tab.loadError !== loadError)
@@ -1075,8 +1094,11 @@ const make = Effect.gen(function* () {
     // A navigation that starts and fails during the title read leaves the URL unchanged.
     const generation = tab.navigationGeneration;
     const loadError = tab.loadError;
+    const key = tabKey(tab.threadId, tab.tabId);
+    const stillPrivate = privacy.isPrivate(key) ? privacy.currentSignIn(key) : undefined;
     const title = truncatePreviewTitle(await tab.page.title().catch(() => ""));
     if (
+      (stillPrivate && !stillPrivate()) ||
       tab.navigationGeneration !== generation ||
       tab.loadError !== loadError ||
       tab.loading ||
@@ -1401,6 +1423,7 @@ const make = Effect.gen(function* () {
   const desktopRenders = (snapshot: PreviewSessionSnapshot) =>
     desktopChannel.available &&
     !snapshot.headless &&
+    !snapshot.privateSignIn &&
     catalog.find(snapshot.profileId ?? "")?.storeClass !== "managed-chrome"
       ? runPromise(
           Effect.gen(function* () {
@@ -1972,7 +1995,10 @@ const make = Effect.gen(function* () {
 
   const saveDownload = async (tab: ServerTab, download: Download) => {
     const id = NodeCrypto.randomUUID();
-    const wasPrivate = privacy.watch(tabKey(tab.threadId, tab.tabId));
+    const key = tabKey(tab.threadId, tab.tabId);
+    const wasPrivate = privacy.watch(key);
+    const owner = privacy.owner(key);
+    const stillPrivate = owner === undefined ? undefined : privacy.currentSignIn(key);
     // Clients and asset previews pick a viewer from the path's extension.
     const extension = NodePath.extname(download.suggestedFilename()).toLowerCase();
     const path = NodePath.join(
@@ -2013,12 +2039,14 @@ const make = Effect.gen(function* () {
         sizeBytes: size,
         completedAt: new Date().toISOString(),
         private: wasPrivate(),
+        ...(typeof owner === "string" ? { privateOwner: owner } : {}),
       };
       tab.downloads.push(saved);
       tab.unfinishedDownloads.complete(id);
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
         await NodeFSP.rm(evicted.path, { force: true }).catch(Function.constVoid);
       }
+      if (saved.private && (!stillPrivate?.() || owner !== privacy.owner(key))) return;
       offered = { id, fileName: saved.fileName };
       const shownInTab =
         navigation === tab.navigationGeneration && tab.page.url() === "about:blank";
@@ -2030,13 +2058,15 @@ const make = Effect.gen(function* () {
         fileName: saved.fileName,
         sizeBytes: saved.sizeBytes,
       });
-    } catch (cause) {
+    } catch {
       await NodeFSP.rm(path, { force: true }).catch(Function.constVoid);
       tab.unfinishedDownloads.fail(id, "the server could not store the file");
-      runFork(Effect.logWarning("server preview download failed", { cause }));
+      runFork(Effect.logWarning("server preview download failed"));
     } finally {
       if (navigation !== null && !tab.closing) {
-        settleAbortedNavigation(tab, navigation, download.url(), offered, wasPrivate());
+        if (!wasPrivate() || stillPrivate?.())
+          settleAbortedNavigation(tab, navigation, download.url(), offered, wasPrivate());
+        else tab.loading = false;
       }
       // saveAs copies the artifact; cached profile contexts otherwise retain the original.
       await download.delete().catch(Function.constVoid);
@@ -2162,7 +2192,8 @@ const make = Effect.gen(function* () {
       const download = tabs
         .get(tabKey(input.threadId, input.tabId))
         ?.downloads.find((candidate) => candidate.id === input.downloadId);
-      return download === undefined
+      return download === undefined ||
+        (download.private && download.privateOwner !== (input.viewerSessionId ?? ""))
         ? Option.none()
         : Option.some({ path: download.path, fileName: download.fileName });
     });
@@ -2305,7 +2336,6 @@ const make = Effect.gen(function* () {
         runFork(
           Effect.logWarning(
             isHostSetupError(cause) ? cause.message : "server preview tab failed to start",
-            { cause },
           ),
         );
         throw cause;
@@ -3613,6 +3643,12 @@ const make = Effect.gen(function* () {
     }
     // Not queued: a page that waits for HTTP sign-in is one a person is needed for.
     if (request.operation === "privateSignIn") {
+      if (tab.desktop)
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: "PreviewAutomationExecutionError",
+          message:
+            "Private sign-in requires a streamed tab. This tab is rendered by the desktop app.",
+        });
       if (tab.control.handoffStatus.handoffOutcome === "unknown")
         handoff.assertSeen(tab.control, agentSessionId);
       await privacy.start(tabKey(tab.threadId, tab.tabId));
@@ -4021,9 +4057,9 @@ const make = Effect.gen(function* () {
               await tab.cdp.send("Page.reload", { ignoreCache: true });
             }
           })
-          .catch((cause: unknown) => {
+          .catch(() => {
             if (tab.control.isOpen)
-              runFork(Effect.logWarning("server preview could not apply a tab setting", { cause }));
+              runFork(Effect.logWarning("server preview could not apply a tab setting"));
           });
       }
     });
@@ -4402,6 +4438,7 @@ const make = Effect.gen(function* () {
     let lastFrameData: Buffer | null = null;
     let lastFrame: SentFrame | null = null;
     let receivedFrame: SentFrame | null = null;
+    let pendingViewport: PageSize | null = null;
     // A plain page can draw the same bytes at two sizes; the viewer still needs the second.
     const isDuplicateFrame = (data: Buffer, size: PageSize | null) =>
       data.byteLength > 0 &&
@@ -4412,6 +4449,7 @@ const make = Effect.gen(function* () {
     let screencastScale = 1;
     let streamPaused = input.paused === true;
     let streamGeneration = 0;
+    let privacyGeneration = 0;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let viewerClosed = false;
     let liveFrameGeneration = 0;
@@ -4439,11 +4477,23 @@ const make = Effect.gen(function* () {
         runFork(ack);
         return "duplicate" as const;
       }
+      const generation = privacyGeneration;
+      const isCurrent = () => generation === privacyGeneration && mayView();
       const sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
       const onReceived = () => {
+        if (!isCurrent()) return;
         receivedFrame = sent;
+        if (
+          pendingViewport &&
+          size &&
+          !sizesDiffer(size, pendingViewport) &&
+          (!sent.resized || sent === lastFrame)
+        ) {
+          pendingViewport = null;
+          viewer.push({ _tag: "viewport", ...size, inputPending: false });
+        }
       };
-      if (Queue.offerUnsafe(output, { _tag: "frame", data, ack, onReceived })) {
+      if (Queue.offerUnsafe(output, { _tag: "frame", data, ack, onReceived, isCurrent })) {
         if (data.byteLength > 0) lastFrameData = data;
         lastFrame = sent;
         return "queued" as const;
@@ -4542,7 +4592,7 @@ const make = Effect.gen(function* () {
         return false;
       }
       refusedButtons.add(message.button);
-      // Chromium can draw no frame after a resize, and an idle page never sends another.
+      // Retry if the proactive capture failed or another resize overtook it.
       if (sizesDiffer(lastFrame?.size, current) && !recovering) {
         recovering = true;
         void pushStill(true).finally(() => {
@@ -4554,10 +4604,17 @@ const make = Effect.gen(function* () {
     const viewer: ViewerState = {
       sessionId: viewerSessionId,
       privacyChanged: () => {
-        if (hidden === !mayView()) return;
-        hidden = !mayView();
+        privacyGeneration++;
         streamGeneration++;
         lastFrameData = null;
+        lastFrame = null;
+        receivedFrame = null;
+        pendingViewport = null;
+        if (hidden === !mayView()) {
+          if (!hidden && !streamPaused) void pushStill(false);
+          return;
+        }
+        hidden = !mayView();
         if (hidden) {
           const dropped = runSyncExit(Queue.clear(output));
           if (dropped._tag === "Success")
@@ -4584,6 +4641,16 @@ const make = Effect.gen(function* () {
             if (next._tag === "frame") runFork(next.ack);
             return;
           }
+        }
+        if (next._tag === "viewport" && next.inputPending === undefined && !tab.desktop) {
+          if (sizesDiffer(receivedFrame?.size, next)) {
+            const changed = !pendingViewport || sizesDiffer(pendingViewport, next);
+            pendingViewport = { width: next.width, height: next.height };
+            next = { ...next, inputPending: true };
+            // An idle page may never repaint after resize. Ask before the first click.
+            if (changed && !streamPaused && sizesDiffer(lastFrame?.size, next))
+              void pushStill(false);
+          } else pendingViewport = null;
         }
         // Dropped frames must still release Chromium.
         if (Queue.offerUnsafe(output, next)) return;
@@ -5005,6 +5072,23 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   yield* manager.registerRuntime({
+    withProfile: (input, open) => {
+      // Resolve the default once so a settings change cannot move the open to a different lock.
+      const id =
+        input.profileId ??
+        (input.runtime === "server" && !input.automationOwner ? catalog.defaultId() : undefined);
+      if (!id || !catalog.find(id)) return open(input);
+      return catalog.withLifecycle(id, open({ ...input, profileId: id }));
+    },
+    privateOwner: privacy.owner,
+    inheritPrivacy: (snapshot) => {
+      if (snapshot.openerTabId)
+        privacy.openedFrom(
+          tabKey(snapshot.threadId, snapshot.tabId),
+          tabKey(snapshot.threadId, snapshot.openerTabId),
+          snapshot,
+        );
+    },
     mayOperate: (threadId, tabId, sessionId) =>
       tabId
         ? privacy.mayView(tabKey(threadId, tabId), sessionId)
@@ -5013,9 +5097,7 @@ const make = Effect.gen(function* () {
               tab.threadId !== threadId || privacy.mayView(tabKey(threadId, tab.tabId), sessionId),
           ),
     resolveProfile: Effect.fn("ServerBrowser.resolveProfile")(function* (input) {
-      const profileId =
-        input.profileId ??
-        (input.runtime === "server" && !input.automationOwner ? catalog.defaultId() : undefined);
+      const profileId = input.profileId;
       if (!profileId) return {};
       const profile = catalog.find(profileId);
       const dedicated = profileId.startsWith("managed-") || profileId.startsWith("server-");
@@ -5030,7 +5112,7 @@ const make = Effect.gen(function* () {
           message:
             "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
         });
-      if (contexts.managed?.setupOpen(profileId))
+      if (profile?.storeClass === "managed-chrome" && (yield* catalog.setupOpen(profile)))
         return yield* new PreviewProfileError({
           message: "Quit Chrome (⌘Q) before opening this profile.",
         });
@@ -5147,7 +5229,8 @@ const make = Effect.gen(function* () {
     yield* Effect.tryPromise({
       try: async () => {
         if (isPrivate) return privacy.start(key, viewerSessionId);
-        if (!privacy.mayClaim(key, viewerSessionId)) throw new BrowserControlInterrupted();
+        if (privacy.isPrivate(key) && !privacy.owns(key, viewerSessionId))
+          throw new BrowserControlInterrupted();
         if (afterSeq !== undefined && privacy.isPrivate(key)) {
           const tab = tabs.get(key);
           const viewer =

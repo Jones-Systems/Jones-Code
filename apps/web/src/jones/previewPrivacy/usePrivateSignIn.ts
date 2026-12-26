@@ -18,11 +18,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 export interface PrivateSignInControl {
   /** Agents are shut out of the tab. The server says so, so every client agrees. */
   readonly active: boolean;
+  readonly unavailable?: string | undefined;
   readonly busy: boolean;
   readonly set: (active: boolean) => void;
 }
 
-/** Null when the tab cannot be private: it is a desktop-only tab, or its server is older. */
+/** Server tabs explain why a private stream is unavailable. Local-only tabs have no server control. */
 export function usePrivateSignIn(
   threadRef: ScopedThreadRef,
   snapshot: PreviewSessionSnapshot | null,
@@ -32,15 +33,20 @@ export function usePrivateSignIn(
   const messages = useMessages();
   const supported =
     useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId))?.environment
-      .capabilities.previewPrivateSignIn === true;
+      .capabilities.previewExclusivePrivateSignIn === true;
   const setPrivateSignIn = useAtomCommand(previewEnvironment.setPrivateSignIn, "private sign-in");
   const [busyTabs, setBusyTabs] = useState<ReadonlySet<string>>(() => new Set());
-  if (!supported || snapshot?.runtime !== "server") return null;
+  if (snapshot?.runtime !== "server") return null;
+  const unavailable = !supported
+    ? gt`Update the server for exclusive private sign-in.`
+    : !snapshot.headless
+      ? gt`Private sign-in requires a streamed tab.`
+      : undefined;
 
   const key = `${scopedThreadKey(threadRef)}\0${snapshot.tabId}`;
   const busy = busyTabs.has(key);
   const set = async (active: boolean) => {
-    if (busy) return;
+    if (busy || (active && unavailable)) return;
     // On a capable stream, queue the handoff behind typing. Older servers only have the RPC.
     if (!active && endOnStream?.()) return;
     setBusyTabs((tabs) => new Set(tabs).add(key));
@@ -62,5 +68,10 @@ export function usePrivateSignIn(
         thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? gt`An error occurred.`,
     });
   };
-  return { active: snapshot.privateSignIn === true, busy, set: (active) => void set(active) };
+  return {
+    active: snapshot.privateSignIn === true,
+    unavailable: snapshot.privateSignIn ? undefined : unavailable,
+    busy,
+    set: (active) => void set(active),
+  };
 }

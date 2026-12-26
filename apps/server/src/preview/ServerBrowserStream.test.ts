@@ -222,7 +222,9 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     const released: number[] = [];
     let visible = true;
-    const frame = (id: number): ServerBrowser.ServerBrowserViewerOutput => ({
+    let generation = 0;
+    const frame = (id: number, captured = generation): ServerBrowser.ServerBrowserViewerOutput => ({
+      isCurrent: () => captured === generation,
       _tag: "frame",
       data: new Uint8Array([id]),
       ack: Effect.sync(() => {
@@ -334,7 +336,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
         }
       });
     yield* Queue.offerAll(output, [
-      ...[5, 6, 7, 8, 9, 10, 11, 12].map(frame),
+      ...[5, 6, 7, 8, 9, 10, 11, 12].map((id) => frame(id)),
       { _tag: "probe", x: 0, y: 0, editable: false },
     ]);
     yield* receivedCount(10);
@@ -352,6 +354,15 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     expect(received.at(-1)).toBe("probe");
     expect(received).not.toContain(13);
     expect(released).toContain(13);
+    // The same viewer may see the stream again after release, but not a queued private frame.
+    const stale = frame(14);
+    generation++;
+    visible = true;
+    yield* Queue.offerAll(output, [stale, { _tag: "probe", x: 0, y: 0, editable: false }]);
+    yield* receivedCount(13);
+    yield* releasedCount(14);
+    expect(received).not.toContain(14);
+    expect(released).toContain(14);
 
     const closed = new Promise<void>((resolve) =>
       socket.addEventListener("close", () => resolve(), { once: true }),

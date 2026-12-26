@@ -23,6 +23,7 @@ export function previewEngineLabel(snapshot: {
 }
 
 export interface PreviewStreamViewport {
+  readonly inputPending?: boolean;
   readonly width: number;
   readonly height: number;
 }
@@ -374,6 +375,7 @@ export function createPreviewStreamClient(
         y,
         width,
         height,
+        inputPending,
         editable,
         canOperate,
         controller,
@@ -458,7 +460,11 @@ export function createPreviewStreamClient(
         });
       } else if (type === "viewport" && typeof width === "number" && typeof height === "number") {
         failures = 0;
-        events.onViewport({ width, height });
+        events.onViewport({
+          width,
+          height,
+          ...(typeof inputPending === "boolean" ? { inputPending } : {}),
+        });
       } else if (
         type === "probe" &&
         typeof x === "number" &&
