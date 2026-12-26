@@ -108,7 +108,7 @@ const dependencies = Layer.mergeAll(
       yield* sql`CREATE VIEW orchestration_events AS
         SELECT 7 AS sequence, 2 AS application_event_version, 'thread' AS aggregate_kind`;
       yield* sql`CREATE VIEW orchestration_v2_projection_threads AS
-        SELECT NULL AS thread_id, NULL AS deleted_at, NULL AS payload_json WHERE 0`;
+        SELECT NULL AS thread_id, NULL AS archived_at, NULL AS updated_at, NULL AS deleted_at, NULL AS payload_json WHERE 0`;
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

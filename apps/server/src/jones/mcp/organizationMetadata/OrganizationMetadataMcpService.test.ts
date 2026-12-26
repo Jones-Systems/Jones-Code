@@ -116,14 +116,18 @@ const harness = (
       const sql = yield* SqlClient.SqlClient;
       yield* sql`CREATE TABLE orchestration_events (sequence INTEGER, application_event_version INTEGER, aggregate_kind TEXT)`;
       yield* sql`INSERT INTO orchestration_events VALUES (7, 2, 'thread'), (8, 1, 'thread'), (9, 2, 'project')`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT)`;
-      const rows = [...active, ...archived].map(({ id, deletedAt, pinnedAt }) => ({
-        thread_id: id,
-        deleted_at: deletedAt === null ? null : DateTime.formatIso(deletedAt),
-        payload_json: encodeJsonText({
-          pinnedAt: pinnedAt == null ? null : DateTime.formatIso(pinnedAt),
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, archived_at TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT)`;
+      const rows = [...active, ...archived].map(
+        ({ id, archivedAt, updatedAt, deletedAt, pinnedAt }) => ({
+          thread_id: id,
+          archived_at: archivedAt === null ? null : DateTime.formatIso(archivedAt),
+          updated_at: DateTime.formatIso(updatedAt),
+          deleted_at: deletedAt === null ? null : DateTime.formatIso(deletedAt),
+          payload_json: encodeJsonText({
+            pinnedAt: pinnedAt == null ? null : DateTime.formatIso(pinnedAt),
+          }),
         }),
-      }));
+      );
       if (Arr.isArrayNonEmpty(rows))
         yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert(rows)}`;
     }),
@@ -236,7 +240,11 @@ it.effect("selects named threads and every pinned thread from the same read", ()
     const pinned = yield* service.listThreadMetadata(environmentId, { pinned: true });
     expect(ids(pinned)).toEqual(["pin-keyed", "pin-keyless"]);
     const union = yield* service.listThreadMetadata(environmentId, {
-      threadIds: [ThreadId.make("target"), ThreadId.make("pin-keyed")],
+      threadIds: [
+        ThreadId.make("target"),
+        ThreadId.make("pin-keyed"),
+        ThreadId.make("pin-deleted"),
+      ],
       pinned: true,
     });
     expect(ids(union)).toEqual(["pin-keyed", "pin-keyless", "target"]);
@@ -634,4 +642,40 @@ it.effect("reads real WAL metadata at one committed watermark while the writer i
       ),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "breaks localeCompare ties deterministically by archive status, updatedAt, and binary ID",
+  () => {
+    const nfc = "caf\u00e9";
+    const nfd = "cafe\u0301";
+    const earlier = timestamp;
+    const later = DateTime.makeUnsafe("2026-08-02T00:00:00.000Z");
+    const h = harness({
+      active: [thread(nfd, { updatedAt: later })],
+      archived: [thread(nfc, { archivedAt: earlier, updatedAt: earlier })],
+    });
+    return Effect.gen(function* () {
+      expect(nfc.localeCompare(nfd)).toBe(0);
+      const service = yield* Metadata.OrganizationMetadataMcpService;
+      // Active thread sorts before archived thread on localeCompare tie even when archived updatedAt is earlier.
+      const first = yield* service.listThreadMetadata(environmentId, { limit: 1 });
+      const second = yield* service.listThreadMetadata(environmentId, {
+        offset: first.nextOffset!,
+        limit: 1,
+      });
+      expect(first.threads.map((row) => row.threadId)).toEqual([nfd]);
+      expect(second.threads.map((row) => row.threadId)).toEqual([nfc]);
+      // With matching archive status, earlier updatedAt comes first.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = NULL WHERE thread_id = ${nfc}`;
+      const byUpdatedAt = yield* service.listThreadMetadata(environmentId, {});
+      expect(byUpdatedAt.threads.map((row) => row.threadId)).toEqual([nfc, nfd]);
+      // Malformed payload_json fails closed when pinned membership must be evaluated.
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{not-json' WHERE thread_id = ${nfc}`;
+      expect(
+        yield* service.listThreadMetadata(environmentId, { pinned: true }).pipe(Effect.flip),
+      ).toMatchObject({ reason: "local-operation-failed" });
+    }).pipe(Effect.provide(h.layer));
+  },
 );

@@ -1,5 +1,5 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   NativeInvocationContext,
   OrganizationThreadMetadata,
@@ -99,19 +99,37 @@ const make = Effect.gen(function* () {
     if (threadIds?.length === 0 && pinned !== true) return [];
     const filters = [];
     if (pinned === true) {
-      filters.push(sql`CASE WHEN json_valid(t.payload_json)
-        THEN json_extract(t.payload_json, '$.pinnedAt') END IS NOT NULL`);
+      // Malformed JSON rows cannot have pin membership established, so surface them to fail closed.
+      filters.push(
+        sql`(NOT json_valid(t.payload_json) OR CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.pinnedAt') END IS NOT NULL)`,
+      );
     }
     if (threadIds !== undefined && threadIds.length > 0) {
       filters.push(sql`t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`);
     }
-    const rows = yield* sql<{ readonly thread_id: ThreadId }>`
-      SELECT t.thread_id FROM orchestration_v2_projection_threads t
+    const rows = yield* sql<{
+      readonly thread_id: unknown;
+      readonly malformed_pin_json: number;
+    }>`
+      SELECT
+        t.thread_id,
+        ${pinned === true ? sql`CASE WHEN NOT json_valid(t.payload_json) THEN 1 ELSE 0 END` : sql`0`} AS malformed_pin_json
+      FROM orchestration_v2_projection_threads t
       WHERE t.deleted_at IS NULL
       ${filters.length === 0 ? sql`` : sql`AND ${sql.or(filters)}`}
+      -- Preserve active-first, updated_at, binary-ID tie order before stable locale sorting.
+      ORDER BY (t.archived_at IS NOT NULL) ASC, t.updated_at ASC, t.thread_id ASC
     `;
+    const candidateIds: ThreadId[] = [];
+    for (const row of rows) {
+      if (row.malformed_pin_json !== 0 || typeof row.thread_id !== "string") {
+        return yield* new OrganizationMetadataError({ reason: "local-operation-failed" });
+      }
+      candidateIds.push(ThreadId.make(row.thread_id));
+    }
     // Page boundaries follow JS locale ordering, which differs from SQLite BINARY.
-    return rows.map((row) => row.thread_id).sort((a, b) => a.localeCompare(b));
+    return candidateIds.toSorted((a, b) => a.localeCompare(b));
   });
 
   const readPage = Effect.fn("OrganizationMetadataMcpService.readPage")(
