@@ -589,26 +589,74 @@ describe("Jones boundary", () => {
     });
     expect(violations).not.toContainEqual(expect.objectContaining({ detail: "./kept.png" }));
   });
-  it("strips eval flags when runCli is called from node -e", () => {
+  it.each([
+    ["--input-type=module -e", ["--input-type=module", "-e"]],
+    ["--input_type=module -e", ["--input_type=module", "-e"]],
+    ["-p -e", ["-p", "-e"]],
+    ["--print --eval", ["--print", "--eval"]],
+  ])("strips eval flags when runCli is called via %s", (_label, flags) => {
     using repo = scratchRepository();
     const { expected } = cliFixture(repo.path);
     const result = NodeChildProcess.spawnSync(
       process.execPath,
       [
-        "--input-type=module",
-        "-e",
+        ...flags,
         `
-          if (process.env.WS3_REENTERED === "1") throw new Error("re-entered -e caller");
+          if (process.env.WS3_REENTERED === "1") throw new Error("re-entered eval caller");
           process.env.WS3_REENTERED = "1";
-          const { runCli } = await import("./scripts/jones/check-boundary.ts");
-          process.exitCode = runCli(["--strict", "--json"]);
+          import("./scripts/jones/check-boundary.ts").then(({ runCli }) => {
+            const chunks = [];
+            const orig = process.stdout.write.bind(process.stdout);
+            process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+            process.exitCode = runCli(["--strict", "--json"]);
+            process.stdout.write = orig;
+            process.stderr.write(chunks.join(""));
+          });
         `,
       ],
       { cwd: repo.path, encoding: "utf8" },
     );
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stderr).toBe("");
-    expect(JSON.parse(result.stdout).violations).toEqual(expected.violations);
+    expect(JSON.parse(result.stderr).violations).toEqual(expected.violations);
+  });
+  it("keeps --import while stripping -p and -e when runCli is called via -p --import <mod> -e", () => {
+    using repo = scratchRepository();
+    const { write, expected } = cliFixture(repo.path);
+    write(
+      "scripts/preload.mjs",
+      `
+        import { isMainThread } from "node:worker_threads";
+        if (isMainThread && process.argv[1]?.endsWith("check-boundary.ts")) {
+          process.stdout.write("preloaded\\n");
+        }
+      `,
+    );
+    const result = NodeChildProcess.spawnSync(
+      process.execPath,
+      [
+        "-p",
+        "--import",
+        "./scripts/preload.mjs",
+        "-e",
+        `
+          if (process.env.WS3_REENTERED === "1") throw new Error("re-entered eval caller");
+          process.env.WS3_REENTERED = "1";
+          import("./scripts/jones/check-boundary.ts").then(({ runCli }) => {
+            const chunks = [];
+            const orig = process.stdout.write.bind(process.stdout);
+            process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+            process.exitCode = runCli(["--strict", "--json"]);
+            process.stdout.write = orig;
+            process.stderr.write(chunks.join(""));
+          });
+        `,
+      ],
+      { cwd: repo.path, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    const [marker, ...report] = result.stderr.split("\n");
+    expect(marker).toBe("preloaded");
+    expect(JSON.parse(report.join("\n")).violations).toEqual(expected.violations);
   });
   it("rejects a status change between dispatch and worker completion", () => {
     using repo = scratchRepository();

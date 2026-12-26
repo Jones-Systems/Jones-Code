@@ -971,25 +971,38 @@ function validateCliArgs(args: string[]): boolean {
   return true;
 }
 
-const evalValueFlags = new Set(["-e", "--eval", "-p", "--print", "--input-type"]);
-const evalBooleanFlags = new Set(["-c", "--check", "-i", "--interactive"]);
+const requiredValueEvalFlags = new Set(["-e", "--eval", "--input-type"]);
+const optionalValueEvalFlags = new Set(["-p", "--print"]);
+const booleanEvalFlags = new Set(["-c", "--check", "-i", "--interactive"]);
 function childExecArgv(execArgv: readonly string[]): string[] {
   const result: string[] = [];
   for (let index = 0; index < execArgv.length; index += 1) {
     const arg = execArgv[index]!;
     if (arg === "--") break;
-    if (evalValueFlags.has(arg) || /^-[ci]*[ep]+$/.test(arg)) {
-      index += 1;
+    const eq = arg.indexOf("=");
+    const rawFlag = eq >= 0 ? arg.slice(0, eq) : arg;
+    // Node treats underscores and hyphens identically in long CLI options (e.g. --input_type).
+    const flag = rawFlag.startsWith("--") ? rawFlag.replaceAll("_", "-") : rawFlag;
+    if (requiredValueEvalFlags.has(flag)) {
+      if (eq < 0) index += 1;
       continue;
     }
-    if (
-      evalBooleanFlags.has(arg) ||
-      arg.startsWith("--eval=") ||
-      arg.startsWith("--print=") ||
-      arg.startsWith("--input-type=") ||
-      /^-[ci]{2,}$/.test(arg)
-    )
+    if (optionalValueEvalFlags.has(flag)) {
+      if (eq < 0 && execArgv[index + 1] !== undefined && !execArgv[index + 1]!.startsWith("-"))
+        index += 1;
       continue;
+    }
+    if (booleanEvalFlags.has(flag)) continue;
+    if (/^-[epci]{2,}$/.test(arg)) {
+      if (arg.includes("e")) index += 1;
+      else if (
+        arg.includes("p") &&
+        execArgv[index + 1] !== undefined &&
+        !execArgv[index + 1]!.startsWith("-")
+      )
+        index += 1;
+      continue;
+    }
     result.push(arg);
   }
   return result;
