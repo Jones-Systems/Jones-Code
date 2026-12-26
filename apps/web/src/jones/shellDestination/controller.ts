@@ -71,27 +71,32 @@ export class ShellRunController {
           environmentId: run.environmentId,
           input: { threadId: SHELL_RUN_THREAD_ID, terminalId: run.terminalId },
         };
+        const refuseRerun = async (opened: boolean) => {
+          const closed =
+            !opened ||
+            (await input.terminal
+              .close({ ...target, input: { ...target.input, deleteHistory: true } })
+              .catch(() => false));
+          if (existing) await this.store.save(existing);
+          else await this.store.mark(run.key, closed ? "closed" : "unavailable", run.terminalId);
+          return "changed" as const;
+        };
         try {
           await this.store.save(run);
-          if (!stillConfirmed()) {
-            await this.store.mark(run.key, "unavailable");
-            return "changed" as const;
-          }
+          if (!stillConfirmed()) return refuseRerun(false);
           const opened = await input.terminal.open({
             ...target,
             input: { ...target.input, cwd: run.cwd },
           });
           // Even an interrupted open may have reached the server. Never auto-retry
           // or infer that an unacknowledged operation had no effect.
-          if (!opened || input.destination().status !== "ready") {
+          if (!opened || (!again && input.destination().status !== "ready")) {
             await this.store.mark(run.key, "writeUnknown");
             return;
           }
+          if (!stillConfirmed()) return refuseRerun(true);
           await this.store.save({ ...run, phase: "writing", updatedAt: this.now() });
-          if (!stillConfirmed()) {
-            await this.store.mark(run.key, "writeUnknown");
-            return "changed" as const;
-          }
+          if (!stillConfirmed()) return refuseRerun(true);
           const wrote = await input.terminal.write({
             ...target,
             input: { ...target.input, data: `${eligibility.command}\r` },

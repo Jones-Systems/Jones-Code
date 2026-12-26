@@ -75,6 +75,14 @@ function deferred() {
 }
 
 describe("native destination run controller", () => {
+  const earlierRun: ShellRun = {
+    key,
+    environmentId: "destination",
+    terminalId: "run-00000000-0000-4000-8000-000000000002",
+    cwd: "/earlier",
+    phase: "running",
+    updatedAt: now - 1,
+  };
   it("keeps identical blocks in distinct native messages independent across Close and reload", async () => {
     const a = setup();
     const firstKey = shellRunKey("source", "thread", 42, "destination", "pwd\n", "message-a");
@@ -248,24 +256,90 @@ describe("native destination run controller", () => {
       expect(store.get(key)).toEqual(previous);
     },
   );
-  it.each(["opening", "writing"] as const)(
-    "refuses Run again if the directory changes while saving %s intent",
-    async (phase) => {
-      const { controller, input, store, terminal } = setup();
+  it.each([
+    ["opening", earlierRun],
+    ["writing", earlierRun],
+    ["opening", null],
+    ["writing", null],
+  ] as const)(
+    "refuses Run again if the directory changes while saving %s intent (prior run %o)",
+    async (phase, previous) => {
+      const { controller, input, store, terminal, storage, coordination } = setup();
+      if (previous) await store.save(previous);
       let current = destination;
       const unsubscribe = store.subscribe(() => {
         if (store.get(key)?.phase === phase) current = { ...destination, cwd: "/moved" };
       });
       const result = await controller.run({
         ...input,
-        again: { destination, terminalId: undefined },
+        again: { destination, terminalId: previous?.terminalId },
         destination: () => current,
       });
       unsubscribe();
       expect(result).toBe("changed");
       expect(terminal.open).toHaveBeenCalledTimes(phase === "opening" ? 0 : 1);
       expect(terminal.write).not.toHaveBeenCalled();
-      expect(store.get(key)?.phase).toBe(phase === "opening" ? "unavailable" : "writeUnknown");
+      expect(terminal.close).toHaveBeenCalledTimes(phase === "opening" ? 0 : 1);
+      const restored = new ShellRunStore(storage, () => now, coordination);
+      if (previous) {
+        expect(store.get(key)).toEqual(previous);
+        expect(restored.get(key)).toEqual(previous);
+      } else {
+        expect(store.get(key)?.phase).toBe("closed");
+        expect(restored.get(key)?.phase).toBe("closed");
+      }
+    },
+  );
+  it("closes only the unused terminal if the computer changes during Run again open", async () => {
+    const { controller, input, store, terminal } = setup();
+    await store.save(earlierRun);
+    let current = destination;
+    const phases: ShellRun["phase"][] = [];
+    const unsubscribe = store.subscribe(() => phases.push(store.get(key)!.phase));
+    const entered = deferred();
+    const opening = deferred();
+    terminal.open.mockImplementationOnce(async () => {
+      entered.resolve(true);
+      return opening.promise;
+    });
+    const pending = controller.run({
+      ...input,
+      again: { destination, terminalId: earlierRun.terminalId },
+      destination: () => current,
+    });
+    await entered.promise;
+    current = { ...destination, environmentId: "other" };
+    opening.resolve(true);
+    expect(await pending).toBe("changed");
+    unsubscribe();
+    expect(terminal.write).not.toHaveBeenCalled();
+    expect(terminal.close).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "destination",
+      input: { threadId: SHELL_RUN_THREAD_ID, terminalId: `run-${id}`, deleteHistory: true },
+    });
+    expect(phases).not.toContain("writing");
+    expect(phases).not.toContain("writeUnknown");
+    expect(store.get(key)).toEqual(earlierRun);
+  });
+  it.each(["closed", "unavailable"] as const)(
+    "records an unused terminal as %s when Run again loses permission during open without a prior message run",
+    async (phase) => {
+      const { controller, input, store, terminal } = setup();
+      let current = destination;
+      terminal.open.mockImplementationOnce(async () => {
+        current = { ...destination, status: "no-permission" };
+        return true;
+      });
+      if (phase === "unavailable") terminal.close.mockRejectedValueOnce(new Error("denied"));
+      const result = await controller.run({
+        ...input,
+        again: { destination, terminalId: undefined },
+        destination: () => current,
+      });
+      expect(result).toBe("changed");
+      expect(terminal.write).not.toHaveBeenCalled();
+      expect(terminal.close).toHaveBeenCalledTimes(1);
+      expect(store.get(key)?.phase).toBe(phase);
     },
   );
   it("serializes Run again and rejects stale replacement, close, and exit callbacks", async () => {
