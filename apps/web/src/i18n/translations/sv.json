@@ -11047,6 +11047,7 @@
   "18617c48ad63b6fb": "Forka från det senaste svaret",
   "cdba0f49a3696806": "Starta en ny session; tidigare meddelanden förblir synliga",
   "55bc2646699f71dc": "Öppna ditt T3 Code Wrapped 2026",
+  "215da1317b3b0441": "Öppna ditt Jones Code Wrapped 2026",
   "5b64e8bec77304dd": "Kör leverantörskommando",
   "e9be2b28ba668425": [["scope"], "-färdighet"],
   "574819fc38a37ad1": "Kör leverantörsfärdighet",
@@ -22181,10 +22182,12 @@
   "d2917d2696aabe50": "läser…",
   "f1a98f131e72cfba": "offline",
   "e0bdd7d225eadf12": "uppdatera T3 Code där",
+  "b5f875dba392b8d2": "uppdatera Jones Code där",
   "f9c3c5c2df1da30a": "ingen åtkomst till historiken",
   "376bf97e90a3413a": "kunde inte läsas",
   "c91c0d0d26e881d1": "För få prompter.",
   "e1b3ecf86793b1be": "Ditt år i T3 Code.",
+  "24ac88e6019c1e5e": "Ditt år i Jones Code.",
   "c404674ac931b4cd": "Ansluter…",
   "1787dd2b8d4ac56f": "Anslut enheter",
   "7a3993309ef1ada6": "Anslut alla",
@@ -22542,6 +22545,22 @@
     ],
     "."
   ],
+  "6e9060d187fe1249": [
+    "Du körde agenter i Jones Code för minst",
+    " ",
+    [
+      ["t", "Key"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["t", "Count"],
+          ["i", 2]
+        ]
+      ]
+    ],
+    "."
+  ],
   "8470facbfc055ea5": [
     "Du promptade mest till ",
     [
@@ -22651,6 +22670,45 @@
     " ",
     "var i T3 Code."
   ],
+  "66ba41a4d405b168": [
+    "Alla dina verktyg kostade",
+    " ",
+    [
+      ["t", "span"],
+      ["i", 1],
+      [
+        "c",
+        [
+          [
+            ["t", "Key"],
+            ["i", 2],
+            [
+              "c",
+              [
+                ["t", "Count"],
+                ["i", 3]
+              ]
+            ]
+          ],
+          "."
+        ]
+      ]
+    ],
+    " ",
+    [
+      ["t", "Key"],
+      ["i", 4],
+      [
+        "c",
+        [
+          ["i", 5],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "var i Jones Code."
+  ],
   "9d23a74df771196d": [
     "Dina verktyg kostade minst",
     " ",
@@ -22719,6 +22777,26 @@
     ],
     " i T3 Code."
   ],
+  "01be2b947d95b7e9": [
+    [
+      ["t", "b"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["i", 2],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "av dina ",
+    [
+      ["i", 3],
+      ["v", "v"]
+    ],
+    " i Jones Code."
+  ],
   "5d1951ee221f5dfd": [
     "Du använde",
     " ",
@@ -22736,6 +22814,23 @@
     " ",
     "i T3 Code de senaste 30 dagarna."
   ],
+  "90a85cd8c2870dc3": [
+    "Du använde",
+    " ",
+    [
+      ["t", "b"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["i", 2],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "i Jones Code de senaste 30 dagarna."
+  ],
   "baa28638e334e276": [
     [
       ["i", 1],
@@ -22750,7 +22845,15 @@
     ],
     " i T3 Code"
   ],
+  "0100ee649ca30581": [
+    [
+      ["i", 1],
+      ["v", "v"]
+    ],
+    " i Jones Code"
+  ],
   "9e6821a6eabcd002": "Bara T3 Code",
+  "1a235f4d86802206": "Bara Jones Code",
   "d62b2c47eea7ba1a": [
     "Till API-priser sedan ",
     [
@@ -23446,6 +23549,7 @@
   "4bd649d50a5475c7": "Mörk",
   "a9d328cedab978fc": "Ljus",
   "29d6df5bced2c82b": ["Delningskort för T3 Code Wrapped ", ["year"]],
+  "a93fba034d01655c": ["Delningskort för Jones Code Wrapped ", ["year"]],
   "7196a691b6f6f9c1": ["Begäran till den primära miljön misslyckades under ", ["operation"], " (HTTP ", ["status"], ")."],
   "080ef65b235039f8": "Ogiltig parkopplingstoken. Kontrollera token och försök igen.",
   "eeb1387135b7fac1": "Tidsgränsen överskreds i väntan på en autentiserad session efter uppstart.",

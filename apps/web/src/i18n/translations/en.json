@@ -11040,6 +11040,7 @@
   "18617c48ad63b6fb": "Fork from the last response",
   "cdba0f49a3696806": "Start a fresh session; earlier messages stay visible",
   "55bc2646699f71dc": "Open your T3 Code Wrapped 2026",
+  "215da1317b3b0441": "Open your Jones Code Wrapped 2026",
   "5b64e8bec77304dd": "Run provider command",
   "e9be2b28ba668425": [["scope"], " skill"],
   "574819fc38a37ad1": "Run provider skill",
@@ -22185,10 +22186,12 @@
   "d2917d2696aabe50": "reading…",
   "f1a98f131e72cfba": "offline",
   "e0bdd7d225eadf12": "update T3 Code there",
+  "b5f875dba392b8d2": "update Jones Code there",
   "f9c3c5c2df1da30a": "no access to its history",
   "376bf97e90a3413a": "could not be read",
   "c91c0d0d26e881d1": "Not enough prompts.",
   "e1b3ecf86793b1be": "Your year in T3 Code.",
+  "24ac88e6019c1e5e": "Your year in Jones Code.",
   "c404674ac931b4cd": "Connecting…",
   "1787dd2b8d4ac56f": "Connect devices",
   "7a3993309ef1ada6": "Connect all",
@@ -22558,6 +22561,23 @@
     " ",
     "worth of agents in T3 Code."
   ],
+  "6e9060d187fe1249": [
+    "You ran at least",
+    " ",
+    [
+      ["t", "Key"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["t", "Count"],
+          ["i", 2]
+        ]
+      ]
+    ],
+    " ",
+    "worth of agents in Jones Code."
+  ],
   "8470facbfc055ea5": [
     "You prompted ",
     [
@@ -22669,6 +22689,45 @@
     " ",
     "was in T3 Code."
   ],
+  "66ba41a4d405b168": [
+    "All your tools came to",
+    " ",
+    [
+      ["t", "span"],
+      ["i", 1],
+      [
+        "c",
+        [
+          [
+            ["t", "Key"],
+            ["i", 2],
+            [
+              "c",
+              [
+                ["t", "Count"],
+                ["i", 3]
+              ]
+            ]
+          ],
+          "."
+        ]
+      ]
+    ],
+    " ",
+    [
+      ["t", "Key"],
+      ["i", 4],
+      [
+        "c",
+        [
+          ["i", 5],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "was in Jones Code."
+  ],
   "9d23a74df771196d": [
     "Your tools came to at least",
     " ",
@@ -22737,6 +22796,26 @@
     ],
     " in T3 Code."
   ],
+  "01be2b947d95b7e9": [
+    [
+      ["t", "b"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["i", 2],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "of your ",
+    [
+      ["i", 3],
+      ["v", "v"]
+    ],
+    " in Jones Code."
+  ],
   "5d1951ee221f5dfd": [
     "You spent",
     " ",
@@ -22754,6 +22833,23 @@
     " ",
     "in T3 Code in the last 30 days."
   ],
+  "90a85cd8c2870dc3": [
+    "You spent",
+    " ",
+    [
+      ["t", "b"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["i", 2],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "in Jones Code in the last 30 days."
+  ],
   "baa28638e334e276": [
     [
       ["i", 1],
@@ -22768,7 +22864,15 @@
     ],
     " in T3 Code"
   ],
+  "0100ee649ca30581": [
+    [
+      ["i", 1],
+      ["v", "v"]
+    ],
+    " in Jones Code"
+  ],
   "9e6821a6eabcd002": "T3 Code only",
+  "1a235f4d86802206": "Jones Code only",
   "d62b2c47eea7ba1a": [
     "At API prices since ",
     [
@@ -23508,6 +23612,7 @@
   "4bd649d50a5475c7": "Dark",
   "a9d328cedab978fc": "Light",
   "29d6df5bced2c82b": ["T3 Code Wrapped ", ["year"], " share card"],
+  "a93fba034d01655c": ["Jones Code Wrapped ", ["year"], " share card"],
   "7196a691b6f6f9c1": ["Primary environment request failed during ", ["operation"], " (HTTP ", ["status"], ")."],
   "080ef65b235039f8": "Invalid pairing token. Check the token and try again.",
   "eeb1387135b7fac1": "Timed out waiting for authenticated session after bootstrap.",

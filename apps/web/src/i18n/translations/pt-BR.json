@@ -11077,6 +11077,7 @@
   "18617c48ad63b6fb": "Criar fork a partir da última resposta",
   "cdba0f49a3696806": "Iniciar uma nova sessão; as mensagens anteriores continuam visíveis",
   "55bc2646699f71dc": "Abrir seu T3 Code Wrapped 2026",
+  "215da1317b3b0441": "Abrir seu Jones Code Wrapped 2026",
   "5b64e8bec77304dd": "Executar comando do provedor",
   "e9be2b28ba668425": ["Skill ", ["scope"]],
   "574819fc38a37ad1": "Executar skill do provedor",
@@ -22246,10 +22247,12 @@
   "d2917d2696aabe50": "lendo…",
   "f1a98f131e72cfba": "offline",
   "e0bdd7d225eadf12": "atualize o T3 Code nela",
+  "b5f875dba392b8d2": "atualize o Jones Code nela",
   "f9c3c5c2df1da30a": "sem acesso ao histórico",
   "376bf97e90a3413a": "não foi possível ler",
   "c91c0d0d26e881d1": "Poucos prompts.",
   "e1b3ecf86793b1be": "Seu ano no T3 Code.",
+  "24ac88e6019c1e5e": "Seu ano no Jones Code.",
   "c404674ac931b4cd": "Conectando…",
   "1787dd2b8d4ac56f": "Conectar dispositivos",
   "7a3993309ef1ada6": "Conectar todos",
@@ -22608,6 +22611,23 @@
     " ",
     "em agentes no T3 Code."
   ],
+  "6e9060d187fe1249": [
+    "Você rodou pelo menos",
+    " ",
+    [
+      ["t", "Key"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["t", "Count"],
+          ["i", 2]
+        ]
+      ]
+    ],
+    " ",
+    "em agentes no Jones Code."
+  ],
   "8470facbfc055ea5": [
     "Você usou mais ",
     [
@@ -22717,6 +22737,45 @@
     " ",
     "foi no T3 Code."
   ],
+  "66ba41a4d405b168": [
+    "Todas as suas ferramentas somaram",
+    " ",
+    [
+      ["t", "span"],
+      ["i", 1],
+      [
+        "c",
+        [
+          [
+            ["t", "Key"],
+            ["i", 2],
+            [
+              "c",
+              [
+                ["t", "Count"],
+                ["i", 3]
+              ]
+            ]
+          ],
+          "."
+        ]
+      ]
+    ],
+    " ",
+    [
+      ["t", "Key"],
+      ["i", 4],
+      [
+        "c",
+        [
+          ["i", 5],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "foi no Jones Code."
+  ],
   "9d23a74df771196d": [
     "Suas ferramentas somaram pelo menos",
     " ",
@@ -22785,6 +22844,26 @@
     ],
     " no T3 Code."
   ],
+  "01be2b947d95b7e9": [
+    [
+      ["t", "b"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["i", 2],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "dos seus ",
+    [
+      ["i", 3],
+      ["v", "v"]
+    ],
+    " no Jones Code."
+  ],
   "5d1951ee221f5dfd": [
     "Você gastou",
     " ",
@@ -22802,6 +22881,23 @@
     " ",
     "no T3 Code nos últimos 30 dias."
   ],
+  "90a85cd8c2870dc3": [
+    "Você gastou",
+    " ",
+    [
+      ["t", "b"],
+      ["i", 1],
+      [
+        "c",
+        [
+          ["i", 2],
+          ["v", "v"]
+        ]
+      ]
+    ],
+    " ",
+    "no Jones Code nos últimos 30 dias."
+  ],
   "baa28638e334e276": [
     "Mais ",
     [
@@ -22817,7 +22913,15 @@
     ],
     " no T3 Code"
   ],
+  "0100ee649ca30581": [
+    [
+      ["i", 1],
+      ["v", "v"]
+    ],
+    " no Jones Code"
+  ],
   "9e6821a6eabcd002": "Só T3 Code",
+  "1a235f4d86802206": "Só Jones Code",
   "d62b2c47eea7ba1a": [
     "A preços de API desde ",
     [
@@ -23514,6 +23618,7 @@
   "4bd649d50a5475c7": "Escuro",
   "a9d328cedab978fc": "Claro",
   "29d6df5bced2c82b": ["Cartão para compartilhar do T3 Code Wrapped ", ["year"]],
+  "a93fba034d01655c": ["Cartão para compartilhar do Jones Code Wrapped ", ["year"]],
   "7196a691b6f6f9c1": ["A requisição ao ambiente principal falhou durante ", ["operation"], " (HTTP ", ["status"], ")."],
   "080ef65b235039f8": "Token de pareamento inválido. Verifique o token e tente novamente.",
   "eeb1387135b7fac1": "Tempo esgotado aguardando a sessão autenticada após a inicialização.",
