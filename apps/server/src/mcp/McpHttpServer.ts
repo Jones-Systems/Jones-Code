@@ -104,6 +104,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as FleetCheckpoint from "../jones/fleetCheckpoint/Checkpoint.ts";
 import { SettlementRestoreHandlersLive } from "../jones/mcp/settlementRestore/handlers.ts";
 import { SettlementRestoreToolkit } from "../jones/mcp/settlementRestore/tools.ts";
+import * as SettlementOrigins from "../jones/settlementOrigins/SettlementOrigins.ts";
 import * as SettlementRestore from "../jones/settlementRestore/SettlementRestore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as TaskContinuation from "../jones/taskContinuation/TaskContinuation.ts";
@@ -114,6 +115,7 @@ import {
   hostStartAdmissionHandlers,
 } from "../jones/hostAdmission/tools.ts";
 import * as OrganizationMetadata from "../jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts";
+import { deviceSecretRefRefusal } from "../jones/previewPrivacy/secretRefGuard.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken, type ServerAuthInternalError } from "../auth/EnvironmentAuth.ts";
@@ -848,6 +850,9 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
       : undefined;
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
+      // Jones: a secretRef must not reach a device, or come back in a decode error.
+      const refusal = deviceSecretRefRefusal(tool.name, input);
+      if (refusal !== undefined) return refusal;
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
       if (unknown.length > 0) return unknownArgumentsMessage(unknown, acceptedText);
       if (acceptedTarget === undefined) return undefined;
@@ -1852,7 +1857,7 @@ export const layerThreadSelfConfigurationToolkit = toolkitRegistration(
 export const layerThreadToolkit = servedToolkitRegistration(
   ThreadToolkit,
   ThreadHandlers.layer,
-).pipe(Layer.provide(ThreadMetadataReads.layer));
+).pipe(Layer.provide(ThreadMetadataReads.layer), Layer.provide(SettlementOrigins.layer));
 
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 

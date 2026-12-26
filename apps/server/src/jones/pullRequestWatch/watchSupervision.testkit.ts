@@ -3,9 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { PullRequestChecksState, PullRequestDetail } from "@t3tools/contracts/pullRequest";
+import {
+  type PullRequestChecksState,
+  type PullRequestDetail,
+  PullRequestOperationError,
+} from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -93,6 +98,18 @@ export const pullRequestDetail = (
   viewer: "agent-user",
 });
 
+/** A host refusing reads until its quota resets. */
+export const rateLimited = new PullRequestOperationError({
+  operation: "detail",
+  detail: "rate limited",
+  cause: new PullRequestProviderError({
+    provider: SourceControlProviderKind.make("github"),
+    operation: "detail",
+    reason: "rate-limited",
+    detail: "rate limited",
+  }),
+});
+
 /** A database, orchestrator and projections of its own for each test that provides it. */
 const layerHarness = Layer.suspend(() => {
   const layerDatabase = SqlitePersistence.layerMemory;
@@ -113,6 +130,10 @@ const layerHarness = Layer.suspend(() => {
   ).pipe(Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)));
 });
 
+type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
+/** Stands between the reactor and the server that stores its commands. */
+type Relay = (command: Parameters<Dispatch>[0], store: Dispatch) => ReturnType<Dispatch>;
+
 export interface LoggedLine {
   readonly level: string;
   readonly message: string;
@@ -123,7 +144,7 @@ export interface LoggedLine {
  * Watches on real orchestration state, read by a real reactor from a host the test controls. The
  * reactor is built but not started, so a test can start it in a scope it closes itself.
  */
-const makeHarness = Effect.fnUntraced(function* (host: Partial<Source>) {
+const makeHarness = Effect.fnUntraced(function* (host: Partial<Source>, relay: Relay) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const at = DateTime.formatIso(DateTime.makeUnsafe(0));
@@ -244,7 +265,12 @@ const makeHarness = Effect.fnUntraced(function* (host: Partial<Source>) {
     changes: () => Effect.succeed(Stream.never),
     withSharedProjectReads: (effect) => effect,
     ...host,
-  });
+  }).pipe(
+    Effect.provideService(Orchestrator.OrchestratorV2, {
+      ...orchestrator,
+      dispatch: (command) => relay(command, orchestrator.dispatch),
+    }),
+  );
   return {
     reactor,
     createThread,
@@ -282,10 +308,11 @@ export type CapturedLogs = ReturnType<typeof captureLogs>;
 export const withWatches = <A, E, R>(
   host: Partial<Source>,
   use: (harness: WatchHarness, logs: CapturedLogs) => Effect.Effect<A, E, R>,
+  relay: Relay = (command, store) => store(command),
 ) =>
   Effect.suspend(() => {
     const logs = captureLogs();
-    return makeHarness(host).pipe(
+    return makeHarness(host, relay).pipe(
       Effect.flatMap((harness) => use(harness, logs)),
       Effect.scoped,
       Effect.provide(Layer.merge(layerHarness, logs.layer)),

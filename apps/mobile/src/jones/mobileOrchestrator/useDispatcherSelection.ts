@@ -157,10 +157,6 @@ export function useDispatcherSelection(
 
   const begin = (environmentId: EnvironmentId, prepare: (host: DispatcherHost) => Selection) =>
     run(async () => {
-      if (pending.current) {
-        setError(gt`Retry the pending dispatcher change first.`);
-        return;
-      }
       const host = hosts.find((candidate) => candidate.environmentId === environmentId);
       const blocker = dispatcherSelectionBlocker(host);
       if (blocker === "subscription_failed") {
@@ -201,7 +197,11 @@ export function useDispatcherSelection(
             }
           : { kind: "save", environmentId: ref.environmentId, ref, legacy: true },
       ),
-    create: (project: EnvironmentProject, settings: NewDispatcherSettings) =>
+    create: (
+      project: EnvironmentProject,
+      settings: NewDispatcherSettings,
+      hostChoosesModel: boolean,
+    ) =>
       begin(project.environmentId, (host) => {
         const metadata = makeTurnCommandMetadata();
         if (host.slot)
@@ -210,7 +210,7 @@ export function useDispatcherSelection(
             environmentId: project.environmentId,
             input: {
               projectId: project.id,
-              modelSelection: settings.modelSelection,
+              ...(hostChoosesModel ? {} : { modelSelection: settings.modelSelection }),
               expectedRevision: host.slot.revision,
               clientRequestId: metadata.commandId,
             },

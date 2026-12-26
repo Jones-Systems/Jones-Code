@@ -35,6 +35,8 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
+import { withProviderInstanceOrder } from "./jones/providerInstanceOrder.ts";
+import { withRepoFreshnessCadence } from "./jones/repoFreshnessCadence.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
 import {
@@ -439,6 +441,7 @@ export function applyServerSettingsPatch(
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
+    setProviderInstanceOrder,
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -456,6 +459,7 @@ export function applyServerSettingsPatch(
     mcpServers: mcpServersPatch,
     removeProjectMcpServer,
     setProjectMcpServer: projectMcpServer,
+    setRepoFreshnessCadence,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
@@ -624,6 +628,14 @@ export function applyServerSettingsPatch(
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
       : {}),
+    ...(setProviderInstanceOrder !== undefined
+      ? {
+          providerInstances: withProviderInstanceOrder(
+            patch.providerInstances ?? current.providerInstances,
+            setProviderInstanceOrder,
+          ),
+        }
+      : {}),
     // A set layout replaces the old one whole, so `{}` restores the stock layout.
     ...(patch.defaultSidebarRowLayout !== undefined
       ? { defaultSidebarRowLayout: patch.defaultSidebarRowLayout }
@@ -689,6 +701,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
+      : {}),
+    ...(patch.dispatcherDefaultModelSelection !== undefined
+      ? { dispatcherDefaultModelSelection: patch.dispatcherDefaultModelSelection }
       : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
@@ -771,7 +786,7 @@ export function applyServerSettingsPatch(
   };
   const projectServer =
     projectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
-  const nextWithReplacements = projectServer
+  const withProjectServer = projectServer
     ? setProjectMcpServer(
         updated,
         projectServer.projectId,
@@ -779,6 +794,13 @@ export function applyServerSettingsPatch(
         projectServer.server,
       )
     : updated;
+  const nextWithReplacements = setRepoFreshnessCadence
+    ? withRepoFreshnessCadence(
+        withProjectServer,
+        setRepoFreshnessCadence.projectId,
+        setRepoFreshnessCadence.cadenceSeconds,
+      )
+    : withProjectServer;
   if (!selectionPatch) {
     return nextWithReplacements;
   }

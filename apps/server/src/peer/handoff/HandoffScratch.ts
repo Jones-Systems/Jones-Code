@@ -28,6 +28,21 @@ const unsupported = new ThreadHandoffError({
   message: "A No project move cannot include links or special files.",
 });
 
+const MAX_NAMED = 10;
+const MAX_NAME_LENGTH = 200;
+
+/** Tells the moved agent what `pack` left out, or null when an earlier attempt packed the folder. */
+export const leftNotice = (left: ReadonlyArray<string> | null): string => {
+  if (left === null)
+    return " Files excluded by .gitignore, .env files and node_modules stay on the original machine when a No project folder moves.";
+  if (left.length === 0) return "";
+  const named = left
+    .slice(0, MAX_NAMED)
+    .map((name) => JSON.stringify(name.slice(0, MAX_NAME_LENGTH)));
+  const more = left.length - named.length;
+  return ` These stayed on the original machine: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+};
+
 export const pack = Effect.fn("HandoffScratch.pack")(
   function* (root: string, folder: string | null, outDir: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -46,6 +61,7 @@ export const pack = Effect.fn("HandoffScratch.pack")(
 
     // Include the root for an empty folder. Prefix each name so tar treats a leading @ literally.
     const paths = ["./"];
+    const left: string[] = [];
     let bytes = 0;
     const pending = [{ dir: "", rules: PathFilter.empty }];
     while (pending.length) {
@@ -68,8 +84,10 @@ export const pack = Effect.fn("HandoffScratch.pack")(
           name === "node_modules" ||
           name === ".env" ||
           name.startsWith(".env.")
-        )
+        ) {
+          left.push(relative);
           continue;
+        }
         if (invalidName(name)) {
           return yield* new ThreadHandoffError({
             reason: "refused",
@@ -115,7 +133,7 @@ export const pack = Effect.fn("HandoffScratch.pack")(
     if (refused) return yield* unsupported;
     const bundleBytes = Number((yield* fs.stat(bundlePath)).size);
     if (bundleBytes > MAX_HANDOFF_BUNDLE_BYTES) return yield* tooLarge;
-    return { bundlePath, bundleBytes };
+    return { bundlePath, bundleBytes, left };
   },
   Effect.catchTags({
     PlatformError: (cause) =>

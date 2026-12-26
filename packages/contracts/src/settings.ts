@@ -8,6 +8,7 @@ import {
   threadActivitySettingsPatchFields,
 } from "./jones/threadActivitySettings.ts";
 import { AgentDecisionSnapshotAccessEnabled } from "./jones/decisionSnapshotAccess.ts";
+import { DispatcherDefaultModelSelection } from "./jones/dispatcherSettings.ts";
 import { AutoUpdateProviders } from "./jones/providerAutoUpdate.ts";
 import { ServerBrowserUseInstalledChrome } from "./jones/browserEngine.ts";
 import { WorkModeEnabled } from "./jones/workMode.ts";
@@ -1705,6 +1706,7 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  dispatcherDefaultModelSelection: DispatcherDefaultModelSelection,
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
@@ -2532,6 +2534,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  dispatcherDefaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(
@@ -2637,6 +2640,11 @@ export const ServerSettingsPatch = Schema.Struct({
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
+  /**
+   * Jones: puts these instances in this order among the places they hold, under the settings write
+   * lock. Older servers drop it, so a client checks the order in the reply.
+   */
+  setProviderInstanceOrder: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
@@ -2674,6 +2682,13 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Save just this server, as above. */
   setProjectMcpServer: Schema.optionalKey(
     Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
+  ),
+  /**
+   * Jones: change just this project's automatic fetch, as above. Older servers drop it, so a
+   * client checks the value in the reply.
+   */
+  setRepoFreshnessCadence: Schema.optionalKey(
+    Schema.Struct({ projectId: ProjectId, cadenceSeconds: RepoFreshnessCadenceSeconds }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
 });
@@ -2722,6 +2737,7 @@ export function requiredScopesForServerSettingsPatch(
     } else if (
       key === "providers" ||
       key === "providerInstances" ||
+      key === "setProviderInstanceOrder" ||
       key === "usageLimitSources" ||
       key === "textGenerators" ||
       key === "secretProviders" ||

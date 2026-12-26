@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "static-file-containment",
+  "jonesOwnedPaths": ["apps/server/src/jones/staticFiles.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/http.ts",
+      "to": "apps/server/src/jones/staticFiles.ts"
+    }
+  ]
+}

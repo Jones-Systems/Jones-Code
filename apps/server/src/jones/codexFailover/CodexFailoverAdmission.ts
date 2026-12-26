@@ -2,6 +2,7 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
+import { planUsageWindows } from "@t3tools/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -45,7 +46,7 @@ function selectionsAdmitted<E, R>(input: CodexFailoverAdmissionInput<E, R>): boo
     provider?.driver !== "codex" ||
     provider.auth.status === "unauthenticated" ||
     provider.availability === "unavailable" ||
-    provider.usageLimits?.windows.some(
+    planUsageWindows(provider.driver, provider.usageLimits?.windows ?? []).some(
       (window) =>
         window.usedPercent >= 100 &&
         window.resetsAt !== undefined &&

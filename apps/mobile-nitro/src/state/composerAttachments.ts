@@ -52,9 +52,18 @@ import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.
 import { type MessageResolver, m as mNow } from "../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
 import { showAlert, showCameraError } from "../ui/uikit.ts";
+import {
+  draftFilesAtom as draftsAtom,
+  uncheckedDraftKeysAtom,
+} from "../jones/savedDrafts/draftFiles.ts";
 import { discardAttachmentFiles } from "./attachmentCache.ts";
 import { assetEnvironment } from "./assets.ts";
-import { readComposerDraft, setNewChatTarget } from "./composerDrafts.ts";
+import {
+  discardDraftFiles,
+  readComposerDraft,
+  scheduleSave,
+  setNewChatTarget,
+} from "./composerDrafts.ts";
 import { environmentPresentations } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -82,7 +91,6 @@ type UploadRequest = {
 };
 
 const EMPTY: ReadonlyArray<DraftAttachment> = [];
-const draftsAtom = Atom.make<Readonly<Record<string, Draft>>>({}).pipe(Atom.keepAlive);
 /** The outbox's unsent chats. Their uploads are held like a draft's, so a retry joins them. */
 export const unsentAttachmentsAtom = Atom.make<ReadonlyArray<Draft>>([]).pipe(Atom.keepAlive);
 export const draftAttachmentKeysAtom = Atom.map(draftsAtom, Object.keys);
@@ -91,6 +99,8 @@ export const draftAttachmentsAtom = Atom.family((key: string) =>
 );
 // A canceled edit and its replacement can use the same key while native copies are still running.
 const pendingImportsAtom = Atom.family((_key: string) => Atom.make<ReadonlyArray<symbol>>([]));
+/** The drafts that have pending imports, which may hold nothing else yet. */
+const importingKeys = new Set<string>();
 
 // A picker can dismiss before its files have been copied into the draft.
 function trackImport<Input extends { readonly key: string }, Result>(
@@ -100,11 +110,13 @@ function trackImport<Input extends { readonly key: string }, Result>(
     const pending = pendingImportsAtom(input.key);
     const release = appAtomRegistry.mount(pending);
     const id = Symbol();
+    importingKeys.add(input.key);
     appAtomRegistry.update(pending, (ids) => [...ids, id]);
     try {
       return await run(input, () => appAtomRegistry.get(pending).includes(id));
     } finally {
       appAtomRegistry.update(pending, (ids) => ids.filter((other) => other !== id));
+      if (appAtomRegistry.get(pending).length === 0) importingKeys.delete(input.key);
       release();
     }
   };
@@ -305,7 +317,11 @@ const uploadAttachment = Effect.fn("ComposerAttachments.upload")(function* (
 // like apps/mobile's composer upload worker; a send joins the running upload.
 const uploadRequestsAtom = Atom.make((get) => {
   const disconnected = new Set<EnvironmentId>();
-  const drafts = [...Object.values(get(draftsAtom)), ...get(unsentAttachmentsAtom)];
+  const unchecked = get(uncheckedDraftKeysAtom);
+  const drafts = Object.entries(get(draftsAtom)).flatMap(([key, draft]): Draft[] =>
+    unchecked.has(key) ? [] : [draft],
+  );
+  drafts.push(...get(unsentAttachmentsAtom));
   const requests = drafts.flatMap(({ environmentId, attachments }): UploadRequest[] => {
     // The session and prepared connection outlive a dropped socket (Android closes it while a
     // system picker covers the app), and an upload started before the reconnect fails to mint.
@@ -353,6 +369,13 @@ function uploads() {
   return registry;
 }
 
+/** Lets the files of a draft read back from disk upload, now that its thread is known to exist. */
+export function markDraftThreadChecked(key: string): void {
+  uploads();
+  const unchecked = new Set(appAtomRegistry.get(uncheckedDraftKeysAtom));
+  if (unchecked.delete(key)) appAtomRegistry.set(uncheckedDraftKeysAtom, unchecked);
+}
+
 export function retryAttachmentUpload(environmentId: EnvironmentId, attachmentId: string): void {
   uploads().retry(uploadKey(environmentId, attachmentId));
 }
@@ -379,6 +402,7 @@ function setDraft(
   // An unsent new chat saves its files with its picks, including imports that finish after it closed.
   const { newChat, newChatPicks } = readComposerDraft(key);
   if (newChat && newChatPicks) setNewChatTarget(newChat, { ...newChatPicks, attachments });
+  else scheduleSave();
 }
 
 export function readDraftAttachments(key: string): ReadonlyArray<DraftAttachment> {
@@ -392,20 +416,20 @@ export function removeDraftAttachment(key: string, environmentId: EnvironmentId,
     environmentId,
     attachments.filter((attachment) => attachment.id !== id),
   );
-  discardAttachmentFiles(attachments.filter((attachment) => attachment.id === id));
+  discardDraftFiles(attachments.filter((attachment) => attachment.id === id));
 }
 
 export function clearDraftAttachments(key: string, environmentId: EnvironmentId): void {
   appAtomRegistry.set(pendingImportsAtom(key), []);
   const attachments = readDraftAttachments(key);
   setDraft(key, environmentId, EMPTY);
-  discardAttachmentFiles(attachments);
+  discardDraftFiles(attachments);
 }
 
-// A removed environment's draft attachments and their files go with it.
+// A removed environment's running imports end with it. composerDrafts.ts drops its drafts' files.
 clearWhenEnvironmentRemoved((environmentId) => {
-  for (const [key, draft] of Object.entries(appAtomRegistry.get(draftsAtom))) {
-    if (draft.environmentId === environmentId) clearDraftAttachments(key, environmentId);
+  for (const key of importingKeys) {
+    if (key.startsWith(`${environmentId}:`)) appAtomRegistry.set(pendingImportsAtom(key), []);
   }
 });
 
@@ -442,12 +466,11 @@ export function takeDraftAttachments(
 ): () => void {
   const releases = attachments.map((attachment) => uploads().hold({ environmentId, attachment }));
   const ids = new Set(attachments.map((attachment) => attachment.id));
-  // Keep the saved files until the outbox write succeeds and resetNewChat retires the draft.
-  setLiveDraft(
-    key,
-    environmentId,
-    readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id)),
-  );
+  const remaining = readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id));
+  // A new chat keeps its saved files until the outbox write succeeds and resetNewChat retires the
+  // draft. A thread's leave with its message, which keepUnsentMessage saves.
+  if (readComposerDraft(key).newChat) setLiveDraft(key, environmentId, remaining);
+  else setDraft(key, environmentId, remaining);
   // A failed send releases before it restores, so let go only once the restored draft holds them.
   return () =>
     queueMicrotask(() => {

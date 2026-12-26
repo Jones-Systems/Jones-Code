@@ -362,7 +362,7 @@ describe("Claude baseline routing", () => {
 
   it.each([
     { status: "on" },
-    { status: "unknown", attestationAllowed: true },
+    { status: "unknown", attestationAllowed: false },
   ] satisfies ReadonlyArray<ObservedPaidSafety>)(
     "excludes expiring allowance with paid safety $status",
     (billing) => {

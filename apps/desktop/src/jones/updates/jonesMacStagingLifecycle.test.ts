@@ -120,12 +120,14 @@ vi.mock("node:fs/promises", async (original) => {
       if (
         failures.receipt &&
         typeof args[0] === "string" &&
-        args[0].endsWith("mac-app-receipt.json")
+        args[0].includes("mac-app-receipt.json")
       )
         throw new Error("Injected receipt failure");
       return actual.open(...args);
     },
     link: async (...args: Parameters<typeof actual.link>) => {
+      // The receipt gets its name with a link as well.
+      if (String(args[1]).endsWith("mac-app-receipt.json")) return actual.link(...args);
       if (failures.index) throw new Error("Injected index failure");
       const result = await actual.link(...args);
       if (failures.publishedIndex) throw new Error("Injected error after index publication");

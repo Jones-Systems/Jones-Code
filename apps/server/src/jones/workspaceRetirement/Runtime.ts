@@ -217,7 +217,16 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       if (thread.worktreePath !== row.worktree_path)
         return yield* new RetirementError({ target: request.worktree, reason: "binding_changed" });
       const checkpoints = yield* projections.getCheckpointContext(thread.id);
-      const last = [...checkpoints.runs].sort((a, b) => b.ordinal - a.ordinal)[0];
+      const runs = [...checkpoints.runs].sort((a, b) => b.ordinal - a.ordinal);
+      // A queued run cancelled before its turn began changed no files and never gets a checkpoint,
+      // so the run before it decides.
+      const neverStarted =
+        runs[0]?.status === "cancelled"
+          ? yield* sql<{
+              run_id: string;
+            }>`SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=${thread.id} AND status='cancelled' AND json_extract(payload_json,'$.startedAt') IS NULL`
+          : [];
+      const last = runs.find((run) => !neverStarted.some(({ run_id }) => run_id === run.id));
       // Only unsettled rows can hold, so one is enough; a pruned or terminal row cannot.
       const captureEffects = yield* sql<{
         status: string;

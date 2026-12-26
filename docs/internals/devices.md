@@ -78,9 +78,37 @@ start the hub with [two settings that go together](../../apps/server/src/jones/d
   Its simulator-wide settings name that folder, so hubs with separate folders would remove each
   other's injection. T3 does not use the reader, and pasting into a simulator does not need it.
 
-A hub that is already running keeps its old folder until it is replaced for another reason. On a
-foldable iPhone, hubs no longer share the saved hinge pose, so a second server's panel can show a
-missing or outdated pose name or orientation.
+On a Mac the [hub preload](../../apps/server/src/jones/device/simulatorSession.raw.mjs)
+adapts the bundled serve-sim session in memory. Check its call sites when updating
+expo-device-hub from 0.26.1. Existing hubs keep their previous behavior until replaced.
+Two updated hubs running as the same Mac user coordinate by simulator UDID in
+`~/.t3/device/simulators`:
+
+- A SQLite writer lock covers one touch or pinch from begin through end, including
+  disconnect cleanup. A competing gesture waits up to about 200 ms, then the hub
+  drops it. The OS releases the lock if the hub exits. Other input tools run independently.
+- Foldable viewers share the saved hinge pose. On a change, serve-sim checks the
+  saved angle against the simulator and broadcasts the new configuration.
+
+An SSH hub started with only iOS enabled checks for newly available Android tools on
+the next readiness request. Once available, the host starts a dual-platform hub and
+replaces the forward and any direct gateway together.
+
+## Simulators start in the Mac's build queue
+
+Starting a simulator launches hundreds of processes, so on a Mac with
+[`build-gate`](https://github.com/Jones-Systems/host-tooling/blob/main/docs/build-gate.md) a start
+waits in the same line as compiles. The
+[script that does this](../../apps/server/src/jones/device/simulatorBootQueue.raw.cjs) runs on the
+machine that owns the simulator. The gate alone decides when there is room; without it, or with it
+off, the hub boots as usual.
+
+- serve-sim's stream start boots a simulator that is off, outside the queue. The server attaches
+  only once the simulator reports Booted.
+- The wait is short because MCP clients give up after 3 minutes. Without room, `device_open` answers
+  `DeviceBootWaitingError`, which says that nothing was started.
+- Nobody signals the script when an SSH client disconnects or the server dies. It writes a line each
+  second and leaves the queue when that fails.
 
 ## The hub is never exposed
 
@@ -162,9 +190,9 @@ WebCodecs is secure-context only, so the viewer probes `isConfigSupported` and f
 MJPEG on iOS when decoding is unavailable. Android's SEMU socket has no MJPEG;
 there the panel reports that it cannot decode.
 
-When a viewer's own decoder falls behind on AVCC, it reopens the stream for a fresh
-keyframe at once, at most once a second, and keeps the last frame up. It does not
-report this as a disconnect: a direct media route gives up its tunnel on a disconnect.
+When a viewer's decoder falls behind, it keeps the last frame and the direct media
+route while requesting a fresh keyframe, at most once a second. AVCC reopens the
+video stream. SEMU requests a video reset over its existing input and video socket.
 Network failures keep the one-second retry. Drag moves are sent at most once per 60 Hz
 frame and wait while the input socket is backed up; begin, end and the last position
 before an end are always sent in order.
@@ -177,8 +205,10 @@ binding on both routes. The hub's `/api/pasteboard` HTTP route stays off both al
 limit, never repeats a paste on a new socket, and shows a message when the hub refuses it or
 does not answer.
 
-**Video size** changes serve-sim's `maxDimension` for one simulator, so every viewer sees it; the
-hub forgets it when it restarts that capture. The hub's `stream-settings` route also sets frame
+**Video size** changes serve-sim's `maxDimension` for one simulator on one hub. The hub saves
+each successful choice in its private folder and restores it before starting the next capture.
+While Tools is open, it reads the setting every three seconds and ignores reads overtaken by a
+local change. The hub's `stream-settings` route also sets frame
 rate, quality and bitrate, so the proxy and the direct gateway each rebuild the body from two
 accepted sizes, and only for `PATCH` with operate scope. Direct admission sees no body, which is
 why the gateway checks it too. Reading the setting needs only read scope. Touches are normalized

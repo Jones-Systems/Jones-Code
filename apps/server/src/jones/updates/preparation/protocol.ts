@@ -448,7 +448,11 @@ export const preparationHistoryIO = {
   unlink: NodeFSP.unlink,
 };
 
-/** Publishes a complete, synced file, optionally reserving a previously unused destination. */
+/**
+ * Publishes a complete, synced file, optionally reserving a previously unused destination.
+ * A write that fails, such as on a full disk, takes its own partial file with it: a partial
+ * reads as an unfinished job and refuses every later update.
+ */
 export async function writeDurableJson(
   file: string,
   value: unknown,
@@ -459,19 +463,22 @@ export async function writeDurableJson(
   if (bytes.length > limit) throw new Error("A preparation file exceeds its bound.");
   const partial = `${file}.partial`;
   const handle = await NodeFSP.open(partial, "wx", 0o600);
+  let renamed = false;
   try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  if (publication === "create") {
     try {
-      await NodeFSP.link(partial, file);
+      await handle.writeFile(bytes);
+      await handle.sync();
     } finally {
-      await NodeFSP.unlink(partial);
+      await handle.close();
     }
-  } else await NodeFSP.rename(partial, file);
+    if (publication === "create") await NodeFSP.link(partial, file);
+    else {
+      await NodeFSP.rename(partial, file);
+      renamed = true;
+    }
+  } finally {
+    if (!renamed) await NodeFSP.unlink(partial);
+  }
   const directory = await NodeFSP.open(NodePath.dirname(file), "r");
   try {
     await directory.sync();

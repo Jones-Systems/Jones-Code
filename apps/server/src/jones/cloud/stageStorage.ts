@@ -243,6 +243,10 @@ export async function reserveStageStorage(
   }
 }
 
+/** On a Mac this runs in Electron, whose `node:fs` shows a payload's `app.asar` as a folder. */
+const payloadFileSystem = () =>
+  ((process.getBuiltinModule("original-fs") as typeof NodeFS | undefined) ?? NodeFS).promises;
+
 /** Caller proved producer release and absence of selection, replacement, or native admission. */
 export async function releaseStageStorage(home: string, reservation: StageReservation) {
   const actual = await readStageReservation(home, reservation.handle);
@@ -255,16 +259,17 @@ export async function releaseStageStorage(home: string, reservation: StageReserv
       return undefined;
     });
     if (info !== undefined) {
+      const fs = payloadFileSystem();
       // Never cross another filesystem. Symlinks are removed as links by rm.
       const visit = async (path: string) => {
-        const entry = await NodeFSP.lstat(path, { bigint: true });
+        const entry = await fs.lstat(path, { bigint: true });
         if (entry.dev !== info.dev || entry.uid !== info.uid)
           throw new Error("Server update payload contains foreign storage. Cleanup is held.");
         if (entry.isDirectory())
-          for (const child of await NodeFSP.readdir(path)) await visit(NodePath.join(path, child));
+          for (const child of await fs.readdir(path)) await visit(NodePath.join(path, child));
       };
       await visit(allocation);
-      await NodeFSP.rm(allocation, { recursive: true });
+      await fs.rm(allocation, { recursive: true });
     }
   }
   await syncDirectory(rootPath(home));

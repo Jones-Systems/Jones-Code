@@ -6580,7 +6580,23 @@ export const layerWithOptions = (
             reason,
           });
           const read = Effect.gen(function* () {
-            const before = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
+            const initialThread = yield* projectionStore.findThread(threadId);
+            if (initialThread === null) return unavailable("native_activity_unavailable");
+            if (initialThread.activeProviderThreadId === null)
+              return unavailable("native_binding_unavailable");
+            const firstBefore = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["providerThreads"],
+              { providerThreadIds: [initialThread.activeProviderThreadId] },
+            );
+            const activeBeforeId = firstBefore.thread.activeProviderThreadId;
+            if (activeBeforeId === null) return unavailable("native_binding_unavailable");
+            const before =
+              activeBeforeId === initialThread.activeProviderThreadId
+                ? firstBefore
+                : yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
+                    providerThreadIds: [activeBeforeId],
+                  });
             const provider = before.providerThreads.find(
               (thread) => thread.id === before.thread.activeProviderThreadId,
             );
@@ -6610,7 +6626,9 @@ export const layerWithOptions = (
             const observation = yield* runtime
               .readThreadActivity(provider)
               .pipe(Effect.timeout("3 seconds"));
-            const after = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
+            const after = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
+              providerThreadIds: [provider.id],
+            });
             const current = after.providerThreads.find(
               (thread) => thread.id === after.thread.activeProviderThreadId,
             );
@@ -6697,7 +6715,18 @@ export const layerWithOptions = (
           const revalidate = Effect.gen(function* () {
             yield* checkClaim;
             const latestEntry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
-            const current = yield* projectionStore.getTurnStartContext(run.threadId, run.id);
+            const current = yield* projectionStore.getThreadRecords(
+              run.threadId,
+              ["runs", "attempts", "providerThreads"],
+              {
+                runIds:
+                  ordinaryStart !== undefined && publication !== undefined
+                    ? [run.id, ordinaryStart.runId]
+                    : [run.id],
+                attemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
+                providerThreadIds: [providerThread.id],
+              },
+            );
             const currentRun = current.runs.find((candidate) => candidate.id === run.id);
             const target = current.providerThreads.find(
               (candidate) => candidate.id === providerThread.id,
@@ -6795,9 +6824,11 @@ export const layerWithOptions = (
               return yield* refused("The retained original publication is not complete.");
             yield* revalidate;
           }
-          const records = yield* projectionStore.getThreadRecords(run.threadId, [
-            "providerThreads",
-          ]);
+          const records = yield* projectionStore.getThreadRecords(
+            run.threadId,
+            ["providerThreads"],
+            { providerThreadIds: [providerThread.id] },
+          );
           const current = records.providerThreads.find(
             (candidate) => candidate.id === providerThread.id,
           );
@@ -7650,7 +7681,7 @@ export const layerWithOptions = (
                   // the thread's exact checkout (or conversation) assignment around the
                   // native workspace transition; ordinary checkouts select out.
                   const checkOpen = Effect.gen(function* () {
-                    const thread = yield* projectionStore.getThreadShell(input.threadId);
+                    const thread = yield* projectionStore.findThread(input.threadId);
                     if (
                       thread === null ||
                       thread.deletedAt !== null ||

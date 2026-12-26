@@ -34,6 +34,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
+import { makeCodexResets } from "../../jones/provider/codex/codexResets.testkit.ts";
 import * as ProcessAttribution from "../../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../../config.ts";
@@ -1344,6 +1345,76 @@ it.layer(layerTest)("CodexDriver", (it) => {
       yield* TestClock.adjust("250 millis");
       expect(yield* Queue.take(probes)).toBe(true);
     }),
+  );
+
+  it.effect("asks Codex about the same reset after a failed limits read and a restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-reset-" });
+      // Codex refreshes this at launch, and each check waits for it.
+      yield* fs.writeFileString(
+        NodePath.join(homePath, "models_cache.json"),
+        '{"fetched_at":"2999-01-01T00:00:00Z"}',
+      );
+      const { state, spawner, spent } = makeCodexResets(homePath);
+      const startServer = Effect.gen(function* () {
+        const instance = yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex-reset"),
+          displayName: "Codex reset",
+          enabled: true,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), homePath },
+        });
+        yield* instance.snapshot.refresh;
+        const unconfirmed = instance.snapshot.getSnapshot.pipe(
+          Effect.map(({ usageLimits }) => usageLimits?.resetCredits?.unconfirmed !== undefined),
+        );
+        return {
+          use: instance.snapshot.getSnapshot.pipe(
+            Effect.flatMap(({ usageLimits }) =>
+              instance.consumeResetCredit!(undefined, usageLimits?.resetCredits?.binding),
+            ),
+            Effect.match({ onSuccess: String, onFailure: (error) => error.detail }),
+          ),
+          useUnseen: Effect.flip(instance.consumeResetCredit!(undefined)),
+          unconfirmed,
+          unconfirmedAfterLimitsCheck: Effect.andThen(
+            instance.snapshot.refreshUsage!(),
+            unconfirmed,
+          ),
+          unconfirmedAfterFullCheck: Effect.andThen(instance.snapshot.refresh, unconfirmed),
+        };
+      }).pipe(
+        Effect.provideServiceEffect(
+          ResetCreditCoordinator.ResetCreditCoordinator,
+          ResetCreditCoordinator.make,
+        ),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(CodexHomeParentWatcher, silentParentWatcher),
+      );
+
+      state.codex = "loses the answer";
+      const first = yield* startServer;
+      expect(yield* first.unconfirmed).toBe(false);
+      expect((yield* first.useUnseen).detail).toContain("so nothing was used now");
+      // No later reading of the limits works, so only the saved record knows about the reset.
+      state.onConsume = () => {
+        state.readFails = true;
+      };
+      const lost = yield* first.use;
+      expect(yield* first.unconfirmed).toBe(true);
+      expect(yield* first.unconfirmedAfterLimitsCheck).toBe(true);
+      expect(yield* first.unconfirmedAfterFullCheck).toBe(true);
+      state.readFails = false;
+      state.onConsume = () => {};
+      state.codex = "answers";
+      const restarted = yield* startServer;
+      expect(yield* restarted.unconfirmedAfterLimitsCheck).toBe(true);
+      expect(yield* restarted.use).toBe("reset");
+      expect(yield* restarted.unconfirmed).toBe(false);
+      expect(spent()).toEqual(["credit-soon"]);
+      expect(lost).toContain("may or may not have been used");
+    }).pipe(TestClock.withLive, Effect.scoped),
   );
 
   it.effect("stops the warm app-server helper on beforeUpdate and invalidateCaches", () =>

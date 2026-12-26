@@ -1,4 +1,5 @@
-import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
+import { dispatcherRecoveryTargets } from "./dispatcherFailure";
+import { useFollowRecoveredRequests } from "./dispatcherRecoveryStore";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
@@ -14,7 +15,11 @@ import {
   type EnvironmentId as EnvironmentIdType,
 } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
-import { composerDraftsAtom, composerDraftsLoadedAtom } from "../../state/use-composer-drafts";
+import {
+  composerDraftsAtom,
+  composerDraftsLoadedAtom,
+  type ComposerDraft,
+} from "../../state/use-composer-drafts";
 import {
   answerReplyDraftKey,
   orchestratorDraftKey,
@@ -22,7 +27,9 @@ import {
   UNASSIGNED_ORCHESTRATOR_DRAFT,
   type AnswerReply,
 } from "./draft";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useLocale } from "gt-react-native";
 import { use, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, View } from "react-native";
@@ -47,6 +54,7 @@ import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsC
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cn } from "../../lib/cn";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useProject, useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
@@ -90,6 +98,81 @@ import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
 const threadKey = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(thread.environmentId, thread.id);
 
+export interface OrchestratorDraftSummary {
+  readonly replyDraftKey: string | undefined;
+  readonly nonEmptyDraftKeys: readonly string[];
+  readonly answerReplyBindings: ReadonlyMap<string, AnswerReply>;
+}
+
+function sameAnswerReplyBinding(left: AnswerReply | undefined, right: AnswerReply): boolean {
+  if (left === right) return true;
+  if (!left) return false;
+  return (
+    left.environmentId === right.environmentId &&
+    left.threadId === right.threadId &&
+    left.requestId === right.requestId &&
+    left.originTitle === right.originTitle &&
+    left.excerpt === right.excerpt &&
+    left.matchingVariant === right.matchingVariant &&
+    left.origin?.environmentId === right.origin?.environmentId &&
+    left.origin?.threadId === right.origin?.threadId
+  );
+}
+
+/**
+ * Structurally stable summary of composer drafts for the orchestrator screen. Preserves the
+ * previous object identity across ordinary keystrokes while updating immediately on
+ * empty<->non-empty, attachment, orchestratorSubmission, or orchestratorAnswerReply transitions.
+ */
+export function summarizeOrchestratorDrafts(
+  drafts: Readonly<Record<string, ComposerDraft>>,
+  previous?: OrchestratorDraftSummary,
+): OrchestratorDraftSummary {
+  const replyDraftKey = selectedAnswerReplyDraftKey(drafts);
+  const nonEmptyDraftKeys: string[] = [];
+  const answerReplyBindings = new Map<string, AnswerReply>();
+  for (const key of Object.keys(drafts)) {
+    const draft = drafts[key];
+    if (!draft) continue;
+    if (draft.text.trim() || draft.attachments.length > 0 || draft.orchestratorSubmission) {
+      nonEmptyDraftKeys.push(key);
+    }
+    if (draft.orchestratorAnswerReply?.binding) {
+      answerReplyBindings.set(key, draft.orchestratorAnswerReply.binding);
+    }
+  }
+  if (
+    previous !== undefined &&
+    previous.replyDraftKey === replyDraftKey &&
+    previous.nonEmptyDraftKeys.length === nonEmptyDraftKeys.length &&
+    previous.answerReplyBindings.size === answerReplyBindings.size &&
+    previous.nonEmptyDraftKeys.every((key, index) => key === nonEmptyDraftKeys[index]) &&
+    [...answerReplyBindings].every(([key, binding]) =>
+      sameAnswerReplyBinding(previous.answerReplyBindings.get(key), binding),
+    )
+  ) {
+    return previous;
+  }
+  return { replyDraftKey, nonEmptyDraftKeys, answerReplyBindings };
+}
+
+export const orchestratorDraftSummaryAtom = Atom.make((get): OrchestratorDraftSummary => {
+  const drafts = get(composerDraftsAtom);
+  const previous = Option.getOrUndefined(get.self<OrchestratorDraftSummary>());
+  return summarizeOrchestratorDrafts(drafts, previous);
+});
+
+const timeFormattersByLocale = new Map<string, Intl.DateTimeFormat>();
+
+function getTimeFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = timeFormattersByLocale.get(locale);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+    timeFormattersByLocale.set(locale, formatter);
+  }
+  return formatter;
+}
+
 export function MobileOrchestratorScreen() {
   const gt = useGT();
   const locale = useLocale();
@@ -110,19 +193,8 @@ export function MobileOrchestratorScreen() {
   const [picker, setPicker] = useState<RoutingPickerPage | null>(null);
   const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ readonly draftKey: string } | null>(null);
-  const drafts = useAtomValue(composerDraftsAtom);
+  const draftSummary = useAtomValue(orchestratorDraftSummaryAtom);
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
-  const tabs = useWorkspaceTabs();
-  const bottomClearance = tabs?.bottomClearance;
-  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
-  const [restingClearance, setRestingClearance] = useState<number | null>(null);
-  if (
-    keyboardHeight === 0 &&
-    bottomClearance !== undefined &&
-    restingClearance !== bottomClearance
-  ) {
-    setRestingClearance(bottomClearance);
-  }
   const [footerHeight, setFooterHeight] = useState(0);
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
@@ -146,7 +218,7 @@ export function MobileOrchestratorScreen() {
     environments.find((item) => item.environmentId === id)?.environmentLabel ??
     savedConnectionsById[id]?.environmentLabel ??
     id;
-  const replyDraftKey = selectedAnswerReplyDraftKey(drafts);
+  const replyDraftKey = draftSummary.replyDraftKey;
   const openedKey = replyDraftKey ?? openedDraftKey;
   const target = openedKey === null ? savedTarget : readOrchestratorDraftKey(openedKey);
   const targetRef = target
@@ -155,18 +227,8 @@ export function MobileOrchestratorScreen() {
         threadId: ThreadId.make(target.threadId),
       }
     : null;
-  const recoveryTargets: DispatcherRecoveryTarget[] = dispatcher.hosts.flatMap((host) => {
-    if (!host.slot?.binding) return [];
-    return [
-      {
-        environmentId: host.environmentId,
-        threadId: host.slot.binding.threadId,
-        slot: host.slot,
-        canOperate: host.reachable,
-        label: dispatcherHostLabel(host.environmentId),
-      },
-    ];
-  });
+  const recoveryTargets = dispatcherRecoveryTargets(dispatcher.hosts, dispatcherHostLabel);
+  useFollowRecoveredRequests(savedPreferences?.mobileDispatcherRecoveries, dispatcher.hosts);
   if (
     targetRef &&
     !recoveryTargets.some(
@@ -204,7 +266,7 @@ export function MobileOrchestratorScreen() {
     setPicker("manual");
   };
   function openReply(answer: AnswerReply) {
-    const reply = existingAnswerReplyDraftBinding(drafts, answer);
+    const reply = existingAnswerReplyDraftBinding(appAtomRegistry.get(composerDraftsAtom), answer);
     selectAnswerReplyDraft(reply);
     const key = orchestratorDraftKey(reply);
     setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
@@ -224,14 +286,7 @@ export function MobileOrchestratorScreen() {
       .map((environment) => environment.environmentId),
   );
   const queued = useThreadOutboxMessages();
-  const requestDraftKeys = new Set(
-    Object.keys(drafts).filter((key) => {
-      const draft = drafts[key];
-      return (
-        draft && (draft.text.trim() || draft.attachments.length > 0 || draft.orchestratorSubmission)
-      );
-    }),
-  );
+  const requestDraftKeys = new Set(draftSummary.nonEmptyDraftKeys);
   for (const queue of Object.values(queued)) {
     const row = queue.find((message) => message.fromOrchestrator);
     if (row) requestDraftKeys.add(orchestratorDraftKey(row));
@@ -248,7 +303,7 @@ export function MobileOrchestratorScreen() {
     const thread = threads.find(
       (item) => item.id === owner?.threadId && item.environmentId === owner.environmentId,
     );
-    return [{ key, thread, owner, reply: drafts[key]?.orchestratorAnswerReply?.binding }];
+    return [{ key, thread, owner, reply: draftSummary.answerReplyBindings.get(key) }];
   });
   const targetShell = useThreadShell(targetRef);
   const savedDraftKey = savedTarget
@@ -312,7 +367,7 @@ export function MobileOrchestratorScreen() {
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
   const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate();
   const [queueWidth, setQueueWidth] = useState(0);
-  const format = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+  const format = getTimeFormatter(locale);
   const environmentLabel = (thread: EnvironmentThreadShell) =>
     dispatcherHostLabel(thread.environmentId);
   const completionLabel = (thread: EnvironmentThreadShell) => {
@@ -615,29 +670,13 @@ export function MobileOrchestratorScreen() {
           </View>
         </ScreenScrollView>
       ) : null}
-      <View
-        className="w-full max-w-[720px] self-center px-4 pt-2"
-        onLayout={(event) => setFooterHeight(event.nativeEvent.layout.height)}
-        style={{
-          paddingBottom: restingFooterClearance({
-            clearance: bottomClearance,
-            keyboardHeight,
-            resting: restingClearance,
-          }),
-        }}
-      >
-        <SegmentedControl<OrchestratorTab>
-          role="tab"
-          variant="card"
-          selected={view}
-          options={[
-            { value: "done", label: gt`Done ${{ count: queues.done.visible.length }}` },
-            { value: "compose", label: gt`Composer` },
-            { value: "input", label: gt`Input ${{ count: queues.input.visible.length }}` },
-          ]}
-          onSelect={selectTab}
-        />
-      </View>
+      <OrchestratorTabFooter
+        view={view}
+        doneCount={queues.done.visible.length}
+        inputCount={queues.input.visible.length}
+        onSelect={selectTab}
+        onHeightChange={setFooterHeight}
+      />
       {/* An iPad keyboard can float or split, so its height does not mark a covered strip. */}
       {composerVisible && Platform.OS === "ios" && !Platform.isPad ? (
         <OrchestratorKeyboardBackdrop />
@@ -678,10 +717,10 @@ export function MobileOrchestratorScreen() {
           onNew={() => setPicker(manualPicker ? "manual-project" : "dispatcher-project")}
           onManual={openManualPicker}
           onBack={() => setPicker(manualPicker ? "manual" : "dispatcher")}
-          onCreate={(project, settings) =>
+          onCreate={(project, settings, hostChoosesModel) =>
             void (manualPicker
               ? selection.createManualThread(project, settings)
-              : selection.create(project, settings))
+              : selection.create(project, settings, hostChoosesModel))
           }
           onRetrySelection={
             manualPicker ? selection.retryManualThreadCreation : selection.retrySelection
@@ -711,6 +750,53 @@ const STATUS_TEXT = {
   input: "text-adaptive-sky-600-400",
   issue: "text-warning-foreground",
 } as const;
+
+/** Isolated so 60/120fps keyboard animation frames only re-render the footer strip. */
+function OrchestratorTabFooter(props: {
+  readonly view: OrchestratorTab;
+  readonly doneCount: number;
+  readonly inputCount: number;
+  readonly onSelect: (next: OrchestratorTab) => void;
+  readonly onHeightChange: (height: number) => void;
+}) {
+  const gt = useGT();
+  const tabs = useWorkspaceTabs();
+  const bottomClearance = tabs?.bottomClearance;
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  const [restingClearance, setRestingClearance] = useState<number | null>(null);
+  if (
+    keyboardHeight === 0 &&
+    bottomClearance !== undefined &&
+    restingClearance !== bottomClearance
+  ) {
+    setRestingClearance(bottomClearance);
+  }
+  return (
+    <View
+      className="w-full max-w-[720px] self-center px-4 pt-2"
+      onLayout={(event) => props.onHeightChange(event.nativeEvent.layout.height)}
+      style={{
+        paddingBottom: restingFooterClearance({
+          clearance: bottomClearance,
+          keyboardHeight,
+          resting: restingClearance,
+        }),
+      }}
+    >
+      <SegmentedControl<OrchestratorTab>
+        role="tab"
+        variant="card"
+        selected={props.view}
+        options={[
+          { value: "done", label: gt`Done ${{ count: props.doneCount }}` },
+          { value: "compose", label: gt`Composer` },
+          { value: "input", label: gt`Input ${{ count: props.inputCount }}` },
+        ]}
+        onSelect={props.onSelect}
+      />
+    </View>
+  );
+}
 
 function BackToSavedDispatcher(props: { readonly manual: boolean; readonly onPress: () => void }) {
   const gt = useGT();

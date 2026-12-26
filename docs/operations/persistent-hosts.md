@@ -174,6 +174,26 @@ server PID with `qualifiedLauncher` and `capability.install` both true. No token
 store is accessed for that readback. Source tests use synthetic state and command
 adapters; they do not prove an installed host's adoption.
 
+### Refresh an old launcher
+
+Server updates never replace the launcher. When the running one is too old to undo an
+update safely, **Install** refuses, names its version and changes nothing. A version it
+cannot identify is refused too. Refresh only the launcher, keep the server version and
+database, then choose **Install** again. How depends on the service:
+
+- `jones-code.service` (systemd user unit) or `com.jones-systems.jones-code.service`
+  (launchd): run `jones host adopt` as above, with the refused build as the launcher
+  artifact and the installed build as the active artifact.
+- A Mac that kept `com.t3tools.t3code.service`, or a system unit with a
+  `runtime/jones-system-adoption.json` receipt: no command does this, because adoption
+  refuses a second time. It is a separately approved change to the service definition.
+  Keep the old definition for undo, stop the service, change only the launcher's version
+  in its program path, and start it again.
+
+Then check that `runtime/jones-launcher-capability.json` has the new `launcherVersion`,
+and that its `launcherPid` is the service's running process. `t3 update` refuses Jones
+builds. `t3 service install` can add a second service beside one with another name.
+
 ### Exact pre-publisher private setup compatibility
 
 Ordinary adoption has one closed exception for the authenticated Linux x64 artifact
@@ -649,6 +669,44 @@ allocations.
 
 When both slots are taken, the refused download names each build and what
 holds it. It suggests installing only when a ready build exists.
+
+### Old installed builds
+
+Every update leaves its build in `runtime/versions`. The launcher checks these
+builds when it starts and after each committed update, then writes
+`runtime/jones-runtime-retention-plan.json` with the builds nothing uses, their
+size, and why every other build stays. Under the default **Install retention**
+setting, Propose, it stops there. Review the plan, then set **Settings →
+Maintenance → Install retention** to Retire for that computer. The next launcher start or
+committed update removes the builds the check lists at that time. Set it back to
+Propose to stop. A server update alone does not refresh the launcher, so a host
+whose launcher predates this check removes nothing under either setting.
+
+A build stays while it is any of these:
+
+- the running build, the one it replaced, or part of an unsettled update;
+- downloaded, reserved or selected for an install by the running or rollback
+  build;
+- the launcher, its handoff or saved definition, or named by an unfinished host
+  setup;
+- named by a systemd unit, LaunchAgent, LaunchDaemon, command link or wrapper;
+- the program of a running process;
+- installed less than a day ago, or not a complete build this user owns.
+
+If any of those cannot be read, every build stays and `unknown` in the plan says
+why. The same applies while an update is installing and in a folder the desktop
+app manages. The check does not read shell aliases, cron jobs or scripts outside
+the usual command folders. Run `t3` through its command link instead of naming a
+version there.
+
+Removal moves a build to `runtime/jones-retired-builds`, checks running
+processes again, and only then deletes it. A build moved by an interrupted check
+goes back at the next check. An interrupted deletion finishes at a later check,
+under Retire only. If the plan cannot be saved, for example on a full disk, no
+build is moved. Removed builds are not kept elsewhere; downloading the
+version again is the way back.
+
+### Publication and Install recovery
 
 Publication waits up to 5 seconds for another updater's runtime lock. If it
 still cannot publish, the launcher records the cause and exits. The service

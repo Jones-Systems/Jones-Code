@@ -98,6 +98,10 @@ describe("searchSettings", () => {
       id: "thread-board-appearance",
       to: "/settings/jones-code/appearance",
     });
+    expect(searchSettings("status icons")[0]).toMatchObject({
+      id: "thread-status-icons",
+      to: "/settings/jones-code/appearance",
+    });
     expect(searchSettings("sidebar thread title brightness")[0]).toMatchObject({
       id: "sidebar-thread-title-brightness",
       to: "/settings/jones-code/appearance",

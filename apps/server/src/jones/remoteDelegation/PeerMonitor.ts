@@ -13,13 +13,19 @@ const PEER_PERMITS = 4;
 /**
  * How long a request holds its permit. The permits bound bursts of ordinary calls. A request
  * that outlives this is a long poll, which a peer parks without working on, so it lets go and
- * the next caller proceeds. Holding a permit across a poll of roughly 50 seconds would stall
+ * the next caller proceeds. Holding a permit across a poll of roughly 45 seconds would stall
  * every task behind the first few by that long.
  */
 export const PERMIT_LEASE = Duration.seconds(2);
+/**
+ * Long polls that may be open to one peer at the same time. Each holds a connection here and a
+ * waiting request there. Tasks past the limit take turns, in the order they asked.
+ */
+export const PEER_WATCHES = 32;
 
 interface PeerState {
   readonly gate: Semaphore.Semaphore;
+  readonly watches: Semaphore.Semaphore;
   retryAt: number;
   failures: number;
 }
@@ -47,7 +53,7 @@ const leased = <A, E>(gate: Semaphore.Semaphore, operation: Effect.Effect<A, E>)
 
 /**
  * Shared peer capacity and reachability delay; foreground cancellation does not acquire these
- * permits. A call waits out the peer's reachability delay without holding a permit.
+ * permits. A call waits out the peer's reachability delay without holding a permit or a watch.
  */
 export const make = Effect.sync(() => {
   const peers = new Map<EnvironmentId, PeerState>();
@@ -55,7 +61,12 @@ export const make = Effect.sync(() => {
     Effect.suspend(() => {
       let state = peers.get(environmentId);
       if (state === undefined) {
-        state = { gate: Semaphore.makeUnsafe(PEER_PERMITS), retryAt: 0, failures: 0 };
+        state = {
+          gate: Semaphore.makeUnsafe(PEER_PERMITS),
+          watches: Semaphore.makeUnsafe(PEER_WATCHES),
+          retryAt: 0,
+          failures: 0,
+        };
         peers.set(environmentId, state);
       }
       const peer = state;
@@ -89,7 +100,7 @@ export const make = Effect.sync(() => {
             yield* Effect.sleep(wait);
             continue;
           }
-          const outcome = yield* leased(peer.gate, attempt);
+          const outcome = yield* peer.watches.withPermits(1)(leased(peer.gate, attempt));
           if (!outcome.delayed) return outcome.value;
         }
       });

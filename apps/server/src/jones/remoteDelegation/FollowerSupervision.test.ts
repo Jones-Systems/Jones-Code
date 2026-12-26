@@ -48,13 +48,14 @@ it.effect.each(["defect", "typed failure"] as const)(
 );
 
 it.effect.each(["alone", "with defect", "with typed failure"] as const)(
-  "an interruption %s ends supervision without another attempt",
+  "an inherited interruption %s retries in the same supervisor",
   (interruption) =>
     Effect.gen(function* () {
       let attempts = 0;
-      const exit = yield* FollowerSupervision.retry(
+      const fiber = yield* FollowerSupervision.retry(
         Effect.suspend(() => {
           attempts++;
+          if (attempts === 2) return Effect.succeed("reconciled");
           return Effect.failCause(
             interruption === "alone"
               ? Cause.interrupt()
@@ -64,12 +65,44 @@ it.effect.each(["alone", "with defect", "with typed failure"] as const)(
                 ),
           );
         }),
-        { operation: "follow" },
-      ).pipe(Effect.exit);
-      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-      yield* TestClock.adjust("10 minutes");
+        { operation: "scan" },
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust(1599);
       expect(attempts).toBe(1);
+      yield* TestClock.adjust(1);
+      expect(yield* Fiber.await(fiber)).toEqual(Exit.succeed("reconciled"));
+      expect(attempts).toBe(2);
+    }).pipe(
+      Effect.provideService(Random.Random, {
+        nextDoubleUnsafe: () => 0,
+        nextIntUnsafe: () => 0,
+      }),
+    ),
+);
+
+it.effect("a restarted subscription reconciles again after its child is interrupted", () =>
+  Effect.gen(function* () {
+    let subscriptions = 0;
+    let reconciliations = 0;
+    const supervisor = yield* FollowerSupervision.subscribe(
+      Effect.suspend(() => (++subscriptions === 1 ? Effect.interrupt : Effect.never)),
+      Effect.sync(() => {
+        reconciliations++;
+      }),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust(1600);
+    expect(subscriptions).toBe(2);
+    expect(reconciliations).toBe(2);
+    const exit = yield* Fiber.interrupt(supervisor).pipe(Effect.andThen(Fiber.await(supervisor)));
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    yield* TestClock.adjust("10 minutes");
+    expect(subscriptions).toBe(2);
+  }).pipe(
+    Effect.provideService(Random.Random, {
+      nextDoubleUnsafe: () => 0,
+      nextIntUnsafe: () => 0,
     }),
+  ),
 );
 
 it.effect("closing the owning scope during backoff never re-arms the operation", () =>
@@ -137,6 +170,45 @@ it.effect("owed Stops to one environment back off across tasks and re-activation
     yield* Effect.forEach(tasks, Fiber.join, { discard: true });
     const settled = contacts.slice(-3).map((contact) => contact.at);
     expect(new Set(settled).size).toBe(1);
+  }).pipe(
+    Effect.provideService(Random.Random, {
+      nextDoubleUnsafe: () => 0,
+      nextIntUnsafe: () => 0,
+    }),
+  ),
+);
+
+it.effect("a new Stop contacts the peer while an older Stop waits for its next check", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeStopContactGate;
+    const contacts: string[] = [];
+    const older = gate.guard(
+      "linked",
+      Effect.suspend(() => {
+        contacts.push("older");
+        return Effect.fail("unconfirmed");
+      }),
+      () => false,
+    );
+    yield* older.pipe(Effect.ignore);
+    const retry = yield* older.pipe(Effect.forkChild);
+    yield* TestClock.adjust(0);
+    const fresh = yield* gate
+      .guard(
+        "linked",
+        Effect.sync(() => contacts.push("new")),
+        () => false,
+        () => true,
+      )
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust(0);
+    expect(contacts).toEqual(["older", "new"]);
+    yield* Fiber.join(fresh);
+    yield* TestClock.adjust(1599);
+    expect(contacts).toEqual(["older", "new"]);
+    yield* TestClock.adjust(1);
+    expect(contacts).toEqual(["older", "new", "older"]);
+    expect(Exit.isFailure(yield* Fiber.await(retry))).toBe(true);
   }).pipe(
     Effect.provideService(Random.Random, {
       nextDoubleUnsafe: () => 0,

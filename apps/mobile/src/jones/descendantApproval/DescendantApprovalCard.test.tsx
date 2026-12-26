@@ -6,9 +6,11 @@ import {
   type DescendantApprovalModel,
   type DescendantApprovalSources,
 } from "@t3tools/client-runtime/jones/descendant-approval";
+import type { LiveSubscriptionState } from "@t3tools/client-runtime/jones/live-subscription";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadChecklist } from "@t3tools/contracts/jones/threadChecklist";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -22,12 +24,25 @@ const harness = vi.hoisted(() => ({
   model: null as DescendantApprovalModel | null,
   dispatch: vi.fn<(input: unknown) => Promise<AtomCommandResult<unknown, unknown>>>(),
   alert: vi.fn(),
+  hostScope: false,
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Pressable: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
     <button onClick={onPress}>{children}</button>
+  ),
+  TextInput: (props: { value: string; onChangeText: (text: string) => void }) => (
+    <input value={props.value} onChange={(event) => props.onChangeText(event.target.value)} />
+  ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/ListSection", () => ({ ListSection: "div" }));
+vi.mock("../../components/ui/SheetScrollView", () => ({ SheetScrollView: "div" }));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ title, children }: { title: string; children: ReactNode }) => (
+    <section aria-label={title}>{children}</section>
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -61,7 +76,19 @@ vi.mock("../../components/ui/Notice", () => ({
 }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { respondToApproval: {} } }));
 // Upstream's approval card reads the host auth scope; the real session store loads Expo.
-vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => harness.hostScope }));
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    environments: [{ environmentId: "parent-env", connection: { phase: "connected" } }],
+  }),
+}));
+vi.mock("@t3tools/client-runtime/jones/thread-checklist", async (load) => ({
+  ...(await load<object>()),
+  createThreadChecklistAtoms: () => ({ subscription: () => checklists }),
+  supportsThreadChecklists: () => true,
+  supportsMultipleThreadChecklists: () => true,
+}));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => harness.dispatch }));
 vi.mock("./atoms", () => ({
   get descendantApprovals() {
@@ -72,6 +99,7 @@ vi.mock("./atoms", () => ({
 
 import { DescendantApprovalCard } from "./DescendantApprovalCard";
 import { useDescendantApproval } from "./useDescendantApproval";
+import { ThreadChecklistRow } from "../threadChecklist/ThreadChecklistRow";
 
 type Value<K extends keyof DescendantApprovalSources> = Atom.Type<
   ReturnType<DescendantApprovalSources[K]>
@@ -98,6 +126,19 @@ const approval = {
     { decision: "decline" as const, label: "Reject build" },
   ],
 };
+
+const checklist = (checklistId: string, title: string, itemIds = ["item"]): ThreadChecklist => {
+  const times = { createdAt: approval.createdAt, updatedAt: approval.createdAt };
+  const item = { text: "Check it", status: "open" as const, section: null, note: null };
+  const items = itemIds.map((id) => ({ id, ...item, ...times, position: 0, completedAt: null }));
+  return { threadId: parent.threadId, checklistId, title, revision: 1, items, ...times };
+};
+const release = checklist("default", "Release");
+const qa = checklist("qa", "QA");
+const checklists = Atom.make<LiveSubscriptionState<ReadonlyArray<ThreadChecklist>, unknown>>({
+  status: "live",
+  value: [release, qa],
+});
 
 function setup() {
   const children = Atom.make<Value<"childThreadInputsAtom">>(
@@ -181,13 +222,9 @@ function setup() {
     get controller() {
       return controller;
     },
-    render(parentRef: ScopedThreadRef | null = parent) {
+    render(parentRef: ScopedThreadRef | null = parent, shown = <Screen parentRef={parentRef} />) {
       act(() =>
-        root.render(
-          <RegistryContext.Provider value={registry}>
-            <Screen parentRef={parentRef} />
-          </RegistryContext.Provider>,
-        ),
+        root.render(<RegistryContext.Provider value={registry}>{shown}</RegistryContext.Provider>),
       );
     },
     button(label: string) {
@@ -209,6 +246,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   harness.dispatch.mockReset().mockResolvedValue(AsyncResult.success(null));
   harness.alert.mockReset();
+  harness.hostScope = false;
 });
 
 describe("DescendantApprovalCard", () => {
@@ -354,5 +392,52 @@ describe("DescendantApprovalCard", () => {
     expect(screen.container.textContent).toContain("Builder 1 needs approval");
     act(() => screen.registry.set(screen.children, []));
     expect(screen.container.textContent).toBe("");
+  });
+});
+
+describe("ThreadChecklistRow", () => {
+  it("keeps the next item typed while the previous one is being added", async () => {
+    using screen = setup();
+    harness.hostScope = true;
+    const added = Promise.withResolvers<AtomCommandResult<unknown, unknown>>();
+    harness.dispatch.mockReturnValueOnce(added.promise);
+    screen.render(parent, <ThreadChecklistRow {...parent} />);
+    act(() => screen.button("QA · 0/1").click());
+    const input = screen.container.querySelector("input")!;
+    const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    const type = (text: string) => {
+      value.set!.call(input, text);
+      act(() => void input.dispatchEvent(new Event("input", { bubbles: true })));
+    };
+    type("Echo");
+    await act(async () => screen.button("Add").click());
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
+      environmentId: parent.environmentId,
+      input: { threadId: parent.threadId, checklistId: "qa", text: "Echo" },
+    });
+    type("Foxtrot");
+    await act(async () => added.resolve(AsyncResult.success(null)));
+    expect(input.value).toBe("Foxtrot");
+    await act(async () => screen.button("Add").click());
+    expect(input.value).toBe("");
+  });
+
+  it("closes the sheet of a deleted checklist, but not while the checklists load", () => {
+    using screen = setup();
+    harness.hostScope = true;
+    screen.render(parent, <ThreadChecklistRow {...parent} />);
+    act(() => screen.button("QA · 0/1").click());
+    const sheetAfter = (state: Atom.Type<typeof checklists>) => {
+      act(() => screen.registry.set(checklists, state));
+      return screen.container.querySelector("section")?.getAttribute("aria-label");
+    };
+    const failed = { status: "failed", cause: Cause.fail("offline"), retrying: true } as const;
+    const live = (...value: ThreadChecklist[]) => ({ status: "live", value }) as const;
+    expect(sheetAfter(live(release, checklist("qa", "QA", [])))).toBe("QA");
+    expect(sheetAfter({ status: "connecting" })).toBe("Checklist");
+    expect(sheetAfter({ ...failed, previous: Option.none() })).toBe("Checklist");
+    expect(sheetAfter(live(release, qa))).toBe("QA · 0/1");
+    expect(sheetAfter(live(release))).toBeUndefined();
+    expect(sheetAfter(live(release, qa))).toBeUndefined();
   });
 });

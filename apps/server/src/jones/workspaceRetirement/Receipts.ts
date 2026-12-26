@@ -93,12 +93,16 @@ export interface SettlementIntent {
   script_exit_code: number | null;
 }
 export const settlementClaimId = (event: string) => `settlement-intent:${event}`;
+export const TARGET_OBSERVATION_UNAVAILABLE = "target_observation_unavailable";
 export interface RecoverableSettlement extends SettlementIntent {
   cursor: number;
   identity_json: string | null;
   native_owner_json: string | null;
   holder_json: string | null;
   needs_outcome: number | null;
+  /** The recorded hold names host-wide process or service evidence. */
+  awaits_host: number;
+  thread_updated_at: string | null;
 }
 export interface JournalEntry {
   path: string;
@@ -382,18 +386,31 @@ const make = Effect.gen(function* () {
       return rows[0] ?? null;
     }, mapError("workspace")),
     recoveryBatch: Effect.fn("WorkspaceRetirement.recoveryBatch")(function* (after) {
-      return yield* sql<RecoverableSettlement>`SELECT i.*,i.rowid AS cursor,d.identity_json,d.native_owner_json,c.holder_json,
-        (i.outcome_json IS NULL OR (i.script_state='completed' AND json_extract(i.outcome_json,'$.state')='held'
-        AND json_array_length(json_extract(i.outcome_json,'$.reasonCodes'))>0
-        AND NOT EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes') WHERE value NOT IN
-        ('observation_failed','consumer_evidence_unavailable','settlement_recovery_unavailable','native_output_observation_unavailable','target_observation_unavailable','settle_script_pending','settle_script_recovery_pending')))) AS needs_outcome
+      // Older recovery passes persisted the observation detail itself as the outcome reason.
+      return yield* sql<RecoverableSettlement>`WITH candidates AS (
+        SELECT i.*,i.rowid AS cursor,d.identity_json,d.native_owner_json,c.holder_json,
+          (i.outcome_json IS NULL OR (
+            i.script_state='completed' AND json_extract(i.outcome_json,'$.state')='held'
+            AND json_array_length(json_extract(i.outcome_json,'$.reasonCodes'))>0
+            AND NOT EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes')
+              WHERE value NOT IN (
+                'observation_failed','consumer_evidence_unavailable','settlement_recovery_unavailable',
+                'native_output_observation_unavailable',${TARGET_OBSERVATION_UNAVAILABLE},
+                'settle_script_pending','settle_script_recovery_pending',
+                'target_presence_unavailable','target_path_invalid','target_parent_unreadable',
+                'project_repository_changed','project_root_changed','target_parent_changed'
+              )))) AS needs_outcome,
+          EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes') WHERE value='consumer_evidence_unavailable') AS awaits_host,
+          t.updated_at AS thread_updated_at
         FROM jones_workspace_retirement_intents i
         LEFT JOIN jones_workspace_duty_claims c ON c.claim_id='settlement-intent:'||i.event_id AND c.worktree=i.worktree AND c.owner=i.thread_id AND c.kind='settlement-intent'
         LEFT JOIN jones_workspace_duty_identity d ON d.claim_id=c.claim_id
-        WHERE i.rowid>${after} AND (i.script_state IN ('pending','running') OR i.outcome_json IS NULL OR (i.script_state='completed' AND json_extract(i.outcome_json,'$.state')='held'
-        AND json_array_length(json_extract(i.outcome_json,'$.reasonCodes'))>0
-        AND NOT EXISTS (SELECT 1 FROM json_each(i.outcome_json,'$.reasonCodes') WHERE value NOT IN
-        ('observation_failed','consumer_evidence_unavailable','settlement_recovery_unavailable','native_output_observation_unavailable','target_observation_unavailable','settle_script_pending','settle_script_recovery_pending')))) ORDER BY i.rowid LIMIT 100`;
+        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=i.thread_id
+        WHERE i.rowid>${after}
+      )
+      SELECT * FROM candidates
+      WHERE script_state IN ('pending','running') OR needs_outcome
+      ORDER BY cursor LIMIT 100`;
     }, mapError("workspace")),
     cancelAbsentScript: Effect.fn("WorkspaceRetirement.cancelAbsentScript")(function* (
       event,
@@ -500,7 +517,8 @@ const make = Effect.gen(function* () {
       yield* sql.withTransaction(
         Effect.gen(function* () {
           yield* guard;
-          yield* sql`UPDATE jones_workspace_retirement_intents SET outcome_json=${yield* compiledMain3acaCodec5(result)} WHERE event_id=${event}`;
+          const outcome = yield* compiledMain3acaCodec5(result);
+          yield* sql`UPDATE jones_workspace_retirement_intents SET outcome_json=${outcome} WHERE event_id=${event} AND outcome_json IS NOT ${outcome}`;
         }),
       );
     }, mapError("workspace")),
@@ -513,7 +531,8 @@ const make = Effect.gen(function* () {
       yield* sql.withTransaction(
         Effect.gen(function* () {
           if (guard) yield* guard;
-          yield* sql`UPDATE jones_workspace_retirement_intents SET outcome_json=${yield* compiledMain3acaCodec5(result)} WHERE event_id=${event} AND script_state=${state}`;
+          const outcome = yield* compiledMain3acaCodec5(result);
+          yield* sql`UPDATE jones_workspace_retirement_intents SET outcome_json=${outcome} WHERE event_id=${event} AND script_state=${state} AND outcome_json IS NOT ${outcome}`;
         }),
       );
     }, mapError("workspace")),

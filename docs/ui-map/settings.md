@@ -40,10 +40,11 @@ are declared in [SettingsScopeSentence](../../apps/web/src/components/settings/S
 
 In **Providers → Automatic account routing**, use a synthetic Claude account to
 [preview billing safety](../../apps/web/src/jones/accountRouting/ClaudeBillingSafety.tsx).
-Check verified, paid-on and unverified aliases. With both write permissions,
-attest for one day, verify the expiry and revoke after removing the alias from
-the preview. A revision conflict should refresh the policy and preview before
-offering a retry. See the [Settings scenarios](../../apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx).
+Check verified, reported, not yet reported and paid-on aliases. None may ask for
+an attestation. Only a preview from an older server, without a `decision` on its
+rows, offers one: with both write permissions, attest for one day, verify the
+expiry and revoke after removing the alias from the preview. A revision conflict
+should refresh the policy and preview before offering a retry. See the [Settings scenarios](../../apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx).
 
 ## Shared layout and consumers
 
@@ -285,6 +286,11 @@ mobile and packaged notification delivery remain **unverified** here.
 device-local appearance controls. Verify an adjustment in the preview and on the
 sidebar, then reopen the page and check that it persists. Check a named
 Workstream and Unassigned for independent backgrounds and visible card outlines.
+
+**Status icons** switches the sidebar's thread status icons between **Outlined**
+(the default, with Woke in amber) and **Filled** (the upstream look, with Woke
+in blue). Rows change at once. The **Sidebar appearance** panel offers the same
+choice. Reset board settings and Restore device defaults return it to Outlined.
 
 The page also includes a device-local **Sidebar thread title brightness**
 slider, shared with the **Sidebar appearance** panel beside the thread list.

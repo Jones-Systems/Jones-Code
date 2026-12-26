@@ -66,8 +66,9 @@ describe("makeDirectoryStore", () => {
     const storeUrl = NodeURL.pathToFileURL(
       NodePath.join(import.meta.dirname, "migrationTemplateStore.ts"),
     ).href;
-    // Each writer saves complete values whose payload hashes to their check field; every reader
-    // load must be absent (before the first rename) or one such complete value.
+    // Each writer saves complete values whose payload hashes to their check field. One such value
+    // is saved before any process starts, so every reader load must return a complete value.
+    makeDirectoryStore(directory).save(key, { payload: "first", check: sha256("first") });
     const script = `
       import { makeDirectoryStore, sha256 } from ${JSON.stringify(storeUrl)};
       const [directory, key, role, id] = process.argv.slice(1);
@@ -79,7 +80,7 @@ describe("makeDirectoryStore", () => {
           store.save(key, { payload, check: sha256(payload) });
         } else {
           const value = store.load(key);
-          if (value === undefined) continue;
+          if (value === undefined) throw new Error("missing or unreadable file");
           if (sha256(value.payload) !== value.check) throw new Error("partial or mixed file");
           seen++;
         }
@@ -98,7 +99,7 @@ describe("makeDirectoryStore", () => {
       ...[0, 1, 2].map((id) => run("writer", id)),
       ...[3, 4, 5].map((id) => run("reader", id)),
     ]);
-    expect(results.slice(3).some((seen) => Number(seen) > 0)).toBe(true);
+    expect(results.slice(3)).toEqual(["150", "150", "150"]);
     expect(NodeFS.readdirSync(directory)).toEqual([`${key}.json`]);
   });
 });

@@ -13,8 +13,21 @@ const SAFE_READ_FLAGS =
   (NodeFS.constants.O_NONBLOCK ?? 0);
 
 type ReadFailureKind = "missing" | "invalid" | "transient";
+export interface StatTuple {
+  readonly dev: number;
+  readonly ino: number;
+  readonly birthtimeMs: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+}
 type FileRead =
-  | { readonly kind: "ready"; readonly bytes: Buffer; readonly mtimeMs: number }
+  | {
+      readonly kind: "ready";
+      readonly bytes: Buffer;
+      readonly mtimeMs: number;
+      readonly stat: StatTuple;
+    }
   | { readonly kind: "transient"; readonly confirmedFile?: boolean }
   | { readonly kind: "missing" | "invalid" };
 type SafeStats =
@@ -47,6 +60,28 @@ export async function readPathStats(filePath: string): Promise<SafeStats> {
 
 export function sameFile(left: NodeFS.Stats, right: NodeFS.Stats): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs;
+}
+
+export function statTuple(stats: NodeFS.Stats): StatTuple {
+  return {
+    dev: stats.dev,
+    ino: stats.ino,
+    birthtimeMs: stats.birthtimeMs,
+    size: stats.size,
+    mtimeMs: stats.mtimeMs,
+    ctimeMs: stats.ctimeMs,
+  };
+}
+
+export function sameStatTuple(left: StatTuple, right: NodeFS.Stats | StatTuple): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.birthtimeMs === right.birthtimeMs &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs
+  );
 }
 
 export async function readRegularFileSafe(filePath: string, maxBytes: number): Promise<FileRead> {
@@ -83,13 +118,20 @@ export async function readRegularFileSafe(filePath: string, maxBytes: number): P
     const latest = await readPathStats(filePath);
     if (
       latest.kind !== "ready" ||
+      !latest.stats.isFile() ||
       !sameFile(after, latest.stats) ||
+      latest.stats.size !== after.size ||
       latest.stats.mtimeMs !== after.mtimeMs ||
       latest.stats.ctimeMs !== after.ctimeMs
     ) {
       return { kind: "transient", confirmedFile: true };
     }
-    return { kind: "ready", bytes: buffer.subarray(0, offset), mtimeMs: after.mtimeMs };
+    return {
+      kind: "ready",
+      bytes: buffer.subarray(0, offset),
+      mtimeMs: after.mtimeMs,
+      stat: statTuple(latest.stats),
+    };
   } catch (error) {
     const kind = fsFailure(error);
     return kind === "transient" ? { kind, confirmedFile: true } : { kind };
@@ -137,22 +179,56 @@ function wavAudioMs(header: Buffer, fileSize: number): number | null {
   return null;
 }
 
-async function readWavAudioMs(filePath: string, fileSize: number): Promise<number | null> {
+async function readWavAudioMs(
+  filePath: string,
+  expectedStat: StatTuple,
+): Promise<{ readonly audioMs: number | null; readonly verifiedStat: StatTuple | null }> {
   let handle: NodeFSP.FileHandle | undefined;
   try {
     handle = await NodeFSP.open(filePath, SAFE_READ_FLAGS);
+    const before = await handle.stat();
+    if (!before.isFile()) return { audioMs: null, verifiedStat: null };
     const { bytesRead, buffer } = await handle.read(
       Buffer.alloc(WAV_HEADER_BYTES),
       0,
       WAV_HEADER_BYTES,
       0,
     );
-    return wavAudioMs(buffer.subarray(0, bytesRead), fileSize);
+    const audioMs = wavAudioMs(buffer.subarray(0, bytesRead), expectedStat.size);
+    if (!sameStatTuple(expectedStat, before)) return { audioMs, verifiedStat: null };
+    const [after, latest] = await Promise.all([handle.stat(), readPathStats(filePath)]);
+    const verifiedStat =
+      after.isFile() &&
+      sameStatTuple(expectedStat, after) &&
+      latest.kind === "ready" &&
+      latest.stats.isFile() &&
+      sameStatTuple(expectedStat, latest.stats)
+        ? expectedStat
+        : null;
+    return { audioMs, verifiedStat };
   } catch {
-    return null;
+    return { audioMs: null, verifiedStat: null };
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+async function readWavFileSafe(wavPath: string) {
+  const wav = await readPathStats(wavPath);
+  const wavExpectedStat = wav.kind === "ready" && wav.stats.isFile() ? statTuple(wav.stats) : null;
+  const wavStats =
+    wavExpectedStat === null
+      ? null
+      : {
+          size: wavExpectedStat.size,
+          mtimeMs: wavExpectedStat.mtimeMs,
+          ino: wavExpectedStat.ino,
+        };
+  const wavRead =
+    wavExpectedStat === null
+      ? { audioMs: null, verifiedStat: wav.kind === "missing" ? ("missing" as const) : null }
+      : await readWavAudioMs(wavPath, wavExpectedStat);
+  return { wav, wavStats, wavRead };
 }
 
 export interface WavStats {
@@ -167,6 +243,8 @@ interface RecordingMetadata {
   readonly llmResult: string | null;
   readonly hasExplicitEmptyTranscript: boolean;
   readonly languageModelName: string | null;
+  /** Whether a language model is named, so its text replaces the transcript. */
+  readonly formatted: boolean;
   readonly modeName: string | null;
   readonly modelName: string | null;
   // Superwhisper 2.18.5 stores duration in milliseconds (6420 for 6.42 seconds).
@@ -186,6 +264,8 @@ interface RecordingFiles {
   readonly audioMs: number | null;
   readonly metaSha256: string | null;
   readonly metaMtimeMs: number | null;
+  readonly metaStat: StatTuple | "missing" | null;
+  readonly wavStat: StatTuple | "missing" | null;
   readonly wavObserved: boolean;
   readonly metaObserved: boolean;
 }
@@ -195,15 +275,10 @@ type RecordingRead =
   | (RecordingFiles & { readonly kind: "ready"; readonly metadata: RecordingMetadata });
 
 export async function readRecordingFiles(folderPath: string): Promise<RecordingRead> {
-  const wavPath = NodePath.join(folderPath, "output.wav");
-  const [wav, meta] = await Promise.all([
-    readPathStats(wavPath),
+  const [{ wav, wavStats, wavRead }, meta] = await Promise.all([
+    readWavFileSafe(NodePath.join(folderPath, "output.wav")),
     readRegularFileSafe(NodePath.join(folderPath, "meta.json"), MAX_META_BYTES),
   ]);
-  const wavStats =
-    wav.kind === "ready" && wav.stats.isFile()
-      ? { size: wav.stats.size, mtimeMs: wav.stats.mtimeMs, ino: wav.stats.ino }
-      : null;
   const files = {
     hasRecordingFiles:
       wavStats !== null ||
@@ -215,10 +290,13 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       (wav.kind === "ready" && !wav.stats.isFile()),
     bothMissing: wav.kind === "missing" && meta.kind === "missing",
     wavStats,
-    audioMs: wavStats === null ? null : await readWavAudioMs(wavPath, wavStats.size),
+    audioMs: wavRead.audioMs,
     wavObserved: wav.kind === "ready" || wav.kind === "missing",
     metaObserved: meta.kind === "ready" || meta.kind === "missing",
     metaMtimeMs: meta.kind === "ready" ? meta.mtimeMs : null,
+    metaStat:
+      meta.kind === "ready" ? meta.stat : meta.kind === "missing" ? ("missing" as const) : null,
+    wavStat: wavRead.verifiedStat,
     metaSha256:
       meta.kind === "ready"
         ? NodeCrypto.createHash("sha256").update(meta.bytes).digest("hex")
@@ -240,6 +318,7 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
   const rawResult = trimmedString(data.rawResult);
   const result = trimmedString(data.result);
   const llmResult = trimmedString(data.llmResult);
+  const languageModelName = trimmedString(data.languageModelName);
   const duration = finiteNumber(data.duration);
   const processingTime = finiteNumber(data.processingTime);
   const hasExplicitEmptyTranscript =
@@ -249,10 +328,9 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
     typeof data.rawResult === "string" &&
     (data.result === undefined || typeof data.result === "string") &&
     (data.llmResult === undefined || typeof data.llmResult === "string") &&
-    duration !== null &&
-    duration > 0 &&
-    processingTime !== null &&
-    processingTime > 0;
+    // Superwhisper names the device only once it is done, also for a recording that failed at once.
+    (trimmedString(data.recordingDevice) !== null ||
+      (duration !== null && duration > 0 && processingTime !== null && processingTime > 0));
 
   return {
     ...files,
@@ -262,7 +340,8 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       result,
       llmResult,
       hasExplicitEmptyTranscript,
-      languageModelName: trimmedString(data.languageModelName),
+      languageModelName,
+      formatted: (trimmedString(data.languageModelKey) ?? languageModelName) !== null,
       modeName: trimmedString(data.modeName),
       modelName: trimmedString(data.modelName),
       duration,

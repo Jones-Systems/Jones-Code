@@ -752,17 +752,12 @@ export const make = Effect.gen(function* () {
       yield* workspaceEntries.refresh(input.cwd);
     } else {
       // Paths stay unchanged; only an already-resident content finder pays for strict freshness.
+      // Search freshness is ancillary once the new file revision is on disk.
       yield* workspaceEntries.refreshContentAfterWrite(input.cwd).pipe(
-        Effect.mapError(
-          (cause) =>
-            new WorkspaceFileSystemOperationError({
-              workspaceRoot: input.cwd,
-              relativePath: input.relativePath,
-              resolvedPath: realTargetPath,
-              operationPath: realTargetPath,
-              operation: "write-file",
-              cause,
-            }),
+        Effect.catch((failure) =>
+          Effect.logWarning("Content search refresh failed after a save", {
+            error: failure._tag,
+          }),
         ),
       );
     }

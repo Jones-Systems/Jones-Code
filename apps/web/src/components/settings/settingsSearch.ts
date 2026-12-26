@@ -310,6 +310,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "thread-status-icons",
+    title: msg("Status icons"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: ["sidebar thread status icon style outlined outline filled woke done input"],
+  },
+  {
     id: "thread-board-environment-badges",
     title: msg("Thread environment badges"),
     to: "/settings/jones-code/appearance",
@@ -334,6 +340,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       "sidebar working input done recent recency time minutes hours days weeks read completed",
     ],
+  },
+  {
+    id: "dispatcher-default-model",
+    title: msg("Default Dispatcher model"),
+    to: "/settings/jones-code",
+    searchTerms: [msg("new dispatcher rotation provider account reasoning effort fast speed")],
+    environmentOnly: true,
   },
   {
     id: "prompts-default-stage",
@@ -1468,6 +1481,14 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/devices",
     targetId: "device-sources",
     searchTerms: [msg("simulator support xcode android studio sdk avd runtime")],
+  },
+  {
+    id: "browser-engine",
+    title: msg("Browser engine"),
+    to: "/settings/browser",
+    targetId: "browser-engine",
+    scope: "environment",
+    searchTerms: [msg("Chrome"), msg("Use installed Google Chrome for browser tabs")],
   },
   {
     id: "browser-profiles",
