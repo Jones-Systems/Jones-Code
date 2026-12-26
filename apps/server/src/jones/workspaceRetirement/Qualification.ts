@@ -414,7 +414,8 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
   };
   const finish = () => {
     if (performance.now() - started > 60000) {
-      unknown.add("bound_exceeded");
+      // Elapsed time can recover on a later pass. Only actual inventory limits should
+      // add bound_exceeded, which excludes a completed settlement from retries.
       unknown.add("observation_failed");
       result.observationFailure ??= { stage, errorClass: "timeout" };
     }
