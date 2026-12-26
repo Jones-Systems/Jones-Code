@@ -248,6 +248,7 @@ const isCleanup = (sql: string) => sql === LEASE_ROLLBACK || plainRollback.test(
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
+const fs = require("node:fs");
 const describe = (error) => ({
   message: String(error && error.message ? error.message : error),
   code: error && error.code,
@@ -259,8 +260,14 @@ let fenced = false;
 // Jones: the error with which SQLite ended a transaction its owner has not cleaned up yet.
 let lost;
 const statements = new Map();
+let walNoop;
+let walSizeLimit;
+let canObserveWal = false;
 const close = () => {
   statements.clear();
+  walNoop = undefined;
+  walSizeLimit = undefined;
+  canObserveWal = false;
   if (db === undefined) return;
   db.close();
   if (db.isOpen !== false) throw new Error("SQLite handle closure could not be verified");
@@ -273,11 +280,56 @@ const open = () => {
     allowExtension: workerData.allowExtension,
   });
   db.exec("PRAGMA busy_timeout = 5000;");
+  if (workerData.readOnly) db.exec("PRAGMA temp_store = MEMORY;");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(db.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
   if (workerData.requireWal && mode !== "wal") {
     throw Object.assign(new Error("database uses journal_mode " + mode + ", not wal"), { code: ${JSON.stringify(NOT_WAL)} });
+  }
+  if (workerData.observeWal) {
+    const version = String(db.prepare("SELECT sqlite_version() AS version").get()?.version);
+    const [major = 0, minor = 0] = version.split(".").map(Number);
+    // Older SQLite treats NOOP as PASSIVE, so never piggyback NOOP there.
+    canObserveWal = major > 3 || (major === 3 && minor >= 51);
+  }
+};
+const readSafeInt = (value) => {
+  const number = typeof value === "bigint" ? Number(value) : value;
+  return typeof number === "number" && Number.isSafeInteger(number) ? number : undefined;
+};
+// Jones: piggyback WAL observation onto non-transaction writer replies so coordinated checkpoint
+// admission needs no extra IPC round-trips or main-thread statSync. Only the prepared StatementSync
+// handles are cached (cleared on close/reopen); pragma values are always read live.
+const observeWal = () => {
+  if (!canObserveWal || db === undefined || fenced) return undefined;
+  try {
+    walNoop ??= db.prepare("PRAGMA wal_checkpoint(NOOP)");
+    walSizeLimit ??= db.prepare("PRAGMA journal_size_limit");
+    const state = walNoop.get();
+    const limit = walSizeLimit.get();
+    const log = readSafeInt(state?.log);
+    const checkpointed = readSafeInt(state?.checkpointed);
+    const journalSizeLimit = readSafeInt(limit?.journal_size_limit);
+    if (log === undefined || checkpointed === undefined || journalSizeLimit === undefined) {
+      return { ok: false };
+    }
+    let oversized = null;
+    if (journalSizeLimit >= 0) {
+      try {
+        const size = fs.statSync(workerData.filename + "-wal").size;
+        if (typeof size !== "number" || !Number.isFinite(size)) return { ok: false };
+        oversized = size > journalSizeLimit;
+      } catch (cause) {
+        if (cause && cause.code === "ENOENT") oversized = false;
+        else return { ok: false };
+      }
+    }
+    return { ok: true, log, checkpointed, journalSizeLimit, oversized };
+  } catch {
+    walNoop = undefined;
+    walSizeLimit = undefined;
+    return { ok: false };
   }
 };
 try {
@@ -367,7 +419,15 @@ parentPort.on("message", (request) => {
   if (lost !== undefined && !request.connectionSetting) {
     if (request.cleanup) {
       lost = undefined;
-      parentPort.postMessage({ id, rows: [], isTransaction: db?.isTransaction, ...timing() });
+      const isTransaction = db?.isTransaction;
+      const wal = isTransaction === false ? observeWal() : undefined;
+      parentPort.postMessage({
+        id,
+        rows: [],
+        isTransaction,
+        ...(wal === undefined ? {} : { wal }),
+        ...timing(),
+      });
     } else {
       // Outside its transaction this would commit by itself. Reported as open until cleanup.
       parentPort.postMessage({ id, error: lost, isTransaction: true, ...timing() });
@@ -444,8 +504,9 @@ parentPort.on("message", (request) => {
       atomic = false;
     }
     const isTransaction = lost !== undefined || db.isTransaction;
-    if (counts) parentPort.postMessage({ id, rows, counts, isTransaction, ...timing() });
-    else parentPort.postMessage({ id, rows: canceled() ? [] : rows, isTransaction, ...timing() });
+    const wal = !request.connectionSetting && isTransaction === false ? observeWal() : undefined;
+    if (counts) parentPort.postMessage({ id, rows, counts, isTransaction, ...(wal === undefined ? {} : { wal }), ...timing() });
+    else parentPort.postMessage({ id, rows: canceled() ? [] : rows, isTransaction, ...(wal === undefined ? {} : { wal }), ...timing() });
   } catch (error) {
     // A step that throws leaves its statement active; an active write blocks every later COMMIT.
     try {
@@ -468,7 +529,9 @@ parentPort.on("message", (request) => {
     statements.delete(sql);
     const failure = { operation, ...describe(error) };
     if (owned && db?.isTransaction === false) lost = failure;
-    parentPort.postMessage({ id, error: failure, isTransaction: fenced ? undefined : lost !== undefined || db?.isTransaction, ...timing() });
+    const isTransaction = fenced ? undefined : lost !== undefined || db?.isTransaction;
+    const wal = !request.connectionSetting && isTransaction === false ? observeWal() : undefined;
+    parentPort.postMessage({ id, error: failure, isTransaction, ...(wal === undefined ? {} : { wal }), ...timing() });
   }
 });
 `;
@@ -560,10 +623,35 @@ type WorkerStartup =
   | { readonly type: "ready"; readonly isTransaction?: boolean; readonly workerTimeMs?: number }
   | ({ readonly type: "unavailable" } & WorkerFailure);
 
+type WorkerWalObservation =
+  | {
+      readonly ok: true;
+      readonly log: number;
+      readonly checkpointed: number;
+      readonly journalSizeLimit: number;
+      readonly oversized: boolean | null;
+    }
+  | {
+      readonly ok: false;
+    };
+
+interface WalObservationCarrier {
+  wal: WorkerWalObservation | undefined;
+  seq: number | undefined;
+  inTransaction: boolean | undefined;
+}
+
+/** Jones: per-operation carrier for a piggybacked writer WAL observation. */
+const WalObservation = Context.Reference<WalObservationCarrier | undefined>(
+  "@t3tools/shared/nodeSqliteClient/WalObservation",
+  { defaultValue: () => undefined },
+);
+
 type WorkerReply =
   | {
       readonly id: number;
       readonly isTransaction?: boolean;
+      readonly wal?: WorkerWalObservation;
       readonly rows: ReadonlyArray<any>;
       readonly more?: boolean;
       readonly counts?: ReadonlyArray<number>;
@@ -573,6 +661,7 @@ type WorkerReply =
   | {
       readonly id: number;
       readonly isTransaction?: boolean;
+      readonly wal?: WorkerWalObservation;
       readonly durationMs?: number;
       readonly sentAtMs?: number;
       readonly error: WorkerFailure & { readonly operation: "open" | "prepare" | "execute" };
@@ -639,6 +728,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly filename: string;
   readonly role: "reader" | "writer";
   readonly readOnly: boolean;
+  readonly observeWal?: boolean;
   readonly onReply?: (inTransaction: boolean | undefined) => void;
   readonly canClose?: () => boolean;
   readonly onUnprovedRetirement?: () => void;
@@ -656,6 +746,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       }
     | undefined;
   let nextRequestId = 0;
+  let nextWalReplySeq = 0;
   let newLease = false;
   // Materialize nested savepoints with the next statement; empty jobs need no worker round trip.
   const pendingSavepoints: string[] = [];
@@ -687,6 +778,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         filename: options.filename,
         readOnly,
         requireWal: options.role === "reader",
+        observeWal: options.observeWal === true,
         allowExtension: false,
         prepareCacheSize: 200,
       },
@@ -702,6 +794,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       number,
       {
         readonly endsTransaction: boolean;
+        readonly connectionSetting: boolean;
+        readonly walObservation: WalObservationCarrier | undefined;
         readonly received: Int32Array;
         readonly rows: Array<unknown>;
         readonly resume: (reply: WorkerReply) => void;
@@ -749,6 +843,14 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       }
       pending.delete(reply.id);
       if (pending.size === 0) worker.unref();
+      if (options.role === "writer" && !request.connectionSetting) {
+        const seq = ++nextWalReplySeq;
+        if (request.walObservation !== undefined) {
+          request.walObservation.wal = reply.wal;
+          request.walObservation.seq = seq;
+          request.walObservation.inTransaction = reply.isTransaction;
+        }
+      }
       recordTransactionState(
         pending.size === 0 && typeof reply.isTransaction === "boolean"
           ? reply.isTransaction
@@ -767,6 +869,18 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
     const request = (input: WorkerInput | "reset-writer") =>
       Effect.withFiber<ReadonlyArray<any>, SqlError.SqlError>((fiber) => {
         const reset = input === "reset-writer";
+        const connectionSetting = reset || fiber.getRef(ConnectionSetting);
+        const walObservation =
+          options.role === "writer" && !connectionSetting
+            ? fiber.getRef(WalObservation)
+            : undefined;
+        // Clear any earlier observation on this carrier before attempting a new send,
+        // so an early failure or postWorkerRequest throw cannot reuse a previous group's WAL.
+        if (walObservation !== undefined) {
+          walObservation.wal = undefined;
+          walObservation.seq = undefined;
+          walObservation.inTransaction = undefined;
+        }
         if (writerFailure !== undefined) return Effect.fail(writerFailure);
         // A COMMIT that never reached a writer must fail; only its ROLLBACK is moot.
         const endsTransaction =
@@ -779,13 +893,14 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             : Effect.fail(failedWith({ message: stoppedMessage }, "execute"));
         }
         const safeIntegers = Boolean(Context.get(fiber.context, Client.SafeIntegers));
-        const connectionSetting = fiber.getRef(ConnectionSetting);
         const reply = Effect.callback<ReadonlyArray<any>, SqlError.SqlError>((resume) => {
           const id = nextRequestId++;
           // A late batch acknowledgment in slot 0 must not clear the cancellation flag in slot 1.
           const received = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
           pending.set(id, {
             endsTransaction,
+            connectionSetting,
+            walObservation,
             received,
             rows: [],
             resume: (reply) => {
@@ -1040,6 +1155,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   });
   return {
     acquire,
+    latestWalReplySeq: () => nextWalReplySeq,
     resetWriter: Effect.suspend(() => {
       pendingSavepoints.length = 0;
       return writerFailure !== undefined
@@ -2161,13 +2277,14 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
   return { check, runWithAdmission };
 });
 
-// Worker replies carry transaction state from the actual writer connection.
+// Worker replies carry transaction state and piggybacked WAL observations from the actual writer connection.
 const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   filename: string,
   writer: SqlConnection.Connection,
   readers: CheckpointReaderAdmission,
   inTransaction: () => boolean,
   transactionStateAvailable: () => boolean,
+  latestWalReplySeq?: () => number,
 ) {
   const query = (sql: string) =>
     Effect.provideService(writer.executeUnprepared(sql, [], undefined), ConnectionSetting, true);
@@ -2202,7 +2319,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let inFlight: number | undefined;
   let truncate: number | undefined;
   let acknowledged = false;
-  let active = false;
+  let active = 0;
+  let lastObservedWalSeq = 0;
   let stopped = false;
   let closed = false;
   let fallbackReady = false;
@@ -2301,12 +2419,12 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     }
   };
   const acknowledge = () => {
-    if (stopped || active || inTransaction() || truncate === undefined || acknowledged) return;
+    if (stopped || active > 0 || inTransaction() || truncate === undefined || acknowledged) return;
     acknowledged = true;
     send({ type: "truncate", truncateId: truncate });
   };
   const request = (force = false) => {
-    if (stopped || active || inTransaction()) return;
+    if (stopped || active > 0 || inTransaction()) return;
     if (truncate !== undefined) {
       acknowledge();
       return;
@@ -2318,30 +2436,60 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     inFlight = ++nextId;
     send({ type: "check", id: inFlight, generation, journalSizeLimit: sizeLimit, force: urgent });
   };
-  const observe = Effect.gen(function* () {
+  const applyWalObservation = (wal: WorkerWalObservation | undefined) => {
+    if (wal?.ok !== true) {
+      lastWriterSizeLimitExceeded = null;
+      uncertain = true;
+      return;
+    }
+    const nextLog = readSafeSqliteInteger(wal.log);
+    const nextCheckpointed = readSafeSqliteInteger(wal.checkpointed);
+    const walLimit = readSafeSqliteInteger(wal.journalSizeLimit);
+    const oversizedValid =
+      walLimit !== undefined &&
+      (walLimit >= 0 ? typeof wal.oversized === "boolean" : wal.oversized === null);
+    if (
+      nextLog === undefined ||
+      nextCheckpointed === undefined ||
+      walLimit === undefined ||
+      !oversizedValid
+    ) {
+      lastWriterSizeLimitExceeded = null;
+      uncertain = true;
+      return;
+    }
+    log = Math.max(0, nextLog);
+    checkpointed = Math.max(0, nextCheckpointed);
+    sizeLimit = walLimit;
+    lastWriterSizeLimitExceeded = walLimit >= 0 ? wal.oversized : null;
+    sampled = true;
+    pressure = log >= CHECKPOINT_BACKPRESSURE_FRAMES || wal.oversized === true;
+    uncertain = false;
+  };
+  const observeFallback = Effect.gen(function* () {
     if (stopped || inTransaction()) return;
     const [state] = yield* query("PRAGMA wal_checkpoint(NOOP)");
     const [limit] = yield* query("PRAGMA journal_size_limit");
     const nextLog = readSafeSqliteInteger(state?.log);
     const nextCheckpointed = readSafeSqliteInteger(state?.checkpointed);
-    if (nextLog === undefined || nextCheckpointed === undefined) {
+    const walLimit = readSafeSqliteInteger(limit?.journal_size_limit);
+    if (nextLog === undefined || nextCheckpointed === undefined || walLimit === undefined) {
       lastWriterSizeLimitExceeded = null;
       uncertain = true;
     } else {
       log = Math.max(0, nextLog);
       checkpointed = Math.max(0, nextCheckpointed);
-      const walLimit = readSafeSqliteInteger(limit?.journal_size_limit);
       sizeLimit = walLimit;
       // A failed size observation stays uncertain through the catchCause below.
       const oversized =
-        walLimit !== undefined && walLimit >= 0
+        walLimit >= 0
           ? yield* Effect.try({
               try: () => walExceedsLimit(filename, walLimit),
               catch: (cause) =>
                 failed(cause, "Failed to observe checkpoint journal size", "execute"),
             })
           : false;
-      lastWriterSizeLimitExceeded = walLimit !== undefined && walLimit >= 0 ? oversized : null;
+      lastWriterSizeLimitExceeded = walLimit >= 0 ? oversized : null;
       sampled = true;
       pressure = log >= CHECKPOINT_BACKPRESSURE_FRAMES || oversized;
       uncertain = false;
@@ -2354,6 +2502,21 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       }),
     ),
   );
+  const observe = (carrier: WalObservationCarrier | undefined) =>
+    latestWalReplySeq !== undefined
+      ? Effect.sync(() => {
+          if (stopped || inTransaction() || carrier?.inTransaction === true) return;
+          if (carrier?.seq === undefined) {
+            // Advance past replies already received so an older sibling's late observe cannot clear uncertainty.
+            lastObservedWalSeq = Math.max(lastObservedWalSeq, latestWalReplySeq());
+            applyWalObservation(undefined);
+            return;
+          }
+          if (carrier.seq <= lastObservedWalSeq) return;
+          lastObservedWalSeq = carrier.seq;
+          applyWalObservation(carrier.wal);
+        })
+      : observeFallback;
   worker.on("error", handBack);
   worker.on("exit", handBack);
   worker.on("message", (message: unknown) => {
@@ -2371,7 +2534,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         truncate = undefined;
         acknowledged = false;
       }
-      if ((completed || state.generation === generation) && !active && !inTransaction()) {
+      if ((completed || state.generation === generation) && active === 0 && !inTransaction()) {
         const nextLog = readSafeSqliteInteger(state.log);
         const nextCheckpointed = readSafeSqliteInteger(state.checkpointed);
         if (
@@ -2394,7 +2557,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
           checkpointedFrames: Number(state.checkpointed),
           blocked: state.blocked === true,
           attempted: state.attempted === true,
-          writerIdle: (completed || state.generation === generation) && !active && !inTransaction(),
+          writerIdle:
+            (completed || state.generation === generation) && active === 0 && !inTransaction(),
         });
       }
       publish();
@@ -2454,14 +2618,20 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         yield* Effect.withFiber((fiber) =>
           (fiber.getRef(TransactionAcquire)?.restore ?? restore)(wait),
         );
-        active = true;
+        active++;
         generation++;
-        return yield* effect.pipe(
+        const carrier: WalObservationCarrier | undefined =
+          latestWalReplySeq !== undefined
+            ? { wal: undefined, seq: undefined, inTransaction: undefined }
+            : undefined;
+        const body =
+          carrier !== undefined ? Effect.provideService(effect, WalObservation, carrier) : effect;
+        return yield* body.pipe(
           Effect.ensuring(
-            observe.pipe(
+            observe(carrier).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
-                  active = false;
+                  active--;
                   publish();
                   request();
                   acknowledge();
@@ -2731,11 +2901,15 @@ const make = Effect.fn("makeWithDatabase")(function* (
   let checkpointAfterReset: (() => void) | undefined;
   let writerInTransaction = false;
   let writerTransactionStateAvailable = false;
+  // The server opts into coordinated admission. Other worker writers keep moving when an external reader pins the WAL.
+  const coordinatedCheckpoint = options.checkpointWorker ?? options.readerPool !== undefined;
+  const observeWal = options.readonly !== true && coordinatedCheckpoint;
   const workerWriter = writerWorker
     ? yield* makeWorkerConnection({
         filename: options.filename,
         role: "writer",
         readOnly: options.readonly ?? false,
+        observeWal,
         onReply: (transaction) => {
           writerTransactionStateAvailable = transaction !== undefined;
           // Unknown while a sibling statement is pending, which cannot end an open transaction unseen.
@@ -2760,8 +2934,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
   );
   // Opening now fails the layer for a file that is not a database, not its first query.
   const opened = yield* writerConnection;
-  // The server opts into coordinated admission. Other worker writers keep moving when an external reader pins the WAL.
-  const coordinatedCheckpoint = options.checkpointWorker ?? options.readerPool !== undefined;
   if (
     writerWorker &&
     options.readonly !== true &&
@@ -2789,6 +2961,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           readerAdmission,
           () => writerInTransaction,
           () => writerTransactionStateAvailable,
+          workerWriter?.latestWalReplySeq,
         )
       : undefined;
   checkpointAfterReset = asyncCheckpoint?.writerReset;
