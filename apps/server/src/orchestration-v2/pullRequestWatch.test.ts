@@ -100,9 +100,10 @@ it.each(["observed", "fallback"] as const)(
     assert.deepEqual(first.next.failedChecks, []);
     assert.deepEqual(first.next.awaitingApproval, [`${run(1)}/`]);
 
-    const omitted = evaluatePullRequestWatch(first.next, observed([green]), []);
+    const partial = observed([green], { enumerationComplete: false });
+    const omitted = evaluatePullRequestWatch(first.next, partial, []);
     assert.deepEqual(omitted.changes, []);
-    assert.isFalse(omitted.next.passed);
+    assert.equal(omitted.next.passed, first.next.passed);
     assert.deepEqual(omitted.next.awaitingApproval, first.next.awaitingApproval);
 
     const again = evaluatePullRequestWatch(
@@ -136,6 +137,109 @@ it.each(["observed", "fallback"] as const)(
     assert.deepEqual(evaluatePullRequestWatch(finished.next, approved, []).changes, []);
   },
 );
+
+const heldJob = (name: string, status: PullRequestCheck["status"], id: number, suite = 7) => ({
+  ...check(name, status),
+  url: `${run(suite)}/job/${id}`,
+  jonesWatchKey: `check:${suite}:1:${name.replace(/ \(.*\)$/, "")}`,
+});
+
+it("reports the result of a held job that a second job of the same name renamed", () => {
+  const running = { workflowState: "pending" as const };
+  const first = evaluatePullRequestWatch(
+    watch(),
+    observed([heldJob("deploy", "action-required", 1)], running),
+    [],
+  );
+  assert.equal(first.changes.length, 1);
+  const names = ["deploy (.github/a.yml)", "deploy (.github/b.yml)"] as const;
+  const other = (status: PullRequestCheck["status"]) => heldJob(names[1], status, 2, 8);
+  const done = observed([heldJob(names[0], "success", 1), other("success")]);
+  // The last two are how older versions saved the same hold.
+  for (const awaitingApproval of [first.next.awaitingApproval!, [`${run(7)} deploy`], [run(7)]]) {
+    const renamed = evaluatePullRequestWatch(
+      { ...first.next, awaitingApproval },
+      observed([heldJob(names[0], "action-required", 1), other("pending")], running),
+      [],
+    );
+    assert.deepEqual(renamed.changes, []);
+    assert.lengthOf(renamed.next.awaitingApproval!, 1);
+    const finished = evaluatePullRequestWatch(renamed.next, done, []);
+    assert.deepEqual(
+      finished.changes.map((change) => change.kind),
+      ["checks-passed"],
+    );
+    assert.deepEqual(finished.next.awaitingApproval, []);
+    // The rename can also arrive together with the result.
+    const together = evaluatePullRequestWatch({ ...first.next, awaitingApproval }, done, []);
+    assert.deepEqual(
+      together.changes.map((change) => change.kind),
+      ["checks-passed"],
+    );
+    assert.deepEqual(together.next.awaitingApproval, []);
+  }
+});
+
+it("keeps a hold through unsettled reads, and drops it once a newer run replaced it", () => {
+  const held = { ...check("CI", "action-required"), url: run(1) };
+  const green = [heldJob("test", "success", 20, 2)];
+  const placeholder = { ...held, name: "Workflow approval status", url: null, placeholder: true };
+  const first = evaluatePullRequestWatch(watch(), observed([held]), []);
+  let current = first.next;
+  for (const unsettled of [
+    observed(green, { enumerationComplete: false }),
+    observed(green, { workflowState: "pending" }),
+    observed(green, { workflowState: "unknown" }),
+    observed([...green, placeholder]),
+  ]) {
+    const report = evaluatePullRequestWatch(current, unsettled, []);
+    assert.deepEqual(report.changes, []);
+    assert.deepEqual(report.next.awaitingApproval, first.next.awaitingApproval);
+    current = report.next;
+  }
+  const replaced = evaluatePullRequestWatch(current, observed(green), []);
+  assert.deepEqual(
+    replaced.changes.map((change) => change.kind),
+    ["checks-passed"],
+  );
+  assert.deepEqual(replaced.next.awaitingApproval, []);
+  assert.deepEqual(evaluatePullRequestWatch(replaced.next, observed(green), []).changes, []);
+});
+
+it("reports the finish a failure owes once a held job succeeds under its new name", () => {
+  const lint = heldJob("lint", "failure", 3);
+  const first = evaluatePullRequestWatch(
+    watch(),
+    observed([lint, heldJob("deploy", "action-required", 1)], { workflowState: "pending" }),
+    [],
+  );
+  assert.deepEqual(
+    first.changes.map((change) => change.kind),
+    ["checks-failed", "checks-awaiting-approval"],
+  );
+  const second = evaluatePullRequestWatch(
+    first.next,
+    observed([
+      lint,
+      heldJob("deploy (.github/a.yml)", "success", 1),
+      heldJob("deploy (.github/b.yml)", "success", 2, 8),
+    ]),
+    [],
+  );
+  assert.deepEqual(second.changes, [{ kind: "checks-finished", passed: 2, failing: [lint] }]);
+  assert.deepEqual(second.next.owedChecks, []);
+});
+
+it("lets the required checks pass alone while an approved job saved by an older version runs", () => {
+  const required = { ...check("test", "success"), required: true };
+  const deploy = { ...check("deploy", "pending"), url: `${run(1)}/job/2` };
+  const report = evaluatePullRequestWatch(
+    watch({ headSha: "aaaaaaaaaa", awaitingApproval: [`${run(1)} deploy`] }),
+    detail({ checks: [required, deploy] }),
+    [],
+  );
+  assert.deepEqual(report.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+});
 
 it("reports a known passing gate and lists each advisory approval once", () => {
   const gate = { ...check("Check", "success"), required: true };

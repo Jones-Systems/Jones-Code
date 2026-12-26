@@ -20,6 +20,7 @@ import {
   baselineIsNews,
   evaluateObservedChecks,
   type ObservedPass,
+  reportedName,
 } from "../jones/pullRequestWatch/checkObservation.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -61,12 +62,26 @@ const isFailedCheck = (check: PullRequestCheck) =>
 // A GitHub Actions job's URL extends its workflow run's URL; their names need not match.
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const isRunJob = (check: PullRequestCheck) => /\/actions\/runs\/\d+\/job/.test(check.url ?? "");
+const jobOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+\/job\/\d+/)?.[0] ?? null;
 // A fork approval holds a whole run. An environment holds one job, and a run can have several.
 // Older versions saved the bare run URL for both.
 const approvalKey = (check: PullRequestCheck) => {
   const run = workflowRunOf(check.url);
   if (run === null) return check.name;
-  return isRunJob(check) ? `${run} ${check.name}` : `${run}/`;
+  // Jones: a job's name can gain a suffix once another job shares it, but its URL stays.
+  return isRunJob(check) ? `${jobOf(check.url) ?? run} ${check.name}` : `${run}/`;
+};
+// Jones: finds the stored hold of a job that was renamed, or saved by an older version, which kept
+// the run URL and name.
+const isHoldOf = (stored: string, check: PullRequestCheck) => {
+  const job = jobOf(check.url);
+  if (job === null) return false;
+  const run = workflowRunOf(job);
+  return (
+    stored.startsWith(`${job} `) ||
+    stored === `${run} ${check.name}` ||
+    stored === `${run} ${reportedName(check)}`
+  );
 };
 
 const runningReview = Schema.Struct({
@@ -203,6 +218,10 @@ export function evaluatePullRequestWatch(
   }
   // Jones: holds are tracked the same way for a bound observation, unless it read another head.
   if (checks.length > 0 && (observation === undefined || observation.headSha === headSha)) {
+    awaitingApproval = awaitingApproval.map((stored) => {
+      const job = checks.find((check) => isHoldOf(stored, check));
+      return job === undefined ? stored : approvalKey(job);
+    });
     // Even the first read can find blocked CI. Runs on one head can appear in separate reads.
     const awaitingNow = new Set<string>();
     for (const check of held) {
@@ -235,12 +254,20 @@ export function evaluatePullRequestWatch(
             .filter((check) => check.status !== "action-required" && check.status !== "pending")
             .map((check) => workflowRunOf(check.url)),
     );
+    // Jones: a complete read of a head with nothing running shows every hold that still stands.
+    // A renamed job or a run that a newer one replaced would otherwise be awaited forever.
+    const settledRead =
+      observation?.enumerationComplete === true &&
+      observation.workflowState === "complete" &&
+      !unread;
     awaitingApproval = [
       ...awaitingNow,
       ...awaitingApproval.filter((key) => {
         const run = workflowRunOf(key);
-        if (awaitingNow.has(key)) return false;
+        if (settledRead || awaitingNow.has(key)) return false;
         if (run === null) return nameUnfinished(key);
+        const job = jobOf(key);
+        if (job !== null) return nameUnfinished(key.slice(job.length + 1));
         if (key.startsWith(`${run} `)) return nameUnfinished(key.slice(run.length + 1));
         return !finished.has(run) && !held.some((check) => workflowRunOf(check.url) === run);
       }),

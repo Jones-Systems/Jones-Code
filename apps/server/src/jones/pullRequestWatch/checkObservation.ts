@@ -40,6 +40,11 @@ const failedCheck = (check: PullRequestCheck) =>
 const heldCheck = (check: PullRequestCheck) => check.status === "action-required";
 const unresolvedCheck = (check: PullRequestCheck) => check.status === "pending" || heldCheck(check);
 
+const nameInKey = (key: string) => /^(?:check:\d+:\d+|status):(.+)$/s.exec(key)?.[1];
+/** The name the host gave a check, before a namesake made the reader add its workflow. */
+export const reportedName = (check: PullRequestCheck) =>
+  (check.jonesWatchKey === undefined ? undefined : nameInKey(check.jonesWatchKey)) ?? check.name;
+
 // Old watches and GraphQL fallbacks have names only. Resolve a name in either direction only
 // when it points to a single key. A partial read cannot choose between same-named suites.
 function watchIdentities(checks: ReadonlyArray<PullRequestCheck>, history: ReadonlyArray<string>) {
@@ -52,7 +57,7 @@ function watchIdentities(checks: ReadonlyArray<PullRequestCheck>, history: Reado
     if (check.jonesWatchKey !== undefined) remember(check.name, check.jonesWatchKey);
   }
   for (const key of history) {
-    const name = /^(?:check:\d+:\d+|status):(.+)$/s.exec(key)?.[1];
+    const name = nameInKey(key);
     if (name !== undefined) remember(name, key);
   }
   const previousKey = (name: string) => aliases.get(name) ?? name;

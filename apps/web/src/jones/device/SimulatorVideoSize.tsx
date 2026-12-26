@@ -20,11 +20,16 @@ type VideoSize = keyof typeof MAX_DIMENSION;
 /** `unsupported` when the server or hub has no such setting, `unknown` when it could not be read. */
 type VideoSizeState = VideoSize | "loading" | "unknown" | "unsupported";
 
+type Renewal = DeviceHubAccess | "denied" | null;
+
 interface Target {
   readonly access: DeviceHubAccess;
   readonly deviceId: string;
-  /** Mints a fresh media ticket, or null when it cannot. Part of the atom key: keep it stable. */
-  readonly renewAccess: (signal: AbortSignal) => Promise<DeviceHubAccess | null>;
+  /**
+   * Mints a fresh media ticket: "denied" when this client is refused, null when it failed another
+   * way. Part of the atom key: keep it stable.
+   */
+  readonly renewAccess: (signal: AbortSignal) => Promise<Renewal>;
 }
 
 async function requestVideoSize(access: DeviceHubAccess, deviceId: string, init: RequestInit) {
@@ -48,15 +53,15 @@ async function requestVideoSize(access: DeviceHubAccess, deviceId: string, init:
 
 /**
  * Reads and saves share one ticket while Tools is mounted. A media ticket lasts five minutes, so a
- * 401 renews it and tries once more. `denied` says the hub refused a ticket it should accept.
+ * 401 renews it and tries once more. `denied` says this client is refused, so asking again is no use.
  */
 const videoSizeRequestAtom = Atom.family((target: Target) =>
   Atom.make(() => {
     let access = target.access;
-    let renewal: Promise<DeviceHubAccess | null> | undefined;
+    let renewal: Promise<Renewal> | undefined;
     const renew = async () => {
       const next = await target.renewAccess(AbortSignal.timeout(10000)).catch(() => null);
-      if (next !== null) access = next;
+      if (next !== null && next !== "denied") access = next;
       renewal = undefined;
       return next;
     };
@@ -66,7 +71,9 @@ const videoSizeRequestAtom = Atom.family((target: Target) =>
       if (first.status !== 401) return { ...first, denied: first.status === 403 };
       // Another request may have renewed the ticket while this one was out.
       const renewed = access === used ? await (renewal ??= renew()) : access;
-      if (renewed === null) return { ...first, denied: false };
+      if (renewed === null || renewed === "denied") {
+        return { ...first, denied: renewed === "denied" };
+      }
       const second = await requestVideoSize(renewed, target.deviceId, init());
       return { ...second, denied: second.status === 401 || second.status === 403 };
     };
