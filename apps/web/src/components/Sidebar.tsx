@@ -664,6 +664,7 @@ function useSidebarThreads(input: {
   readonly boundDispatcherThreadKeys: ReadonlySet<string>;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
+  readonly revealProfileThreadKey: string | null;
   readonly departingThreadKey: string | null;
   readonly personalWorkstreams: ReturnType<typeof usePersonalWorkstreams>["state"];
   readonly workstreamsEnabled: boolean;
@@ -720,6 +721,7 @@ function useSidebarThreads(input: {
     roster: unprofiledThreads,
     currentRoster: scopedThreads,
     heldThreads: threads,
+    revealThreadKey: input.revealProfileThreadKey,
     excludedEnvironmentIds: input.excludedEnvironmentIds,
     workstreams: input.personalWorkstreams,
     visibleWorkstreams: workstreamSnooze.visibleState,
@@ -1573,7 +1575,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
-  const { hiddenThread: revealHiddenThread } = resolveSidebarRouteReveal({
+  const { pendingKey: revealKey, hiddenThread: revealHiddenThread } = resolveSidebarRouteReveal({
     reveal: routeReveal,
     routeKey: routeRevealKey,
     routeKeyInPlace,
@@ -1876,6 +1878,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     boundDispatcherThreadKeys,
     delegatedUnderParent,
     routeRowThreadKey,
+    revealProfileThreadKey:
+      showThreadList && !routeKeyInPlace && revealKey === routeRowThreadKey
+        ? routeRowThreadKey
+        : null,
     departingThreadKey,
     personalWorkstreams: workstreamController.state,
     workstreamsEnabled,

@@ -23,6 +23,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import { canonicalJson } from "../../remoteDelegation/shared.ts";
 import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
+import { makeSidebarProfileMemberships } from "../../sidebarProfiles/memberships.ts";
 import * as AutoRouteStore from "../autoRoute/AutoRouteStore.ts";
 import * as Protocol from "./fleetProtocol.ts";
 import {
@@ -261,6 +262,7 @@ const make = Effect.gen(function* () {
   // Wake only on new fleet intent. Delivery receipts must not trigger their own retry.
   const fleetWork = yield* PubSub.sliding<void>(1);
   const tables = makeJonesTablePresence(sql);
+  const profiles = makeSidebarProfileMemberships(sql, tables);
   const autoRoute = yield* AutoRouteStore.make;
   const fleet = makeWorkstreamFleetStore(sql);
   const fleetObservationKey = (value: string) =>
@@ -1243,7 +1245,11 @@ const make = Effect.gen(function* () {
         if (!(yield* autoRoute.isAssignableThread(input.threadId)))
           return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });
         const current = yield* assignment(input.threadId);
-        if (current.revision !== 0 || current.workstreamId !== null)
+        if (
+          current.revision !== 0 ||
+          current.workstreamId !== null ||
+          !(yield* profiles.canAutoRoute(input.threadId, input.workstreamId))
+        )
           return yield* new P.WorkstreamsPersonalError({
             code: "precondition_failed",
             currentAssignment: current,

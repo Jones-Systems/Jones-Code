@@ -25,6 +25,8 @@ export class SidebarProfiles extends Context.Service<
     ) => Effect.Effect<P.PutSidebarProfilesResult, P.SidebarProfilesError>;
     /** The current snapshot, then each later change. */
     readonly changes: Stream.Stream<P.SidebarProfilesSnapshot, P.SidebarProfilesError>;
+    /** Called after a transaction writes inherited memberships. */
+    readonly notifyChanged: () => Effect.Effect<void>;
   }
 >()("t3/jones/sidebarProfiles/service/SidebarProfiles") {}
 
@@ -152,15 +154,14 @@ const make = Effect.gen(function* () {
 
   // Leaving a Workstream can move a thread between memberships inside the Workstream write.
   let published = yield* readSequence.pipe(Effect.orElseSucceed(() => 0));
+  const notifyChanged = Effect.fn("SidebarProfiles.notifyChanged")(function* () {
+    const sequence = yield* readSequence;
+    if (sequence === published) return;
+    published = sequence;
+    yield* PubSub.publish(invalidations, undefined);
+  });
   yield* workstreams.changes.pipe(
-    Stream.runForEach(() =>
-      Effect.gen(function* () {
-        const sequence = yield* readSequence;
-        if (sequence === published) return;
-        published = sequence;
-        yield* PubSub.publish(invalidations, undefined);
-      }),
-    ),
+    Stream.runForEach(notifyChanged),
     Effect.retry({ schedule: Schedule.exponential("1 second"), times: 20 }),
     Effect.ignoreCause({ log: true }),
     Effect.forkScoped,
@@ -169,6 +170,9 @@ const make = Effect.gen(function* () {
   return SidebarProfiles.of({
     snapshot,
     put,
+    notifyChanged: Effect.fnUntraced(function* () {
+      yield* notifyChanged().pipe(Effect.ignore({ log: true }));
+    }),
     // Subscribe before the first read so a change between the two is not missed.
     changes: Stream.unwrap(
       Effect.map(PubSub.subscribe(invalidations), (subscription) =>

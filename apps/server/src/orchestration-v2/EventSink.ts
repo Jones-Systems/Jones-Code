@@ -105,6 +105,11 @@ import {
   type ExpectedCheckout,
 } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import {
+  makeSidebarProfileMemberships,
+  profileInheritanceSource,
+} from "../jones/sidebarProfiles/memberships.ts";
+import * as SidebarProfiles from "../jones/sidebarProfiles/service.ts";
 import * as GuardHolds from "../jones/destructiveGuardHold/store.ts";
 import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
@@ -834,6 +839,8 @@ const layerBase: Layer.Layer<
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
     const tables = makeJonesTablePresence(sql);
+    const sidebarProfileMemberships = makeSidebarProfileMemberships(sql, tables);
+    const sidebarProfiles = yield* Effect.serviceOption(SidebarProfiles.SidebarProfiles);
     const requestCancellations = makeCancellationStore(sql, tables);
     const usageRecovery = makeUsageLimitRecoveryTransaction(sql, projectionStore);
     const deletionWriterFence = yield* DeletionWriterFence.make;
@@ -969,6 +976,12 @@ const layerBase: Layer.Layer<
         .pipe(
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
+          Effect.andThen(
+            Option.isSome(sidebarProfiles) &&
+              events.some((event) => profileInheritanceSource(event) !== null)
+              ? sidebarProfiles.value.notifyChanged()
+              : Effect.void,
+          ),
         );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
@@ -1620,6 +1633,7 @@ const layerBase: Layer.Layer<
         );
         yield* settlementRestores.capture(storedEvents, projectionStore.getThread);
         yield* projectionStore.applyStoredEvents(storedEvents);
+        yield* sidebarProfileMemberships.inherit(storedEvents);
         yield* usageRecovery.events(storedEvents);
         for (const { event } of storedEvents) {
           if (event.type !== "provider-thread.updated" || event.payload.driver !== "cursor")

@@ -1379,6 +1379,8 @@
       "tests": [
         "packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
+        "apps/server/src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts",
+        "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
@@ -1388,7 +1390,7 @@
         "apps/web/src/components/HistorySwipeNavigation.browser.test.tsx",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
-      "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads in sparse jones_ tables keyed by upstream IDs. A Workstream's profile decides for its threads, deletion keeps the work, and definitions converge across connected environments. The shared sidebar filters every section, switches by circle or by a desktop trackpad swipe that shares the history gesture recognizer, seeds new threads, and stays unchanged with no profiles or an older server."
+      "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads in sparse jones_ tables keyed by upstream IDs. A Workstream's profile decides for its threads, deletion keeps the work, and definitions converge across connected environments. The EventSink hook records inherited profile membership beside committed same-environment forks, agent launches and first plan runs, with no upstream payload or schema changes. Automatic Workstream routing checks profile equality before classification and inside the assignment transaction. The shared sidebar follows newly opened threads hidden by a profile, switches by circle or desktop trackpad swipe, seeds new threads, and stays unchanged with no profiles or an older server."
     },
     {
       "id": "environment-sidebar-filters",

@@ -1887,6 +1887,8 @@ it.effect("C1: a retry after the thread's subagent flag flips replays the same l
     const parent = credential("credential-3").scope.thread!.threadId;
     const suffixed = clientLaunchIds(`thread:${parent}:subagent`, "child");
     const threads = yield* ThreadManagement.ThreadManagementService;
+    const launched = yield* threads.getThreadProjection(first.threadId);
+    assert.deepEqual(launched.thread.launchedFrom, { threadId: parent });
     assert.isNull(yield* threads.getThreadShell(suffixed.threadId));
   }).pipe(Effect.provide(makeHarness().layer)),
 );

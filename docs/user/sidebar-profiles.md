@@ -21,9 +21,12 @@ Deleting a profile keeps its Workstreams and threads, which then appear only in 
   picker in the **New Workstream** form.
 - A new thread starts in the selected profile. Change it beside the Workstream picker before you send.
   If you switch profiles while the new thread is still empty, it follows you.
+- Forks, threads started by an agent, and new threads started from a plan inherit the source
+  thread's profile when the source is on the same environment.
 
-A thread with a Workstream always uses the Workstream's profile. Threads and Workstreams without a
-profile appear only in **All**.
+A thread with a Workstream always uses the Workstream's profile. Automatic sorting considers only
+Workstreams in the new thread's profile. Threads and Workstreams without a profile appear only in
+**All**.
 
 ## Switch profiles
 
@@ -33,6 +36,8 @@ or forward.
 
 A dot on a circle means a thread in that profile needs you or has finished. Point to the circle for the
 counts. Search, the command palette, the Dispatcher and attention cards always cover every profile.
+Opening a thread from another profile switches the sidebar to that profile. If the thread has no
+profile, the sidebar switches to **All**.
 
 Profiles are saved on your environments, so your connected web and desktop clients share them. Each
 client remembers its own selected profile. If an environment does not support profiles yet, update it

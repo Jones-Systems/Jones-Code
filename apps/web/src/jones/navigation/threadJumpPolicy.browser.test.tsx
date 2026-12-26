@@ -348,16 +348,32 @@ describe("sidebar profiles", () => {
     await showsOnly([...work, ...home, "Loose open thread"], []);
   });
 
-  it("keeps the selected profile when a thread of another one opens", async () => {
+  it("reveals an opened thread in its Workstream's profile or in All", async () => {
     await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
     await userEvent.click(circle("Work"));
-    await app.router.navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: ENVIRONMENT_ID, threadId: "t-home" },
-    });
-    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
-    expect(selected()).toBe("Show Work");
+    const open = (threadId: string) =>
+      app.router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: ENVIRONMENT_ID, threadId },
+      });
+
+    await open("t-garden");
+    await expect.element(page.getByText("Answer 0 for t-garden.").first()).toBeVisible();
+    await showsOnly(["Home loose", "Garden"], ["Release", "Work loose"]);
+    expect(selected()).toBe("Show Home");
+
+    await userEvent.click(circle("Work"));
     await showsOnly(["Work loose"], ["Garden"]);
+    expect(selected()).toBe("Show Work");
+    expect(app.path()).toBe(`/${ENVIRONMENT_ID}/t-garden`);
+
+    await open(OPEN.id);
+    await showsOnly(["Loose open thread", "Work loose", "Home loose"], []);
+    expect(selected()).toBe("Show All");
+
+    await open("t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
+    expect(selected()).toBe("Show All");
   });
 
   it("creates, renames, reorders and deletes profiles from the row of circles", async () => {

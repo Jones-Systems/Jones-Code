@@ -5,7 +5,14 @@ import * as Access from "../../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  PlanId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { WorkstreamToolkit, assignmentResult } from "../../mcp/workstreams/tools.ts";
 import { handlers } from "../../mcp/workstreams/handlers.ts";
@@ -29,10 +36,20 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Config from "../../../config.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as EventStore from "../../../orchestration-v2/EventStore.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import { runMigrations as runUpstreamMigrations } from "../../../persistence/Migrations.ts";
+import {
+  makeRun,
+  providerThreadUpdated,
+  runUpdated,
+  threadCreated,
+} from "../../orchestration/OrphanedRunRecords.testkit.ts";
 import { runMigrations as runJonesMigrations } from "../../persistence/JonesMigrations.ts";
 import peerLinksMigration from "../../persistence/Migrations/119_JonesPeerEnvironmentLinks.ts";
 import migration from "../../persistence/Migrations/153_JonesPersonalWorkstreams.ts";
@@ -1579,6 +1596,113 @@ const threadMember = (id: ThreadId, profileId: string | null, rev = 1) =>
   ({ kind: "thread", id, profileId, updatedAt: now, rev, origin: "client-a" }) as const;
 const workstream = (id: string) =>
   P.newPersonalWorkstream({ id, name: id, orderKey: "n", now, origin: "client-a" });
+
+it.effect(
+  "commits and publishes inherited profiles for forks, agent launches and first plan runs",
+  () =>
+    Effect.gen(function* () {
+      const profiles = yield* SidebarProfiles.SidebarProfiles;
+      const personal = yield* Personal.PersonalWorkstreams;
+      const sink = yield* EventSink.EventSinkV2;
+      const at = DateTime.makeUnsafe(now);
+      const birth = (id: ThreadId, patch: Partial<OrchestrationV2AppThread> = {}) => {
+        const event = threadCreated(id, at, null);
+        if (event.type !== "thread.created") throw new Error("Expected a thread birth fixture");
+        return { ...event, payload: { ...event.payload, ...patch } };
+      };
+      const source = ThreadId.make("profile-source");
+      const fork = ThreadId.make("profile-fork");
+      const agent = ThreadId.make("profile-agent");
+      const plan = ThreadId.make("profile-plan");
+      const overridden = ThreadId.make("profile-overridden");
+      const peer = ThreadId.make("profile-peer");
+      yield* sink.write({ events: [birth(source), birth(plan), birth(overridden)] });
+      yield* personal.assign({
+        threadId: source,
+        workstream: workstream("release"),
+        expectedRevision: 0,
+      });
+      yield* profiles.put({
+        profiles: [profile("work"), profile("home")],
+        memberships: [
+          workstreamMember("release", "work"),
+          threadMember(threadId, "home"),
+          threadMember(overridden, null),
+        ],
+      });
+
+      const watching = yield* Deferred.make<void>();
+      const published = yield* profiles.changes.pipe(
+        Stream.tap(() => Deferred.succeed(watching, undefined)),
+        Stream.drop(1),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(watching);
+      yield* sink.write({
+        events: [
+          birth(fork, {
+            lineage: { parentThreadId: source, relationshipToParent: "fork", rootThreadId: source },
+          }),
+        ],
+      });
+      const inherited = (yield* profiles.snapshot).memberships.find(({ id }) => id === fork);
+      assert.equal(inherited?.profileId, "work");
+      assert.deepInclude(Option.getOrThrow(yield* Fiber.join(published)).memberships, inherited);
+
+      yield* sink.write({
+        events: [
+          birth(agent, { createdBy: "agent", creationSource: "mcp", launchedFrom: { threadId } }),
+          birth(peer, {
+            createdBy: "agent",
+            creationSource: "mcp",
+            launchedFrom: {
+              threadId,
+              environmentId: EnvironmentId.make("profile-peer-environment"),
+            },
+          }),
+        ],
+      });
+      for (const target of [plan, overridden]) {
+        const provider = ProviderThreadId.make(`profile-provider:${target}`);
+        const run = runUpdated({
+          ...makeRun({
+            threadId: target,
+            providerThreadId: provider,
+            id: RunId.make(`profile-run:${target}`),
+            ordinal: 1,
+            status: "queued",
+            rootNodeId: null,
+            activeAttemptId: null,
+            now: at,
+          }),
+          sourcePlanRef: { threadId, planId: PlanId.make("source-plan") },
+        });
+        if (run.type !== "run.updated") throw new Error("Expected a run fixture");
+        yield* sink.write({
+          events: [providerThreadUpdated(target, provider, at), { ...run, type: "run.created" }],
+        });
+      }
+      const snapshot = yield* profiles.snapshot;
+      const byThread = new Map(
+        snapshot.memberships
+          .filter(({ kind }) => kind === "thread")
+          .map(({ id, profileId }) => [id, profileId]),
+      );
+      assert.equal(byThread.get(agent), "home");
+      assert.equal(byThread.get(plan), "home");
+      assert.equal(byThread.get(overridden), null);
+      assert.isFalse(byThread.has(peer));
+      assert.equal((yield* personal.readThread(fork)).assignment.workstreamId, null);
+    }).pipe(
+      Effect.provide(
+        EventSink.layer.pipe(
+          Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+          Layer.provideMerge(profilesFixture),
+        ),
+      ),
+    ),
+);
 
 it.effect("keeps profiles and members in the database for the next server start", () =>
   Effect.gen(function* () {

@@ -34,6 +34,8 @@ import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkst
 import autoRouteMigration from "../../persistence/Migrations/158_JonesWorkstreamAutoRoute.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
+import profileMigration from "../../persistence/Migrations/202_JonesSidebarProfiles.ts";
+import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
 import * as Personal from "../personal/service.ts";
 import * as AutoRoute from "./WorkstreamAutoRoute.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -73,9 +75,11 @@ const makeFixture = () => {
       yield* autoRouteMigration;
       yield* routedUnseenMigration;
       yield* descriptionsMigration;
+      yield* profileMigration;
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
-  const base = Personal.layer.pipe(
+  const base = SidebarProfiles.layer.pipe(
+    Layer.provideMerge(Personal.layer),
     Layer.provideMerge(
       Layer.mergeAll(
         database,
@@ -570,6 +574,122 @@ it.effect("never offers Storage or excluded groups, so only they remain means no
       yield* router.process(observation(other));
       assert.notInclude(f.model.prompts[0]!, "Storage");
       assert.notInclude(f.model.prompts[0]!, "Voice work");
+    }),
+  ),
+);
+
+it.effect("routes profiled and unprofiled threads only among Workstreams in their own scope", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const s = yield* seed(f);
+      yield* s.put(w("triage", "Triage"));
+      const profiles = yield* SidebarProfiles.SidebarProfiles;
+      const target = yield* f.thread("profile-target", "Profile target");
+      const loose = yield* f.thread("loose-target", "Triage incoming reports");
+      yield* profiles.put({
+        profiles: ["work", "home"].map((id) => ({
+          id,
+          name: id,
+          color: null,
+          orderKey: "n",
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          rev: 1,
+          origin: "fixture",
+        })),
+        memberships: [
+          {
+            kind: "thread",
+            id: target,
+            profileId: "work",
+            updatedAt: now,
+            rev: 1,
+            origin: "fixture",
+          },
+          {
+            kind: "workstream",
+            id: "voice",
+            profileId: "work",
+            updatedAt: now,
+            rev: 1,
+            origin: "fixture",
+          },
+          {
+            kind: "workstream",
+            id: "updates",
+            profileId: "home",
+            updatedAt: now,
+            rev: 1,
+            origin: "fixture",
+          },
+        ],
+      });
+      const router = yield* route;
+      f.model.next = () => Effect.succeed(reply(1));
+
+      yield* router.process(observation(target));
+      assert.notInclude(f.model.prompts[0]!, "Updates");
+      assert.notInclude(f.model.prompts[0]!, "Triage");
+      assert.equal((yield* s.readThread(target)).assignment.workstreamId, "voice");
+
+      f.model.next = () => Effect.succeed(reply(1, { basis: "name" }));
+      yield* router.process(observation(loose));
+      assert.notInclude(f.model.prompts[1]!, "Voice");
+      assert.notInclude(f.model.prompts[1]!, "Updates");
+      assert.equal((yield* s.readThread(loose)).assignment.workstreamId, "triage");
+    }),
+  ),
+);
+
+it.effect("discards the classifier's choice if the Workstream moves to another profile", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const s = yield* seed(f);
+      const profiles = yield* SidebarProfiles.SidebarProfiles;
+      const target = yield* f.thread("moving-workstream", "Moving Workstream");
+      yield* profiles.put({
+        profiles: [
+          {
+            id: "work",
+            name: "Work",
+            color: null,
+            orderKey: "n",
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+            rev: 1,
+            origin: "fixture",
+          },
+        ],
+        memberships: [],
+      });
+      f.model.next = () =>
+        profiles
+          .put({
+            profiles: [],
+            memberships: [
+              {
+                kind: "workstream",
+                id: "voice",
+                profileId: "work",
+                updatedAt: now,
+                rev: 1,
+                origin: "fixture",
+              },
+            ],
+          })
+          .pipe(Effect.orDie, Effect.as(reply(1)));
+
+      const router = yield* route;
+      const result = yield* router.process(observation(target));
+      assert.equal(result.type === "decided" && result.outcome.state, "skipped");
+      assert.deepEqual((yield* s.readThread(target)).assignment, {
+        threadId: target,
+        workstreamId: null,
+        revision: 0,
+        updatedAt: null,
+      });
     }),
   ),
 );

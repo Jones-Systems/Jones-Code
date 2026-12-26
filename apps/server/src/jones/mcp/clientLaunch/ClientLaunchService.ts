@@ -428,6 +428,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     ...initialMessage,
     createdBy: "agent" as const,
     creationSource: "mcp" as const,
+    ...(caller.caller === undefined ? {} : { launchedFrom: { threadId: caller.caller.id } }),
   };
   const invoke = (request: ThreadLaunch.ThreadLaunchInput) =>
     launches.launch(request).pipe(Effect.mapError(unavailable));
