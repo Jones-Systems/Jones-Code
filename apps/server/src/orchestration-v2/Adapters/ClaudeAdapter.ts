@@ -1,3 +1,4 @@
+import { withLostConnection } from "../../jones/provider/silenceContinuation/policy.ts";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import { STOP_CHILD_BUDGET_MS } from "../../jones/provider/stopBudgets.ts";
 import {
@@ -12699,7 +12700,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     `terminal-failure:${input.context.providerTurnId}`,
                   ),
                   status: input.status,
-                  failure: input.failure ?? makeProviderFailure({ class: "provider_error" }),
+                  // Jones: a lost connection can pass, so it may continue by itself.
+                  failure: withLostConnection(
+                    input.failure ?? makeProviderFailure({ class: "provider_error" }),
+                    input.context.authenticationFailureMessage === undefined
+                      ? providerRetry?.failure
+                      : undefined,
+                  ),
                   ...(input.modelCooldown && { modelCooldown: input.modelCooldown }),
                   ...(providerRetry === undefined
                     ? {}
