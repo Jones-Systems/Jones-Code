@@ -12,6 +12,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -99,10 +101,16 @@ const dependencies = Layer.mergeAll(
   Layer.mock(HttpServer.HttpServer)({
     address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
   }),
-  Layer.mock(ThreadManagement.ThreadManagementService)({
-    getShellSnapshot: () =>
-      Effect.succeed({ schemaVersion: 1, snapshotSequence: 7, threads: [], archivedThreads: [] }),
-  }),
+  Layer.mock(ThreadManagement.ThreadManagementService)({}),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE VIEW orchestration_events AS
+        SELECT 7 AS sequence, 2 AS application_event_version, 'thread' AS aggregate_kind`;
+      yield* sql`CREATE VIEW orchestration_v2_projection_threads AS
+        SELECT NULL AS thread_id, NULL AS deleted_at, NULL AS payload_json WHERE 0`;
+    }),
+  ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 const client = McpSchema.McpServerClient.of({
   clientId: 1,

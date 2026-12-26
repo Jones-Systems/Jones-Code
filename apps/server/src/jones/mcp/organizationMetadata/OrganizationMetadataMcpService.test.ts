@@ -5,6 +5,7 @@ import { expect, it } from "@effect/vitest";
 import { EnvironmentId, EventId, ThreadId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -103,43 +104,62 @@ const harness = (
   options: {
     active?: OrchestrationV2ThreadShell[];
     archived?: OrchestrationV2ThreadShell[];
-    // Sequence advance per read, as on a server busy with unrelated work.
-    sequenceStep?: number;
-    fail?: boolean;
+    fail?: "read" | "decode" | "missing";
     address?: NetAddress.SocketAddress;
   } = {},
 ) => {
-  const locations: Array<string | undefined> = [];
-  let sequence = 7;
+  const reads: Array<ReadonlyArray<ThreadId> | undefined> = [];
+  const active = options.active ?? [];
+  const archived = options.archived ?? [];
+  const database = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE orchestration_events (sequence INTEGER, application_event_version INTEGER, aggregate_kind TEXT)`;
+      yield* sql`INSERT INTO orchestration_events VALUES (7, 2, 'thread'), (8, 1, 'thread'), (9, 2, 'project')`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT)`;
+      const rows = [...active, ...archived].map(({ id, deletedAt, pinnedAt }) => ({
+        thread_id: id,
+        deleted_at: deletedAt === null ? null : DateTime.formatIso(deletedAt),
+        payload_json: encodeJsonText({
+          pinnedAt: pinnedAt == null ? null : DateTime.formatIso(pinnedAt),
+        }),
+      }));
+      if (Arr.isArrayNonEmpty(rows))
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert(rows)}`;
+    }),
+  ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const dependencies = Layer.mergeAll(
+    database,
     configLayer,
     Layer.mock(HttpServer.HttpServer)({
       address: options.address ?? NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
-      getShellSnapshot: (input) => {
-        locations.push(input?.location);
-        if (options.fail)
-          return Effect.fail(
-            new OrchestratorProjectionError({
-              threadId: caller.threadId,
-              cause: "synthetic read failure",
-            }),
-          );
-        const snapshotSequence = sequence;
-        sequence += options.sequenceStep ?? 0;
-        const active = input?.location === "archive" ? [] : (options.active ?? []);
-        const archived = input?.location === "active" ? [] : (options.archived ?? []);
-        return Effect.succeed({
-          schemaVersion: 1,
-          snapshotSequence,
-          threads: active,
-          archivedThreads: archived,
-        });
+      readShellSnapshot: (input) => {
+        reads.push(input?.threadIds);
+        const failure = Effect.fail(
+          new OrchestratorProjectionError({
+            threadId: caller.threadId,
+            cause: "synthetic read failure",
+          }),
+        );
+        if (options.fail === "read") return failure;
+        const selected = ({ id }: OrchestrationV2ThreadShell) =>
+          options.fail !== "missing" && input?.threadIds?.includes(id);
+        return Effect.succeed(
+          options.fail === "decode"
+            ? failure
+            : Effect.succeed({
+                schemaVersion: 1 as const,
+                snapshotSequence: 7,
+                threads: active.filter(selected),
+                archivedThreads: archived.filter(selected),
+              }),
+        );
       },
     }),
   );
-  return { locations, layer: Metadata.layer.pipe(Layer.provide(dependencies)) };
+  return { reads, layer: Metadata.layer.pipe(Layer.provideMerge(dependencies)) };
 };
 
 it.effect(
@@ -167,7 +187,7 @@ it.effect(
       expect((yield* service.listThreadMetadata(environmentId, { offset: 20 })).threads).toEqual(
         [],
       );
-      expect(h.locations).toEqual([undefined, undefined, undefined]);
+      expect(h.reads).toEqual([["a"], ["b"]]);
     }).pipe(Effect.provide(h.layer));
   },
 );
@@ -176,16 +196,20 @@ it.effect("reads one consistent page while unrelated work advances the sequence"
   const h = harness({
     active: [thread("b")],
     archived: [thread("a", { archivedAt: timestamp })],
-    sequenceStep: 49,
   });
   return Effect.gen(function* () {
     const service = yield* Metadata.OrganizationMetadataMcpService;
     const first = yield* service.listThreadMetadata(environmentId, { limit: 100 });
     expect(first.snapshotSequence).toBe(7);
     expect(first.threads.map(({ threadId }) => threadId)).toEqual(["a", "b"]);
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO orchestration_events VALUES (56, 2, 'thread')`;
     const second = yield* service.listThreadMetadata(environmentId, { limit: 100 });
     expect(second.snapshotSequence).toBe(56);
-    expect(h.locations).toEqual([undefined, undefined]);
+    expect(h.reads).toEqual([
+      ["a", "b"],
+      ["a", "b"],
+    ]);
   }).pipe(Effect.provide(h.layer));
 });
 
@@ -199,7 +223,6 @@ it.effect("selects named threads and every pinned thread from the same read", ()
       thread("pin-deleted", { pinnedAt: timestamp, deletedAt: timestamp }),
     ],
     archived: [thread("archived-target", { archivedAt: timestamp })],
-    sequenceStep: 3,
   });
   const ids = (page: { threads: ReadonlyArray<{ threadId: string }> }) =>
     page.threads.map(({ threadId }) => threadId);
@@ -233,12 +256,57 @@ it.effect("selects named threads and every pinned thread from the same read", ()
       "pin-keyless",
       "target",
     ]);
-    expect(h.locations).toEqual([undefined, undefined, undefined, undefined]);
+    expect(h.reads).toEqual([ids(named), ids(pinned), ids(union), ids(unselected)]);
+  }).pipe(Effect.provide(h.layer));
+});
+
+it.effect("keeps archived pins in the union and skips hydration for an empty selection", () => {
+  const h = harness({
+    active: [thread("other"), thread("target")],
+    archived: [thread("archived-pin", { archivedAt: timestamp, pinnedAt: timestamp })],
+  });
+  return Effect.gen(function* () {
+    const service = yield* Metadata.OrganizationMetadataMcpService;
+    expect(yield* service.listThreadMetadata(environmentId, { threadIds: [] })).toMatchObject({
+      snapshotSequence: 7,
+      threads: [],
+      nextOffset: null,
+    });
+    const pinned = yield* service.listThreadMetadata(environmentId, {
+      threadIds: [],
+      pinned: true,
+    });
+    expect(pinned.threads.map((row) => row.threadId)).toEqual(["archived-pin"]);
+    const union = yield* service.listThreadMetadata(environmentId, {
+      threadIds: [ThreadId.make("archived-pin"), ThreadId.make("target"), ThreadId.make("target")],
+      pinned: true,
+    });
+    expect(union.threads.map((row) => row.threadId)).toEqual(["archived-pin", "target"]);
+    expect(h.reads).toEqual([["archived-pin"], ["archived-pin", "target"]]);
+  }).pipe(Effect.provide(h.layer));
+});
+
+it.effect("defaults an empty event stream to zero and sanitizes SQL errors", () => {
+  const h = harness();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const service = yield* Metadata.OrganizationMetadataMcpService;
+    yield* sql`DELETE FROM orchestration_events WHERE aggregate_kind = 'thread' AND application_event_version = 2`;
+    expect(yield* service.listThreadMetadata(environmentId, {})).toMatchObject({
+      snapshotSequence: 0,
+      threads: [],
+      nextOffset: null,
+    });
+    yield* sql`DROP TABLE orchestration_v2_projection_threads`;
+    const error = yield* service.listThreadMetadata(environmentId, {}).pipe(Effect.flip);
+    expect(error.reason).toBe("local-operation-failed");
+    expect(encodeJsonText(error)).not.toContain("orchestration_v2_projection_threads");
+    expect(h.reads).toEqual([]);
   }).pipe(Effect.provide(h.layer));
 });
 
 it.effect("rejects a stale pagination watermark with both sequences", () => {
-  const h = harness();
+  const h = harness({ active: [thread("target")] });
   return Effect.gen(function* () {
     const service = yield* Metadata.OrganizationMetadataMcpService;
     expect(
@@ -250,6 +318,7 @@ it.effect("rejects a stale pagination watermark with both sequences", () => {
       expectedSnapshotSequence: 6,
       snapshotSequence: 7,
     });
+    expect(h.reads).toEqual([]);
   }).pipe(Effect.provide(h.layer));
 });
 
@@ -332,17 +401,38 @@ it.effect("derives user-input and approval flags from the current request kind",
   }).pipe(Effect.provide(h.layer));
 });
 
-it.effect("defaults to fifty rows and provides a bounded next offset", () => {
-  const h = harness({
-    active: Array.from({ length: 51 }, (_, i) => thread(`thread-${String(i).padStart(3, "0")}`)),
-  });
-  return Effect.gen(function* () {
-    const service = yield* Metadata.OrganizationMetadataMcpService;
-    const page = yield* service.listThreadMetadata(environmentId, {});
-    expect(page.threads).toHaveLength(50);
-    expect(page.nextOffset).toBe(50);
-  }).pipe(Effect.provide(h.layer));
-});
+it.effect(
+  "hydrates only the requested page in locale order across active and archived threads",
+  () => {
+    const ids = [
+      "Zebra",
+      "apple",
+      "Éclair",
+      "Álpha",
+      "alpha",
+      "zebra",
+      ...Array.from({ length: 250 }, (_, i) => `thread-${String(i).padStart(3, "0")}`),
+    ].map((id) => ThreadId.make(id));
+    const h = harness({
+      active: ids.filter((_, i) => i % 2 === 0).map((id) => thread(id)),
+      archived: ids
+        .filter((_, i) => i % 2 === 1)
+        .map((id) => thread(id, { archivedAt: timestamp })),
+    });
+    return Effect.gen(function* () {
+      const service = yield* Metadata.OrganizationMetadataMcpService;
+      const ordered = ids.toSorted((a, b) => a.localeCompare(b));
+      const page = yield* service.listThreadMetadata(environmentId, {});
+      expect(page.threads).toHaveLength(50);
+      expect(page.nextOffset).toBe(50);
+      expect(page.threads.map(({ threadId }) => threadId)).toEqual(ordered.slice(0, 50));
+      const last = yield* service.listThreadMetadata(environmentId, { offset: 250 });
+      expect(last.nextOffset).toBeNull();
+      expect(last.threads.map(({ threadId }) => threadId)).toEqual(ordered.slice(250));
+      expect(h.reads).toEqual([ordered.slice(0, 50), ordered.slice(250)]);
+    }).pipe(Effect.provide(h.layer));
+  },
+);
 
 it.effect.each([
   { host: "127.0.0.1", expectedHost: "127.0.0.1" },
@@ -379,15 +469,18 @@ it.effect.each(
   }).pipe(Effect.provide(h.layer));
 });
 
-it.effect("maps read failures without projecting the cause", () => {
-  const h = harness({ fail: true });
-  return Effect.gen(function* () {
-    const service = yield* Metadata.OrganizationMetadataMcpService;
-    const error = yield* service.listThreadMetadata(environmentId, {}).pipe(Effect.flip);
-    expect(error.reason).toBe("local-operation-failed");
-    expect(encodeJsonText(error)).not.toContain("synthetic read failure");
-  }).pipe(Effect.provide(h.layer));
-});
+it.effect.each(["read", "decode", "missing"] as const)(
+  "fails closed without projecting the cause for %s shells",
+  (fail) => {
+    const h = harness({ active: [thread("target")], fail });
+    return Effect.gen(function* () {
+      const service = yield* Metadata.OrganizationMetadataMcpService;
+      const error = yield* service.listThreadMetadata(environmentId, {}).pipe(Effect.flip);
+      expect(error.reason).toBe("local-operation-failed");
+      expect(encodeJsonText(error)).not.toContain("synthetic read failure");
+    }).pipe(Effect.provide(h.layer));
+  },
+);
 
 it.effect("reads real WAL metadata at one committed watermark while the writer is held", () =>
   Effect.gen(function* () {
@@ -456,15 +549,13 @@ it.effect("reads real WAL metadata at one committed watermark while the writer i
             address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({
-            getShellSnapshot: (input) =>
-              store
-                .getShellSnapshot(input)
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new OrchestratorProjectionError({ threadId: caller.threadId, cause }),
-                  ),
-                ),
+            readShellSnapshot: (input) => {
+              const mapError = Effect.mapError(
+                (cause: ProjectionStore.ProjectionStoreV2Error) =>
+                  new OrchestratorProjectionError({ threadId: caller.threadId, cause }),
+              );
+              return store.readShellSnapshot(input).pipe(mapError, Effect.map(mapError));
+            },
           }),
         );
         yield* Effect.gen(function* () {
