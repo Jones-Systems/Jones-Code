@@ -92,7 +92,7 @@ it.effect(
           AND json_type(payload_json, '$.request') IS NULL
           AND json_type(payload_json, '$.nativeCreationExecutionReference') IS NULL
           AND 1 = 1
-        RETURNING effect_type, command_id
+        RETURNING thread_id, effect_type, command_id
       `
             .replace(/\s+/g, " ")
             .trim(),

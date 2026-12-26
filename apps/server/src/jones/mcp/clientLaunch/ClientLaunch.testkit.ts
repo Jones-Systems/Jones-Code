@@ -210,6 +210,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
       repositoryRoot: (cwd) => Effect.succeed(cwd),
       listLocalBranchNames: () => Effect.succeed(["main"]),
       createWorktree,
+      prepareWorktreeCheckout: () => Effect.succeed(Effect.succeed(null)),
       resolveWorktreeBaseRemote: () => Effect.succeed({ remoteName: "origin", branchName: "main" }),
       fetchWorktreeBaseCommit: () =>
         Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" }),

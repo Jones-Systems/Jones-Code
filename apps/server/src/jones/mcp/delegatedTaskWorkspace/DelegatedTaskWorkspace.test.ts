@@ -1243,38 +1243,45 @@ describe("delegated existing-worktree setup", () => {
     },
   );
 
-  it.effect("releases a child before its async setup completes and still stops that setup", () => {
-    const harness = makeHarness(hqWorktrees, { setupAsync: true });
-    return Effect.gen(function* () {
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const { scope } = yield* startParent;
-      const delegated = yield* service.delegateTask(scope, {
-        task: "Continue lane",
-        target: claudeTarget,
-        clientRequestId: "async-setup",
-        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo-worktrees/lane" },
-      });
-      if (delegated.childThreadId === null)
-        return yield* Effect.die("Local delegation must return a child thread");
-      // The async setup is never allowed to finish, yet the agent is released.
-      yield* awaitReleased(delegated.childThreadId);
-      assert.deepEqual(harness.setupObserved, [true]);
-      assert.include(yield* enqueuedRequests(delegated.childThreadId), "provider-turn.start");
-      assert.equal(harness.closeTerminal.mock.calls.length, 0);
+  it.effect(
+    "releases a child before its async setup completes and leaves background setup running on cancel",
+    () => {
+      const harness = makeHarness(hqWorktrees, { setupAsync: true });
+      return Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { scope } = yield* startParent;
+        const delegated = yield* service.delegateTask(scope, {
+          task: "Continue lane",
+          target: claudeTarget,
+          clientRequestId: "async-setup",
+          workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo-worktrees/lane" },
+        });
+        if (delegated.childThreadId === null)
+          return yield* Effect.die("Local delegation must return a child thread");
+        // The async setup is still running, yet the agent is released.
+        yield* awaitReleased(delegated.childThreadId);
+        assert.deepEqual(harness.setupObserved, [true]);
+        assert.include(yield* enqueuedRequests(delegated.childThreadId), "provider-turn.start");
+        assert.equal(harness.closeTerminal.mock.calls.length, 0);
 
-      // Cancelling after release still closes the observed setup's terminal, once,
-      // and keeps the checkout.
-      yield* service.cancelTask(scope, { taskId: delegated.taskId });
-      yield* Deferred.await(harness.terminalClosed);
-      assert.deepEqual(
-        harness.closeTerminal.mock.calls.map(([input]) => [input.threadId, input.terminalId]),
-        [[delegated.childThreadId, "setup"]],
-      );
-      assert.equal(harness.removeWorktree.mock.calls.length, 0);
-      const cancelled = yield* threads.getThreadProjection(delegated.childThreadId);
-      assert.equal(cancelled.runs[0]?.status, "interrupted");
-      assert.equal(cancelled.thread.worktreePath, "/repo-worktrees/lane");
-    }).pipe(Effect.provide(harness.layer));
-  });
+        // Cancelling after release interrupts the child run and keeps the checkout
+        // without killing the background setup script the worktree still needs.
+        yield* service.cancelTask(scope, { taskId: delegated.taskId });
+        yield* threads.streamStoredEventsFrom({ threadId: delegated.childThreadId }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" && stored.event.payload.status === "interrupted",
+          ),
+          Stream.runHead,
+        );
+        yield* Deferred.succeed(harness.allowSetup, undefined);
+        assert.equal(harness.closeTerminal.mock.calls.length, 0);
+        assert.equal(harness.removeWorktree.mock.calls.length, 0);
+        const cancelled = yield* threads.getThreadProjection(delegated.childThreadId);
+        assert.equal(cancelled.runs[0]?.status, "interrupted");
+        assert.equal(cancelled.thread.worktreePath, "/repo-worktrees/lane");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 });

@@ -48,6 +48,7 @@
   ],
   "hookPaths": [
     "apps/server/src/storageCleanup.ts",
+    "apps/server/src/vcs/worktreeRemoval.ts",
     "apps/server/src/serverOwnership.ts",
     "apps/server/src/workspace/workspaceLease.ts",
     "apps/server/src/orchestration-v2/ProjectStore.ts"

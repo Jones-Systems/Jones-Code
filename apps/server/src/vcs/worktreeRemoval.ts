@@ -100,6 +100,93 @@ const putBack = Effect.fnUntraced(function* (
   return emptied;
 });
 
+/** Whether two paths refer to the same file or folder on disk. */
+const makeSamePath = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  // Windows paths ignore case. Elsewhere two repositories' paths can differ only in case,
+  // so the files themselves are compared.
+  return (yield* HostProcess.isWindows)
+    ? (left: string, right: string) =>
+        Effect.all([fileSystem.realPath(left), fileSystem.realPath(right)]).pipe(
+          Effect.map(([a, b]) => a.toLowerCase() === b.toLowerCase()),
+          Effect.orElseSucceed(() => false),
+        )
+    : (left: string, right: string) =>
+        Effect.all([fileSystem.stat(left), fileSystem.stat(right)]).pipe(
+          Effect.map(
+            ([a, b]) =>
+              a.dev === b.dev &&
+              Option.isSome(a.ino) &&
+              a.ino.value === Option.getOrUndefined(b.ino),
+          ),
+          Effect.orElseSucceed(() => false),
+        );
+});
+
+/**
+ * Resolves a linked worktree's admin directory only when it sits under `<commonDir>/worktrees`,
+ * belongs to `cwd`'s repository, points back to `worktreePath/.git`, and is confirmed unlocked.
+ */
+export const verifyUnlockedLinkedAdminDir = Effect.fn(
+  "WorktreeRemoval.verifyUnlockedLinkedAdminDir",
+)(function* (input: {
+  readonly operation: string;
+  readonly cwd: string;
+  readonly worktreePath: string;
+  readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const samePath = yield* makeSamePath;
+  const realWorktreePath = yield* fileSystem
+    .realPath(input.worktreePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (realWorktreePath === null) return Option.none<string>();
+  const gitOutput = (cwd: string, args: ReadonlyArray<string>) =>
+    input
+      .execute({
+        operation: input.operation,
+        cwd,
+        args,
+        maxOutputBytes: INDEX_LIST_MAX_BYTES,
+        timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
+      })
+      .pipe(
+        Effect.map((result) => result.stdout.replace(/\r?\n$/, "")),
+        Effect.orElseSucceed(() => null),
+      );
+  const rawAdminDir = yield* gitOutput(realWorktreePath, ["rev-parse", "--absolute-git-dir"]);
+  const rawCommonDir = yield* gitOutput(realWorktreePath, ["rev-parse", "--git-common-dir"]);
+  if (!rawAdminDir || !rawCommonDir) return Option.none<string>();
+  const adminDir = path.resolve(realWorktreePath, rawAdminDir);
+  const commonDir = path.resolve(realWorktreePath, rawCommonDir);
+  if (!(yield* samePath(input.cwd, commonDir))) {
+    const rawCwdCommonDir = yield* gitOutput(input.cwd, ["rev-parse", "--git-common-dir"]);
+    if (!rawCwdCommonDir) return Option.none<string>();
+    const cwdCommonDir = path.resolve(input.cwd, rawCwdCommonDir);
+    if (!(yield* samePath(cwdCommonDir, commonDir))) return Option.none<string>();
+  }
+  const pointsBack = yield* fileSystem.readFileString(path.join(adminDir, "gitdir")).pipe(
+    Effect.flatMap((gitdir) => {
+      const backlink = path.resolve(adminDir, gitdir.trim());
+      return path.basename(backlink) === ".git"
+        ? samePath(path.dirname(backlink), realWorktreePath)
+        : Effect.succeed(false);
+    }),
+    Effect.orElseSucceed(() => false),
+  );
+  if (!pointsBack || !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees"))))
+    return Option.none<string>();
+  const locked = yield* fileSystem.stat(path.join(adminDir, "locked")).pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      error.reason._tag === "NotFound" ? Effect.succeed(false) : Effect.succeed(true),
+    ),
+  );
+  if (locked) return Option.none<string>();
+  return Option.some(adminDir);
+});
+
 /**
  * Puts back the files of a removal that was killed while it moved them (see
  * `worktreeContentsWorker.ts`). Hold the worktree's workspace lease: a running removal has the
@@ -118,17 +205,31 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
     .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
   if (aside === null) return;
   const root = yield* fileSystem.realPath(worktreePath);
-  // A mark cut short while it was written names no such folder, and nothing had moved yet.
-  if (
+  const rootParent = path.dirname(root);
+  const asideParentMatches =
     path.isAbsolute(aside) &&
-    path.basename(aside).startsWith(`${path.basename(root)}.removing-`) &&
-    (yield* fileSystem.exists(aside))
-  ) {
-    yield* Effect.logWarning("undoing a stopped worktree removal", { worktreePath, aside });
-    if (!(yield* putBack(aside, root)))
+    (path.dirname(aside) === rootParent ||
+      path.dirname(aside) === path.dirname(path.resolve(worktreePath))) &&
+    (yield* fileSystem.realPath(path.dirname(aside)).pipe(Effect.orElseSucceed(() => null))) ===
+      rootParent;
+  const canonicalAside = path.join(rootParent, path.basename(aside));
+  // A mark cut short while it was written names no such folder, and nothing had moved yet.
+  // Never follow a mark outside the worktree's own parent folder or through a symlink.
+  const asideStat =
+    asideParentMatches && path.basename(aside).startsWith(`${path.basename(root)}.removing-`)
+      ? yield* fileSystem
+          .lstat(canonicalAside)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
+      : null;
+  if (asideStat !== null && asideStat.type === "Directory") {
+    yield* Effect.logWarning("undoing a stopped worktree removal", {
+      worktreePath,
+      aside: canonicalAside,
+    });
+    if (!(yield* putBack(canonicalAside, root)))
       yield* Effect.logWarning("kept files a stopped worktree removal moved and that exist again", {
         worktreePath,
-        aside,
+        aside: canonicalAside,
       });
   }
   yield* fileSystem.remove(mark, { force: true });
@@ -290,24 +391,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
         ...(env === undefined ? {} : { env }),
       })
       .pipe(Effect.map((result) => result.stdout));
-  // Windows paths ignore case. Elsewhere two repositories' paths can differ only in case,
-  // so the files themselves are compared.
-  const samePath = (yield* HostProcess.isWindows)
-    ? (left: string, right: string) =>
-        Effect.all([fileSystem.realPath(left), fileSystem.realPath(right)]).pipe(
-          Effect.map(([a, b]) => a.toLowerCase() === b.toLowerCase()),
-          Effect.orElseSucceed(() => false),
-        )
-    : (left: string, right: string) =>
-        Effect.all([fileSystem.stat(left), fileSystem.stat(right)]).pipe(
-          Effect.map(
-            ([a, b]) =>
-              a.dev === b.dev &&
-              Option.isSome(a.ino) &&
-              a.ino.value === Option.getOrUndefined(b.ino),
-          ),
-          Effect.orElseSucceed(() => false),
-        );
+  const samePath = yield* makeSamePath;
 
   // A registered worktree of this repository: its `.git` file names an admin
   // directory under the common `worktrees/`, whose `gitdir` points back.

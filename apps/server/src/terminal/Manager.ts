@@ -2933,11 +2933,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const closedSessionKeys = new Set<string>();
   const reservedSessions = new Set<TerminalSessionState>();
   const threadLocks = yield* KeyedLock.make<string>();
-  const terminalEventListeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
-  const sessionEventListeners = new Map<
-    string,
-    Set<(event: TerminalEvent) => Effect.Effect<void>>
-  >();
+  let nextListenerOrder = 0;
+  type OrderedTerminalListener = {
+    readonly order: number;
+    readonly listener: (event: TerminalEvent) => Effect.Effect<void>;
+  };
+  const terminalEventListeners = new Set<OrderedTerminalListener>();
+  const sessionEventListeners = new Map<string, Set<OrderedTerminalListener>>();
   const metadataListeners = new Set<(change: TerminalMetadataChange) => void>();
   const enqueueMetadataChange = (change: TerminalMetadataChange) => {
     for (const listener of metadataListeners) listener(change);
@@ -3061,14 +3063,42 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const scopedListeners = sessionEventListeners.get(
         toSessionKey(event.threadId, event.terminalId),
       );
-      if (scopedListeners !== undefined) {
-        for (const listener of scopedListeners) {
-          yield* listener(event).pipe(Effect.ignoreCause({ log: true }));
+      if (terminalEventListeners.size === 0) {
+        if (scopedListeners !== undefined) {
+          for (const entry of scopedListeners) {
+            if (isCurrent?.() === false) return;
+            yield* entry.listener(event).pipe(Effect.ignoreCause({ log: true }));
+          }
         }
-      }
-      for (const listener of terminalEventListeners) {
-        if (isCurrent?.() === false) return;
-        yield* listener(event).pipe(Effect.ignoreCause({ log: true }));
+      } else if (scopedListeners === undefined || scopedListeners.size === 0) {
+        for (const entry of terminalEventListeners) {
+          if (isCurrent?.() === false) return;
+          yield* entry.listener(event).pipe(Effect.ignoreCause({ log: true }));
+        }
+      } else {
+        // Preserve registration order across global and per-session subscribers without
+        // losing O(1) session dispatch when no global subscribers are attached.
+        const globalEntries = Array.from(terminalEventListeners);
+        const scopedEntries = Array.from(scopedListeners);
+        let globalIndex = 0;
+        let scopedIndex = 0;
+        while (globalIndex < globalEntries.length || scopedIndex < scopedEntries.length) {
+          if (isCurrent?.() === false) return;
+          const nextGlobal = globalEntries[globalIndex];
+          const nextScoped = scopedEntries[scopedIndex];
+          if (
+            nextScoped === undefined ||
+            (nextGlobal !== undefined && nextGlobal.order < nextScoped.order)
+          ) {
+            globalIndex += 1;
+            if (!terminalEventListeners.has(nextGlobal!)) continue;
+            yield* nextGlobal!.listener(event).pipe(Effect.ignoreCause({ log: true }));
+          } else {
+            scopedIndex += 1;
+            if (!scopedListeners.has(nextScoped)) continue;
+            yield* nextScoped.listener(event).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
       }
     });
 
@@ -5314,9 +5344,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const subscribe: TerminalManager["Service"]["subscribe"] = (listener, registerCleanup) =>
     Effect.sync(() => {
-      terminalEventListeners.add(listener);
+      const entry: OrderedTerminalListener = { order: ++nextListenerOrder, listener };
+      terminalEventListeners.add(entry);
       const stop = () => {
-        terminalEventListeners.delete(listener);
+        terminalEventListeners.delete(entry);
       };
       // Transfer ownership before an interrupt can discard the returned handle.
       registerCleanup?.(stop);
@@ -5336,9 +5367,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         listeners = new Set();
         sessionEventListeners.set(key, listeners);
       }
-      listeners.add(listener);
+      const entry: OrderedTerminalListener = { order: ++nextListenerOrder, listener };
+      listeners.add(entry);
       const stop = () => {
-        listeners.delete(listener);
+        listeners.delete(entry);
         if (listeners.size === 0) {
           sessionEventListeners.delete(key);
         }

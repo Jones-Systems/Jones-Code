@@ -953,7 +953,10 @@ describe("queue hold reasons", () => {
       const runId = RunId.make("run_restart_hold");
       let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null = null;
       const projection = {
-        thread: { id: threadId },
+        thread: {
+          id: threadId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        },
         runtimeRequests: [],
         providerSessions: [],
         providerThreads: [],

@@ -202,6 +202,7 @@ function makeHarness(options: HarnessOptions = {}) {
       repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
       currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       listLocalBranchNames: () => Effect.succeed([]),
+      prepareWorktreeCheckout: () => Effect.succeed(Effect.succeed(null)),
       createWorktree: (input, options) =>
         createWorktree(input, options).pipe(
           Effect.tap(({ worktree }) =>
