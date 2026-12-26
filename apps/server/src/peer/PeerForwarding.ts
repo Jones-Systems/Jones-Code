@@ -243,6 +243,7 @@ const make = Effect.gen(function* () {
           timeoutMs: chunk,
           ...(input.remoteTaskSend === undefined ? {} : { remoteTaskSend: input.remoteTaskSend }),
           ...(untilDelegatedWorkSettled === undefined ? {} : { untilDelegatedWorkSettled }),
+          ...(input.untilOutput === undefined ? {} : { untilOutput: input.untilOutput }),
           ...(input.observeBlockingQuestions === undefined
             ? {}
             : { observeBlockingQuestions: input.observeBlockingQuestions }),

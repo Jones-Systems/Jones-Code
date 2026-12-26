@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "../baseSchemas.ts";
+import type { ServerConfigIssue } from "../server.ts";
 
 /**
  * Config issues for a settings.json the server cannot use. Clients from before these kinds drop
@@ -14,6 +15,21 @@ export const SettingsUnreadableIssue = Schema.Struct({
   kind: Schema.Literal("settings.unreadable"),
   message: TrimmedNonEmptyString,
 });
+
+/** Each config stream update replaces only its own issues. Keep the list reference if unchanged. */
+export function replaceServerConfigIssues(
+  current: ReadonlyArray<ServerConfigIssue>,
+  next: ReadonlyArray<ServerConfigIssue>,
+  source: "keybindings" | "settings",
+): ReadonlyArray<ServerConfigIssue> {
+  const fromSource = (issue: ServerConfigIssue) =>
+    issue.kind.startsWith("keybindings.") === (source === "keybindings");
+  const merged = [...current.filter((issue) => !fromSource(issue)), ...next.filter(fromSource)];
+  const unchanged =
+    merged.length === current.length &&
+    merged.every((issue, index) => JSON.stringify(issue) === JSON.stringify(current[index]));
+  return unchanged ? current : merged;
+}
 
 /**
  * Why a save was refused over a settings.json the server cannot use. A string on the wire, so a
