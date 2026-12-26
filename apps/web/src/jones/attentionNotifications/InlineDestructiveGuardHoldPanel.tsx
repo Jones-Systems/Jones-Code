@@ -11,20 +11,13 @@ import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { AttentionQueueBar } from "./AttentionCardChrome";
-import { AttentionNotificationDock } from "./AttentionNotificationDock";
 import { pendingHolds, useAttentionInboxes } from "./attentionInbox";
-import {
-  guardAttentionEntry,
-  guardDraftKey,
-  guardDraftPrefix,
-  type AttentionEntry,
-} from "./attentionStack";
+import { guardAttentionEntry, guardDraftKey, guardDraftVersionPrefix } from "./attentionStack";
 import { getAnswerDraftStore, useAnswerDrafts } from "./attentionStores";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
 import { useGuardHoldHandlers, useGuardHoldOverlayState } from "./guardHoldActions";
@@ -75,17 +68,20 @@ export function InlineDestructiveGuardHoldPanel({
     for (const hold of holds ?? []) add(hold, hold.items[0]?.title ?? hold.holdId);
   }
 
-  const authoritative = supported && (inbox !== undefined || holds !== undefined);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the active thread's drafts only after an authoritative read, including during inbox outages
+  // A missing hold may have been created in another window after this read started.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only a newer revision proves an earlier checklist obsolete
   useEffect(() => {
-    if (!authoritative) return;
-    const prefix = guardDraftPrefix(environmentId, threadId);
-    const live = new Set(entries.map(({ hold }) => guardDraftKey(hold)));
+    if (!supported || !inbox) return;
     const store = getAnswerDraftStore();
-    for (const key of store.keys()) {
-      if (key.startsWith(prefix) && !live.has(key)) store.remove(key);
+    for (const { hold } of entries) {
+      if (hold.revision === 1) continue;
+      const prefix = guardDraftVersionPrefix(hold);
+      for (const key of store.keys()) {
+        if (key.startsWith(prefix) && Number(key.slice(prefix.length)) < hold.revision)
+          store.remove(key);
+      }
     }
-  }, [authoritative, entries, environmentId, threadId]);
+  }, [supported, inbox, entries]);
 
   if (!supported) return null;
   if (fallback && holds === undefined) {
@@ -113,18 +109,14 @@ export function InlineDestructiveGuardHoldPanel({
   }
 
   if (entries.length === 0) return null;
-  return (
-    <GuardHoldReview entries={entries} fallback={fallback} canOperateThread={canOperateThread} />
-  );
+  return <GuardHoldReview entries={entries} canOperateThread={canOperateThread} />;
 }
 
 function GuardHoldReview({
   entries,
-  fallback,
   canOperateThread,
 }: {
   entries: ReadonlyArray<GuardEntry>;
-  fallback: boolean;
   canOperateThread: boolean;
 }) {
   const gt = useGT();
@@ -134,13 +126,6 @@ function GuardHoldReview({
   const current = entries.find((entry) => entry.key === selected) ?? entries[0];
   if (current === undefined) return null;
   const draftKey = guardDraftKey(current.hold);
-  const popped = entries.filter(
-    (entry) => drafts.get(guardDraftKey(entry.hold))?.lease === "popout",
-  );
-  const dockBack = (entry: AttentionEntry) => {
-    if (entry.kind === "destructive" && entry.hold)
-      getAnswerDraftStore().dockBack(guardDraftKey(entry.hold));
-  };
   const switcher =
     entries.length > 1 ? (
       <AttentionQueueBar
@@ -175,14 +160,19 @@ function GuardHoldReview({
   );
   return (
     <ComposerBanner.Attachment data-inline-guard-holds="">
-      {popped.includes(current) ? (
+      {drafts.get(draftKey)?.lease === "popout" ? (
         <ComposerBanner.Root variant="info">
           {switcher}
           <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">
               <T>Answering in pop-out</T> · {current.batch.shortTitle}
             </span>
-            <Button type="button" size="xs" variant="link" onClick={() => dockBack(current)}>
+            <Button
+              type="button"
+              size="xs"
+              variant="link"
+              onClick={() => getAnswerDraftStore().dockBack(draftKey)}
+            >
               <T>Dock back</T>
             </Button>
           </div>
@@ -208,21 +198,6 @@ function GuardHoldReview({
           onDenyAll={(note, files) => handlers.onDenyAll(current, note, files)}
         />
       )}
-      {/* A separate window cannot discover holds while its inbox is unavailable. */}
-      {fallback && popped.length > 0
-        ? createPortal(
-            <AttentionNotificationDock
-              entries={popped}
-              surface="popout"
-              layout="floating-top"
-              onOpenThread={dockBack}
-              onTogglePopout={dockBack}
-              onHide={dockBack}
-              destructive={canOperateThread ? handlers : undefined}
-            />,
-            document.body,
-          )
-        : null}
     </ComposerBanner.Attachment>
   );
 }

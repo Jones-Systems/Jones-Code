@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  applyAttentionInboxEvent,
+  subscribeAttentionInbox,
   type AttentionInboxState,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import {
-  createLiveEnvironmentRpcSubscriptionAtomFamily,
+  createLiveEnvironmentSubscriptionAtomFamily,
   type LiveSubscriptionState,
 } from "@t3tools/client-runtime/jones/live-subscription";
 import { requestGuarded } from "@t3tools/client-runtime/rpc";
@@ -13,7 +13,6 @@ import type { GuardHoldListInput } from "@t3tools/contracts/jones/attentionInbox
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
-import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -30,23 +29,20 @@ export const pendingHolds = createEnvironmentQueryAtomFamily(connectionAtomRunti
   execute: (input: GuardHoldListInput) => requestGuarded("guardHold.list", input),
 });
 
-// The subscription opens with a snapshot and then sends deltas; folding them here keeps one
-// current copy per environment. A resubscription opens with a fresh snapshot, which replaces it.
-const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+const subscribe = createLiveEnvironmentSubscriptionAtomFamily(connectionAtomRuntime, {
   label: "web:attention-inbox",
-  tag: "attentionInbox.subscribe",
   idleTtlMs: 0,
-  transform: (events) =>
-    events.pipe(
-      Stream.scan((): AttentionInboxState | null => null, applyAttentionInboxEvent),
-      Stream.filter((state): state is AttentionInboxState => state !== null),
-    ),
+  subscribe: subscribeAttentionInbox,
 });
 
 // One timer per mounted inbox, shared by all readers. The supervisor still owns the socket.
 export function recoveringInbox<A, E>(source: Atom.Atom<LiveSubscriptionState<A, E>>) {
   return Atom.make((get) => {
-    const state = get(source);
+    const current = get(source);
+    const state =
+      current.status === "live" && current.value === null
+        ? { status: "connecting" as const }
+        : current;
     const previous = Option.getOrUndefined(get.self<{ delay: number }>());
     let delay = state.status === "live" ? 0 : (previous?.delay ?? 0);
     if (state.status === "failed" && !state.retrying) {
@@ -101,7 +97,8 @@ export function useAttentionInboxes(): AttentionInboxes {
   const byEnvironment = new Map<string, AttentionInboxState>();
   subscribed.forEach((environmentId, index) => {
     const state = results[index]?.state;
-    if (state?.status === "live") byEnvironment.set(environmentId, state.value);
+    if (state?.status === "live" && state.value !== null)
+      byEnvironment.set(environmentId, state.value);
   });
   const awaitedEnvironments = new Set<string>(
     environments

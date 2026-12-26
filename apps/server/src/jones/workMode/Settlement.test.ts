@@ -3,7 +3,11 @@ import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScrip
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { describe, expect, it } from "@effect/vitest";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
-import { DestructiveGuardHoldId } from "@t3tools/contracts/jones/destructiveGuardHold";
+import {
+  DestructiveGuardHoldError,
+  DestructiveGuardHoldId,
+} from "@t3tools/contracts/jones/destructiveGuardHold";
+import { ReadPriority } from "@t3tools/shared/jones/sqliteReadPriority";
 import { RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
@@ -260,20 +264,25 @@ describe("Work Mode keep-warm and inactivity settlement", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const thread = keptWarmThread(4 * DAY_MS);
-        for (const pending of [true, false]) {
+        for (const pending of [true, false, "unavailable"] as const) {
+          const reads: string[] = [];
           const harness = yield* makeHarness({ ...thread, settings: workOn });
           const { commands } = yield* harness.sweepOnce.pipe(
             Effect.provide(
               Layer.mock(GuardHoldService)({
                 pendingIds: (id) =>
-                  Effect.succeed(
-                    pending && id === thread.candidate.id
+                  Effect.gen(function* () {
+                    reads.push(yield* ReadPriority);
+                    if (pending === "unavailable")
+                      return yield* new DestructiveGuardHoldError({ code: "storage_unavailable" });
+                    return pending && id === thread.candidate.id
                       ? [DestructiveGuardHoldId.make("hold")]
-                      : [],
-                  ),
+                      : [];
+                  }),
               }),
             ),
           );
+          expect(reads).toEqual(["background"]);
           expect(commands.map((command) => command.threadId)).toEqual(
             pending ? [] : [thread.candidate.id],
           );

@@ -1,8 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { deadlineStore } from "@t3tools/client-runtime/clock";
 import {
   applyGuardHoldOverlay,
+  createAnswerDraftStore,
   guardHoldBatchView,
+  initialDestructiveSelection,
 } from "@t3tools/client-runtime/jones/attention-notifications";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useLocation } from "@tanstack/react-router";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Effect from "effect/Effect";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { AttentionInboxItem } from "@t3tools/contracts/jones/attentionInbox";
 import {
@@ -15,6 +22,8 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { InlineDestructiveGuardHoldPanel } from "./InlineDestructiveGuardHoldPanel";
+import { AttentionNotificationCoordinator } from "./AttentionNotificationCoordinator";
+import { quietAllThreadShellsAtom } from "./useAttentionStack";
 import { getAnswerDraftStore, getDismissedNotificationsStore } from "./attentionStores";
 import "~/index.css";
 import { expect, it, vi } from "vite-plus/test";
@@ -26,6 +35,9 @@ vi.mock(import("./attentionInbox"), () => ({
   pendingHolds: inbox.pending,
 }));
 const toasts = vi.hoisted(() => ({ add: vi.fn() }));
+vi.mock(import("./AttentionInputBody"), () => ({
+  AttentionInputBody: () => <div>Ordinary question</div>,
+}));
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -57,6 +69,7 @@ vi.mock(import("../../components/ProjectFavicon"), () => ({
 }));
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
+  useQuietThreadVisibleTurnItems: () => [],
   useThreadShell: ((ref: { threadId: string } | null) =>
     ref === null
       ? null
@@ -71,7 +84,7 @@ vi.mock(import("../../state/workstreamsPersonal"), async (importOriginal) => ({
   })) as never,
 }));
 
-import { render, type Screen } from "../../../test/render";
+import { act, render, type Screen } from "../../../test/render";
 import { AttentionNotificationDock } from "./AttentionNotificationDock";
 import { deriveInboxEntries, guardDraftKey } from "./attentionStack";
 import {
@@ -93,7 +106,7 @@ function makeHold(revision = 1, extraTitle?: string): DestructiveGuardHold {
     threadId: ThreadId.make("thread-hold"),
     status: "pending",
     createdAt: "2026-12-06T12:00:00.000Z",
-    expiresAt: "2026-12-06T13:00:00.000Z",
+    expiresAt: "2099-12-06T13:00:00.000Z",
     origin: { channel: "interactive_ui", originLabel: "MacBook", isVoice: false },
     items: [
       {
@@ -309,6 +322,7 @@ const inline = (canOperateThread = true, threadId = threadRef.threadId) => (
 
 function setInbox(holds: DestructiveGuardHold[] | undefined, supported = true) {
   inbox.read.mockReturnValue({
+    awaitedEnvironments: new Set(holds === undefined ? [env] : []),
     guardHoldEnvironments: new Set(supported ? [env] : []),
     byEnvironment:
       holds === undefined
@@ -375,6 +389,179 @@ it("keeps four hidden batches accessible in their thread with separate notes and
   }
 });
 
+it("never lets a delayed empty fallback broadcast deletion of another window's new checklist", async () => {
+  reset();
+  setInbox(undefined);
+  const hold = makeHold();
+  const key = guardDraftKey(hold);
+  const request = Promise.withResolvers<{
+    environmentId: EnvironmentId;
+    holds: DestructiveGuardHold[];
+  }>();
+  inbox.pending.mockReturnValue(Atom.make(Effect.promise(() => request.promise)));
+  await using screen = await render(inline());
+  await expect.element(screen.getByText(/Checking for destructive approvals/)).toBeVisible();
+  const other = createAnswerDraftStore({ windowId: "other-window" });
+  try {
+    const selection = new Map(initialDestructiveSelection(guardHoldBatchView(hold).items));
+    selection.set("worktrees", new Set());
+    const draft = { selection, note: "Do not delete either worktree" };
+    other.setGuardDraft(key, draft);
+    await vi.waitFor(() => expect(getAnswerDraftStore().get(key)?.guardDraft).toEqual(draft));
+    request.resolve({ environmentId: env, holds: [] });
+    await vi.waitFor(() =>
+      expect(screen.container.textContent).not.toContain("Checking for destructive approvals"),
+    );
+    // A later message on the same channel is a barrier for any deletion the read broadcast.
+    getAnswerDraftStore().claimLease("barrier", "dock");
+    await vi.waitFor(() => expect(other.get("barrier")).toBeDefined());
+    expect(other.get(key)?.guardDraft).toEqual(draft);
+    expect(getAnswerDraftStore().get(key)?.guardDraft).toEqual(draft);
+    setInbox([hold]);
+    await screen.rerender(inline());
+    await expect
+      .element(screen.getByRole("checkbox", { name: "Remove stale worktrees" }))
+      .not.toBeChecked();
+    await expect
+      .element(screen.getByRole("textbox", { name: "Note to the agent" }))
+      .toHaveValue(draft.note);
+  } finally {
+    other.dispose();
+    getAnswerDraftStore().remove("barrier");
+    getAnswerDraftStore().remove(key);
+  }
+});
+
+function ThreadPage() {
+  const other = useLocation({ select: (location) => location.searchStr === "?thread=other" });
+  return (
+    <>
+      <AttentionNotificationCoordinator />
+      {other ? <div>Another thread</div> : inline()}
+    </>
+  );
+}
+
+it("keeps one pop-out queue for a fallback hold and a question across thread navigation and recovery", async () => {
+  reset();
+  const hold = makeHold();
+  const questionEnv = EnvironmentId.make("env-2");
+  const question = {
+    kind: "user_input",
+    environmentId: questionEnv,
+    threadId: "waiting",
+    threadTitle: "Waiting",
+    itemId: "ordinary",
+    requestId: "ordinary",
+    projectId: project,
+    createdAt: hold.createdAt,
+    questionCount: 1,
+  };
+  const current = new Map<string, { environmentId: string; items: unknown[] }>([
+    [questionEnv, { environmentId: questionEnv, items: [question] }],
+  ]);
+  const snapshots = Atom.make(current);
+  inbox.read.mockImplementation(function useSnapshots() {
+    return {
+      byEnvironment: useAtomValue(snapshots),
+      guardHoldEnvironments: new Set([env]),
+      awaitedEnvironments: new Set([env]),
+    };
+  });
+  inbox.pending.mockReturnValue(
+    Atom.make(AsyncResult.success({ environmentId: env, holds: [hold] })),
+  );
+  const registry = AtomRegistry.make({
+    initialValues: [[quietAllThreadShellsAtom, [], { skipInitialRun: true }]],
+  });
+  try {
+    const ui = () => (
+      <RegistryContext.Provider value={registry}>
+        <ThreadPage />
+      </RegistryContext.Provider>
+    );
+    await using screen = await render(ui());
+    const docks = () =>
+      screen.container.querySelectorAll('[data-slot="attention-dock"][data-surface="popout"]');
+    await screen.getByRole("textbox", { name: "Note to the agent" }).fill("Still reviewing");
+    await screen.getByRole("button", { name: "Pop out" }).first().click();
+    await expect.element(screen.getByText("Ordinary question")).toBeVisible();
+    await screen.getByRole("button", { name: "Pop out" }).click();
+    await expect.element(screen.getByText(/Answering in pop-out/)).toBeVisible();
+    expect(
+      document.querySelectorAll('[data-slot="attention-dock"][data-surface="popout"]'),
+    ).toHaveLength(1);
+    await act(() => screen.router!.history.push("/?thread=other"));
+    await expect.element(screen.getByText("Another thread")).toBeVisible();
+    expect(docks()).toHaveLength(1);
+    expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
+    expect(docks()[0]?.querySelectorAll('[data-slot="attention-card"]')).toHaveLength(1);
+    await screen.getByRole("button", { name: "Delete build caches", exact: true }).click();
+    await expect
+      .element(screen.getByRole("textbox", { name: "Note to the agent" }))
+      .toHaveValue("Still reviewing");
+    await act(() =>
+      registry.set(
+        snapshots,
+        new Map(current).set(env, { environmentId: env, items: [inboxItem(hold)] }),
+      ),
+    );
+    expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
+    await act(() =>
+      registry.set(snapshots, new Map(current).set(env, { environmentId: env, items: [] })),
+    );
+    await expect.element(screen.getByText("Ordinary question")).toBeVisible();
+    expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(0);
+    expect(getAnswerDraftStore().get(guardDraftKey(hold))).toBeUndefined();
+  } finally {
+    registry.dispose();
+    getAnswerDraftStore().prune(new Set());
+  }
+});
+
+it.each(["expiry", "remote resolution"])(
+  "removes a leased fallback on %s while the inbox is unavailable",
+  async (reason) => {
+    reset();
+    setInbox(undefined);
+    const hold = makeHold();
+    const key = guardDraftKey(hold);
+    const query = Atom.make(AsyncResult.success({ environmentId: env, holds: [hold] }));
+    inbox.pending.mockReturnValue(query);
+    const registry = AtomRegistry.make({
+      initialValues: [[quietAllThreadShellsAtom, [], { skipInitialRun: true }]],
+    });
+    try {
+      getAnswerDraftStore().claimLease(key, "popout");
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <AttentionNotificationCoordinator />
+        </RegistryContext.Provider>,
+      );
+      await expect.element(screen.getByRole("checkbox", { name: "Truncate logs" })).toBeVisible();
+      if (reason === "expiry") {
+        const end = Date.parse(hold.expiresAt);
+        const deadline = deadlineStore(end);
+        const clock = vi.spyOn(Date, "now").mockReturnValue(end);
+        try {
+          await act(() => deadline.refresh());
+        } finally {
+          clock.mockRestore();
+        }
+      } else {
+        await act(() =>
+          registry.set(query, AsyncResult.success({ environmentId: env, holds: [] })),
+        );
+      }
+      await vi.waitFor(() => expect(card(screen)).toBeNull());
+      expect(commands.resolve).not.toHaveBeenCalled();
+    } finally {
+      registry.dispose();
+      getAnswerDraftStore().remove(key);
+    }
+  },
+);
+
 it("checks pending holds without an inbox, retries a failed read, and removes an answered draft immediately", async () => {
   reset();
   const hold = makeHold();
@@ -390,7 +577,7 @@ it("checks pending holds without an inbox, retries a failed read, and removes an
         });
   });
   inbox.pending.mockReturnValue(query);
-  await using screen = await render(inline());
+  await using screen = await render(<ThreadPage />);
   await expect.element(screen.getByText("Could not load destructive approvals.")).toBeVisible();
   expect(inbox.pending).toHaveBeenCalledWith({
     environmentId: env,
@@ -417,7 +604,7 @@ it("checks pending holds without an inbox, retries a failed read, and removes an
   await vi.waitFor(() => expect(card(screen)).toBeNull());
   expect(getAnswerDraftStore().get(guardDraftKey(hold))).toBeUndefined();
   setInbox([hold]);
-  await screen.rerender(inline());
+  await screen.rerender(<ThreadPage />);
   expect(card(screen)).toBeNull();
 });
 

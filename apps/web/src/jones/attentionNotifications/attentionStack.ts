@@ -4,7 +4,7 @@ import {
   dismissedNotificationKey,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   AttentionInboxItem,
   AttentionInboxStartFailureItem,
@@ -305,17 +305,36 @@ export function attentionKeysOf(entries: ReadonlyArray<AttentionEntry>): Readonl
   return new Set(entries.map((entry) => entry.key));
 }
 
-export function guardDraftPrefix(environmentId: string, threadId: string) {
+export function guardDraftVersionPrefix(hold: DestructiveGuardHold) {
   // Reserve the empty thread segment so a provider's question ID cannot collide.
-  return answerDraftKey(environmentId, "", `guard:${encodeURIComponent(threadId)}:`);
+  return answerDraftKey(
+    hold.environmentId,
+    "",
+    `guard:${encodeURIComponent(hold.threadId)}:${hold.holdId}:`,
+  );
 }
 
 export function isGuardDraftKey(key: string) {
   return key.startsWith("::guard:", key.indexOf(":"));
 }
 
+/** A pop-out window gets the lease before it has necessarily seen this thread. */
+export function guardDraftThread(key: string) {
+  if (!isGuardDraftKey(key)) return undefined;
+  const [environment, , , thread] = key.split(":");
+  if (!environment || !thread) return undefined;
+  try {
+    return {
+      environmentId: EnvironmentId.make(environment),
+      threadId: ThreadId.make(decodeURIComponent(thread)),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function guardDraftKey(hold: DestructiveGuardHold) {
-  return `${guardDraftPrefix(hold.environmentId, hold.threadId)}${hold.holdId}:${hold.revision}`;
+  return `${guardDraftVersionPrefix(hold)}${hold.revision}`;
 }
 
 /** The key of the answer draft for an entry's request. */

@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -279,6 +280,24 @@ describe("GuardHoldService.create", () => {
       ),
   );
 
+  it.effect("arbitrates simultaneous different proposals with the same request ID", () =>
+    run((_, service) =>
+      Effect.gen(function* () {
+        const pair = yield* Effect.forEach(
+          [60, 120],
+          (ttlSeconds) =>
+            Effect.exit(service.create({ threadId, proposal: proposal({ ttlSeconds }), origin })),
+          { concurrency: 2 },
+        );
+        const winners = pair.filter(Exit.isSuccess);
+        assert.lengthOf(winners, 1);
+        assert.isFalse(winners[0]!.value.replayed);
+        assert.strictEqual(failureCode(pair.find(Exit.isFailure)!), "request_conflict");
+        assert.deepStrictEqual(yield* service.list({ threadId }), [winners[0]!.value.hold]);
+      }),
+    ),
+  );
+
   it.effect("rejects repeated item IDs, repeated member IDs and empty member lists", () =>
     run((_, service) =>
       Effect.gen(function* () {
@@ -302,6 +321,62 @@ describe("GuardHoldService.create", () => {
 });
 
 describe("Guard hold visibility and cancellation", () => {
+  it.effect("allows only one winner when cancellation and resolution race", () =>
+    run((_, service) =>
+      Effect.gen(function* () {
+        const { hold } = yield* service.create({ threadId, proposal: proposal(), origin });
+        const outcomes = yield* Effect.all(
+          [
+            Effect.exit(service.cancel(threadId, hold.holdId)),
+            Effect.exit(service.resolve(owner, answer(hold))),
+          ],
+          { concurrency: 2 },
+        );
+        const winners = outcomes.filter(Exit.isSuccess);
+        assert.lengthOf(winners, 1);
+        assert.strictEqual(failureCode(outcomes.find(Exit.isFailure)!), "hold_not_pending");
+        const terminal = yield* service.get(hold.holdId);
+        assert.deepStrictEqual(terminal, winners[0]!.value);
+        assert.strictEqual(terminal.revision, 2);
+        assert.strictEqual(terminal.decision !== undefined, terminal.status === "resolved");
+      }),
+    ),
+  );
+
+  it.effect.each(["cancel", "resolve"] as const)(
+    "expiry wins when %s waits for the SQLite writer past the deadline",
+    (action) =>
+      run(({ delivered }, service) =>
+        Effect.gen(function* () {
+          const { hold } = yield* service.create({
+            threadId,
+            proposal: proposal({ ttlSeconds: 1 }),
+            origin,
+          });
+          const sql = yield* SqlClient.SqlClient;
+          const begin = sql.withTransaction;
+          // Advance at writer acquisition, after resolve's preliminary sweep.
+          const acquireAfterDeadline: typeof sql.withTransaction = (body) =>
+            TestClock.setTime(startedAt + 1000).pipe(Effect.andThen(begin(body)));
+          const gate = vi.spyOn(sql, "withTransaction").mockImplementation(acquireAfterDeadline);
+          try {
+            const outcome = yield* Effect.exit(
+              action === "cancel"
+                ? service.cancel(threadId, hold.holdId)
+                : service.resolve(owner, answer(hold)),
+            );
+            assert.strictEqual(failureCode(outcome), "hold_not_pending");
+            assert.strictEqual((yield* service.get(hold.holdId)).status, "expired");
+            assert.deepStrictEqual(
+              (yield* Ref.get(delivered)).map(({ status }) => status),
+              ["expired"],
+            );
+          } finally {
+            gate.mockRestore();
+          }
+        }),
+      ),
+  );
   it.effect(
     "keeps other threads private and publishes one terminal cancellation without approval",
     () =>

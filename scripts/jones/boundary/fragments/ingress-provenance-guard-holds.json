@@ -20,6 +20,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/destructiveGuardHold/store.ts"
+    },
+    {
       "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
       "to": "apps/server/src/jones/destructiveGuardHold/threadState.ts"
     },

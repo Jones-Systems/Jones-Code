@@ -8,9 +8,11 @@ import {
   type DestructiveGuardHoldStatus,
 } from "@t3tools/contracts/jones/destructiveGuardHold";
 import { INGRESS_TRANSCRIPT_EXCERPT_MAX_LENGTH } from "@t3tools/contracts/jones/ingressProvenance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
 /** What never changes after a hold is proposed. Status, revision and decision live in columns. */
 const HoldPayload = Schema.Struct({
@@ -137,6 +139,15 @@ export const pendingIds = Effect.fn("GuardHoldStore.pendingIds")(function* (
     ORDER BY created_at, hold_id
   `;
   return rows.map(({ holdId }) => holdId);
+});
+
+// Use the accepting writer, not the service's reader pool. Hold creation advances no thread sequence.
+export const blocksSettlement = Effect.fn("GuardHoldStore.blocksSettlement")(function* (
+  tables: JonesTablePresence,
+  threadId: string,
+) {
+  if (!(yield* tables("jones_guard_holds"))) return false;
+  return (yield* pendingIds(threadId, DateTime.formatIso(yield* DateTime.now))).length > 0;
 });
 
 export const cancelHold = Effect.fn("GuardHoldStore.cancelHold")(function* (

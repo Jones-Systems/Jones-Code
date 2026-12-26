@@ -15,7 +15,7 @@ import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { resolveBackgroundThreadRequest } from "../../components/backgroundThreadAnnouncement";
 import { isSnoozedForNotification } from "../../components/ThreadNotificationCoordinator.logic";
@@ -24,10 +24,13 @@ import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
 import { environmentThreadShells } from "../../state/threads";
 import { startAnswerDraftBridge } from "./answerDraftBridge";
 import { useAttentionInboxes } from "./attentionInbox";
+import { useFallbackHolds } from "./fallbackHolds";
 import {
   attentionKeysOf,
   deriveAttentionEntries,
   draftKeyOf,
+  guardAttentionEntry,
+  guardDraftKey,
   isGuardDraftKey,
   visibleAttentionEntries,
   type AttentionEntry,
@@ -199,7 +202,7 @@ function sameAttentionEntries(
  * attention inbox is read from it, guard holds included; any other environment falls back to its
  * thread shells, where only questions with a request id (to hide and answer by) are listed.
  */
-function useAttentionEntries(): {
+function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
   readonly liveInboxes: ReadonlySet<string>;
   readonly entries: ReadonlyArray<AttentionEntry>;
   /** Environments that have reported everything, so a missing request there means it resolved. */
@@ -215,6 +218,7 @@ function useAttentionEntries(): {
   const m = useMessages();
   const shells = useAtomValue(quietAllThreadShellsAtom);
   const inboxes = useAttentionInboxes();
+  const fallbackHolds = useFallbackHolds(inboxes, drafts);
   const liveInboxes = new Set(inboxes.byEnvironment.keys());
   const overlay = useGuardHoldOverlayState();
   const untitled = gt`Untitled thread`;
@@ -224,17 +228,35 @@ function useAttentionEntries(): {
   // Only inbox items need thread context. An absent shell leaves the server's title in use.
   const inboxThreadKeys = new Set<string>();
   const liveHoldKeys = new Set<string>();
+  const liveGuardDrafts = new Set<string>();
+  for (const hold of fallbackHolds.values())
+    inboxThreadKeys.add(`${hold.environmentId}:${hold.threadId}`);
   for (const inbox of inboxes.byEnvironment.values()) {
     loadedEnvironmentIds.add(inbox.environmentId);
     for (const item of inbox.items) {
       inboxThreadKeys.add(`${item.environmentId}:${item.threadId}`);
       if (item.kind === "guard_hold") {
         liveHoldKeys.add(dismissedNotificationKey(item.environmentId, item.hold.holdId));
+        liveGuardDrafts.add(guardDraftKey(item.hold));
       } else if (item.kind === "user_input") {
         pendingRequestKeys.add(dismissedNotificationKey(item.environmentId, item.requestId));
       }
     }
   }
+  // A peer may already have a checklist for a hold this window has never seen.
+  // Compare raw live snapshots so a filtered card or a fallback miss cannot erase it.
+  const observedGuards = useRef(new Set<string>());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires only previously observed revisions missing from a live inbox
+  useEffect(() => {
+    const known = observedGuards.current;
+    for (const key of known) {
+      if (!liveInboxes.has(environmentOfKey(key)) || liveGuardDrafts.has(key)) continue;
+      known.delete(key);
+      getAnswerDraftStore().remove(key);
+    }
+    for (const key of liveGuardDrafts) known.add(key);
+  }, [liveGuardDrafts, liveInboxes, observedGuards]);
+
   const inboxShells: Array<{
     readonly key: string;
     readonly shell: EnvironmentThreadShell;
@@ -296,17 +318,32 @@ function useAttentionEntries(): {
       snoozed: snoozedUntil !== null && isSnoozedForNotification(shell, null, now),
     }),
   );
-  const entries = deriveAttentionEntries({
-    threads: threadInputs,
-    inboxes: inboxes.byEnvironment,
-    context: {
-      threadOf: (environmentId, threadId) => threads.get(`${environmentId}:${threadId}`),
-      untitled,
-      acceptsGuardHolds: (environmentId) => inboxes.guardHoldEnvironments.has(environmentId),
-      holdOf: (key, hold) => applyGuardHoldOverlay(overlay, key, hold),
-      batchOf: (hold) => guardHoldBatchView(hold, m),
-    },
-  });
+  const entries = [
+    ...deriveAttentionEntries({
+      threads: threadInputs,
+      inboxes: inboxes.byEnvironment,
+      context: {
+        threadOf: (environmentId, threadId) => threads.get(`${environmentId}:${threadId}`),
+        untitled,
+        acceptsGuardHolds: (environmentId) => inboxes.guardHoldEnvironments.has(environmentId),
+        holdOf: (key, hold) => applyGuardHoldOverlay(overlay, key, hold),
+        batchOf: (hold) => guardHoldBatchView(hold, m),
+      },
+    }),
+  ];
+  for (const [key, candidate] of fallbackHolds) {
+    const thread = threads.get(`${candidate.environmentId}:${candidate.threadId}`);
+    const hold = applyGuardHoldOverlay(overlay, key, candidate);
+    if (hold === null || thread?.archived) continue;
+    entries.push(
+      guardAttentionEntry(
+        hold,
+        guardHoldBatchView(hold, m),
+        thread?.title ?? untitled,
+        thread?.projectId ?? null,
+      ),
+    );
+  }
 
   const [stable, setStable] = useState<{
     readonly entries: ReadonlyArray<AttentionEntry>;
@@ -370,10 +407,10 @@ function useAttentionEntries(): {
 export function useAttentionStack() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors this window's answer drafts to the app's other windows for as long as it is mounted
   useEffect(() => startAnswerDraftBridge(getAnswerDraftStore()), []);
-  const { liveInboxes, liveHoldKeys, ...attention } = useAttentionEntries();
+  const draftsByKey = useAnswerDrafts();
+  const { liveInboxes, liveHoldKeys, ...attention } = useAttentionEntries(draftsByKey);
   const dismissedKeys = useDismissedNotificationKeys();
   const activeThread = useThreadRouteRef();
-  const draftsByKey = useAnswerDrafts();
 
   // Holds this window answered stay hidden only until the server stops listing them.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets local answers and reloaded copies of holds the server no longer lists
@@ -387,7 +424,7 @@ export function useAttentionStack() {
     overlay.retain(retained);
   }, [liveHoldKeys, liveInboxes]);
 
-  return { ...attention, dismissedKeys, activeThread, draftsByKey, liveInboxes };
+  return { ...attention, dismissedKeys, activeThread, draftsByKey };
 }
 
 /** Each surface applies its own visibility rules and tracks the drafts it was editing. */
@@ -403,7 +440,6 @@ export function useAttentionSurface(
     dismissedKeys,
     activeThread,
     draftsByKey,
-    liveInboxes,
   } = stack;
   const drafts = getAnswerDraftStore();
   const visible = visibleAttentionEntries({
@@ -438,14 +474,11 @@ export function useAttentionSurface(
         ...drafts
           .keys()
           .filter(
-            (key) =>
-              !(isGuardDraftKey(key) ? liveInboxes : loadedEnvironmentIds).has(
-                environmentOfKey(key),
-              ),
+            (key) => isGuardDraftKey(key) || !loadedEnvironmentIds.has(environmentOfKey(key)),
           ),
       ]),
     );
-  }, [allEntries, drafts, loadedEnvironmentIds, liveInboxes, surface]);
+  }, [allEntries, drafts, loadedEnvironmentIds, surface]);
 
   // A request that resolves in another window while this one holds an unsent draft for it leaves
   // a tombstone with the draft; the tracker decides, this feeds it each change.

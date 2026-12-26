@@ -365,8 +365,9 @@ const make = Effect.fn("GuardHoldService.make")(function* (
 
   const cancel = Effect.fn("GuardHoldService.cancel")(
     function* (threadId: ThreadId, holdId: DestructiveGuardHoldId) {
-      const now = yield* nowIso;
-      const won = yield* Store.cancelHold(threadId, holdId, now);
+      const won = yield* sql.withTransaction(
+        Effect.flatMap(nowIso, (now) => Store.cancelHold(threadId, holdId, now)),
+      );
       if (!won) {
         const current = yield* Store.readHold(holdId);
         if (current === undefined || current.hold.threadId !== threadId)
@@ -394,7 +395,6 @@ const make = Effect.fn("GuardHoldService.make")(function* (
       if (!mayResolveDestructiveHold(principal))
         return yield* new DestructiveGuardHoldError({ code: "resolver_not_permitted" });
       yield* sweep;
-      const now = yield* nowIso;
       const outcome = yield* sql.withTransaction(
         Effect.gen(function* () {
           const stored = yield* Store.readHold(resolution.holdId);
@@ -405,6 +405,8 @@ const make = Effect.fn("GuardHoldService.make")(function* (
               code: "hold_not_pending",
               status: stored.hold.status,
             });
+          const now = yield* nowIso;
+          if (stored.hold.expiresAt <= now) return null;
           const plan = planResolution(stored.hold, resolution, now);
           if (!plan.ok)
             return yield* new DestructiveGuardHoldError({
@@ -421,6 +423,14 @@ const make = Effect.fn("GuardHoldService.make")(function* (
           return yield* Store.readHold(resolution.holdId);
         }),
       );
+      if (outcome === null) {
+        // The writer wait crossed the deadline. Deliver expiry outside the transaction.
+        yield* sweep;
+        return yield* new DestructiveGuardHoldError({
+          code: "hold_not_pending",
+          status: "expired",
+        });
+      }
       if (outcome === undefined)
         return yield* new DestructiveGuardHoldError({ code: "storage_unavailable" });
       yield* notify;

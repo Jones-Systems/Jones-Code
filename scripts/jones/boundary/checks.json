@@ -246,6 +246,7 @@
         "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/workMode/Settlement.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
         "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
         "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
         "apps/server/src/jones/attentionInbox/startFailures.test.ts",
@@ -256,7 +257,7 @@
       ],
       "commands": [
         "cd packages/contracts && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance.test.ts src/jones/destructiveGuardHold.test.ts src/jones/attentionInbox.test.ts",
-        "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance/principal.test.ts src/jones/ingressProvenance/IngressProvenanceService.test.ts src/jones/ingressProvenance/mcp.test.ts src/jones/ingressProvenance/queueIngress.test.ts src/jones/destructiveGuardHold/GuardHoldService.test.ts src/jones/destructiveGuardHold/resolution.test.ts src/jones/destructiveGuardHold/tools.test.ts src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts src/jones/workMode/Settlement.test.ts src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts src/jones/attentionInbox/AttentionInboxService.test.ts src/jones/attentionInbox/startFailures.test.ts src/jones/attentionInbox/ws.test.ts src/jones/persistence/Migrations.test.ts src/jones/persistence/UpstreamIsolation.test.ts src/jones/updates/migrationPlan.test.ts",
+        "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance/principal.test.ts src/jones/ingressProvenance/IngressProvenanceService.test.ts src/jones/ingressProvenance/mcp.test.ts src/jones/ingressProvenance/queueIngress.test.ts src/jones/destructiveGuardHold/GuardHoldService.test.ts src/jones/destructiveGuardHold/resolution.test.ts src/jones/destructiveGuardHold/tools.test.ts src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts src/jones/workMode/Settlement.test.ts src/jones/orchestration/runtimeLayer.jones.test.ts src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts src/jones/attentionInbox/AttentionInboxService.test.ts src/jones/attentionInbox/startFailures.test.ts src/jones/attentionInbox/ws.test.ts src/jones/persistence/Migrations.test.ts src/jones/persistence/UpstreamIsolation.test.ts src/jones/updates/migrationPlan.test.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -8013,6 +8014,7 @@
         "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/attentionInbox.test.ts",
+        "packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/guardHold.test.ts",
@@ -8034,7 +8036,7 @@
         "apps/desktop/src/jones/attentionPanel/policy.test.ts"
       ],
       "commands": [
-        "vp test run packages/client-runtime/src/jones/attentionNotifications/*.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run packages/client-runtime/src/jones/attentionNotifications/*.test.ts packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/desktop/src/jones/attentionPanel/*.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project unit src/jones/attentionNotifications/answerDraftBridge.test.ts src/jones/attentionNotifications/attentionStack.test.ts src/jones/attentionNotifications/attentionTombstones.test.ts src/jones/attentionNotifications/contextMessage.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/attentionNotifications/attentionInbox.browser.test.ts src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx src/jones/attentionNotifications/guardHoldActions.browser.test.tsx src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts --maxWorkers=1 --no-file-parallelism",

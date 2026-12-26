@@ -768,7 +768,7 @@ export const make = Effect.gen(function* () {
         if (settlement === null) return null;
         // Terminal activity during a forge read need not advance the thread event sequence.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
-        if ((yield* guardState(thread.id)).pendingGuardHoldCount) return null;
+        if ((yield* guardState(thread.id).pipe(backgroundRead)).pendingGuardHoldCount) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",

@@ -189,7 +189,7 @@
     },
     {
       "id": "ingress-provenance-guard-holds",
-      "scope": "GuardHoldService owns expiry, idempotent requests, thread-only inspection and cancellation. Additive MCP detail fields and the settlement worker read unexpired IDs. Server composition supplies the guard service before settlement starts.",
+      "scope": "GuardHoldService owns expiry, idempotent requests, thread-only inspection and cancellation. Additive MCP detail fields and the settlement worker read unexpired IDs. Server composition supplies the guard service before settlement starts. The sweep reads in the background. EventSink checks unexpired holds in the writer transaction for self-settlement intent and automatic or guarded settlement. Plain manual settlement remains available. Cancellation and resolution sample expiry after acquiring the writer.",
       "tests": [
         "packages/contracts/src/jones/ingressProvenance.test.ts",
         "packages/contracts/src/jones/destructiveGuardHold.test.ts",
@@ -205,6 +205,7 @@
         "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/workMode/Settlement.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
         "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
         "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
         "apps/server/src/jones/attentionInbox/startFailures.test.ts",
@@ -5235,6 +5236,7 @@
         "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/attentionInbox.test.ts",
+        "packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/guardHold.test.ts",
@@ -5255,7 +5257,7 @@
         "apps/desktop/src/jones/attentionPanel/manager.test.ts",
         "apps/desktop/src/jones/attentionPanel/policy.test.ts"
       ],
-      "scope": "Questions an agent is blocked on appear in one notification stack (dock, always-on-top desktop pop-out, or in-page floating panel) next to the thread's own card. Every surface answers through the thread's own question panel and shares one draft per request, so an answer given anywhere closes the OS notification and leaves a copyable tombstone elsewhere. Destructive holds remain visible in the originating composer independently of dock dismissal. The stack and inline panel share revision-scoped checklist drafts, retry failed inbox streams and use a scoped list while the inbox is unavailable."
+      "scope": "Questions an agent is blocked on appear in one notification stack (dock, always-on-top desktop pop-out, or in-page floating panel) next to the thread's own card. Every surface answers through the thread's own question panel and shares one draft per request, so an answer given anywhere closes the OS notification and leaves a copyable tombstone elsewhere. Destructive holds remain visible in the originating composer independently of dock dismissal. The stack and inline panel share revision-scoped checklist drafts, retry failed inbox streams and use a scoped list while the inbox is unavailable. The RPC hook exposes the existing per-attempt mapper so a stopped producer can invalidate its snapshot during same-session backoff. Pop-out leases keep scoped queries in the coordinator queue across navigation. Missing fallback results never discard checklists."
     },
     {
       "id": "scheduled-task-timing-reliability",

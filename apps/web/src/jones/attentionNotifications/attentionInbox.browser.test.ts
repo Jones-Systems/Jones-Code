@@ -8,6 +8,27 @@ import { expect, it, vi } from "vite-plus/test";
 import { fakeTimers } from "../../../test/render";
 import { recoveringInbox } from "./attentionInbox";
 
+it("marks a stopped attempt as connecting without starting a second retry loop", async () => {
+  using _timers = fakeTimers();
+  const registry = AtomRegistry.make();
+  const raw = Atom.make<AsyncResult.AsyncResult<number | null, string>>(
+    AsyncResult.success(1, { waiting: true }),
+  );
+  const inbox = recoveringInbox(Atom.map(raw, toLiveSubscriptionState<number | null, string>));
+  try {
+    registry.mount(inbox);
+    expect(registry.get(inbox).state).toEqual({ status: "live", value: 1 });
+    registry.set(raw, AsyncResult.success(null, { waiting: true }));
+    expect(registry.get(inbox)).toEqual({ state: { status: "connecting" }, delay: 0 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(registry.get(inbox).state.status).toBe("connecting");
+    registry.set(raw, AsyncResult.success(2, { waiting: true }));
+    expect(registry.get(inbox).state).toEqual({ status: "live", value: 2 });
+  } finally {
+    registry.dispose();
+  }
+});
+
 it("retries the shared failed stream with backoff, resets on recovery and clears pending retries", async () => {
   using _timers = fakeTimers();
   const registry = AtomRegistry.make();
