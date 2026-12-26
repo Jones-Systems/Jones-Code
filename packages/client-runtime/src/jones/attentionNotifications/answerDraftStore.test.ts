@@ -21,7 +21,7 @@ function createBus() {
     return {
       postMessage: (message) => {
         // Structured clone, as the real channel does.
-        const data: unknown = JSON.parse(JSON.stringify(message));
+        const data: unknown = structuredClone(message);
         for (const other of members) {
           if (other === member) continue;
           for (const listener of other.listeners) listener({ data });
@@ -46,6 +46,23 @@ describe("answerDraftKey", () => {
 });
 
 describe("answer draft store", () => {
+  it("carries checklist members and notes into a new window, back to the dock, then prunes them", () => {
+    const bus = createBus();
+    const main = createAnswerDraftStore({ windowId: "main", createChannel: bus.create });
+    const draft = { selection: new Map([["group", new Set(["one"])]]), note: "Keep the other" };
+    main.setGuardDraft(KEY, draft);
+    main.claimLease(KEY, "popout");
+    const panel = createAnswerDraftStore({ windowId: "panel", createChannel: bus.create });
+    expect(panel.get(KEY)?.guardDraft).toEqual(draft);
+    panel.setGuardDraft(KEY, { ...draft, note: "Changed in pop-out" });
+    panel.dockBack(KEY);
+    expect(main.get(KEY)?.guardDraft).toEqual({ ...draft, note: "Changed in pop-out" });
+    main.prune(new Set());
+    expect(panel.get(KEY)).toBeUndefined();
+    panel.dispose();
+    main.dispose();
+  });
+
   it("holds selections, custom text and the active question for one request", () => {
     const store = createAnswerDraftStore({ createChannel: () => null });
     store.setAnswer(KEY, "q1", { selectedOptionValues: ["a"] });

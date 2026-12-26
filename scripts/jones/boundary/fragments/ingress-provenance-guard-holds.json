@@ -20,6 +20,14 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/destructiveGuardHold/threadState.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
+      "to": "apps/server/src/jones/destructiveGuardHold/threadState.ts"
+    },
+    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/attentionInbox/registration.ts"
     },

@@ -15,6 +15,15 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
+import { handlers, toolkit } from "./tools.ts";
+import { pendingGuardHolds } from "./threadState.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -227,6 +236,49 @@ describe("GuardHoldService.create", () => {
     ),
   );
 
+  it.effect("replays an expired receipt at the deadline even before the background sweep", () =>
+    run(({ delivered }, service) =>
+      Effect.gen(function* () {
+        const input = { threadId, proposal: proposal({ ttlSeconds: 60 }), origin };
+        const first = yield* service.create(input);
+        yield* TestClock.adjust("60 seconds");
+        assert.deepStrictEqual(yield* service.pendingIds(threadId), []);
+        assert.deepStrictEqual(yield* service.listApprovals(threadId), { holds: [] });
+        assert.deepStrictEqual(yield* service.listApprovals(threadId, []), { holds: [] });
+        const expired = yield* service.listApprovals(threadId, ["expired"]);
+        assert.deepStrictEqual(
+          expired.holds.map((row) => row.status),
+          ["expired"],
+        );
+        assert.lengthOf(yield* Ref.get(delivered), 0);
+        const replay = yield* service.create(input);
+        assert.isTrue(replay.replayed);
+        assert.deepStrictEqual(replay.receipt, {
+          ...first.receipt,
+          revision: 2,
+          status: "expired",
+        });
+        assert.lengthOf(yield* Ref.get(delivered), 1);
+      }),
+    ),
+  );
+
+  it.effect(
+    "concurrent requests with the same ID create one receipt and reject a different digest",
+    () =>
+      run((_, service) =>
+        Effect.gen(function* () {
+          const create = (ttlSeconds: number) =>
+            service.create({ threadId, proposal: proposal({ ttlSeconds }), origin });
+          const pair = yield* Effect.all([create(60), create(60)], { concurrency: 2 });
+          assert.deepStrictEqual(pair[0].receipt, pair[1].receipt);
+          assert.notStrictEqual(pair[0].replayed, pair[1].replayed);
+          assert.lengthOf(yield* service.list({ threadId }), 1);
+          assert.strictEqual(failureCode(yield* Effect.exit(create(120))), "request_conflict");
+        }),
+      ),
+  );
+
   it.effect("rejects repeated item IDs, repeated member IDs and empty member lists", () =>
     run((_, service) =>
       Effect.gen(function* () {
@@ -246,6 +298,162 @@ describe("GuardHoldService.create", () => {
           );
       }),
     ),
+  );
+});
+
+describe("Guard hold visibility and cancellation", () => {
+  it.effect(
+    "keeps other threads private and publishes one terminal cancellation without approval",
+    () =>
+      run(({ delivered }, service) =>
+        Effect.gen(function* () {
+          const { hold } = yield* service.create({ threadId, proposal: proposal(), origin });
+          const state = yield* pendingGuardHolds.pipe(
+            Effect.provideService(GuardHoldService, service),
+          );
+          assert.deepStrictEqual(yield* state(threadId), {
+            pendingGuardHoldCount: 1,
+            pendingGuardHoldIds: [hold.holdId],
+          });
+          assert.deepStrictEqual(yield* state(otherThreadId), {});
+          assert.strictEqual(
+            failureCode(yield* Effect.exit(service.cancel(otherThreadId, hold.holdId))),
+            "hold_not_found",
+          );
+          const changes = yield* service.subscribeChanges;
+          const cancelled = yield* service.cancel(threadId, hold.holdId);
+          assert.strictEqual(cancelled.status, "cancelled");
+          assert.strictEqual(cancelled.revision, 2);
+          assert.isUndefined(cancelled.decision);
+          assert.lengthOf(yield* changes.pipe(Stream.take(1), Stream.runCollect), 1);
+          assert.deepStrictEqual(yield* state(threadId), {});
+          assert.strictEqual(
+            failureCode(yield* Effect.exit(service.cancel(threadId, hold.holdId))),
+            "hold_not_pending",
+          );
+          assert.strictEqual(
+            failureCode(yield* Effect.exit(service.resolve(owner, answer(hold)))),
+            "hold_not_pending",
+          );
+          assert.deepStrictEqual(
+            (yield* Ref.get(delivered)).map((item) => item.status),
+            ["cancelled"],
+          );
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.effect("never cancels an expired or already answered hold", () =>
+    run((_, service) =>
+      Effect.gen(function* () {
+        const { hold } = yield* service.create({ threadId, proposal: proposal(), origin });
+        const short = yield* service.create({
+          threadId,
+          proposal: proposal({ clientRequestId: "short", ttlSeconds: 1 }),
+          origin,
+        });
+        yield* service.resolve(owner, answer(hold));
+        yield* TestClock.adjust("1 second");
+        for (const id of [hold.holdId, short.hold.holdId]) {
+          assert.strictEqual(
+            failureCode(yield* Effect.exit(service.cancel(threadId, id))),
+            "hold_not_pending",
+          );
+        }
+        const { holds } = yield* service.listApprovals(threadId, ["expired", "resolved"]);
+        assert.deepStrictEqual(holds.map((row) => row.status).toSorted(), ["expired", "resolved"]);
+        assert.deepStrictEqual(
+          holds.find((row) => row.status === "resolved")?.decision,
+          (yield* service.get(hold.holdId)).decision,
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "limits the list and cancel tools to the calling thread and omits voice provenance",
+    () =>
+      run((_, service) =>
+        Effect.gen(function* () {
+          const { hold } = yield* service.create({
+            threadId,
+            proposal: proposal(),
+            origin,
+            transcriptExcerpt: "private voice excerpt",
+          });
+          const other = yield* service.create({
+            threadId: otherThreadId,
+            proposal: proposal(),
+            origin,
+          });
+          const providerInstanceId = ProviderInstanceId.make("codex");
+          const deps = Layer.mergeAll(
+            Layer.succeed(GuardHoldService, service),
+            Layer.succeed(McpInvocationContext, {
+              environmentId: hold.environmentId,
+              capabilities: new Set(["orchestration"] as const),
+              issuedAt: 0,
+              requestNamespace: "thread:thread-1",
+              client: undefined,
+              thread: { threadId, providerInstanceId, providerSessionId: "session" },
+            }),
+            Layer.mock(ThreadManagementService)({
+              getThreadShell: () =>
+                Effect.succeed({
+                  deletedAt: null,
+                  archivedAt: null,
+                  providerInstanceId,
+                  activeRunId: "run",
+                } as OrchestrationV2ThreadShell),
+            }),
+            Layer.mock(ProviderContinuationRequests)({}),
+          );
+          yield* Effect.gen(function* () {
+            const tools = yield* toolkit;
+            const list = (input: { statuses?: ["cancelled"] }) =>
+              tools.handle("t3_list_destructive_batch_approvals", input).pipe(
+                Stream.unwrap,
+                Stream.runCollect,
+                Effect.map((items) => items.at(-1)!.result),
+              );
+            const cancel = (holdId: DestructiveGuardHold["holdId"]) =>
+              tools.handle("t3_cancel_destructive_batch_approval", { holdId }).pipe(
+                Stream.unwrap,
+                Stream.runCollect,
+                Effect.map((items) => items.at(-1)!),
+              );
+            assert.deepStrictEqual(yield* list({}), {
+              holds: [
+                {
+                  holdId: hold.holdId,
+                  revision: 1,
+                  status: "pending",
+                  clientRequestId: "request-1",
+                  items: hold.items,
+                  createdAt: hold.createdAt,
+                  expiresAt: hold.expiresAt,
+                },
+              ],
+            });
+            assert.isTrue((yield* cancel(other.hold.holdId)).isFailure);
+            assert.deepStrictEqual((yield* cancel(hold.holdId)).result, {
+              holdId: hold.holdId,
+              revision: 2,
+              status: "cancelled",
+            });
+            assert.deepStrictEqual(yield* list({}), { holds: [] });
+            assert.deepStrictEqual(
+              yield* list({ statuses: ["cancelled"] }),
+              yield* service.listApprovals(threadId, ["cancelled"]),
+            );
+            assert.strictEqual((yield* service.get(other.hold.holdId)).status, "pending");
+          }).pipe(
+            Effect.provide(
+              McpToolAccess.HandlersLayer.layer(handlers).pipe(Layer.provideMerge(deps)),
+            ),
+          );
+        }),
+      ),
   );
 });
 

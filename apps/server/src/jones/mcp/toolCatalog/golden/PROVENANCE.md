@@ -91,6 +91,10 @@ offer. Registration only stores tool definitions; no tool handler runs.
 The manifest holds tool names, digests and predicate names only. It holds no
 credential, private data or user state.
 
+Regenerated on 2026-12-25 EST from `3ef846db77` with the guard visibility
+changes. The two new thread-only tools list destructive batch approvals and
+cancel pending requests. Existing entries are unchanged, for 196 tools total.
+
 ## Verification
 
 `vp test run apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts`

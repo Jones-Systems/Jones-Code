@@ -1,3 +1,5 @@
+import type { DestructiveSelection } from "./destructiveBatch.ts";
+
 /**
  * Unsent answer drafts, one per pending request, shared by the inline composer, the dock and the
  * pop-out through a same-origin `BroadcastChannel` (window-local without one). Nothing here is
@@ -12,7 +14,14 @@ export interface AnswerDraftQuestion {
   readonly customAnswer?: string;
 }
 
+interface GuardDraft {
+  readonly selection: DestructiveSelection;
+  readonly note: string;
+}
+
 export interface AnswerDraftEntry {
+  /** Structured-cloned across windows alongside the editing lease. Never persisted. */
+  readonly guardDraft?: GuardDraft;
   readonly answers: Readonly<Record<string, AnswerDraftQuestion>>;
   readonly questionIndex: number;
   /** The surface that last claimed editing. A pop-out stays until it is explicitly docked back. */
@@ -93,6 +102,11 @@ function isEntry(value: unknown): value is AnswerDraftEntry {
   return (
     isRecord(value) &&
     isRecord(value.answers) &&
+    (value.guardDraft === undefined ||
+      (isRecord(value.guardDraft) &&
+        value.guardDraft.selection instanceof Map &&
+        typeof value.guardDraft.note === "string" &&
+        value.guardDraft.note.length <= 4000)) &&
     typeof value.questionIndex === "number" &&
     (value.lease === "inline" || value.lease === "dock" || value.lease === "popout") &&
     typeof value.revision === "number" &&
@@ -139,6 +153,7 @@ export type LocalAnswerDraft = Pick<AnswerDraftEntry, "answers" | "questionIndex
 
 export interface AnswerDraftStore {
   get(key: string): AnswerDraftEntry | undefined;
+  setGuardDraft(key: string, draft: GuardDraft): void;
   /** Replaces one question's draft. */
   setAnswer(key: string, questionId: string, answer: AnswerDraftQuestion): void;
   /** Replaces every question's draft at once, for adopting an existing draft store's contents. */
@@ -254,6 +269,7 @@ export function createAnswerDraftStore(
 
   return {
     get: (key) => entries.get(key),
+    setGuardDraft: (key, guardDraft) => write(key, (entry) => ({ ...entry, guardDraft })),
     setAnswer: (key, questionId, answer) =>
       write(key, (entry) => ({ ...entry, answers: { ...entry.answers, [questionId]: answer } })),
     replaceAnswers: (key, answers) => write(key, (entry) => ({ ...entry, answers })),

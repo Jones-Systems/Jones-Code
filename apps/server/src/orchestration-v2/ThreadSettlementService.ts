@@ -1,3 +1,4 @@
+import { pendingGuardHolds } from "../jones/destructiveGuardHold/threadState.ts";
 import * as RetirementReceipts from "../jones/workspaceRetirement/Receipts.ts";
 import * as RetirementRuntime from "../jones/workspaceRetirement/Runtime.ts";
 import * as SettlementRecovery from "../jones/workspaceRetirement/SettlementRecovery.ts";
@@ -452,6 +453,7 @@ function autoSettlementSettingsKey(
 }
 
 export const make = Effect.gen(function* () {
+  const guardState = yield* pendingGuardHolds;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -766,6 +768,7 @@ export const make = Effect.gen(function* () {
         if (settlement === null) return null;
         // Terminal activity during a forge read need not advance the thread event sequence.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if ((yield* guardState(thread.id)).pendingGuardHoldCount) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",

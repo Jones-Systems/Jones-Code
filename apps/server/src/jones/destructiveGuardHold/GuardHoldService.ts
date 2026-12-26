@@ -6,6 +6,7 @@ import {
   DestructiveGuardHoldError,
   DestructiveGuardHoldId,
   type DestructiveGuardHold,
+  type GuardApprovalListResult,
   type DestructiveGuardHoldOrigin,
   type DestructiveGuardHoldResolution,
   type DestructiveGuardHoldStatus,
@@ -63,6 +64,17 @@ export class GuardHoldService extends Context.Service<
     readonly get: (
       holdId: string,
     ) => Effect.Effect<DestructiveGuardHold, DestructiveGuardHoldError>;
+    readonly pendingIds: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<DestructiveGuardHoldId>, DestructiveGuardHoldError>;
+    readonly cancel: (
+      threadId: ThreadId,
+      holdId: DestructiveGuardHoldId,
+    ) => Effect.Effect<DestructiveGuardHold, DestructiveGuardHoldError>;
+    readonly listApprovals: (
+      threadId: ThreadId,
+      statuses?: ReadonlyArray<DestructiveGuardHoldStatus>,
+    ) => Effect.Effect<typeof GuardApprovalListResult.Type, DestructiveGuardHoldError>;
     readonly list: (
       input: GuardHoldListInput,
     ) => Effect.Effect<ReadonlyArray<DestructiveGuardHold>, DestructiveGuardHoldError>;
@@ -181,18 +193,6 @@ const make = Effect.fn("GuardHoldService.make")(function* (
         ttlSeconds: input.proposal.ttlSeconds ?? null,
       });
       const clientRequestId = input.proposal.clientRequestId;
-      if (clientRequestId !== undefined) {
-        const existing = yield* Store.findHoldByRequest(input.threadId, clientRequestId);
-        if (existing !== undefined) {
-          if (existing.requestDigest !== proposalDigest)
-            return yield* new DestructiveGuardHoldError({ code: "request_conflict" });
-          return {
-            hold: existing.hold,
-            receipt: receiptOf(existing.hold),
-            replayed: true,
-          } satisfies GuardHoldCreated;
-        }
-      }
       const holdId = DestructiveGuardHoldId.make(`hold-${yield* random.uuidV4()}`);
       const now = yield* Clock.currentTimeMillis;
       const ttlSeconds = input.proposal.ttlSeconds ?? DESTRUCTIVE_GUARD_DEFAULT_TTL_SECONDS;
@@ -239,7 +239,7 @@ const make = Effect.fn("GuardHoldService.make")(function* (
               })),
             }),
       }));
-      yield* Store.insertHold({
+      const inserted = yield* Store.insertHold({
         holdId,
         threadId: input.threadId,
         clientRequestId,
@@ -255,6 +255,19 @@ const make = Effect.fn("GuardHoldService.make")(function* (
         createdAt: isoAt(now),
         expiresAt: isoAt(now + ttlSeconds * 1000),
       });
+      // The unique index arbitrates concurrent attempts. Only its conflict takes this path.
+      if (!inserted && clientRequestId !== undefined) {
+        let existing = yield* Store.findHoldByRequest(input.threadId, clientRequestId);
+        if (existing?.hold.status === "pending" && existing.hold.expiresAt <= (yield* nowIso)) {
+          yield* sweep;
+          existing = yield* Store.findHoldByRequest(input.threadId, clientRequestId);
+        }
+        if (existing === undefined)
+          return yield* new DestructiveGuardHoldError({ code: "storage_unavailable" });
+        if (existing.requestDigest !== proposalDigest)
+          return yield* new DestructiveGuardHoldError({ code: "request_conflict" });
+        return { hold: existing.hold, receipt: receiptOf(existing.hold), replayed: true };
+      }
       const created = yield* Store.readHold(holdId);
       if (created === undefined)
         return yield* new DestructiveGuardHoldError({ code: "storage_unavailable" });
@@ -285,6 +298,14 @@ const make = Effect.fn("GuardHoldService.make")(function* (
     return expired;
   }).pipe(withSql, Effect.mapError(storageError));
 
+  const pendingIds = Effect.fn("GuardHoldService.pendingIds")(
+    function* (threadId: ThreadId) {
+      return yield* Store.pendingIds(threadId, yield* nowIso).pipe(NodeSqliteClient.readOnly);
+    },
+    withSql,
+    Effect.mapError(storageError),
+  );
+
   const list = Effect.fn("GuardHoldService.list")(
     function* (input: GuardHoldListInput) {
       // A pending hold past its time must not be offered for an answer it can no longer take;
@@ -299,6 +320,72 @@ const make = Effect.fn("GuardHoldService.make")(function* (
       return holds.map((stored) => stored.hold);
     },
     withSql,
+    Effect.mapError(storageError),
+  );
+
+  const listApprovals = Effect.fn("GuardHoldService.listApprovals")(
+    function* (
+      threadId: ThreadId,
+      statuses: ReadonlyArray<DestructiveGuardHoldStatus> = ["pending"],
+    ) {
+      if (statuses.length === 0) return { holds: [] };
+      // A read-only tool must never run the global delivery sweep. Until that worker
+      // records expiry, report the effective status with the revision actually read.
+      const now = yield* nowIso;
+      const rows = yield* Store.listHolds({
+        threadId,
+        statuses:
+          statuses.includes("expired") && !statuses.includes("pending")
+            ? [...statuses, "pending"]
+            : statuses,
+      }).pipe(NodeSqliteClient.readOnly);
+      return {
+        holds: rows.flatMap(({ hold, clientRequestId }) => {
+          const status =
+            hold.status === "pending" && hold.expiresAt <= now ? "expired" : hold.status;
+          if (!statuses.includes(status)) return [];
+          return [
+            {
+              holdId: hold.holdId,
+              revision: hold.revision,
+              status,
+              ...(clientRequestId === null ? {} : { clientRequestId }),
+              createdAt: hold.createdAt,
+              expiresAt: hold.expiresAt,
+              items: hold.items,
+              ...(hold.decision === undefined ? {} : { decision: hold.decision }),
+            },
+          ];
+        }),
+      };
+    },
+    withSql,
+    Effect.mapError(storageError),
+  );
+
+  const cancel = Effect.fn("GuardHoldService.cancel")(
+    function* (threadId: ThreadId, holdId: DestructiveGuardHoldId) {
+      const now = yield* nowIso;
+      const won = yield* Store.cancelHold(threadId, holdId, now);
+      if (!won) {
+        const current = yield* Store.readHold(holdId);
+        if (current === undefined || current.hold.threadId !== threadId)
+          return yield* new DestructiveGuardHoldError({ code: "hold_not_found" });
+        if (current.hold.status === "pending") yield* sweep;
+        return yield* new DestructiveGuardHoldError({
+          code: "hold_not_pending",
+          status: current.hold.status === "pending" ? "expired" : current.hold.status,
+        });
+      }
+      const cancelled = yield* Store.readHold(holdId);
+      if (cancelled === undefined)
+        return yield* new DestructiveGuardHoldError({ code: "storage_unavailable" });
+      yield* notify;
+      yield* deliverResult(cancelled, []);
+      return cancelled.hold;
+    },
+    withSql,
+    Effect.uninterruptible,
     Effect.mapError(storageError),
   );
 
@@ -349,6 +436,9 @@ const make = Effect.fn("GuardHoldService.make")(function* (
   const service = GuardHoldService.of({
     create,
     get,
+    pendingIds,
+    listApprovals,
+    cancel,
     list,
     resolve,
     sweep,

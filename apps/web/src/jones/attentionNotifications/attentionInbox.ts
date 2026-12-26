@@ -3,16 +3,32 @@ import {
   applyAttentionInboxEvent,
   type AttentionInboxState,
 } from "@t3tools/client-runtime/jones/attention-notifications";
-import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
+import {
+  createLiveEnvironmentRpcSubscriptionAtomFamily,
+  type LiveSubscriptionState,
+} from "@t3tools/client-runtime/jones/live-subscription";
+import { requestGuarded } from "@t3tools/client-runtime/rpc";
+import { createEnvironmentQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
+import type { GuardHoldListInput } from "@t3tools/contracts/jones/attentionInbox";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { inboxIsAwaited } from "./attentionStack";
+
+// Remount on a new session and keep checking for new holds during a prolonged inbox outage.
+export const pendingHolds = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
+  label: "web:thread-guard-holds",
+  idleTtlMs: 0,
+  refreshIntervalMs: 30_000,
+  execute: (input: GuardHoldListInput) => requestGuarded("guardHold.list", input),
+});
 
 // The subscription opens with a snapshot and then sends deltas; folding them here keeps one
 // current copy per environment. A resubscription opens with a fresh snapshot, which replaces it.
@@ -26,9 +42,26 @@ const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomR
       Stream.filter((state): state is AttentionInboxState => state !== null),
     ),
 });
-const subscriptions = environmentAtomList("web-attention-inboxes", (environmentId) =>
-  subscribe({ environmentId, input: { accepts: ["start_failure"] } }),
+
+// One timer per mounted inbox, shared by all readers. The supervisor still owns the socket.
+export function recoveringInbox<A, E>(source: Atom.Atom<LiveSubscriptionState<A, E>>) {
+  return Atom.make((get) => {
+    const state = get(source);
+    const previous = Option.getOrUndefined(get.self<{ delay: number }>());
+    let delay = state.status === "live" ? 0 : (previous?.delay ?? 0);
+    if (state.status === "failed" && !state.retrying) {
+      delay = Math.min(30_000, delay === 0 ? 1000 : delay * 2);
+      const timer = setTimeout(() => get.refresh(source), delay);
+      get.addFinalizer(() => clearTimeout(timer));
+    }
+    return { state, delay };
+  }).pipe(Atom.setIdleTTL(0));
+}
+
+const inboxFor = Atom.family((environmentId: EnvironmentId) =>
+  recoveringInbox(subscribe({ environmentId, input: { accepts: ["start_failure"] } })),
 );
+const subscriptions = environmentAtomList("web-attention-inboxes", inboxFor);
 
 export interface AttentionInboxes {
   /** The current inbox of each connected environment that has sent one. */
@@ -67,7 +100,7 @@ export function useAttentionInboxes(): AttentionInboxes {
   const results = useAtomValue(subscriptions(environmentIdsKey(subscribed)));
   const byEnvironment = new Map<string, AttentionInboxState>();
   subscribed.forEach((environmentId, index) => {
-    const state = results[index];
+    const state = results[index]?.state;
     if (state?.status === "live") byEnvironment.set(environmentId, state.value);
   });
   const awaitedEnvironments = new Set<string>(

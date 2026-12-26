@@ -2,6 +2,8 @@
 import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { describe, expect, it } from "@effect/vitest";
+import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
+import { DestructiveGuardHoldId } from "@t3tools/contracts/jones/destructiveGuardHold";
 import { RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
@@ -249,6 +251,33 @@ describe("Work Mode keep-warm and inactivity settlement", () => {
         expect(commands[0]?.threadId).toBe(thread.candidate.id);
         expect(commands[0]?.settledAt).toEqual(thread.genuineAt);
         expect(commands[0]?.snapshotAt).toEqual(thread.candidate.updatedAt);
+      }),
+    ),
+  );
+
+  it.effect("blocks an otherwise eligible settlement until the last destructive hold ends", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const thread = keptWarmThread(4 * DAY_MS);
+        for (const pending of [true, false]) {
+          const harness = yield* makeHarness({ ...thread, settings: workOn });
+          const { commands } = yield* harness.sweepOnce.pipe(
+            Effect.provide(
+              Layer.mock(GuardHoldService)({
+                pendingIds: (id) =>
+                  Effect.succeed(
+                    pending && id === thread.candidate.id
+                      ? [DestructiveGuardHoldId.make("hold")]
+                      : [],
+                  ),
+              }),
+            ),
+          );
+          expect(commands.map((command) => command.threadId)).toEqual(
+            pending ? [] : [thread.candidate.id],
+          );
+        }
       }),
     ),
   );

@@ -4691,6 +4691,10 @@
   ],
   "allowedImports": [
     {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/destructiveGuardHold.ts"
+    },
+    {
       "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
       "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
     },

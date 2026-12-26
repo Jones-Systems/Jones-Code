@@ -119,6 +119,26 @@ export interface InboxEntryContext {
   readonly batchOf: (hold: DestructiveGuardHold) => DestructiveBatchView;
 }
 
+export function guardAttentionEntry(
+  hold: DestructiveGuardHold,
+  batch: DestructiveBatchView,
+  title: string,
+  projectId: ProjectId | null,
+) {
+  return {
+    kind: "destructive" as const,
+    key: dismissedNotificationKey(hold.environmentId, hold.holdId),
+    environmentId: hold.environmentId,
+    threadId: hold.threadId,
+    requestId: hold.holdId,
+    title,
+    projectId,
+    waitingSince: hold.createdAt,
+    batch,
+    hold,
+  };
+}
+
 /**
  * A server inbox's items as stack entries: questions as input entries, guard holds as destructive
  * entries, answers whose agent did not start as their own. Tool approvals and secret requests keep
@@ -174,18 +194,7 @@ export function deriveInboxEntries(
     const key = dismissedNotificationKey(item.environmentId, item.hold.holdId);
     const hold = context.holdOf(key, item.hold);
     if (hold === null) continue;
-    entries.push({
-      kind: "destructive",
-      key,
-      environmentId: item.environmentId,
-      threadId: item.threadId,
-      requestId: hold.holdId,
-      title,
-      projectId,
-      waitingSince: item.createdAt,
-      batch: context.batchOf(hold),
-      hold,
-    });
+    entries.push(guardAttentionEntry(hold, context.batchOf(hold), title, projectId));
   }
   return entries;
 }
@@ -244,8 +253,7 @@ export interface AttentionVisibilityInput {
 
 /**
  * What one surface shows. The dock leaves out requests the user hid, requests popped out to the
- * panel, and the open thread's own question or failed start (the thread itself shows it); a guard
- * hold has no inline form, so it stays. The pop-out panel shows exactly the requests popped out to it,
+ * panel, and the open thread's own entries. The pop-out shows exactly the requests sent to it,
  * even for the open thread.
  */
 export function visibleAttentionEntries(
@@ -256,7 +264,6 @@ export function visibleAttentionEntries(
     if (input.surface === "popout") return poppedOut;
     if (poppedOut || input.dismissedKeys.has(entry.key)) return false;
     return !(
-      entry.kind !== "destructive" &&
       input.activeThread !== null &&
       entry.threadId !== null &&
       input.activeThread.environmentId === entry.environmentId &&
@@ -298,7 +305,23 @@ export function attentionKeysOf(entries: ReadonlyArray<AttentionEntry>): Readonl
   return new Set(entries.map((entry) => entry.key));
 }
 
+export function guardDraftPrefix(environmentId: string, threadId: string) {
+  // Reserve the empty thread segment so a provider's question ID cannot collide.
+  return answerDraftKey(environmentId, "", `guard:${encodeURIComponent(threadId)}:`);
+}
+
+export function isGuardDraftKey(key: string) {
+  return key.startsWith("::guard:", key.indexOf(":"));
+}
+
+export function guardDraftKey(hold: DestructiveGuardHold) {
+  return `${guardDraftPrefix(hold.environmentId, hold.threadId)}${hold.holdId}:${hold.revision}`;
+}
+
 /** The key of the answer draft for an entry's request. */
 export function draftKeyOf(entry: AttentionEntry): string {
+  if (entry.kind === "destructive" && entry.hold !== undefined) {
+    return guardDraftKey(entry.hold);
+  }
   return answerDraftKey(entry.environmentId, entry.threadId ?? "", entry.requestId);
 }

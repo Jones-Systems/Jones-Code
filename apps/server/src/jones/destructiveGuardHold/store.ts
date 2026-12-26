@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DestructiveGuardHoldDecision,
+  type DestructiveGuardHoldId,
   DestructiveGuardHoldItem,
   DestructiveGuardHoldOrigin,
   type DestructiveGuardHold,
@@ -91,14 +92,17 @@ export const insertHold = Effect.fn("GuardHoldStore.insertHold")(function* (inpu
   readonly expiresAt: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`
+  const rows = yield* sql<{ holdId: string }>`
     INSERT INTO jones_guard_holds
       (hold_id, revision, thread_id, client_request_id, request_digest, status, payload_json,
        created_at, expires_at)
     VALUES (${input.holdId}, 1, ${input.threadId}, ${input.clientRequestId ?? null},
       ${input.requestDigest ?? null}, 'pending', ${yield* encodePayload(input.payload)},
       ${input.createdAt}, ${input.expiresAt})
+    ON CONFLICT(thread_id, client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING
+    RETURNING hold_id AS holdId
   `;
+  return rows.length === 1;
 });
 
 export const readHold = Effect.fn("GuardHoldStore.readHold")(function* (holdId: string) {
@@ -120,6 +124,35 @@ export const findHoldByRequest = Effect.fn("GuardHoldStore.findHoldByRequest")(f
     [threadId, clientRequestId],
   );
   return row === undefined ? undefined : yield* toStored(row);
+});
+
+export const pendingIds = Effect.fn("GuardHoldStore.pendingIds")(function* (
+  threadId: string,
+  now: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ holdId: DestructiveGuardHoldId }>`
+    SELECT hold_id AS holdId FROM jones_guard_holds
+    WHERE thread_id = ${threadId} AND status = 'pending' AND expires_at > ${now}
+    ORDER BY created_at, hold_id
+  `;
+  return rows.map(({ holdId }) => holdId);
+});
+
+export const cancelHold = Effect.fn("GuardHoldStore.cancelHold")(function* (
+  threadId: string,
+  holdId: string,
+  now: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ holdId: string }>`
+    UPDATE jones_guard_holds
+    SET status = 'cancelled', revision = revision + 1, resolved_at = ${now}
+    WHERE thread_id = ${threadId} AND hold_id = ${holdId}
+      AND status = 'pending' AND expires_at > ${now}
+    RETURNING hold_id AS holdId
+  `;
+  return rows.length === 1;
 });
 
 export const hasSweepWork = Effect.fn("GuardHoldStore.hasSweepWork")(function* (now: string) {

@@ -317,6 +317,7 @@ import {
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { openFileLinkFromChat } from "../files/FilePreviewDialog";
+import { InlineDestructiveGuardHoldPanel } from "../../jones/attentionNotifications/InlineDestructiveGuardHoldPanel";
 import { InlinePendingUserInputPanel } from "../../jones/attentionNotifications/InlinePendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -5339,6 +5340,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           {props.independentNotices}
           <ComposerBannerStack items={shelfItems} />
           <ReadAloudBar />
+          {routeKind === "server" ? (
+            <InlineDestructiveGuardHoldPanel
+              threadRef={routeThreadRef}
+              canOperateThread={canOperateThread}
+            />
+          ) : null}
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">
