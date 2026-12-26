@@ -2875,6 +2875,23 @@ describe("JonesActionsClient.relation", () => {
     expect(endpoints).toEqual([`${ROOT}/compare/${BASE}...${HEAD}?per_page=1`]);
   });
 
+  it("forwards cancellation to the compare request and sanitizes abort failures", async () => {
+    const controller = new AbortController();
+    const api = vi.fn<JonesActionsTransport["api"]>(async (_endpoint, signal) => {
+      controller.abort(new Error("private abort detail"));
+      signal?.throwIfAborted();
+      return github({});
+    });
+    const client = new JonesActionsClient({ transport: { ...fixture().transport, api } });
+    await expect(client.relation(BASE, HEAD, controller.signal)).rejects.toEqual(
+      new JonesActionsError("unavailable"),
+    );
+    expect(api).toHaveBeenCalledExactlyOnceWith(
+      `${ROOT}/compare/${BASE}...${HEAD}?per_page=1`,
+      controller.signal,
+    );
+  });
+
   it.each([
     [
       "behind",

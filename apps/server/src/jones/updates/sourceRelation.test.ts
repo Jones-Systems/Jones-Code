@@ -15,15 +15,19 @@ const BASE = "a".repeat(40),
 const T0 = Date.parse("2026-10-20T12:00:00Z");
 
 function harness(
-  answer: (base: string, head: string) => Promise<JonesSourceRelationKind>,
-  options: { readonly timeoutMs?: number; readonly cacheLimit?: number } = {},
+  answer: Parameters<typeof SourceRelation.make>[0]["compare"],
+  options: {
+    readonly timeoutMs?: number;
+    readonly cacheLimit?: number;
+    readonly concurrentLimit?: number;
+  } = {},
 ) {
   let clock = T0;
   const calls: Array<readonly [string, string]> = [];
   const service = SourceRelation.make({
-    compare: (base, head) => {
+    compare: (base, head, signal) => {
       calls.push([base, head]);
-      return answer(base, head);
+      return answer(base, head, signal);
     },
     now: () => clock,
     failureBackoffMs: 30_000,
@@ -154,6 +158,58 @@ describe("JonesSourceRelation", () => {
       });
       expect(results.every((result) => result.relation === "unknown")).toBe(true);
       expect(h.calls).toHaveLength(4);
+    }),
+  );
+
+  it.effect("aborts timed-out comparisons but holds their slots until they settle", () =>
+    Effect.gen(function* () {
+      const first = Promise.withResolvers<JonesSourceRelationKind>();
+      const second = Promise.withResolvers<JonesSourceRelationKind>();
+      const signals: Array<AbortSignal | undefined> = [];
+      const h = harness(
+        (_base, _head, signal) => {
+          signals.push(signal);
+          if (signals.length === 1) return first.promise;
+          if (signals.length === 2) return second.promise;
+          return Promise.resolve("behind");
+        },
+        { concurrentLimit: 2, timeoutMs: 5 },
+      );
+
+      expect((yield* h.relation(BASE, HEAD)).relation).toBe("unknown");
+      expect((yield* h.relation(BASE, OTHER)).relation).toBe("unknown");
+      expect((yield* h.relation(HEAD, OTHER)).relation).toBe("unknown");
+      expect(h.calls).toHaveLength(2);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+
+      first.resolve("ahead");
+      second.reject(new Error("late abort"));
+      yield* Effect.yieldNow;
+      expect((yield* h.relation(HEAD, OTHER)).relation).toBe("behind");
+      // A late answer cannot replace the timeout's backoff or populate the cache.
+      expect((yield* h.relation(BASE, HEAD)).relation).toBe("unknown");
+      h.advance(30_000);
+      expect((yield* h.relation(BASE, HEAD)).relation).toBe("behind");
+      expect(h.calls).toHaveLength(4);
+    }),
+  );
+
+  it.effect("releases the slot and backs off when compare throws synchronously", () =>
+    Effect.gen(function* () {
+      const h = harness(
+        (_base, head) => {
+          if (head === HEAD) throw new Error("failed to start");
+          return Promise.resolve("ahead");
+        },
+        { concurrentLimit: 1 },
+      );
+      expect((yield* h.relation(BASE, HEAD)).relation).toBe("unknown");
+      expect((yield* h.relation(BASE, HEAD)).relation).toBe("unknown");
+      expect((yield* h.relation(BASE, OTHER)).relation).toBe("ahead");
+      expect(h.calls).toEqual([
+        [BASE, HEAD],
+        [BASE, OTHER],
+      ]);
     }),
   );
 });

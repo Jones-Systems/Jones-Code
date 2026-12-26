@@ -633,8 +633,12 @@ function createGhJonesActionsTransport(): JonesActionsTransport {
     child.stderr.on("data", (chunk: Buffer) => {
       if (stderr.length < 16384) stderr += chunk.toString("utf8");
     });
+    // Abort can emit "error" before gh exits. Callers holding a slot need proof of closure.
+    const closed = new Promise<void>((resolve) => {
+      child.once("close", () => resolve());
+    });
     const completion = new Promise<void>((resolve, reject) => {
-      child.once("error", (error: NodeJS.ErrnoException) =>
+      child.on("error", (error: NodeJS.ErrnoException) =>
         reject(classifyGh("", error.code === "ENOENT")),
       );
       child.once("close", (code) => (code === 0 ? resolve() : reject(classifyGh(stderr))));
@@ -670,6 +674,7 @@ function createGhJonesActionsTransport(): JonesActionsTransport {
     } catch (error) {
       // This PID was spawned here; stop bounded failed transports rather than orphaning them.
       if (!child.killed) child.kill();
+      if (signal !== undefined) await closed;
       throw safeTransportError(error);
     }
   };
@@ -1031,11 +1036,16 @@ export class JonesActionsClient {
    * `head`, "behind" for the reverse. It says nothing about main membership or channel order.
    * Throws a sanitized `JonesActionsError` when GitHub cannot prove one relation for this pair.
    */
-  async relation(base: string, head: string): Promise<JonesSourceRelationKind> {
+  async relation(
+    base: string,
+    head: string,
+    signal?: AbortSignal,
+  ): Promise<JonesSourceRelationKind> {
     if (source(base) === source(head)) return "identical";
     try {
+      signal?.throwIfAborted();
       const comparison = record(
-        await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`),
+        await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`, signal),
       );
       return provedSourceRelation(comparison, base, head);
     } catch (error) {
