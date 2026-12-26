@@ -5,7 +5,7 @@ import {
   type DeviceMediaTunnelBridge,
 } from "./mediaRoute.ts";
 import type { DeviceHubAccess } from "../../device/hubAccess.ts";
-import { createDeviceStreamClient } from "../../device/stream.ts";
+import { createDeviceStreamClient, type DeviceStreamEvents } from "../../device/stream.ts";
 
 const proxy: DeviceHubAccess = {
   httpBase: "https://vps.example/api/device-hub",
@@ -22,6 +22,7 @@ const grant = {
   expiresAt: 300_000,
 };
 const tunnel = { id: "tunnel-1", httpBase: "http://127.0.0.1:32123/api/device-hub" };
+const IOS_RENEWAL_INTERVAL_MS = grant.expiresAt - 45_000;
 const managers: Array<ReturnType<typeof createDeviceMediaRouteManager>> = [];
 
 function controlled<T>() {
@@ -40,6 +41,8 @@ function setup(
     open?: DeviceMediaTunnelBridge["openDeviceMediaTunnel"];
     retire?: () => void;
     platform?: "ios" | "android";
+    renew?: boolean;
+    renewProxyAccess?: (signal: AbortSignal) => Promise<DeviceHubAccess | null>;
   } = {},
 ) {
   const routes: DeviceMediaRoute[] = [];
@@ -58,6 +61,7 @@ function setup(
       }),
   );
   const refreshAccess = vi.fn();
+  const onWarmRoute = vi.fn<(access: DeviceHubAccess | null) => void>();
   const manager = createDeviceMediaRouteManager({
     proxy: options.proxy ?? proxy,
     hostId: "mini",
@@ -78,8 +82,11 @@ function setup(
     },
     onRoute: (route) => {
       routes.push(route);
+      if (options.renew) order.push(`route:${route.access?.httpBase ?? "none"}`);
       for (const resolve of receipts.splice(0)) resolve(route);
     },
+    ...(options.renew ? { onWarmRoute } : {}),
+    ...(options.renewProxyAccess ? { renewProxyAccess: options.renewProxyAccess } : {}),
     refreshAccess,
   });
   managers.push(manager);
@@ -92,11 +99,47 @@ function setup(
     manager.report(current().access!, "video", true);
     manager.report(current().access!, "input", true);
   };
-  return { manager, routes, order, fetch, open, close, refreshAccess, current, nextRoute, ready };
+  return {
+    manager,
+    routes,
+    order,
+    fetch,
+    open,
+    close,
+    refreshAccess,
+    current,
+    nextRoute,
+    ready,
+    onWarmRoute,
+  };
 }
 
-function setupStreamRoute() {
-  vi.stubGlobal("VideoDecoder", vi.fn());
+function setupStreamRoute(options?: Parameters<typeof setup>[0]) {
+  const decoders: Decoder[] = [];
+  class Decoder {
+    static isConfigSupported = vi.fn(async () => ({ supported: true }));
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    readonly callbacks: VideoDecoderInit;
+    constructor(callbacks: VideoDecoderInit) {
+      this.callbacks = callbacks;
+      decoders.push(this);
+    }
+    configure() {
+      this.state = "configured";
+    }
+    decode() {
+      this.callbacks.output({
+        displayWidth: 100,
+        displayHeight: 200,
+        close: () => {},
+      } as VideoFrame);
+    }
+    close() {
+      this.state = "closed";
+    }
+  }
+  vi.stubGlobal("VideoDecoder", Decoder);
   vi.stubGlobal("EncodedVideoChunk", vi.fn());
   // A legacy Android host explicitly advertises AVCC, keeping this fixture on its real WebCodecs path.
   vi.stubGlobal(
@@ -109,6 +152,7 @@ function setupStreamRoute() {
     static OPEN = 1;
     readyState = 1;
     onopen: (() => void) | null = null;
+    onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null;
     onclose: ((event: { code: number; reason: string }) => void) | null = null;
     send = vi.fn();
     close = vi.fn();
@@ -122,34 +166,36 @@ function setupStreamRoute() {
   vi.stubGlobal("WebSocket", FakeSocket);
   let client: ReturnType<typeof createDeviceStreamClient> | null = null;
   const run = setup({
+    ...options,
     platform: "android",
     retire: () => {
       client?.stop();
       client = null;
     },
   });
-  const attach = async (access: DeviceHubAccess) => {
+  const attach = async (access: DeviceHubAccess, standby = false) => {
     socketStarted = controlled<void>();
     const started = socketStarted;
-    client = createDeviceStreamClient(
+    const attached = createDeviceStreamClient(
       { platform: "android", deviceId: "simulator", access },
-      { getContext: () => null } as unknown as HTMLCanvasElement,
+      { present: () => true },
       {
         onStatus: (status, detail) =>
           run.manager.report(access, "video", status === "streaming", detail),
         onInputConnected: (connected, detail) =>
           run.manager.report(access, "input", connected, detail),
+        onVideoRecovering: () => run.manager.videoRecovering(access),
         onUnauthorized: () => run.manager.unauthorized(access),
         onScreen: () => {},
         onMjpegFallback: () => {},
       },
     );
-    const attached = client;
+    if (!standby) client = attached;
     attached.start();
     await started.promise;
     return attached;
   };
-  return { ...run, attach, sockets };
+  return { ...run, attach, sockets, decoders, Decoder };
 }
 
 beforeEach(() => {
@@ -236,24 +282,61 @@ describe("device media route", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("falls back when the authenticated probe succeeds but input never connects", async () => {
-    const run = setup();
+  it.each([
+    { platform: "ios", timeout: 15_000 },
+    { platform: "android", timeout: 6_000 },
+  ] as const)(
+    "falls back on $platform when the authenticated probe succeeds but input never connects",
+    async ({ platform, timeout }) => {
+      const run = setup({ platform });
+      await run.manager.start();
+      const stale = run.current().access!;
+      run.manager.report(stale, "video", true);
+      await vi.advanceTimersByTimeAsync(timeout - 1);
+      expect(run.current().access).toBe(stale);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(run.current()).toMatchObject({
+        kind: "proxy",
+        access: proxy,
+        reason: "Direct video or input did not connect.",
+      });
+      expect(run.close).toHaveBeenCalledWith(tunnel.id);
+      const count = run.routes.length;
+      run.manager.report(stale, "input", true);
+      run.manager.unauthorized(stale);
+      expect(run.routes).toHaveLength(count);
+      expect(run.refreshAccess).not.toHaveBeenCalled();
+      run.manager.stop();
+    },
+  );
+
+  it("keeps the direct iOS route while both capture settings calls take four seconds", async () => {
+    const run = setup({ platform: "ios" });
     await run.manager.start();
-    const stale = run.current().access!;
-    run.manager.report(stale, "video", true);
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(run.current()).toMatchObject({
-      kind: "proxy",
-      access: proxy,
-      reason: "Direct video or input did not connect.",
-    });
-    expect(run.close).toHaveBeenCalledWith(tunnel.id);
-    const count = run.routes.length;
-    run.manager.report(stale, "input", true);
-    run.manager.unauthorized(stale);
-    expect(run.routes).toHaveLength(count);
-    expect(run.refreshAccess).not.toHaveBeenCalled();
-    run.manager.stop();
+    const access = run.current().access!;
+    run.manager.report(access, "input", true);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(run.current()).toMatchObject({ access, kind: "direct", phase: "connecting" });
+    expect(run.close).not.toHaveBeenCalled();
+    expect(run.fetch).toHaveBeenCalledTimes(2);
+
+    run.manager.report(access, "video", true);
+    expect(run.current()).toMatchObject({ access, kind: "direct", phase: "connected" });
+  });
+
+  it("lets direct startup finish when input connects during video recovery", async () => {
+    const run = setup({ platform: "android" });
+    await run.manager.start();
+    const access = run.current().access!;
+    run.manager.videoRecovering(access);
+    await vi.advanceTimersByTimeAsync(3_000);
+    run.manager.report(access, "input", true);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(run.current()).toMatchObject({ access, kind: "direct", phase: "connecting" });
+    expect(run.close).not.toHaveBeenCalled();
+
+    run.manager.report(access, "video", true);
+    expect(run.current()).toMatchObject({ access, kind: "direct", phase: "connected" });
   });
 
   it("retires direct input immediately after a transport failure and ignores its stale events", async () => {
@@ -609,6 +692,33 @@ describe("device media route", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps an overloaded Android decoder on its direct route until the frame deadline", async () => {
+    const run = setupStreamRoute();
+    await run.manager.start();
+    const direct = run.current().access!;
+    await run.attach(direct);
+    const socket = run.sockets[0]!;
+    socket.onopen?.();
+    const packet = new Uint8Array([0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 1, 0x65]).buffer;
+    const keyframe = () => socket.onmessage?.({ data: packet });
+    keyframe();
+    await vi.advanceTimersByTimeAsync(0);
+    keyframe();
+    expect(run.current()).toMatchObject({ access: direct, phase: "connected" });
+
+    run.decoders[0]!.decodeQueueSize = 100;
+    keyframe();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(run.current()).toMatchObject({ access: direct, phase: "connected" });
+    expect(run.close).not.toHaveBeenCalled();
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(run.fetch).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.current()).toMatchObject({ access: proxy, kind: "proxy" });
+    expect(run.close).toHaveBeenCalledExactlyOnceWith(tunnel.id);
+  });
+
   it.each([401, 403])(
     "refreshes current VPS access on denial %s without opening a proxy route",
     async (status) => {
@@ -769,25 +879,629 @@ describe("device media route", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("renews grants and retires the old route before closing the previous tunnel", async () => {
+  function renewalOptions(): Parameters<typeof setup>[0] {
     let leases = 0;
-    const run = setup({
-      open: async () => ({ ...tunnel, id: `tunnel-${++leases}` }),
+    return {
+      renew: true,
+      open: async () => ({
+        id: `tunnel-${++leases}`,
+        httpBase: `http://127.0.0.1:${32_122 + leases}/api/device-hub`,
+      }),
       fetch: async (url) =>
         String(url).includes("/direct-access")
-          ? // Renewal advances with the same fake clock as the route manager.
-            Response.json({ ...grant, expiresAt: vi.getMockedSystemTime()!.getTime() + 300_000 })
+          ? Response.json({
+              ...grant,
+              grant: `grant-${leases + 1}`,
+              expiresAt: vi.getMockedSystemTime()!.getTime() + 300_000,
+            })
           : Response.json({ owner: grant.owner, generation: grant.generation }),
+    };
+  }
+
+  const renewingRoute = () => setup(renewalOptions());
+
+  it("hands off to Android SEMU when decoder negotiation restarts during renewal", async () => {
+    const run = setupStreamRoute(renewalOptions());
+    await run.manager.start();
+    const oldAccess = run.current().access!;
+    await run.attach(oldAccess);
+    const accessUnit = new Uint8Array([0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 1, 0x65]);
+    const packet = new Uint8Array(16 + accessUnit.length);
+    const header = new DataView(packet.buffer);
+    header.setUint32(0, 0x53454d55); // SEMU
+    header.setUint8(4, 1);
+    header.setUint8(5, 1);
+    header.setBigUint64(8, 123_456n);
+    packet.set(accessUnit, 16);
+    const oldSocket = run.sockets[0]!;
+    oldSocket.onopen?.();
+    oldSocket.onmessage?.({ data: packet.buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    oldSocket.onmessage?.({ data: packet.buffer });
+    const selected = run.current();
+    expect(selected).toMatchObject({ access: oldAccess, kind: "direct", phase: "connected" });
+
+    await vi.advanceTimersToNextTimerAsync();
+    const renewedAt = vi.getMockedSystemTime()!.getTime();
+    const replacement = run.onWarmRoute.mock.lastCall![0]!;
+    const standby = await run.attach(replacement, true);
+    try {
+      const newSocket = run.sockets[1]!;
+      const socketUrl = new URL(newSocket.url);
+      expect(`${socketUrl.origin}${socketUrl.pathname}`).toBe(
+        `${replacement.wsBase}/vendor/serve-emu/ws`,
+      );
+      expect(socketUrl.searchParams.get("grant")).toBe("grant-2");
+      expect(socketUrl.searchParams.get("frame-meta")).toBe("1");
+      newSocket.onopen?.();
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(run.current()).toBe(selected);
+      expect(run.close).not.toHaveBeenCalled();
+
+      const probe = controlled<{ supported: boolean }>();
+      run.Decoder.isConfigSupported.mockReturnValueOnce(probe.promise);
+      newSocket.onmessage?.({ data: packet.buffer });
+      newSocket.onmessage?.({ data: JSON.stringify({ type: "video-session" }) });
+      probe.resolve({ supported: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.decoders).toHaveLength(1);
+      expect(run.current()).toBe(selected);
+      expect(oldSocket.close).not.toHaveBeenCalled();
+
+      newSocket.onmessage?.({ data: packet.buffer });
+      await vi.advanceTimersByTimeAsync(0);
+      newSocket.onmessage?.({ data: packet.buffer });
+      expect(EncodedVideoChunk).toHaveBeenLastCalledWith({
+        type: "key",
+        timestamp: 123_456,
+        data: accessUnit,
+      });
+      expect(run.current()).toMatchObject({
+        access: replacement,
+        kind: "direct",
+        phase: "connected",
+      });
+      expect(run.close).toHaveBeenCalledExactlyOnceWith("tunnel-1");
+      expect(oldSocket.close).toHaveBeenCalledOnce();
+      expect(newSocket.close).not.toHaveBeenCalled();
+      expect(renewedAt).toBe(grant.expiresAt - 24_000);
+      await vi.advanceTimersByTimeAsync(grant.expiresAt - vi.getMockedSystemTime()!.getTime());
+      expect(run.current().access).toBe(replacement);
+    } finally {
+      standby.stop();
+    }
+  });
+
+  function webRtcStandby(
+    run: ReturnType<typeof setup>,
+    access: DeviceHubAccess,
+    platform: "ios" | "android",
+    options?: {
+      initialIceState?: RTCIceGatheringState;
+      retryIceState?: RTCIceGatheringState;
+      image?: HTMLImageElement;
+    },
+  ) {
+    const peers: Peer[] = [];
+    class Peer extends EventTarget {
+      readonly iceGatheringState =
+        peers.length === 0
+          ? (options?.initialIceState ?? "gathering")
+          : (options?.retryIceState ?? "complete");
+      readonly localDescription = { type: "offer", sdp: "offer-sdp" };
+      ontrack: ((event: { streams: object[] }) => void) | null = null;
+      createOffer = async () => this.localDescription;
+      setLocalDescription = async () => {};
+      setRemoteDescription = vi.fn(async () => {});
+      addTransceiver = () => ({});
+      close = vi.fn();
+      constructor() {
+        super();
+        peers.push(this);
+      }
+    }
+    let paintFrame: (() => void) | undefined;
+    vi.stubGlobal("RTCPeerConnection", Peer);
+    vi.stubGlobal("RTCRtpReceiver", { getCapabilities: () => null });
+    vi.stubGlobal("document", {
+      createElement: () => ({
+        style: {},
+        videoWidth: 100,
+        videoHeight: 200,
+        setAttribute: () => {},
+        remove: () => {},
+        play: async () => {},
+        requestVideoFrameCallback: (callback: () => void) => {
+          paintFrame = callback;
+        },
+      }),
+      body: { append: () => {} },
+    });
+    const onStatus = vi.fn<DeviceStreamEvents["onStatus"]>((status, detail, reason) => {
+      if (reason === "recovering") run.manager.videoRecovering(access);
+      else run.manager.report(access, "video", status === "streaming", detail);
+    });
+    const client = createDeviceStreamClient(
+      { platform, deviceId: "simulator", access, videoOnly: true, requireLiveReadiness: true },
+      { present: () => true },
+      {
+        onStatus,
+        onInputConnected: (connected, detail) =>
+          run.manager.report(access, "input", connected, detail),
+        onUnauthorized: () => run.manager.unauthorized(access),
+        onScreen: () => {},
+        onMjpegFallback: () => client.setMjpegImage(options?.image ?? null),
+      },
+    );
+    return {
+      client,
+      peers,
+      onStatus,
+      get paintFrame() {
+        return paintFrame;
+      },
+    };
+  }
+
+  it.each([
+    { platform: "ios", firstFrameAt: 8_500 },
+    { platform: "android", firstFrameAt: 5_500 },
+  ] as const)(
+    "keeps a warming $platform route open while WebRTC retries ICE",
+    async ({ platform, firstFrameAt }) => {
+      const run = setup({ ...renewalOptions(), platform });
+      await run.manager.start();
+      run.ready();
+      const selected = run.current();
+      await vi.advanceTimersToNextTimerAsync();
+      const replacement = run.onWarmRoute.mock.lastCall![0]!;
+
+      const answer = { type: "answer", sdp: "answer-sdp" };
+      vi.stubGlobal("fetch", async (url: string) =>
+        Response.json(url.includes("/api?") ? { stream: { transport: "webrtc" } } : answer),
+      );
+      const standby = webRtcStandby(run, replacement, platform);
+      const { client, onStatus, peers } = standby;
+      try {
+        client.start();
+        run.manager.report(replacement, "input", true);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(peers[0]?.close).toHaveBeenCalledOnce();
+        expect(run.close).not.toHaveBeenCalled();
+        expect(onStatus).toHaveBeenLastCalledWith(
+          "connecting",
+          expect.stringContaining("Retrying"),
+          "recovering",
+        );
+        expect(run.current()).toBe(selected);
+
+        await vi.advanceTimersByTimeAsync(firstFrameAt - 2_000);
+        expect(run.current()).toBe(selected);
+        expect(peers[1]?.setRemoteDescription).toHaveBeenCalledWith(answer);
+        peers[1]!.ontrack?.({ streams: [{}] });
+        expect(standby.paintFrame).toBeDefined();
+        standby.paintFrame!();
+        expect(run.current()).toMatchObject({
+          access: replacement,
+          kind: "direct",
+          phase: "connected",
+        });
+        expect(run.close).toHaveBeenCalledExactlyOnceWith("tunnel-1");
+      } finally {
+        client.stop();
+      }
+    },
+  );
+
+  it.each(["a retryable 409 offer", "an AVCC-to-WebRTC switch"] as const)(
+    "hands off a warming iOS route after %s",
+    async (transition) => {
+      const switchesFromAvcc = transition === "an AVCC-to-WebRTC switch";
+      const run = renewingRoute();
+      await run.manager.start();
+      run.ready();
+      const selected = run.current();
+      await vi.advanceTimersToNextTimerAsync();
+      const replacement = run.onWarmRoute.mock.lastCall![0]!;
+
+      const answer = { type: "answer", sdp: "answer-sdp" };
+      const offer = vi.fn(() => Response.json(answer));
+      if (switchesFromAvcc) {
+        vi.stubGlobal("VideoDecoder", vi.fn());
+        vi.stubGlobal("EncodedVideoChunk", vi.fn());
+      } else offer.mockReturnValueOnce(new Response(null, { status: 409 }));
+      const fetch = vi.fn(async (url: string) => {
+        if (url.includes("/stream.avcc")) {
+          return Response.json(
+            { error: "stream_transport_locked", transport: "webrtc" },
+            { status: 409 },
+          );
+        }
+        if (url.includes("/api?")) return Response.json({ stream: { transport: "webrtc" } });
+        if (url.includes("/webrtc/offer")) return offer();
+        return new Response(null, { status: 204 });
+      });
+      vi.stubGlobal("fetch", fetch);
+      const standby = webRtcStandby(run, replacement, "ios", { initialIceState: "complete" });
+      const { client, peers } = standby;
+      run.onWarmRoute.mockImplementation((access) => {
+        if (!access) client.stop();
+      });
+
+      try {
+        client.start();
+        run.manager.report(replacement, "input", true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.close).not.toHaveBeenCalled();
+        expect(run.current()).toBe(selected);
+        expect(offer).toHaveBeenCalledOnce();
+        if (switchesFromAvcc) {
+          expect(fetch).toHaveBeenCalledWith(
+            expect.stringContaining("/stream.avcc?grant=grant-2"),
+            expect.anything(),
+          );
+        } else {
+          expect(peers[0]?.close).toHaveBeenCalledOnce();
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(offer).toHaveBeenCalledTimes(2);
+          expect(run.close).not.toHaveBeenCalled();
+        }
+
+        const peer = peers.at(-1)!;
+        expect(peer.setRemoteDescription).toHaveBeenCalledExactlyOnceWith(answer);
+        peer.ontrack?.({ streams: [{}] });
+        expect(run.current()).toBe(selected);
+        standby.paintFrame!();
+        expect(run.current()).toMatchObject({
+          access: replacement,
+          kind: "direct",
+          phase: "connected",
+        });
+        expect(run.close).toHaveBeenCalledExactlyOnceWith("tunnel-1");
+        expect(peer.close).not.toHaveBeenCalled();
+      } finally {
+        client.stop();
+      }
+    },
+  );
+
+  it("hands off to iOS MJPEG after slow renewal setup and WebRTC refusal", async () => {
+    const renewedTicket = controlled<DeviceHubAccess>();
+    const openedTunnel = controlled<typeof tunnel>();
+    const run = setup({ ...renewalOptions(), renewProxyAccess: () => renewedTicket.promise });
+    await run.manager.start();
+    run.ready();
+    const selected = run.current();
+    run.open.mockReturnValueOnce(openedTunnel.promise);
+    await vi.advanceTimersToNextTimerAsync();
+
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(run.open).toHaveBeenCalledOnce();
+    renewedTicket.resolve({ ...proxy, query: { ...proxy.query, wsTicket: "renewed-ticket" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.open).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(run.onWarmRoute).not.toHaveBeenCalled();
+    openedTunnel.resolve({
+      id: "tunnel-2",
+      httpBase: "http://127.0.0.1:32124/api/device-hub",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = run.onWarmRoute.mock.lastCall![0]!;
+    const serveSim = `${replacement.httpBase}/vendor/serve-sim`;
+
+    const image = Object.assign(new EventTarget(), {
+      src: "",
+      naturalWidth: 0,
+      naturalHeight: 0,
+      removeAttribute: vi.fn(),
+    });
+    const settings = controlled<Response>();
+    const fetch = vi.fn(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/api")) return settings.promise;
+      return new Response(null, { status: path.endsWith("/webrtc/offer") ? 404 : 204 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { client, peers, onStatus } = webRtcStandby(run, replacement, "ios", {
+      retryIceState: "gathering",
+      image: image as unknown as HTMLImageElement,
+    });
+    run.onWarmRoute.mockImplementation((access) => {
+      if (!access) client.stop();
+    });
+
+    try {
+      client.start();
+      run.manager.report(replacement, "input", true);
+      // The settings probe takes 4s, then ICE waits 2s, retries after 1s, and waits another 4s.
+      await vi.advanceTimersByTimeAsync(4_000);
+      settings.resolve(Response.json({ stream: { transport: "http" } }));
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(peers).toHaveLength(2);
+      expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining(`${serveSim}/helper/simulator/webrtc/offer?grant=grant-2`),
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(onStatus).toHaveBeenLastCalledWith("connecting", undefined, "recovering");
+      expect(image.src).toContain(`${serveSim}/helper/simulator/stream.mjpeg?grant=grant-2`);
+
+      // Capture preparation and delivery take another 4.5s. The old route still owns input.
+      await vi.advanceTimersByTimeAsync(4_500);
+      expect(run.current()).toBe(selected);
+      expect(run.close).not.toHaveBeenCalled();
+      image.naturalWidth = 100;
+      image.naturalHeight = 200;
+      image.dispatchEvent(new Event("load"));
+
+      expect(run.current()).toMatchObject({
+        access: replacement,
+        kind: "direct",
+        phase: "connected",
+      });
+      expect(run.order.slice(-3)).toEqual([
+        "retire",
+        `route:${replacement.httpBase}`,
+        "close:tunnel-1",
+      ]);
+      const remaining = grant.expiresAt - vi.getMockedSystemTime()!.getTime();
+      expect(remaining).toBe(20_750);
+      await vi.advanceTimersByTimeAsync(remaining);
+      expect(run.current().access).toBe(replacement);
+      expect(run.routes.map((route) => route.phase)).not.toContain("denied");
+      expect(run.close).toHaveBeenCalledExactlyOnceWith("tunnel-1");
+    } finally {
+      client.stop();
+    }
+  });
+
+  it("hands off a 35-second iOS grant before expiry", async () => {
+    const expiresAt = 35_000;
+    const run = renewingRoute();
+    run.fetch.mockResolvedValueOnce(Response.json({ ...grant, expiresAt }));
+    await run.manager.start();
+    run.ready();
+    const selected = run.current();
+
+    await vi.advanceTimersByTimeAsync(18_000);
+    const replacement = run.onWarmRoute.mock.lastCall?.[0];
+    expect(replacement).toMatchObject({ query: { grant: "grant-2" } });
+    run.manager.report(replacement!, "input", true);
+    expect(run.current()).toBe(selected);
+    expect(run.close).not.toHaveBeenCalled();
+
+    run.manager.report(replacement!, "video", true);
+    expect(run.current()).toMatchObject({
+      access: replacement,
+      kind: "direct",
+      phase: "connected",
+    });
+    expect(run.close).toHaveBeenCalledExactlyOnceWith(tunnel.id);
+
+    await vi.advanceTimersByTimeAsync(expiresAt - vi.getMockedSystemTime()!.getTime());
+    expect(run.current().access).toBe(replacement);
+    expect(run.refreshAccess).not.toHaveBeenCalled();
+  });
+
+  it("attempts short-grant renewal once when the replacement has the same expiry", async () => {
+    const expiresAt = 10_000;
+    const shortGrant = { ...grant, expiresAt };
+    const run = setup({
+      renew: true,
+      fetch: async (url) =>
+        String(url).includes("/direct-access")
+          ? Response.json({ ...shortGrant, grant: "replacement-short-grant" })
+          : Response.json({ owner: grant.owner, generation: grant.generation }),
+    });
+    run.fetch.mockResolvedValueOnce(Response.json(shortGrant));
+    await run.manager.start();
+    run.ready();
+    const selected = run.current();
+    run.fetch.mockClear();
+
+    await vi.advanceTimersByTimeAsync(expiresAt - 1);
+    expect(run.fetch).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("/direct-access"),
+      expect.anything(),
+    );
+    expect(run.onWarmRoute).not.toHaveBeenCalled();
+    expect(run.open).toHaveBeenCalledOnce();
+    expect(run.close).not.toHaveBeenCalled();
+    expect(run.current()).toBe(selected);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.current()).toMatchObject({ access: null, phase: "denied" });
+    expect(run.close).toHaveBeenCalledExactlyOnceWith(tunnel.id);
+    expect(run.refreshAccess).toHaveBeenCalledOnce();
+  });
+
+  it.each(["video", "input"] as const)(
+    "keeps the selected route when renewed %s is the first channel ready",
+    async (first) => {
+      const run = renewingRoute();
+      await run.manager.start();
+      run.ready();
+      const old = run.current().access!;
+      await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+      expect(run.open).toHaveBeenCalledTimes(2);
+      const replacement = run.onWarmRoute.mock.lastCall![0]!;
+      expect(replacement.query.grant).toBe("grant-2");
+      run.manager.report(replacement, first, true);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(run.current()).toMatchObject({ access: old, kind: "direct", phase: "connected" });
+      expect(run.close).not.toHaveBeenCalled();
+
+      run.manager.report(replacement, first === "video" ? "input" : "video", true);
+      expect(run.current()).toMatchObject({
+        access: replacement,
+        kind: "direct",
+        phase: "connected",
+      });
+      expect(run.order.slice(-3)).toEqual([
+        "retire",
+        `route:${replacement.httpBase}`,
+        "close:tunnel-1",
+      ]);
+      run.manager.unauthorized(old);
+      expect(run.current().access).toBe(replacement);
+      await vi.advanceTimersByTimeAsync(grant.expiresAt - vi.getMockedSystemTime()!.getTime());
+      expect(run.current().access).toBe(replacement);
+      run.manager.stop();
+      expect(run.close.mock.calls).toEqual([["tunnel-1"], ["tunnel-2"]]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["unauthorized", "input closed", "video disconnected"])(
+    "cleans up the standby route after %s and keeps the active grant until expiry",
+    async (failure) => {
+      const run = renewingRoute();
+      await run.manager.start();
+      run.ready();
+      const old = run.current().access!;
+      await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+      const replacement = run.onWarmRoute.mock.lastCall![0]!;
+      run.manager.report(replacement, "input", true);
+      if (failure === "unauthorized") run.manager.unauthorized(replacement);
+      else if (failure === "input closed")
+        run.manager.report(replacement, "input", false, "closed");
+      else
+        run.manager.report(
+          replacement,
+          "video",
+          false,
+          "Device stream connection failed. Reconnecting…",
+        );
+      run.manager.report(replacement, "video", true);
+      expect(run.onWarmRoute).toHaveBeenLastCalledWith(null);
+      expect(run.close).toHaveBeenCalledExactlyOnceWith("tunnel-2");
+      expect(run.current()).toMatchObject({ access: old, kind: "direct", phase: "connected" });
+      expect(run.refreshAccess).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(grant.expiresAt - vi.getMockedSystemTime()!.getTime());
+      expect(run.current()).toMatchObject({ access: null, phase: "denied" });
+      expect(run.close.mock.calls).toEqual([["tunnel-2"], ["tunnel-1"]]);
+      expect(run.refreshAccess).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps an unready standby until the old grant expires and then closes both tunnels", async () => {
+    const run = renewingRoute();
+    await run.manager.start();
+    run.ready();
+    const selected = run.current();
+    await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+    const replacement = run.onWarmRoute.mock.lastCall![0]!;
+    run.manager.report(replacement, "input", true);
+    run.manager.videoRecovering(replacement);
+
+    await vi.advanceTimersByTimeAsync(grant.expiresAt - IOS_RENEWAL_INTERVAL_MS - 1);
+    expect(run.current()).toBe(selected);
+    expect(run.onWarmRoute).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(run.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    run.manager.report(replacement, "video", true);
+    expect(run.onWarmRoute).toHaveBeenLastCalledWith(null);
+    expect(run.current()).toMatchObject({ access: null, phase: "denied" });
+    expect(run.close.mock.calls).toEqual([["tunnel-2"], ["tunnel-1"]]);
+    expect(run.refreshAccess).toHaveBeenCalledOnce();
+  });
+
+  it("retains current input when renewal cannot obtain a grant", async () => {
+    const run = renewingRoute();
+    await run.manager.start();
+    run.ready();
+    const old = run.current();
+    run.fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+    expect(run.onWarmRoute).not.toHaveBeenCalled();
+    expect(run.current()).toBe(old);
+    expect(run.open).toHaveBeenCalledOnce();
+    expect(run.close).not.toHaveBeenCalled();
+  });
+
+  it("mints access for every renewal beyond the initial five-minute ticket", async () => {
+    const lifetimeMs = 300_000;
+    const now = () => vi.getMockedSystemTime()!.getTime();
+    const expiration = new Map([[proxy.query.wsTicket!, lifetimeMs]]);
+    const usedTickets: string[] = [];
+    let issued = 0;
+    let opened = 0;
+    const run = setup({
+      renew: true,
+      renewProxyAccess: async () => {
+        const ticket = `renewed-${++issued}`;
+        expiration.set(ticket, now() + lifetimeMs);
+        return { ...proxy, query: { ...proxy.query, wsTicket: ticket } };
+      },
+      open: async () => ({ ...tunnel, id: `tunnel-${++opened}` }),
+      fetch: async (url) => {
+        const request = new URL(String(url));
+        if (!request.pathname.endsWith("/direct-access")) {
+          return Response.json({ owner: grant.owner, generation: grant.generation });
+        }
+        const ticket = request.searchParams.get("wsTicket")!;
+        usedTickets.push(ticket);
+        if ((expiration.get(ticket) ?? 0) <= now()) return new Response(null, { status: 401 });
+        return Response.json({
+          ...grant,
+          grant: `grant-${opened + 1}`,
+          expiresAt: now() + lifetimeMs,
+        });
+      },
     });
     await run.manager.start();
     run.ready();
-    const old = run.current().access!;
-    await vi.advanceTimersByTimeAsync(285_000);
-    expect(run.open).toHaveBeenCalledTimes(2);
-    expect(run.current().access).not.toBe(old);
-    expect(run.current().kind).toBe("direct");
-    expect(run.order.slice(-2)).toEqual(["retire", "close:tunnel-1"]);
+    for (const generation of [2, 3, 4]) {
+      const selected = run.current();
+      await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+      expect(run.current()).toBe(selected);
+      expect(run.close).toHaveBeenCalledTimes(generation - 2);
+      expect(run.onWarmRoute).toHaveBeenCalledTimes(generation - 1);
+      const standby = run.onWarmRoute.mock.lastCall![0]!;
+      expect(standby.query.grant).toBe(`grant-${generation}`);
+      run.manager.report(standby, "video", true);
+      run.manager.report(standby, "input", true);
+      expect(run.current()).toMatchObject({ access: standby, kind: "direct", phase: "connected" });
+    }
+    expect(usedTickets).toEqual(["vps-ticket", "renewed-1", "renewed-2", "renewed-3"]);
+    expect(run.close.mock.calls).toEqual([["tunnel-1"], ["tunnel-2"], ["tunnel-3"]]);
+    expect(run.refreshAccess).not.toHaveBeenCalled();
+  });
+
+  it("stops both streams and ignores standby callbacks after disposal", async () => {
+    const run = renewingRoute();
+    await run.manager.start();
+    run.ready();
+    await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+    const replacement = run.onWarmRoute.mock.lastCall![0]!;
+    const count = run.routes.length;
     run.manager.stop();
-    expect(run.close).toHaveBeenLastCalledWith("tunnel-2");
+    run.manager.report(replacement, "video", true);
+    run.manager.report(replacement, "input", true);
+    expect(run.routes).toHaveLength(count);
+    expect(run.onWarmRoute).toHaveBeenLastCalledWith(null);
+    expect(run.close.mock.calls).toEqual([["tunnel-2"], ["tunnel-1"]]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts a pending standby probe and closes the opened tunnel on stop", async () => {
+    const run = renewingRoute();
+    await run.manager.start();
+    run.ready();
+    const probe = controlled<Response>();
+    run.fetch
+      .mockResolvedValueOnce(Response.json({ ...grant, expiresAt: 585_000 }))
+      .mockImplementationOnce(() => probe.promise);
+    await vi.advanceTimersByTimeAsync(IOS_RENEWAL_INTERVAL_MS);
+    const signal = run.fetch.mock.lastCall![1]!.signal!;
+    run.manager.stop();
+    expect(signal.aborted).toBe(true);
+    expect(run.close.mock.calls).toEqual([["tunnel-2"], ["tunnel-1"]]);
+    probe.resolve(Response.json({ owner: grant.owner, generation: grant.generation }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.onWarmRoute).not.toHaveBeenCalled();
+    expect(run.close).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
