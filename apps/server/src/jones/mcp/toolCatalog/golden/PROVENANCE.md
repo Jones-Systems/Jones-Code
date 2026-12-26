@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated on 2026-12-26 EST on `work/enhanced-thread-checklists` from
+`d805108baa` plus the checklist changes. Only `t3_thread_checklist_update`
+changed. Item drafts and patches accept `needs_you` and optional `details`.
+
 Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
 on `sync/t3-8f712c20-gates-after-main3`, the top of the upstream T3 Code sync
 (upstream `15d46e5a8508` and `b1105c8d8a`) after it merged Jones `main` at

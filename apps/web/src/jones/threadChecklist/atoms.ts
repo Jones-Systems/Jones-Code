@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/jones/live-subscription";
 import {
   createThreadChecklistAtoms,
+  supportsEnhancedThreadChecklists,
   supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
@@ -37,6 +38,7 @@ export interface ThreadChecklistViewState {
   readonly supported: boolean;
   /** The server keeps several named checklists per thread and accepts `checklistId`. */
   readonly multipleSupported: boolean;
+  readonly enhancedSupported: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly reconnecting: boolean;
@@ -63,6 +65,7 @@ export function useThreadChecklist(
   const capabilityKnown = serverConfig !== undefined && serverConfig !== null;
   const supported = supportsThreadChecklists(serverConfig?.environment);
   const multipleSupported = supportsMultipleThreadChecklists(serverConfig?.environment);
+  const enhancedSupported = supportsEnhancedThreadChecklists(serverConfig?.environment);
   const phase = environment?.connection.phase;
   const connected = phase === "connected";
   const disconnected = !connected && phase !== undefined;
@@ -73,7 +76,10 @@ export function useThreadChecklist(
   const subscriptionAtom = subscribed
     ? threadChecklistAtoms.subscription({
         environmentId: threadRef.environmentId,
-        input: { threadId: threadRef.threadId },
+        input: {
+          threadId: threadRef.threadId,
+          ...(enhancedSupported ? { acceptsEnhancedChecklist: true } : {}),
+        },
       })
     : INACTIVE_SUBSCRIPTION_ATOM;
 
@@ -95,6 +101,7 @@ export function useThreadChecklist(
     capabilityKnown,
     supported,
     multipleSupported,
+    enhancedSupported,
     loading,
     failed,
     reconnecting,

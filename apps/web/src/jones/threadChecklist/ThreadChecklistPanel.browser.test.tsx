@@ -106,6 +106,7 @@ const viewState = (
   capabilityKnown: true,
   supported: true,
   multipleSupported: true,
+  enhancedSupported: true,
   loading: false,
   failed: false,
   reconnecting: false,
@@ -168,7 +169,7 @@ function useFakeChecklistServer(initial: ReadonlyArray<ThreadChecklist>) {
           input.note ?? null,
         );
         const next = [...checklist.items];
-        next.splice(input.position ?? next.length, 0, item);
+        next.splice(input.position ?? next.length, 0, { ...item, details: input.details ?? null });
         const previous = new Map(checklist.items.map((entry) => [entry.id, entry] as const));
         return {
           ...checklist,
@@ -271,7 +272,7 @@ describe("ThreadChecklist web components", () => {
     const onOpen = vi.fn();
     await using screen = await render(
       <ThreadDetailsChecklistControlView
-        summary={{ total: 12, done: 3, open: 7, waiting: 1, blocked: 1 }}
+        summary={{ total: 12, done: 3, open: 6, needsYou: 1, waiting: 1, blocked: 1 }}
         onOpen={onOpen}
       />,
     );
@@ -283,7 +284,7 @@ describe("ThreadChecklist web components", () => {
 
     await using multiScreen = await render(
       <ThreadDetailsChecklistControlView
-        summary={{ total: 5, done: 2, open: 3, waiting: 0, blocked: 0 }}
+        summary={{ total: 5, done: 2, open: 3, needsYou: 0, waiting: 0, blocked: 0 }}
         checklistCount={3}
         onOpen={onOpen}
       />,
@@ -297,6 +298,7 @@ describe("ThreadChecklist web components", () => {
     await using screen = await render(<PanelHarness initial={[seedChecklist()]} />);
 
     await expect.element(screen.getByTestId("thread-checklist-progress")).toHaveTextContent("1/3");
+    await screen.getByRole("button", { name: "By section" }).click();
     await expect.element(screen.getByText("Backend")).toBeVisible();
     await expect.element(screen.getByText("Verification")).toBeVisible();
     await expect.element(screen.getByText("Linux check running")).toBeVisible();
@@ -314,8 +316,8 @@ describe("ThreadChecklist web components", () => {
     await expect.element(screen.getByText("Merge pull request")).toBeVisible();
     await expect.element(screen.getByTestId("thread-checklist-progress")).toHaveTextContent("2/4");
 
-    // Filter to Waiting/Blocked shows only the blocked item.
-    await screen.getByRole("button", { name: /Waiting\/Blocked/ }).click();
+    // Filter to Blocked shows only the blocked item.
+    await screen.getByRole("button", { name: /^Blocked\s/ }).click();
     await expect.element(screen.getByText("Verify browser screenshots")).toBeVisible();
     expect(screen.container.textContent).not.toContain("Merge pull request");
 
@@ -326,10 +328,133 @@ describe("ThreadChecklist web components", () => {
       .filter({ hasText: "Verify browser screenshots" })
       .getByRole("button", { name: "Edit item" })
       .click();
-    await screen.getByRole("button", { name: "Open", exact: true }).click();
+    await screen.getByRole("button", { name: "To do", exact: true }).click();
     await screen.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(screen.getByText("Verify browser screenshots")).toBeVisible();
     expect(screen.container.textContent).not.toContain("Blocked");
+  });
+
+  it("partitions items by status, keeps details out of chat and restores All on an empty filter", async () => {
+    const list = makeChecklist("default", "Release", [
+      ...seedChecklist().items,
+      makeItem("open", "Deploy", "open", "Ship", 3),
+      {
+        ...makeItem(
+          "owner",
+          "Choose plan",
+          "needs_you",
+          "Ship",
+          4,
+          "Options\n- One\r\n* Two\n• Three\nPick one",
+        ),
+        details: "Private breakdown\n- A\n- B",
+      },
+    ]);
+    await using screen = await render(<PanelHarness initial={[list]} withCard="default" />);
+    const panel = screen.getByTestId("thread-checklist-panel");
+    const card = screen.getByTestId("thread-checklist-chat-card");
+    const filters = panel.getByRole("group", { name: "Filter checklist" });
+    const order = ["owner", "item-3", "open", "item-2", "item-1"];
+    expect(itemOrder(screen.container)).toEqual(order);
+    expect(itemOrder(screen.container, '[data-testid="thread-checklist-chat-card"]')).toEqual(
+      order,
+    );
+    await expect
+      .element(panel.getByRole("button", { name: "By status" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(
+      filters
+        .getByRole("button")
+        .all()
+        .map((button) => button.element().textContent),
+    ).toEqual(["All 5", "Needs you 1", "Blocked 1", "To do 1", "Waiting 1", "Done 1"]);
+    expect(panel.getByRole("button", { name: "Drag to reorder" }).all()).toHaveLength(0);
+    for (const surface of [card, panel]) {
+      expect(
+        [...surface.element().querySelectorAll('[data-checklist-item-id="owner"] ul > li')].map(
+          (li) => li.textContent,
+        ),
+      ).toEqual(["One", "Two", "Three"]);
+      expect(surface.element().textContent).toContain("Pick one");
+      expect(surface.element().textContent).not.toContain("Private breakdown");
+    }
+    await panel.getByRole("button", { name: "Details", exact: true }).click();
+    await expect.element(panel.getByText("Private breakdown")).toBeVisible();
+    expect(
+      panel.element().querySelectorAll('[data-checklist-item-id="owner"] ul > li'),
+    ).toHaveLength(5);
+    expect(card.element().textContent).not.toContain("Private breakdown");
+    await panel.getByRole("button", { name: "Hide", exact: true }).click();
+    expect(panel.element().textContent).not.toContain("Private breakdown");
+    for (const [index, name] of ["Needs you", "Blocked", "To do", "Waiting", "Done"].entries()) {
+      await filters.getByRole("button", { name: name + " 1" }).click();
+      expect(itemOrder(screen.container)).toEqual([order[index]]);
+    }
+    await filters.getByRole("button", { name: "Needs you 1" }).click();
+    await panel.getByRole("checkbox", { name: 'Mark "Choose plan" as done' }).click();
+    await expect
+      .element(filters.getByRole("button", { name: "All 5" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(filters.element().textContent).not.toContain("Needs you");
+    await panel.getByRole("button", { name: "By section" }).click();
+    expect(itemOrder(screen.container)).toEqual(["item-1", "item-2", "item-3", "open", "owner"]);
+    expect(panel.getByRole("button", { name: "Drag to reorder" }).all()).toHaveLength(5);
+  });
+
+  it("adds, edits and clears details and switches an owner request back to To do", async () => {
+    await using screen = await render(<PanelHarness initial={[orderedSeed()]} />);
+    await userEvent.fill(screen.getByTestId("thread-checklist-add-input"), "Sign off");
+    await screen.getByRole("button", { name: "Section, status, and note options" }).click();
+    await screen.getByRole("button", { name: "Needs you", exact: true }).click();
+    await userEvent.fill(screen.getByRole("textbox", { name: "Details" }), "- Plan A\n- Plan B");
+    await screen.getByTestId("thread-checklist-add-submit").click();
+    await screen.getByRole("button", { name: "Hide item options" }).click();
+    await screen.getByRole("button", { name: "Details", exact: true }).click();
+    await expect.element(screen.getByText("Plan A")).toBeVisible();
+    await screen.getByRole("button", { name: "Edit item" }).first().click();
+    const field = screen.getByRole("textbox", { name: "Details" });
+    await expect.element(field).toHaveValue("- Plan A\n- Plan B");
+    await userEvent.fill(field, "");
+    await screen.getByRole("button", { name: "To do", exact: true }).click();
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => itemOrder(screen.container)).toEqual(["a", "b", "c", "d", "new-5"]);
+    expect(screen.getByRole("button", { name: "Details", exact: true }).all()).toHaveLength(0);
+  });
+
+  it("retains grouping, bullets and completed disclosure with older servers while hiding unsupported inputs", async () => {
+    const list = makeChecklist(
+      "default",
+      "Legacy",
+      Array.from({ length: 6 }, (_, i) =>
+        makeItem(String(i), "Step " + i, "done", "Tasks", i, i === 0 ? "- First\n- Next" : null),
+      ),
+    );
+    await using screen = await render(
+      <ThreadChecklistPanelView
+        state={viewState([list], { enhancedSupported: false, multipleSupported: false })}
+        callbacks={noopCallbacks()}
+        selectedChecklistId={null}
+        onSelectChecklist={() => {}}
+      />,
+    );
+    expect(itemOrder(screen.container)).toEqual(["0", "1", "2"]);
+    expect(screen.container.querySelectorAll("[data-checklist-item-id] ul > li")).toHaveLength(2);
+    await screen.getByRole("button", { name: "Show 3 more completed items" }).click();
+    expect(itemOrder(screen.container)).toHaveLength(6);
+    await screen
+      .getByRole("group", { name: "Filter checklist" })
+      .getByRole("button", { name: "Done 6" })
+      .click();
+    expect(itemOrder(screen.container)).toHaveLength(6);
+    await screen.getByRole("button", { name: "By section" }).click();
+    await expect.element(screen.getByText("Tasks")).toBeVisible();
+    await screen.getByRole("button", { name: "Edit item" }).first().click();
+    expect(screen.getByRole("textbox", { name: "Details" }).all()).toHaveLength(0);
+    expect(screen.container.textContent).not.toContain("Needs you");
+    await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+    await screen.getByRole("button", { name: "Section, status, and note options" }).click();
+    expect(screen.getByRole("textbox", { name: "Details" }).all()).toHaveLength(0);
+    expect(screen.container.textContent).not.toContain("Needs you");
   });
 
   it("renders checked boxes as a neutral Soft Surface instead of a green fill", async () => {
@@ -365,15 +490,25 @@ describe("ThreadChecklist web components", () => {
     await expect.poll(() => itemOrder(root)).toEqual(["a", "b", "c", "d"]);
   });
 
-  it("keeps an item checked off under the To do filter visible until the filter changes", async () => {
+  it("moves a completed item out of To do immediately and makes it available under Done", async () => {
     await using screen = await render(<PanelHarness initial={[orderedSeed()]} />);
-    await screen.getByRole("button", { name: /^To do\s/ }).click();
+    await screen
+      .getByRole("group", { name: "Filter checklist" })
+      .getByRole("button", { name: /^To do\s/ })
+      .click();
     await screen.getByRole("checkbox", { name: 'Mark "Charlie" as done' }).click();
-    await expect.element(screen.getByText("Charlie")).toHaveClass("line-through");
-    await expect.poll(() => itemOrder(screen.container)).toEqual(["a", "b", "d", "c"]);
+    await expect.poll(() => itemOrder(screen.container)).toEqual(["a", "b", "d"]);
 
-    await screen.getByRole("button", { name: /^Done\s/ }).click();
-    await screen.getByRole("button", { name: /^To do\s/ }).click();
+    await screen
+      .getByRole("group", { name: "Filter checklist" })
+      .getByRole("button", { name: /^Done\s/ })
+      .click();
+    expect(itemOrder(screen.container)).toEqual(["c"]);
+    await expect.element(screen.getByText("Charlie")).toHaveClass("line-through");
+    await screen
+      .getByRole("group", { name: "Filter checklist" })
+      .getByRole("button", { name: /^To do\s/ })
+      .click();
     expect(itemOrder(screen.container)).toEqual(["a", "b", "d"]);
   });
 
@@ -396,6 +531,7 @@ describe("ThreadChecklist web components", () => {
       </div>,
     );
 
+    await screen.getByRole("button", { name: "By section" }).click();
     // Visual order is Backend A, Backend C, Backend X (done), Verify B.
     const editButtons = screen.getByRole("button", { name: "Edit item" }).all();
     await editButtons[1]!.click();
@@ -569,6 +705,35 @@ describe("ThreadChecklist web components", () => {
     expect(onAddItem.mock.calls.map(([item]) => item.text)).toEqual(["Echo", "Foxtrot"]);
   });
 
+  it("keeps urgent items ahead of the card cutoff and previews only short notes", async () => {
+    const items = Array.from({ length: 13 }, (_, i) =>
+      makeItem(String(i), "Task " + i, "open", null, i),
+    );
+    const owner = makeItem(
+      "choose",
+      "Decide",
+      "needs_you",
+      null,
+      13,
+      "- One\n- Two\n- Three\n- Four\n- Five\n- Six",
+    );
+    const list = makeChecklist("default", "Release", [...items, owner]);
+    await using screen = await render(
+      <ThreadChecklistChatCardView
+        state={viewState([list])}
+        callbacks={noopCallbacks()}
+        checklistId="default"
+      />,
+    );
+    expect(itemOrder(screen.container, "section")[0]).toBe("choose");
+    expect(itemOrder(screen.container, "section")).toHaveLength(12);
+    expect(screen.container.textContent).not.toContain("Six");
+    await screen.getByRole("button", { name: "Show full note" }).click();
+    await expect.element(screen.getByText("Six")).toBeVisible();
+    await screen.getByRole("button", { name: "Show 2 more" }).click();
+    expect(itemOrder(screen.container, "section")).toHaveLength(14);
+  });
+
   it("explains a deleted checklist in a chat card", async () => {
     await using screen = await render(
       <ThreadChecklistChatCardView
@@ -669,7 +834,7 @@ describe("ThreadChecklist web components", () => {
       return (
         <ThreadChecklistPanelView
           state={viewState([orderedSeed()])}
-          callbacks={useThreadChecklistCallbacks(threadRef, true)}
+          callbacks={useThreadChecklistCallbacks(threadRef, true, true)}
           selectedChecklistId={null}
           onSelectChecklist={() => {}}
         />

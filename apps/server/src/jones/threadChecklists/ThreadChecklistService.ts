@@ -53,6 +53,7 @@ interface ChecklistItemRow {
   readonly status: ThreadChecklistItemStatus;
   readonly section: string | null;
   readonly note: string | null;
+  readonly details: string | null;
   readonly position: number;
   readonly restore_after_item_id: string | null;
   readonly restore_index: number | null;
@@ -71,6 +72,7 @@ export interface ThreadChecklistItemPatch {
   readonly status?: ThreadChecklistItemStatus;
   readonly section?: string | null;
   readonly note?: string | null;
+  readonly details?: string | null;
 }
 
 export interface ThreadChecklistBatchAddInput {
@@ -177,6 +179,7 @@ const rowToItem = (row: ChecklistItemRow): ThreadChecklistItem => ({
   status: row.status,
   section: row.section,
   note: row.note,
+  details: row.details,
   position: row.position,
   createdAt: IsoDateTime.make(row.created_at),
   updatedAt: IsoDateTime.make(row.updated_at),
@@ -261,7 +264,7 @@ const make = Effect.gen(function* () {
 
   const readItems = Effect.fnUntraced(function* (threadId: ThreadId, checklistId: string) {
     const rows = yield* sql<ChecklistItemRow>`
-      SELECT checklist_id, item_id, text, status, section, note, position,
+      SELECT checklist_id, item_id, text, status, section, note, details, position,
         restore_after_item_id, restore_index, created_at, updated_at, completed_at
       FROM jones_thread_checklist_items
       WHERE thread_id = ${threadId} AND checklist_id = ${checklistId}
@@ -274,7 +277,7 @@ const make = Effect.gen(function* () {
     const headers = yield* readHeaders(threadId);
     if (headers.length === 0) return [];
     const rows = yield* sql<ChecklistItemRow>`
-      SELECT checklist_id, item_id, text, status, section, note, position,
+      SELECT checklist_id, item_id, text, status, section, note, details, position,
         restore_after_item_id, restore_index, created_at, updated_at, completed_at
       FROM jones_thread_checklist_items
       WHERE thread_id = ${threadId}
@@ -390,6 +393,7 @@ const make = Effect.gen(function* () {
           status,
           section,
           note,
+          details,
           position,
           restore_after_item_id,
           restore_index,
@@ -405,6 +409,7 @@ const make = Effect.gen(function* () {
           ${normalized.status},
           ${normalized.section},
           ${normalized.note},
+          ${normalized.details ?? null},
           ${normalized.position},
           ${restorePlacement?.afterItemId ?? null},
           ${restorePlacement?.index ?? null},
@@ -451,6 +456,7 @@ const make = Effect.gen(function* () {
       status,
       section: normalizeOptionalText(draft.section),
       note: normalizeOptionalText(draft.note),
+      details: normalizeOptionalText(draft.details),
       position: 0,
       createdAt: now,
       updatedAt: now,
@@ -690,6 +696,12 @@ const make = Effect.gen(function* () {
             status,
             section,
             note,
+            details:
+              draft.details !== undefined
+                ? normalizeOptionalText(draft.details)
+                : preserveExistingState
+                  ? (matched?.details ?? null)
+                  : null,
             position: index,
             createdAt: matched?.createdAt ?? now,
             updatedAt: now,
@@ -791,6 +803,7 @@ const make = Effect.gen(function* () {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.section !== undefined ? { section: input.section } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.details !== undefined ? { details: input.details } : {}),
         },
       ],
       position: input.position,
@@ -844,6 +857,10 @@ const make = Effect.gen(function* () {
             section:
               patch.section !== undefined ? normalizeOptionalText(patch.section) : item.section,
             note: patch.note !== undefined ? normalizeOptionalText(patch.note) : item.note,
+            details:
+              patch.details !== undefined
+                ? normalizeOptionalText(patch.details)
+                : (item.details ?? null),
             updatedAt: now,
             completedAt: nextCompletedAt,
           });
@@ -873,6 +890,7 @@ const make = Effect.gen(function* () {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.section !== undefined ? { section: input.section } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.details !== undefined ? { details: input.details } : {}),
         },
       ],
     });

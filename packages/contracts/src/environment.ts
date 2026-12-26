@@ -136,6 +136,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   supportsThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Several named checklists per thread (`checklistId`, `threadChecklist.create`) and chat checklist cards. */
   supportsMultipleThreadChecklists: Schema.optionalKey(Schema.Boolean),
+  supportsEnhancedThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
   /** V2 `message.dispatch` accepts optional `ingressProvenance` and `messageOrigins.*` RPCs expose recorded origins. */
