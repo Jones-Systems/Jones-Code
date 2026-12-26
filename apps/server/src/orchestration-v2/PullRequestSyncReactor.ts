@@ -12,6 +12,7 @@ import type {
   ThreadPullRequestStack,
 } from "@t3tools/contracts/threadPullRequest";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import { requestedLookup, sweepGroupKey } from "../jones/pullRequestSweep/requestedLookup.ts";
 import { bounded } from "../jones/pullRequestWatch/bounded.ts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
@@ -1065,12 +1066,13 @@ export const make = Effect.gen(function* () {
       yield* pullRequests.subscribeStateChanges,
       yield* git.subscribePullRequestStateChanges,
     );
-    yield* forkParked(
-      Stream.runForEach(stateChanges, requestSync).pipe(
-        Effect.catchCause(logSkipped("pull request state change stream failed", {})),
-      ),
+    yield* keepRunning(
+      "pull-request-sync.state-changes",
+      Stream.runForEach(stateChanges, requestSync),
+      forkParked,
     );
-    yield* forkParked(
+    yield* keepRunning(
+      "pull-request-sync.events",
       Stream.runForEach(events, (event) => {
         switch (event.type) {
           case "thread.pull-request-link-updated":
@@ -1114,7 +1116,8 @@ export const make = Effect.gen(function* () {
           default:
             return Effect.void;
         }
-      }).pipe(Effect.catchCause(logSkipped("pull request sync event stream failed", {}))),
+      }),
+      forkParked,
     );
     yield* forkParked(
       Effect.gen(function* () {
